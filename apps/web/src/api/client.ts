@@ -1,4 +1,6 @@
 import type {
+  ChatConversationRecordPage,
+  ChatConversationRecordSection,
   AgentView,
   AgentTeamDocumentView,
   AgentTeamMemoryView,
@@ -206,7 +208,12 @@ export const api = {
   },
   chatConversation: (id: string) => apiGet<ChatConversationView>(`/api/chat/conversations/${encodeURIComponent(id)}`),
   chatSuggestions: (id: string, contextVersion: string, signal?: AbortSignal) => apiRequest<ChatSuggestionResponse>(`/api/chat/conversations/${encodeURIComponent(id)}/suggestions`, { method: 'POST', body: JSON.stringify({ contextVersion }), signal }),
-  chatConversationRecords: (id: string) => apiGet<ChatConversationRecords>(`/api/chat/conversations/${encodeURIComponent(id)}/records`),
+  chatConversationRecords: (id: string, view?: 'overview') => apiGet<ChatConversationRecords>(`/api/chat/conversations/${encodeURIComponent(id)}/records${view ? '?view=overview' : ''}`),
+  chatConversationRecordPage: <K extends ChatConversationRecordSection>(id: string, section: K, cursor?: string) => {
+    const query = new URLSearchParams({ section });
+    if (cursor) query.set('cursor', cursor);
+    return apiGet<ChatConversationRecordPage<K>>(`/api/chat/conversations/${encodeURIComponent(id)}/records/entries?${query}`);
+  },
   summarizeChatConversation: (id: string) => apiPost<SummarizeChatConversationResponse>(`/api/chat/conversations/${encodeURIComponent(id)}/summarize`),
   chatProjectTask: (taskId: string, activities?: 'full') => apiGet<ChatProjectTaskView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}${activities === 'full' ? '?activities=full' : ''}`),
   chatProjectOperation: (taskId: string, operationKey: string) => apiGet<ChatProjectOperationDetailView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}?operationKey=${encodeURIComponent(operationKey)}`),

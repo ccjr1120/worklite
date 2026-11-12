@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowUp, Download, History, LoaderCircle, Play, Plus, Sparkles, Square, X } from 'lucide-react';
+import { ArrowUp, Download, History, LoaderCircle, Play, Plus, Square, X } from 'lucide-react';
 import { type ClipboardEvent as ReactClipboardEvent, type CompositionEvent as ReactCompositionEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatAttachmentView, AgentView } from '@worklite/contracts';
@@ -17,7 +17,6 @@ const SLASH_COMMANDS: Array<{ value: SlashCommand; icon: typeof Download; descri
   { value: '/log', icon: Download, descriptionKey: 'commands.logDescription' },
   { value: '/new', icon: Plus, descriptionKey: 'commands.newDescription' },
   { value: '/resume', icon: History, descriptionKey: 'commands.resumeDescription' },
-  { value: '/summarize', icon: Sparkles, descriptionKey: 'commands.summarizeDescription' },
 ];
 
 type ComposerProps = {

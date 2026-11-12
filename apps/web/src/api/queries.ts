@@ -44,8 +44,8 @@ export function useChatConversationsQuery() {
 
 export function useChatConversationRecordsQuery(id: string | null) {
   return useQuery({
-    queryKey: ['chat-conversation-records', id],
-    queryFn: () => api.chatConversationRecords(id!),
+    queryKey: ['chat-conversation-records', id, 'overview'],
+    queryFn: () => api.chatConversationRecords(id!, 'overview'),
     enabled: Boolean(id),
     // A settled conversation's records no longer change, so only a live one is polled.
     refetchInterval: (query) => {

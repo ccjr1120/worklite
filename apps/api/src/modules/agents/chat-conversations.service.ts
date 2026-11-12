@@ -1,23 +1,16 @@
-import { appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, agentExecutionEvents, agentExecutions, agentToolCalls, agents, chatConfigurations, chatSubmissions, externalChats, feishuDeliveries, feishuEvents, chatChannels, wechatEvents, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage } from '@worklite/db';
+import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, externalChats, feishuDeliveries, feishuEvents, chatChannels, wechatEvents, type Database } from '@worklite/db';
 
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import type { Request } from 'express';
-import { CHAT_AGENT_ID, type AgentExecutionEventData, type AgentExecutionView, type ChatChannelView, type ChatConversationList, type ChatConversationRecords, type ChatConversationSummary, type ChatConversationView, type ChatSubmissionView } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type AgentExecutionEventData, type AgentExecutionView, type ChatChannelView, type ChatConversationList, type ChatConversationRecords, type ChatConversationRecordPage, type ChatConversationRecordSection, type ChatConversationSummary, type ChatConversationView, type ChatSubmissionView } from '@worklite/contracts';
 
-import { createModelGateway } from '@worklite/model-gateway';
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
-
-// The default summarize prompt gives a fresh conversation everything a reader who never saw the
-// original transcript needs to continue it; the goal is stated, the shape is the model's choice.
-// A non-empty summarizePrompt from Chat configuration replaces it verbatim — no placeholders.
-const DEFAULT_SUMMARIZE_SYSTEM_PROMPT = '用户会提供一段完整的对话记录。总结这段对话，使一位没有看过它的助手仅凭你的总结就能无缝接续工作：保留关键结论、已做的决定、重要上下文与约束，以及尚未完成的事项。使用与对话相同的语言，只输出总结正文。';
 
 @Injectable()
 export class ChatConversationsService {
@@ -116,7 +109,7 @@ export class ChatConversationsService {
     return { items: page, nextCursor: filtered.length > page.length && last ? Buffer.from(JSON.stringify({ updatedAt: last.updatedAt, id: last.id })).toString('base64url') : null };
   }
 
-  async get(request: Request, id: string): Promise<ChatConversationView> {
+  async get(request: Request, id: string, recordsOverview = false): Promise<ChatConversationView> {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     let [row] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(eq(agentExecutions.id, id), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
     let chat: typeof externalChats.$inferSelect | undefined;
@@ -132,11 +125,11 @@ export class ChatConversationsService {
         .where(and(eq(chatSubmissions.executionId, row.id), sql`${chatSubmissions.chatId} is not null`)).orderBy(desc(chatSubmissions.createdAt)).limit(1);
       if (submission?.chatId) [chat] = await this.db.select().from(externalChats).where(and(eq(externalChats.id, submission.chatId), eq(externalChats.workspaceId, workspace.id))).limit(1);
     }
-    const execution = row ? await this.executions.get(request, 'personal', CHAT_AGENT_ID, row.id) : null;
+    const execution = row ? recordsOverview ? await this.executions.recordsOverview(request, row.id) : await this.executions.get(request, 'personal', CHAT_AGENT_ID, row.id) : null;
     // The conversation read model retains streamed text that an interrupted turn never committed
     // to displayMessages. It does not alter model context or scheduler state, and only an
     // interrupted turn can hold such deltas, so settled and live turns skip the event scan.
-    if (execution && (execution.status === 'failed' || execution.status === 'cancelled')) {
+    if (!recordsOverview && execution && (execution.status === 'failed' || execution.status === 'cancelled')) {
       const savedIds = new Set(execution.messages.map((message) => message.id));
       const partial = new Map<string, typeof execution.messages[number]>();
       const deltas = await this.db.select().from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), eq(agentExecutionEvents.kind, 'message_delta'))).orderBy(agentExecutionEvents.sequence);
@@ -156,7 +149,7 @@ export class ChatConversationsService {
     // receipts; skipping them by id keeps this read off the delivery history, which can
     // hold hundreds of thousands of rows for one chat. WeChat outbound rows do carry text
     // and stay included as before.
-    const receipts = chat && events ? await this.db.select().from(events).where(and(eq(events.chatId, chat.id),
+    const receipts = !recordsOverview && chat && events ? await this.db.select().from(events).where(and(eq(events.chatId, chat.id),
       chat.channel === 'feishu' ? notOutboundEvent(events) : undefined,
       or(eq(events.status, 'queued'), eq(events.status, 'failed')))).orderBy(events.createdAt) : [];
     const pendingReceipts = receipts.filter((receipt) => typeof receipt.payload.text === 'string' && !receipt.payload.action)
@@ -168,10 +161,10 @@ export class ChatConversationsService {
       status: execution?.conversationStatus ?? execution?.status ?? (standalone ? standalone.error ? 'failed' : 'task' : pendingReceipts.some((receipt) => receipt.status === 'failed') ? 'failed' : 'queued'),
       createdAt: execution?.createdAt ?? (standalone?.createdAt ?? chat!.updatedAt).toISOString(), updatedAt: execution?.updatedAt ?? (standalone?.updatedAt ?? chat!.updatedAt).toISOString(),
     };
-    const submissions = await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id),
+    const submissions = recordsOverview ? [] : await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id),
       standalone ? eq(chatSubmissions.id, standalone.id) : or(execution ? eq(chatSubmissions.executionId, execution.id) : undefined, chat ? eq(chatSubmissions.chatId, chat.id) : undefined),
     )).orderBy(chatSubmissions.createdAt);
-    const ingressIds = new Set(chat && events ? (await this.db.select({ id: events.id }).from(events).where(and(eq(events.chatId, chat.id), notOutboundEvent(events), sql`json_extract(${events.payload}, '$.direction') is null`))).map((event) => event.id) : []);
+    const ingressIds = new Set(!recordsOverview && chat && events ? (await this.db.select({ id: events.id }).from(events).where(and(eq(events.chatId, chat.id), notOutboundEvent(events), sql`json_extract(${events.payload}, '$.direction') is null`))).map((event) => event.id) : []);
     let channelDelivery: ChatConversationView['channelDelivery'] = 'web';
     if (chat?.channel === 'feishu') {
       const [binding] = await this.db.select({ userId: chatChannels.feishuAllowedUserId, enabled: chatChannels.feishuEnabled, status: chatChannels.feishuStatus }).from(chatChannels).where(and(eq(chatChannels.workspaceId, workspace.id), eq(chatChannels.id, 'feishu'))).limit(1);
@@ -185,8 +178,12 @@ export class ChatConversationsService {
     )), channelDelivery };
   }
 
-  async records(request: Request, id: string): Promise<ChatConversationRecords> {
-    const { conversation, execution, submissions } = await this.get(request, id);
+  async records(request: Request, id: string, overview = false): Promise<ChatConversationRecords> {
+    const { conversation, execution, submissions } = await this.get(request, id, overview);
+    if (overview) return {
+      conversation, execution: execution ? { ...execution, messages: [], toolCalls: [], plan: [], queuedMessages: [] } : null,
+      submissions: [], receipts: [], receiptsTotal: 0, events: [], deliveries: [],
+    };
     const chatId = conversation.channelConversationId;
     const events = chatId && conversation.channel !== 'web' ? channelEvents(conversation.channel) : null;
     // A channel chat accumulates one row per delivery attempt, so the records keep the
@@ -208,51 +205,66 @@ export class ChatConversationsService {
     };
   }
 
-  // Summarizing compresses the conversation in place: the generated summary becomes the
-  // execution's whole stored model context, and a persisted divider marks the compression
-  // point in the visible history, preceded by a user echo of the /summarize command so the
-  // trigger stays visible. Earlier display messages stay readable but no longer
-  // reach the model; a later summarize builds on the retained summary after the last divider.
-  async summarize(request: Request, id: string): Promise<AgentExecutionView> {
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const [execution] = await this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, id), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
-    if (!execution) throw new NotFoundException('Chat conversation not found.');
-    if (execution.status === 'running' || execution.status === 'waiting_for_input') throw new ConflictException('Wait for the current turn to finish before summarizing.');
-    const [unresolvedToolCall] = await this.db.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, execution.id), eq(agentToolCalls.resultAppended, false))).limit(1);
-    if (unresolvedToolCall) throw new ConflictException('请先重试本轮对话，处理尚未结束的工具调用；外部效果不会自动重跑。');
-    const dividerIndex = execution.displayMessages.reduce((latest, message, index) => message.kind === 'summary_divider' ? index : latest, -1);
-    const transcriptParts: string[] = [];
-    if (dividerIndex >= 0) transcriptParts.push(`Earlier summary:\n${execution.displayMessages[dividerIndex].content}`);
-    for (const message of execution.displayMessages.slice(dividerIndex + 1)) {
-      if (message.kind === 'summary_divider') continue;
-      transcriptParts.push(`${message.role === 'user' ? 'User' : 'Assistant'}:\n${message.content}`);
+  async recordPage(request: Request, id: string, section: ChatConversationRecordSection, cursor?: string): Promise<ChatConversationRecordPage> {
+    if (!['events', 'receipts', 'submissions', 'deliveries'].includes(section)) throw new BadRequestException('Invalid record section.');
+    let before: number | string | undefined;
+    let beforeAt: Date | undefined;
+    if (cursor) {
+      try {
+        const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+        if (parsed.id !== id || parsed.section !== section ||
+          (section === 'events' ? !Number.isSafeInteger(parsed.before) || parsed.before < 0 : typeof parsed.before !== 'string' || !parsed.before)) throw new Error();
+        before = parsed.before;
+        if (section === 'submissions' || section === 'receipts') {
+          if (!Number.isSafeInteger(parsed.at) || !Number.isFinite(new Date(parsed.at).getTime())) throw new Error();
+          beforeAt = new Date(parsed.at);
+        }
+      } catch { throw new BadRequestException('Invalid record cursor.'); }
     }
-    const transcript = transcriptParts.join('\n\n').trim();
-    if (!transcript) throw new BadRequestException('This conversation has no messages to summarize.');
-    const [agent] = await this.db.select().from(agents).where(and(eq(agents.id, CHAT_AGENT_ID), eq(agents.workspaceId, workspace.id))).limit(1);
-    const [configuration] = await this.db.select({ summarizePrompt: chatConfigurations.summarizePrompt }).from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspace.id)).orderBy(desc(chatConfigurations.revision)).limit(1);
-    const systemPrompt = configuration?.summarizePrompt.trim() || DEFAULT_SUMMARIZE_SYSTEM_PROMPT;
-    if (!agent?.providerId || !agent.model) throw new ConflictException('Configure a model provider and model before running this Agent.');
-    const runtime = await this.resources.providerRuntime(request, 'personal', agent.providerId, agent.model);
-    const { text } = await createModelGateway().streamText({
-        candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters: agent.modelParameters ?? undefined }], systemPrompt,
-        messages: [{ role: 'user', content: transcript }], correlation: { surface: 'chat', conversationId: execution.id },
-    }).result;
-    const summary = text.trim();
-    if (!summary) throw new ConflictException('The summary was empty.');
-    // The slash command is intercepted by the composer and never becomes a visible message,
-    // so the server records it as an ordinary user display message just before the divider:
-    // the history then reads "user: /summarize → divider" while the model context stays untouched.
-    const commandEcho: StoredAgentDisplayMessage = { id: `msg_${randomUUID()}`, role: 'user', content: '/summarize', createdAt: new Date().toISOString() };
-    const divider: StoredAgentDisplayMessage = { id: `msg_${randomUUID()}`, role: 'assistant', content: summary, createdAt: new Date().toISOString(), kind: 'summary_divider' };
-    const modelMessages: StoredAgentModelMessage[] = [{ role: 'user', content: `Summary of the conversation so far, as the starting context for the rest of this conversation:\n\n${summary}` }];
-    this.db.transaction((tx) => {
-      const updated = tx.update(agentExecutions).set(executionUpdates(execution.id, { displayMessages: appendExecutionMessages(execution.id, 'display', [commandEcho, divider]), modelMessages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.updatedAt, execution.updatedAt), inArray(agentExecutions.status, ['completed', 'failed', 'cancelled']))).run();
-      if (updated.changes === 0) throw new ConflictException('This conversation changed while it was being summarized. Try again.');
-    });
-    await this.executions.publishSnapshotForExecution(workspace.id, execution.id);
-    return this.executions.get(request, 'personal', CHAT_AGENT_ID, execution.id);
+    const workspace = await this.workspaces.getWorkspace(request, 'personal');
+    // Resolve access and channel binding using small rows, without reconstructing the transcript.
+    let [execution] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(eq(agentExecutions.id, id), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
+    let [chat] = await this.db.select().from(externalChats).where(and(eq(externalChats.id, id), eq(externalChats.workspaceId, workspace.id))).limit(1);
+    const [standalone] = !execution && !chat ? await this.db.select({ id: chatSubmissions.id }).from(chatSubmissions).where(and(eq(chatSubmissions.id, id), eq(chatSubmissions.workspaceId, workspace.id), isNull(chatSubmissions.executionId), isNull(chatSubmissions.chatId))).limit(1) : [];
+    if (!execution && !chat && !standalone) throw new NotFoundException('Chat conversation not found.');
+    if (chat?.executionId && !execution) [execution] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(eq(agentExecutions.id, chat.executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
+    if (execution && !chat) {
+      const [submission] = await this.db.select({ chatId: chatSubmissions.chatId }).from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), eq(chatSubmissions.executionId, execution.id), sql`${chatSubmissions.chatId} is not null`)).orderBy(desc(chatSubmissions.createdAt)).limit(1);
+      if (submission?.chatId) [chat] = await this.db.select().from(externalChats).where(and(eq(externalChats.id, submission.chatId), eq(externalChats.workspaceId, workspace.id))).limit(1);
+    }
+    const limit = 50;
+    const page = <T>(rows: T[], key: (row: T) => number | string, time?: (row: T) => number) => {
+      const items = rows.slice(0, limit);
+      return { items, nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ id, section, before: key(items.at(-1)!), at: time?.(items.at(-1)!) })).toString('base64url') : null };
+    };
+    if (section === 'events') {
+      if (!execution) return { items: [], nextCursor: null };
+      const [snapshot] = await this.db.select({ sequence: agentExecutionEvents.sequence }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), eq(agentExecutionEvents.kind, 'snapshot'))).orderBy(desc(agentExecutionEvents.sequence)).limit(1);
+      const rows = await this.db.select().from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), before === undefined ? undefined : lt(agentExecutionEvents.sequence, Number(before)), or(sql`${agentExecutionEvents.kind} <> 'snapshot'`, eq(agentExecutionEvents.sequence, snapshot?.sequence ?? -1)))).orderBy(desc(agentExecutionEvents.sequence)).limit(limit + 1);
+      return page(rows.map((row) => ({ executionId: row.executionId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), data: row.data as AgentExecutionEventData })), (row) => row.sequence);
+    }
+    if (section === 'submissions') {
+      const rows = await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), standalone ? eq(chatSubmissions.id, standalone.id) : or(execution ? eq(chatSubmissions.executionId, execution.id) : undefined, chat ? eq(chatSubmissions.chatId, chat.id) : undefined), beforeAt ? or(lt(chatSubmissions.createdAt, beforeAt), and(eq(chatSubmissions.createdAt, beforeAt), lt(chatSubmissions.id, String(before)))) : undefined)).orderBy(desc(chatSubmissions.createdAt), desc(chatSubmissions.id)).limit(limit + 1);
+      const events = chat ? channelEvents(chat.channel) : null;
+      const ingressIds = new Set(chat && events && rows.length ? (await this.db.select({ id: events.id }).from(events).where(and(eq(events.chatId, chat.id), inArray(events.id, rows.map((row) => row.id)), notOutboundEvent(events), sql`json_extract(${events.payload}, '$.direction') is null`))).map((row) => row.id) : []);
+      return page(rows.map((row) => toSubmission(row, ingressIds.has(row.id) ? chat?.channel ?? 'web' : row.id.startsWith('web_') || row.reference?.kind === 'conversation' || !row.executionId ? 'web' : 'agent')), (row) => row.id, (row) => Date.parse(row.createdAt));
+    }
+    if (section === 'receipts') {
+      const events = chat ? channelEvents(chat.channel) : null;
+      if (!chat || !events) return { items: [], nextCursor: null };
+      const rows = await this.db.select().from(events).where(and(eq(events.chatId, chat.id), beforeAt ? or(lt(events.createdAt, beforeAt), and(eq(events.createdAt, beforeAt), lt(events.id, String(before)))) : undefined)).orderBy(desc(events.createdAt), desc(events.id)).limit(limit + 1);
+      return page(rows.map(({ id, payload, status, error, createdAt }) => ({ id, payload, status, error, createdAt: createdAt.toISOString() })), (row) => row.id, (row) => Date.parse(row.createdAt));
+    }
+    if (!chat || chat.channel !== 'feishu') return { items: [], nextCursor: null };
+    const rows = await this.db.select({ id: feishuDeliveries.id, messageId: feishuDeliveries.messageId }).from(feishuDeliveries).where(and(eq(feishuDeliveries.chatId, chat.id), before === undefined ? undefined : lt(feishuDeliveries.id, String(before)))).orderBy(desc(feishuDeliveries.id)).limit(limit + 1);
+    return page(rows, (row) => row.id);
   }
+
+  async summarize(request: Request, id: string): Promise<AgentExecutionView> {
+    await this.get(request, id, true);
+    throw new BadRequestException('对话压缩已停用，原始历史保持不变。');
+  }
+
 }
 
 function toSubmission({ id, executionId, message, reference, outputMessageId, renderedCard, renderedTaskCards, settled, error, createdAt, updatedAt }: typeof chatSubmissions.$inferSelect, origin: string): ChatSubmissionView {

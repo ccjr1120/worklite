@@ -1,5 +1,5 @@
-import { DISCOVER_CHAT_TOOLS, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
 import type { ModelParameters } from '@worklite/contracts';
+import { DISCOVER_CHAT_TOOLS, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, externalChats, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -8,7 +8,6 @@ import { localImageToolOutput } from './local-image-tool-result';
 import { agentFiles } from './agent-file-store';
 
 import { platformFailure, platformInputIssues, platformContractHash, scriptFailure, type PlatformFailure } from './platform-failure';
-import { chatContextBudget, compactNativeContext, isContextLimitError, COMPACTION_SYSTEM_PROMPT } from './native-context';
 import { NativeAgentLoop } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
 import { agentInvocationDisplays } from './agent-invocation-display';
@@ -340,6 +339,21 @@ export class AgentExecutionsService implements OnModuleInit {
   async get(request: Request, workspaceSlug: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     return this.toView(await this.loadExecutionView(workspace.id, agentId, executionId));
+  }
+
+  async recordsOverview(request: Request, executionId: string): Promise<AgentExecutionView> {
+    const workspace = await this.workspaces.getWorkspace(request, 'personal');
+    const [row] = await this.db.select({ id: agentExecutions.id, agentId: agentExecutions.agentId,
+      status: agentExecutions.status, phase: agentExecutions.phase, errorCode: agentExecutions.errorCode,
+      error: agentExecutions.error, usage: agentExecutions.usage, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
+      firstMessage: sql<string | null>`case when ${agentExecutions.displayMessages} <> '[]' then json_extract(${agentExecutions.displayMessages}, '$[0]') else (select value from stored_json_items where owner_id = ${agentExecutions.id} and kind = 'display' order by position limit 1) end`,
+    }).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
+    if (!row) throw new NotFoundException('Chat conversation not found.');
+    const conversationStatus = chatConversationStatus(row.status, (await activeChatBackgroundExecutionIds(this.db, workspace.id, [row.id])).has(row.id));
+    return { id: row.id, agentId: row.agentId, status: row.status, conversationStatus, phase: row.phase,
+      errorCode: row.errorCode, error: row.error, usage: executionUsageView(row.usage) ?? undefined,
+      messages: row.firstMessage ? [JSON.parse(row.firstMessage)] : [], toolCalls: [], plan: [], pendingQuestion: null,
+      executionAuthorization: null, contextDropped: 0, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
   }
 
   async readHistoryArchive(request: Request, workspaceSlug: string, agentId: string, executionId: string, resultRef: string, offset = 0, maxChars = 12000) {
@@ -979,55 +993,17 @@ export class AgentExecutionsService implements OnModuleInit {
         });
       }
       let persistedModelState = encodeMessageState(modelMessagesBeforeInference);
-      let inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(modelMessagesBeforeInference, diagnosticCalls));
+      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(modelMessagesBeforeInference, diagnosticCalls));
       // Chat's own model loop is charged to the conversation it is running; any other
       // Agent is the 'agent' surface, which has no conversation of its own.
       const correlation = agent.id === CHAT_AGENT_ID
         ? { surface: 'chat' as const, conversationId: executionId }
         : { surface: 'agent' as const, agentRunId: executionId, agentExecutionId: executionId };
-      let compactionDropped = 0;
-      let emittedText = false;
-      const prepareContext = async (force = false) => {
-        if (agent.id !== CHAT_AGENT_ID) return;
-        const archiveId = `acr_${randomUUID()}`;
-        const compacted = await compactNativeContext({
-          messages: modelMessagesBeforeInference, systemPrompt,
-          tools: [...builtinToolDefinitions, ...availableMcpTools, ...availableSkillScripts.map((script) => script.tool ?? { skillId: script.skillId, path: script.path })],
-          archiveId, maxTokens: chatContextBudget(runtime.model), observedInputTokens: execution.usage?.lastInputTokens, force, signal: abortController.signal,
-          summarize: async (source) => {
-            // A reasoning model spends part of this budget on thinking before it writes the
-            // summary; 'minimal' effort keeps that share small, and the ceiling itself is raised
-            // well past the ~3 000-token summary compactNativeContext expects, so a model that
-            // still thinks at length does not starve the summary itself of room to finish.
-            const modelParameters = compactionModelParameters(agent.modelParameters, runtime.protocol);
-            const stream = createModelGateway().streamText({
-              candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], correlation,
-              systemPrompt: COMPACTION_SYSTEM_PROMPT,
-              messages: [{ role: 'user', content: source }], maxOutputTokens: 16_000, abortSignal: abortController.signal,
-            });
-            const result = await stream.result;
-            if (result.finishReason === 'length') throw new Error('Context summary was truncated; original history was retained.');
-            return result.text;
-          },
-        });
-        if (!compacted) return;
-        abortController.signal.throwIfAborted();
-        this.db.transaction((tx) => {
-          const current = tx.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get();
-          if (!current || current.status !== 'running' || JSON.stringify(current.modelMessages) !== JSON.stringify(modelMessagesBeforeInference)) throw new ConflictException('Conversation changed during context compaction.');
-          tx.insert(agentCapabilityResults).values({ id: archiveId, executionId, value: { kind: 'native-context', messages: modelMessagesBeforeInference, summary: compacted.summary, createdAt: new Date().toISOString() } }).run();
-          tx.update(agentExecutions).set(executionUpdates(executionId, { modelMessages: compacted.messages as StoredAgentModelMessage[], updatedAt: new Date() })).where(eq(agentExecutions.id, executionId)).run();
-        });
-        modelMessagesBeforeInference = compacted.messages as StoredAgentModelMessage[];
-        persistedModelState = encodeMessageState(modelMessagesBeforeInference);
-        compactionDropped += compacted.dropped;
-        inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(modelMessagesBeforeInference, diagnosticCalls));
-      };
       const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters: agent.modelParameters ?? undefined }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: availableSkillScripts, builtinTools: builtinToolDefinitions, mcpTools: availableMcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
         // Keeps an OpenAI-compatible provider's own prompt cache keyed to this conversation,
         // so the stable system/tool prefix above stays warm across turns.
         promptCacheKey: agent.id === CHAT_AGENT_ID ? executionId : undefined,
-        onContextCheckpoint: async (checkpoint) => {
+        onContextCheckpoint: agent.id === CHAT_AGENT_ID ? undefined : async (checkpoint) => {
           abortController.signal.throwIfAborted();
           const resultRef = `acr_${randomUUID()}`;
           this.db.insert(agentCapabilityResults).values({ id: resultRef, executionId, value: { kind: 'task-checkpoint', ...checkpoint } }).run();
@@ -1042,19 +1018,12 @@ export class AgentExecutionsService implements OnModuleInit {
             if (updated.changes) persistedModelState = patch.encoded;
           }
         }, abortSignal: abortController.signal,
-        onTextDelta: (delta) => { emittedText = true; return this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta, ...messagePresentation }); },
+        onTextDelta: (delta) => this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta, ...messagePresentation }),
         onReasoningDelta: (delta) => this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
       });
-      const result = await this.nativeLoop.modelStep(async () => {
-        try { return await generate(); }
-        catch (error) {
-          if (agent.id !== CHAT_AGENT_ID || emittedText || abortController.signal.aborted || !isContextLimitError(error)) throw error;
-          await prepareContext(true);
-          return generate(); // Retry only this model request, never tool execution.
-        }
-      }, {
-        prepareRequest: async () => { await prepareContext(); await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_start' }); },
+      const result = await this.nativeLoop.modelStep(generate, {
+        prepareRequest: async () => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_start' }); },
         afterResponse: async (response) => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: response.finishReason ?? 'unknown' }); },
         finishStep: async (error) => { if (error) await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: abortController.signal.aborted ? 'cancelled' : 'failed' }); },
       });
@@ -1081,7 +1050,7 @@ export class AgentExecutionsService implements OnModuleInit {
       let turnUpdated = false;
 
       this.db.transaction((transaction) => {
-        const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status, phase, errorCode: null, modelMessages: finalMessages.value, displayMessages, plan, pendingQuestion, contextDropped: (execution.contextDropped ?? 0) + compactionDropped + result.contextDropped, usage: nextUsage, error: null, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
+        const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status, phase, errorCode: null, modelMessages: finalMessages.value, displayMessages, plan, pendingQuestion, contextDropped: (execution.contextDropped ?? 0) + result.contextDropped, usage: nextUsage, error: null, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
         if (updated.changes === 0) return;
         turnUpdated = true;
         for (const [index, requestedCall] of result.toolCalls.entries()) {
@@ -2410,20 +2379,6 @@ function shortDispatchText(value: string, limit: number): string {
 function normalizeUserMessage(input: unknown): string {
   if (typeof input !== 'string' || !input.trim()) throw new BadRequestException('An Agent message is required.');
   return input.trim();
-}
-
-// Compacting history is mechanical summarization, not a task that benefits from deep thinking;
-// a reasoning model given no explicit effort can spend its entire output budget thinking and
-// leave zero room for the summary itself (observed on a GLM model: 4096/4096 tokens of reasoning,
-// an empty reply, finishReason 'length'). The agent's own serviceTier and requestBody still apply;
-// only reasoningEffort is capped to the lowest value each protocol actually accepts
-// (modelRequestParameters rejects 'none'/'minimal' for Anthropic).
-function compactionModelParameters(agentModelParameters: ModelParameters | null | undefined, protocol: ModelProviderProtocol): ModelParameters {
-  const base = agentModelParameters ?? {};
-  const lowest = protocol === 'anthropic/messages' ? 'low' : 'minimal';
-  const accepted = protocol === 'anthropic/messages' ? ['low'] : ['none', 'minimal', 'low'];
-  if (base.reasoningEffort && accepted.includes(base.reasoningEffort)) return base;
-  return { ...base, reasoningEffort: lowest };
 }
 
 // Short context for a host notification: the pending question, the failure reason, or the reply the

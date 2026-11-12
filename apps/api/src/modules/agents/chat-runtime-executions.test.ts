@@ -77,29 +77,29 @@ describe('native-only Chat', () => {
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(3);
   });
 
-  it('continues the native loop after the user answers a question', async () => {
+  it('continues after an ordinary clarification without invoking a removed question tool', async () => {
     const { runtime } = await setup();
-    const call = { type: 'tool-call', toolCallId: 'question', toolName: 'ask_user', input: { question: 'Which project?', options: ['WorkLite'] } };
-    gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: [call] }], toolCalls: [call], contextDropped: 0 }).mockResolvedValueOnce(reply('Answer received'));
+    gateway.generateAgentStep.mockResolvedValueOnce(reply('Which project?')).mockResolvedValueOnce(reply('Answer received'));
     const first = await executions.create(request, 'personal', chat, { message: 'Start' });
-    const waiting = await settled(first.id);
-    expect(waiting.status).toBe('waiting_for_input');
-    await executions.answer(request, 'personal', chat, first.id, { questionId: waiting.pendingQuestion!.id, answer: 'WorkLite' });
-    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, first.id)).status).toBe('completed'));
-    expect(db.select().from(agentToolCalls).get()).toMatchObject({ mcpToolName: 'ask_user', status: 'completed', output: 'WorkLite', resultAppended: true });
+    expect((await settled(first.id)).status).toBe('completed');
+    await executions.continue(request, 'personal', chat, first.id, { message: 'WorkLite' });
+    const result = await settled(first.id);
+    expect(result.messages.at(-1)?.content).toBe('Answer received');
+    expect(db.select().from(agentToolCalls).all()).toEqual([]);
     expect(runtime.executeTurn).not.toHaveBeenCalled();
   });
 
-  it('summarizes legacy engine history through the configured Gateway model', async () => {
+  it('rejects manual compression without modifying history', async () => {
     const { workspace, resources, runtime } = await setup();
     gateway.generateAgentStep.mockResolvedValue(reply('Original reply'));
     const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
     await settled(first.id);
     gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: 'Retained summary' }) });
     const conversations = new ChatConversationsService(db, workspace, executions, resources as never);
-    const result = await conversations.summarize(request, first.id);
-    expect(result.messages.at(-1)).toMatchObject({ kind: 'summary_divider', content: 'Retained summary' });
-    expect(gateway.streamText).toHaveBeenCalledOnce();
+    const before = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.modelMessages;
+    await expect(conversations.summarize(request, first.id)).rejects.toThrow('对话压缩已停用');
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.modelMessages).toEqual(before);
+    expect(gateway.streamText).not.toHaveBeenCalled();
     expect(runtime.executeTurn).not.toHaveBeenCalled();
   });
 });

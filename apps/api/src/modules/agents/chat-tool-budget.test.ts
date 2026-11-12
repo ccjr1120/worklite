@@ -262,77 +262,29 @@ describe('native Chat context and truncated calls', () => {
   const done = { text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 };
   const history = (size: number) => [{ role: 'user', content: 'Original requirement' }, { role: 'assistant', content: [{ type: 'text', text: 'Evidence '.repeat(size) }] }, { role: 'user', content: 'Latest exact requirement' }];
 
-  it('archives original evidence atomically and exposes bounded execution-owned retrieval', async () => {
+  it('passes large history unchanged without invoking automatic compression', async () => {
     const { db, service } = await setup(0);
     const original = history(24000);
     db.update(agentExecutions).set(executionUpdates('aex_budget', { modelMessages: original as never })).run();
-    gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: 'Original requirement; verified evidence; work remains.', finishReason: 'stop' }) });
     gateway.generateAgentStep.mockResolvedValue(done);
     await advance(service);
-    const archive = db.select().from(agentCapabilityResults).get()!;
-    expect(archive.value).toMatchObject({ kind: 'native-context', messages: original });
-    const saved = db.select(agentExecutionColumns).from(agentExecutions).get()!;
-    expect(saved.status).toBe('completed');
-    expect(JSON.stringify(saved.modelMessages)).toContain(archive.id);
-    expect(saved.modelMessages.at(-1)?.content).toBe('Latest exact requirement');
-    expect(saved.displayMessages).toHaveLength(1);
-    const page = await service.historyArchive({} as never, 'personal', CHAT_AGENT_ID, 'aex_budget', archive.id, 0, 100);
-    expect(page.content).toHaveLength(100);
-    expect(page.nextOffset).toBe(100);
-    await expect(service.historyArchive({} as never, 'personal', CHAT_AGENT_ID, 'different_execution', archive.id)).rejects.toThrow();
-  });
-
-  it('retains original history when summarization fails', async () => {
-    const { db, service } = await setup(0);
-    const original = history(24000);
-    db.update(agentExecutions).set(executionUpdates('aex_budget', { modelMessages: original as never })).run();
-    gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: '', finishReason: 'stop' }) });
-    await advance(service);
-    const saved = db.select(agentExecutionColumns).from(agentExecutions).get();
-    expect(saved).toMatchObject({ status: 'failed', modelMessages: original, errorCode: 'invalid_request', error: 'Context summary was empty; original history was retained.' });
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()).toMatchObject({ status: 'completed', modelMessages: original });
+    expect(gateway.streamText).not.toHaveBeenCalled();
+    expect(gateway.generateAgentStep.mock.calls[0][0]).toMatchObject({ messages: original });
+    expect(gateway.generateAgentStep.mock.calls[0][0].onContextCheckpoint).toBeUndefined();
     expect(db.select().from(agentCapabilityResults).all()).toEqual([]);
-    expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
-  // Regression: a reasoning model (e.g. a GLM model behind an openai/responses-compatible
-  // gateway) can spend its entire output budget thinking before writing any summary text,
-  // leaving finishReason 'length' with an empty reply. The compaction request must give it
-  // room to both think and answer, and ask for the lowest supported reasoning effort so a
-  // mechanical summarization task does not spend that room on deep thinking by default.
-  it('gives the compaction summary call a large output budget and the lowest reasoning effort', async () => {
+  it('retains history and reports context overflow without a compression retry', async () => {
     const { db, service } = await setup(0);
-    const original = history(24000);
+    const original = history(10000);
     db.update(agentExecutions).set(executionUpdates('aex_budget', { modelMessages: original as never })).run();
-    gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: 'Preserved task state.', finishReason: 'stop' }) });
-    gateway.generateAgentStep.mockResolvedValue(done);
+    gateway.generateAgentStep.mockRejectedValueOnce(new Error('context_length_exceeded'));
     await advance(service);
-    expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed');
-    const [request] = gateway.streamText.mock.calls[0]!;
-    expect(request.maxOutputTokens).toBeGreaterThanOrEqual(16_000);
-    expect(request.candidates[0].modelParameters?.reasoningEffort).toBe('minimal');
-  });
-
-  it("keeps the agent's own low reasoning effort for the compaction call instead of overriding it", async () => {
-    const { db, service } = await setup(0);
-    const original = history(24000);
-    db.update(agentExecutions).set(executionUpdates('aex_budget', { modelMessages: original as never, capabilitySnapshot: { agent: { id: CHAT_AGENT_ID, providerId: 'provider', model: 'model', systemPrompt: 'You are Chat.', modelParameters: { reasoningEffort: 'low' } }, skills: [] } as never })).run();
-    gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: 'Preserved task state.', finishReason: 'stop' }) });
-    gateway.generateAgentStep.mockResolvedValue(done);
-    await advance(service);
-    const [request] = gateway.streamText.mock.calls[0]!;
-    expect(request.candidates[0].modelParameters?.reasoningEffort).toBe('low');
-  });
-
-  it('retries only the model once after a provider context overflow', async () => {
-    const { db, service } = await setup(0);
-    db.update(agentExecutions).set(executionUpdates('aex_budget', { modelMessages: history(4000) as never })).run();
-    gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: 'Preserved task state.', finishReason: 'stop' }) });
-    gateway.generateAgentStep.mockRejectedValueOnce(new Error('context_length_exceeded')).mockResolvedValue(done);
-    await advance(service);
-    expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2);
-    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed');
-    expect(db.select().from(agentToolCalls).all()).toEqual([]);
-    expect(db.select().from(agentCapabilityResults).all()).toHaveLength(1);
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()).toMatchObject({ status: 'failed', modelMessages: original });
+    expect(gateway.generateAgentStep).toHaveBeenCalledOnce();
+    expect(gateway.streamText).not.toHaveBeenCalled();
+    expect(db.select().from(agentCapabilityResults).all()).toEqual([]);
   });
 
   it('rejects truncated tool parameters without executing side effects', async () => {

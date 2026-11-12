@@ -259,6 +259,12 @@ export type ChatConversationRecords = {
   deliveries: Array<{ id: string; messageId: string | null }>;
 };
 
+export type ChatConversationRecordSection = 'events' | 'receipts' | 'submissions' | 'deliveries';
+export type ChatConversationRecordPage<K extends ChatConversationRecordSection = ChatConversationRecordSection> = {
+  items: ChatConversationRecords[K];
+  nextCursor: string | null;
+};
+
 export type SummarizeChatConversationResponse = AgentExecutionView;
 
 // Single source for Chat memory categories and their prompt-injection behavior;
