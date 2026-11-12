@@ -62,6 +62,14 @@ describe('AgentsService.update — Chat skillIds', () => {
     expect(configuration.skillIds).toEqual([]);
   });
 
+  it('rejects legacy extension updates and empty main prompts without writing', async () => {
+    const { service } = await setup();
+    for (const input of [{ extensionPrompt: 'Old extension' }, { systemPrompt: '' }, { systemPrompt: '   ' }]) {
+      await expect(service.update({} as Request, 'personal', CHAT_AGENT_ID, input as never)).rejects.toThrow(BadRequestException);
+    }
+    expect((await currentConfiguration(db!)).revision).toBe(1);
+  });
+
   it('rejects an unknown skill id without a partial write', async () => {
     const { service } = await setup();
     const request = {} as Request;
@@ -83,10 +91,14 @@ describe('AgentsService.update — Chat skillIds', () => {
     });
     const view = await service.update(request, 'personal', CHAT_AGENT_ID, {
       expectedConfigurationRevision: 2,
-      extensionPrompt: 'updated prompt',
+      systemPrompt: 'updated prompt',
     });
     expect(view.chatConfiguration?.revision).toBe(3);
     expect(view.chatConfiguration?.skillIds).toEqual(['sk_valid_one']);
+    expect(view.systemPrompt).toBe('updated prompt');
+    expect(view.chatConfiguration).not.toHaveProperty('extensionPrompt');
+    await initializeDatabase(db!);
+    expect((await service.get(request, 'personal', CHAT_AGENT_ID)).systemPrompt).toBe('updated prompt');
   });
 });
 

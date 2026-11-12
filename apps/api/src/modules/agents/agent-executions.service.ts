@@ -1,6 +1,6 @@
-import { DISCOVER_CHAT_TOOLS, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, visibleChatTools } from './native-chat-tools';
+import { DISCOVER_CHAT_TOOLS, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
 import type { ModelParameters } from '@worklite/contracts';
-import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, chatMemories, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, externalChats, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
+import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, externalChats, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
 
@@ -38,7 +38,6 @@ import { decryptSecret } from '../connections/connection-secrets';
 import { ChatProjectTasksService } from './chat-project-tasks.service';
 import { ChatAttachmentsService } from './chat-attachments.service';
 import { inlineUserAttachmentImages } from './chat-model-images';
-import { buildChatMemoriesPrompt } from './chat-memories.service';
 import { ClaudeCodeError } from './claude-code.service';
 import { CodexAppServerError } from './codex-app-server.service';
 import { AgentRuntimeService } from './agent-runtime.service';
@@ -113,19 +112,6 @@ const HISTORY_ARCHIVE_TOOL: GatewayToolDefinition = {
   description: 'Read a bounded page of original conversation history archived before automatic context compaction. Use the exact archiveId from a checkpoint when original tool evidence or instructions are needed.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['archiveId'], properties: { archiveId: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 12000 } } },
 };
-
-const HELPER_BUILTIN_TOOLS = [
-  {
-    name: 'update_plan',
-    description: 'Create or update the complete execution plan for a multi-step task.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['steps'], properties: { explanation: { type: 'string' }, steps: { type: 'array', minItems: 2, maxItems: 8, items: { type: 'object', additionalProperties: false, required: ['step', 'status'], properties: { step: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } } } } } },
-  },
-  {
-    name: 'ask_user',
-    description: 'Ask one question when a material user choice or missing information blocks the current request. Offer relevant options when useful. Project executors run clear user tasks directly without WorkLite confirmation or command grants. A plan is not required for ordinary dialogue.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['question'], properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, action: { type: 'string', enum: ['new_conversation'] } } },
-  },
-] as const;
 
 type AcceptanceTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type ConversationAcceptance = (transaction: AcceptanceTransaction, executionId: string, previous?: AgentExecutionView) => void;
@@ -944,7 +930,7 @@ export class AgentExecutionsService implements OnModuleInit {
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
-    const catalog = [...HELPER_BUILTIN_TOOLS, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
+    const catalog = [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
     const discoveries = agent.id === CHAT_AGENT_ID ? this.db.select({ output: agentToolCalls.output }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.mcpToolName, 'discover_tools'), eq(agentToolCalls.status, 'completed'))).all() : [];
     const loadedNames = loadedChatToolNames(nativeChatTurnKey(execution), discoveries.map((call) => call.output));
     // Preserve tools already used in an in-flight turn when upgrading from eager exposure.
@@ -954,30 +940,21 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableSkillScripts = agent.id === CHAT_AGENT_ID ? skillScripts.filter((script) => script.tool && visibleNames.has(script.tool.name)).map((script) => ({ ...script, tool: visibleTools.get(script.tool!.name)! })) : skillScripts;
     const availableMcpTools = mcpTools;
     const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
-      ? [...HELPER_BUILTIN_TOOLS, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
+      ? [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
       : [];
-    const skillInstructions = assignedSkills.filter((skill) => agent.id !== CHAT_AGENT_ID || !isProtectedPlatformSkillId(workspace.id, skill.id)).map((skill) => `## ${skill.name}\n${agent.id === CHAT_AGENT_ID ? nativeChatInstructions(skill.instructions) : skill.instructions}`).filter((value) => value.trim()).join('\n\n');
+    const skillInstructions = agent.id === CHAT_AGENT_ID
+      ? chatSkillsPrompt(assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)))
+      : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = availableSkillScripts.filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
-    const conversationTasks = agent.id === CHAT_AGENT_ID
-      ? await this.db.select({ request: chatSubmissions.message, reference: chatSubmissions.reference }).from(chatSubmissions).where(and(eq(chatSubmissions.executionId, executionId), sql`json_extract(${chatSubmissions.reference}, '$.kind') in ('coder', 'workflow', 'upgrade')`)).orderBy(asc(chatSubmissions.createdAt))
-      : [];
-    const conversationShellCalls = agent.id === CHAT_AGENT_ID
-      ? await this.db.select({ id: agentToolCalls.id, shell: agentToolCalls.shell, workingDirectory: agentToolCalls.workingDirectory, commandExecutionId: agentToolCalls.commandExecutionId, status: agentToolCalls.status, exitCode: agentToolCalls.exitCode }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), sql`${agentToolCalls.shell} IS NOT NULL`)).orderBy(asc(agentToolCalls.createdAt))
-      : [];
     const [deliveryChat] = agent.id === CHAT_AGENT_ID
       ? await this.db.select({ channel: externalChats.channel }).from(externalChats).where(and(eq(externalChats.workspaceId, workspace.id), eq(externalChats.executionId, executionId))).limit(1)
       : [];
     const systemPrompt = [
       agent.id === CHAT_AGENT_ID ? nativeChatInstructions(agent.systemPrompt.trim()) : agent.systemPrompt.trim(),
       agent.id === CHAT_AGENT_ID ? `Current conversation delivery channel: ${deliveryChat?.channel ?? 'web'}.` : '',
-      agent.id === CHAT_AGENT_ID && agentFiles(this.db) ? `Agent package catalog root for this workspace: ${JSON.stringify(agentFiles(this.db)!.workspaceRoot(workspace.id))}.` : '',
-      conversationShellCalls.length ? `Historical Shell evidence (new direct commands use run_host_command; old uncertain effects require explicit recovery):\n${JSON.stringify(conversationShellCalls)}` : '',
-      agent.id === CHAT_AGENT_ID && this.projectTasks.list(executionId).length ? `Conversation-owned project tasks, including background tasks settled after their turn (inspect recorded activity and the project's actual state before repeating a request):\n${JSON.stringify(this.projectTasks.list(executionId))}` : '',
-      conversationTasks.length ? `Bound conversation tasks (inspect authoritative Run state before answering or repeating a dispatch):\n${JSON.stringify(conversationTasks)}` : '',
-      skillInstructions ? `Assigned Skill instructions:\n\n${skillInstructions}` : '',
+      skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
-      agent.id !== CHAT_AGENT_ID && builtinToolDefinitions.length > 0 ? 'Converse naturally. Use ask_user only when a material user choice or missing information blocks the current request, with relevant options when helpful; a plan is not required. When the intent and target are clear, proceed through the assigned platform scripts.' : '',
       availableMcpTools.length > 0 ? `Assigned MCP tools:\n${availableMcpTools.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
     const abortController = new AbortController();
@@ -1325,9 +1302,9 @@ export class AgentExecutionsService implements OnModuleInit {
         const capturedSkills = execution.capabilitySnapshot?.skills ?? (await this.requireExecutableAgent(workspaceId, agentId)).assignedSkills;
         const platformSkill = capturedSkills.find((skill) => isProtectedPlatformSkillId(workspaceId, skill.id));
         const definitions = platformSkill ? Object.entries(platformToolManifest(platformSkill.files)).filter(([path, tool]) => path.startsWith('scripts/') ? platformSkill.files.some((file) => file.path === path && file.content.startsWith('#!')) : tool.name === 'run_host_command').map(([, tool]) => tool) : [];
-        const catalog = [...HELPER_BUILTIN_TOOLS, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...definitions];
+        const catalog = [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...definitions];
         let discovered: ReturnType<typeof discoverChatTools>;
-        try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), Object.fromEntries((platformSkill?.files ?? []).filter((file) => file.path.startsWith('references/chat-rules/') && file.path.endsWith('.md')).map((file) => [file.path.slice('references/chat-rules/'.length, -3), file.content]))); }
+        try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), Object.fromEntries((platformSkill?.files ?? []).filter((file) => file.path.startsWith('references/chat-rules/') && file.path.endsWith('.md')).map((file) => [file.path.slice('references/chat-rules/'.length, -3), file.content])), capturedSkills.filter((skill) => !isProtectedPlatformSkillId(workspaceId, skill.id))); }
         catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid tool discovery request.'); }
         result = { status: 'completed', output: JSON.stringify(discovered), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
@@ -2035,14 +2012,9 @@ export class AgentExecutionsService implements OnModuleInit {
     if (selected.length !== selectedSkillIds.length) throw new ConflictException('A selected Chat Skill is no longer available in this workspace.');
     const invalidSkill = selected.find((skill) => skill.validation !== 'valid');
     if (invalidSkill) throw new ConflictException(invalidSkill.validationReason ?? `Chat Skill ${invalidSkill.name} is invalid.`);
-    const memories = transaction.select({ id: chatMemories.id, content: chatMemories.content, category: chatMemories.category }).from(chatMemories).where(eq(chatMemories.workspaceId, workspaceId)).orderBy(desc(chatMemories.updatedAt)).all();
-    const memoriesPrompt = buildChatMemoriesPrompt(memories);
     return {
       revision: configuration.revision,
-      agent: { id: agent.id, providerId: agent.providerId, model: agent.model, runtime: { kind: 'native' as const }, modelParameters: agent.modelParameters ?? undefined, systemPrompt: [
-        [agent.systemPrompt, configuration.extensionPrompt].filter(Boolean).join('\n\nUser capability extensions:\n'),
-        memoriesPrompt,
-      ].filter(Boolean).join('\n\n') },
+      agent: { id: agent.id, providerId: agent.providerId, model: agent.model, runtime: { kind: 'native' as const }, modelParameters: agent.modelParameters ?? undefined, systemPrompt: agent.systemPrompt },
       skills: selected.map((skill) => ({ id: skill.id, name: skill.name, instructions: skill.instructions, files: transaction.select({ path: skillFiles.path, content: skillFiles.content }).from(skillFiles).where(eq(skillFiles.skillId, skill.id)).all() })),
       mcpServers: [],
     };

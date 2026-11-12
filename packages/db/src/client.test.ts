@@ -28,13 +28,14 @@ afterEach(() => {
 });
 
 describe('initializeDatabase restart recovery', () => {
-  it('replaces the old resident prompt on startup and packages every rule topic separately', async () => {
+  it('preserves the configured single prompt across startup and packages rules separately', async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
-    db.update(schema.agents).set({ systemPrompt: 'Old full operational prompt.' }).where(eq(schema.agents.id, 'agt_system_helper_chat')).run();
+    expect(db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_system_helper_chat')).get()!.systemPrompt).toBe(CHAT_ROLE_PROMPT);
+    db.update(schema.agents).set({ systemPrompt: 'My single Chat prompt.' }).where(eq(schema.agents.id, 'agt_system_helper_chat')).run();
     await initializeDatabase(db);
     const chat = db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_system_helper_chat')).get()!;
-    expect(chat.systemPrompt).toBe(CHAT_ROLE_PROMPT);
+    expect(chat.systemPrompt).toBe('My single Chat prompt.');
     expect(chat.systemPrompt.length).toBeLessThan(100);
     expect(platformFile('SKILL.md').content).toContain('discover_tools');
     for (const [topic, rule] of Object.entries(CHAT_RULES)) {

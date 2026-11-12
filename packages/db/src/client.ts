@@ -245,11 +245,11 @@ const WORKLITE_PLATFORM_TOOL_SPECS: Array<[path: string, description: string, in
   ['scripts/remove-local-project-alias.mjs', 'Remove one saved project alias when the user says the mapping is wrong or obsolete. This only deletes the dictionary entry; the target directory and any project files or Git state remain untouched.', toolInput({
     alias: toolString('The saved alias to remove, matched case-insensitively.'),
   }, ['alias'])],
-  ['scripts/inspect-chat.mjs', 'Read the protected Chat configuration: revision, runtime, Chat extension prompt, conversation-completion host notification settings, Provider/model and Skill ids. Chat Skill ids are captured by value per turn; user MCP cannot be called directly by Chat. Its revision is the expectedConfigurationRevision for update_chat.', toolInput()],
+  ['scripts/inspect-chat.mjs', 'Read the protected Chat configuration: revision, runtime, Chat system prompt, conversation-completion host notification settings, Provider/model and Skill ids. Chat Skill ids are captured by value per turn; user MCP cannot be called directly by Chat. Its revision is the expectedConfigurationRevision for update_chat.', toolInput()],
   ['scripts/update-chat.mjs', 'Save a new Chat configuration revision. Chat uses the native model loop. Skills and prompts apply from the next turn. Omitted fields keep their current value. turnNotificationsEnabled and turnNotificationSound control the macOS host notification posted when a conversation turn settles, and apply immediately rather than from the next turn. skillIds replaces the full Chat Skill id list: every id must exist in this workspace\'s Skill registry and be valid, or the call fails with no partial write; omit it to keep the current list. This tool still does not edit Chat-facing user MCP selection; Chat cannot call user MCP directly.', toolInput({
     expectedConfigurationRevision: { type: 'integer', minimum: 1, description: 'The revision returned by inspect_chat.' },
     runtime: { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { type: 'string', enum: ['native'] } }, description: 'Chat only supports the native runtime.' },
-    extensionPrompt: toolString('User extension appended to the product prompt.'),
+    systemPrompt: toolString('The single Chat system prompt; replaces the current prompt.'),
     turnNotificationsEnabled: { type: 'boolean', description: 'Post a macOS system notification on the WorkLite host when a Chat conversation turn completes, fails or waits for user input. Enabled by default; it has no effect on a non-macOS host.' },
     turnNotificationSound: { type: 'string', description: 'System sound name for that notification (Glass, Ping, Hero, Submarine, Blow, Bottle, Frog, Funk, Morse, Pop, Purr, Sosumi, Tink); an empty string notifies silently.' },
     providerId: { type: ['string', 'null'], description: 'Provider id from inspect_workspace, or null for the default.' },
@@ -900,7 +900,7 @@ print({ worklite: { type: 'snapshot' }, data: { conversationId: id, delivered: q
   ['scripts/update-chat.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print } from './lib.mjs';
 const body = input();
-exactKeys(body, ['runtime', 'expectedConfigurationRevision', 'extensionPrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'providerId', 'model', 'skillIds']);
+exactKeys(body, ['runtime', 'expectedConfigurationRevision', 'systemPrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'providerId', 'model', 'skillIds']);
 if (!Number.isSafeInteger(body.expectedConfigurationRevision) || body.expectedConfigurationRevision < 1) throw new Error('expectedConfigurationRevision is required and must be an integer of at least 1; inspect the current Chat configuration revision before updating.');
 const data = await call('/agents/agt_system_helper_chat', { method: 'PATCH', body });
 print({ worklite: { type: 'snapshot' }, data });
@@ -2107,7 +2107,7 @@ export async function initializeDatabase(db: Database): Promise<void> {
     INSERT INTO agents (id, workspace_id, kind, name, responsibility, system_prompt, model)
       SELECT 'agt_system_helper_chat', workspaces.id, 'system', 'Chat', 'Handle dialogue and delegate tasks to Agents', '${CHAT_PROMPT.replaceAll("'", "''")}', ''
       FROM workspaces WHERE workspaces.slug = 'personal'
-      ON CONFLICT (id) DO UPDATE SET kind = 'system', name = 'Chat', responsibility = 'Handle dialogue and delegate tasks to Agents', system_prompt = excluded.system_prompt;
+      ON CONFLICT (id) DO UPDATE SET kind = 'system', name = 'Chat', responsibility = 'Handle dialogue and delegate tasks to Agents';
   `);
 
   db.$client.exec(`

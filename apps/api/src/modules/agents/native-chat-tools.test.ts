@@ -1,18 +1,28 @@
 import { CHAT_DELEGATION_RULE, CHAT_RULES } from '@worklite/db';
 import { describe, expect, it } from 'vitest';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
-import { DISCOVER_CHAT_TOOLS, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, visibleChatTools } from './native-chat-tools';
+import { DISCOVER_CHAT_TOOLS, chatSkillsPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, visibleChatTools } from './native-chat-tools';
 
 const tool = (name: string): GatewayToolDefinition => ({ name, description: 'Exact tool contract.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } });
-const catalog = [DISCOVER_CHAT_TOOLS, ...['query_platform', 'run_agent', 'upload_local_images', 'upload_local_files', 'update_chat', 'wait_chat_conversation', 'custom_future_tool'].map(tool)];
+const catalog = [DISCOVER_CHAT_TOOLS, ...['ask_user', 'query_platform', 'run_agent', 'upload_local_images', 'upload_local_files', 'update_chat', 'wait_chat_conversation', 'custom_future_tool'].map(tool)];
 
 describe('native Chat tool discovery', () => {
-  it('starts with common tools and exposes discovery without side effects', () => {
-    expect(visibleChatTools(catalog, new Set()).map((entry) => entry.name)).toEqual(['discover_tools', 'query_platform', 'run_agent']);
+  it('starts with only discovery and exposes discovery without side effects', () => {
+    expect(visibleChatTools(catalog, new Set()).map((entry) => entry.name)).toEqual(['discover_tools']);
     const result = discoverChatTools(catalog, {}, 'turn');
     expect(result.toolNames).toEqual([]);
     expect('groups' in result ? result.groups : undefined).toContainEqual(expect.objectContaining({ name: 'files', tools: ['upload_local_files', 'upload_local_images'] }));
     expect('otherTools' in result ? result.otherTools : undefined).toContain('custom_future_tool');
+  });
+  it('makes former core tools discoverable and loads only requested tools', () => {
+    const deferred = ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'run_host_command', 'query_platform', 'search_local_projects', 'read_history_archive'];
+    const all = [DISCOVER_CHAT_TOOLS, tool('ask_user'), ...deferred.map(tool)];
+    const index = discoverChatTools(all, {}, 'turn');
+    const grouped = 'groups' in index ? index.groups!.flatMap((group) => group.tools) : [];
+    expect(grouped).toEqual(expect.arrayContaining(deferred));
+    const result = discoverChatTools(all, { toolNames: ['inspect_agents'] }, 'turn');
+    expect(visibleChatTools(all, loadedChatToolNames('turn', [JSON.stringify(result)])).map((entry) => entry.name)).toEqual(['discover_tools', 'inspect_agents']);
+    expect(visibleChatTools(all, loadedChatToolNames('next-turn', [JSON.stringify(result)])).map((entry) => entry.name)).toEqual(['discover_tools']);
   });
   it('loads groups and exact tools using unchanged schemas, with per-turn durable union', () => {
     const files = discoverChatTools(catalog, { groups: ['files'], toolNames: ['update_chat'] }, 'turn');
@@ -24,17 +34,18 @@ describe('native Chat tool discovery', () => {
     expect(visible).toContain(catalog.find((entry) => entry.name === 'custom_future_tool'));
     expect(visible.some((entry) => entry.name === 'wait_chat_conversation')).toBe(false);
     expect(loadedChatToolNames('next-turn', [JSON.stringify(files)]).size).toBe(0);
-    expect(visibleChatTools(catalog.slice(0, 2), loaded).map((tool) => tool.name)).toEqual(catalog.slice(0, 2).map((tool) => tool.name));
+    expect(visibleChatTools(catalog.slice(0, 2), loaded).map((tool) => tool.name)).toEqual(['discover_tools']);
   });
   it.each([{ ruleTopics: ['unknown'] }, { ruleTopics: null }, { ruleTopics: 'agents' }, { ruleTopics: ['agents', 'files', 'chat', 'usage', 'memory'] }, { groups: ['unknown'] }, { groups: 'files' }, { groups: null }, { toolNames: ['unassigned'] }, { toolNames: [1] }, { execute: true }, [], null])('rejects invalid discovery atomically (%j)', (input) => {
     expect(() => discoverChatTools(catalog, input, 'turn')).toThrow();
   });
   it('cannot restore removed tools from old discovery results or prompt snapshots', () => {
-    const oldCatalog = [...catalog, tool('web_fetch'), tool('update_plan')];
-    const loaded = new Set(['web_fetch', 'update_plan']);
+    const oldCatalog = [...catalog, tool('web_fetch'), tool('update_plan'), tool('ask_user')];
+    const loaded = new Set(['web_fetch', 'update_plan', 'ask_user']);
     expect(visibleChatTools(oldCatalog, loaded).some((entry) => loaded.has(entry.name))).toBe(false);
-    expect(JSON.stringify(discoverChatTools(oldCatalog, {}, 'turn'))).not.toMatch(/web_fetch|update_plan/);
+    expect(JSON.stringify(discoverChatTools(oldCatalog, {}, 'turn'))).not.toMatch(/web_fetch|update_plan|ask_user/);
     for (const name of loaded) expect(() => discoverChatTools(oldCatalog, { toolNames: [name] }, 'turn')).toThrow('unavailable');
+    expect(nativeChatInstructions('Ask questions with ask_user; users answer in text.')).not.toContain('ask_user');
     expect(nativeChatInstructions('Read public page URLs with web_fetch. Other instructions. web_fetch reads public page URLs directly.')).not.toContain('web_fetch');
   });
   it('lists rule topics without rule bodies, and can read every topic without loading tools', () => {
@@ -53,7 +64,30 @@ describe('native Chat tool discovery', () => {
     expect(result.rules.map((rule) => rule.topic)).toEqual(['agents', 'terminal', 'tooling']);
     const legacy = discoverChatTools(catalog, { ruleTopics: ['agents'] }, 'turn');
     expect(legacy.rules.find((rule) => rule.topic === 'agents')?.content).toContain(CHAT_DELEGATION_RULE);
-    expect(visibleChatTools(catalog, new Set()).find((tool) => tool.name === 'run_agent')?.description).toContain('ruleTopics: agents, terminal');
+    expect(visibleChatTools(catalog, new Set(['run_agent'])).find((tool) => tool.name === 'run_agent')?.description).toContain('ruleTopics: agents, terminal');
+  });
+  it('advertises metadata only and reads just the requested captured Skill', () => {
+    const skills = [
+      { id: 'search', name: 'search', instructions: '---\nname: search\ndescription: >-\n  Search the web\n  for current facts.\n---\nCaptured search body.' },
+      { id: 'legacy', name: 'legacy', instructions: 'Legacy private body.' },
+    ];
+    const prompt = chatSkillsPrompt(skills);
+    expect(prompt).toContain('Search the web for current facts.');
+    expect(prompt).toContain('legacy');
+    expect(prompt).not.toContain('Captured search body.');
+    expect(prompt).not.toContain('Legacy private body.');
+    const index = discoverChatTools(catalog, {}, 'turn', undefined, skills);
+    expect(index.skills).toEqual([]);
+    expect(JSON.stringify(index)).not.toContain('Captured search body.');
+    const result = discoverChatTools(catalog, { skillIds: ['search', 'search'] }, 'turn', undefined, skills);
+    expect(result.skills).toEqual([skills[0]]);
+    expect(result.toolNames).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain('Legacy private body.');
+    expect(discoverChatTools(catalog, { skillIds: ['legacy'] }, 'turn', undefined, skills).skills).toEqual([skills[1]]);
+    expect(chatSkillsPrompt([])).toBe('');
+  });
+  it.each([null, 'search', [1], ['unassigned'], ['a', 'b', 'c', 'd', 'e']])('rejects unavailable or malformed Skill requests (%j)', (skillIds) => {
+    expect(() => discoverChatTools(catalog, { skillIds }, 'turn')).toThrow();
   });
   it('keeps the display user id stable across compaction and separates queued turns', () => {
     const execution = { displayMessages: [{ id: 'user1', role: 'user' }], modelMessages: [{ role: 'user', content: 'goal' }] };

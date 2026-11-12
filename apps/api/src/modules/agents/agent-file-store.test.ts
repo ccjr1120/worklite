@@ -73,7 +73,7 @@ describe('file-owned Agent catalog', () => {
     expect(() => catalog.refresh(workspace, root, false)).toThrow(failure === 'duplicate' ? 'Duplicate Agent capability id "render/map"' : 'config must be an object');
     expect((await service.get(request, 'personal', CHAT_AGENT_ID)).id).toBe(CHAT_AGENT_ID);
     expect((await service.list(request, 'personal')).map((agent) => agent.id)).toEqual([healthy.id]);
-    expect((await service.update(request, 'personal', CHAT_AGENT_ID, { extensionPrompt: 'Still editable' })).chatConfiguration?.extensionPrompt).toBe('Still editable');
+    expect((await service.update(request, 'personal', CHAT_AGENT_ID, { systemPrompt: 'Still editable' })).systemPrompt).toBe('Still editable');
     writeFileSync(path, original);
     expect((await service.list(request, 'personal')).map((agent) => agent.id)).toContain('lead');
   });
@@ -202,8 +202,8 @@ describe('file-owned Agent catalog', () => {
     writeFileSync(path, readFileSync(path, 'utf8').replace('capabilities: []', 'capabilities:\n    - id: future\n      type: worklite/future-capability\n      typeVersion: "1"\n      config: {}'));
     expect(() => catalog.refresh(workspace, root, false)).toThrow(`Unsupported Agent capability worklite/future-capability@1 in ${path}`);
     expect((await service.get(request, 'personal', CHAT_AGENT_ID)).id).toBe(CHAT_AGENT_ID);
-    const updated = await service.update(request, 'personal', CHAT_AGENT_ID, { extensionPrompt: 'Still editable' });
-    expect(updated.chatConfiguration?.extensionPrompt).toBe('Still editable');
+    const updated = await service.update(request, 'personal', CHAT_AGENT_ID, { systemPrompt: 'Still editable' });
+    expect(updated.systemPrompt).toBe('Still editable');
     await expect(service.get(request, 'personal', 'lead')).rejects.toThrow('scope');
   });
 

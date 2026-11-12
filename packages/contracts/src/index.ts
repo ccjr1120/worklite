@@ -328,7 +328,7 @@ export type AgentView = {
   subAgents?: AgentView[];
   collaboration?: AgentCollaboration | null;
   runtime?: AgentRuntimeConfiguration;
-  chatConfiguration?: { revision: number; extensionPrompt: string; summarizePrompt: string; turnNotificationsEnabled: boolean; turnNotificationSound: string; skillIds: string[] };
+  chatConfiguration?: { revision: number; summarizePrompt: string; turnNotificationsEnabled: boolean; turnNotificationSound: string; skillIds: string[] };
   id: string;
   workspaceSlug: string;
   kind: 'system' | 'custom';
@@ -674,7 +674,6 @@ export type CreateAgentVersionRequest = Record<string, never>;
 
 export type UpdateAgentRequest = Partial<CreateAgentRequest> & {
   providerId?: string | null;
-  extensionPrompt?: string;
   // Custom prompt for /summarize; an omitted key keeps it, an empty string restores the built-in default.
   summarizePrompt?: string;
   // macOS host notification for a settled Chat conversation turn, and its system sound name; an

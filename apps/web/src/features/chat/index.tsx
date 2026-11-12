@@ -124,7 +124,7 @@ function ChatWorkspace() {
   const [configSelection, setConfigSelection] = useState('');
   const [configModelParameters, setConfigModelParameters] = useState<ModelParameters>({});
   const [configSaving, setConfigSaving] = useState(false);
-  const [extensionPrompt, setExtensionPrompt] = useState('');
+  const [systemPrompt, setSystemPrompt] = useState('');
   const [summarizePrompt, setSummarizePrompt] = useState('');
   const [turnNotificationsEnabled, setTurnNotificationsEnabled] = useState(true);
   const [turnNotificationSound, setTurnNotificationSound] = useState(CHAT_TURN_NOTIFICATION_DEFAULT_SOUND);
@@ -164,14 +164,14 @@ function ChatWorkspace() {
     if (!agentQuery.data) return;
     setConfigSelection(agentQuery.data.providerId && agentQuery.data.model ? `${agentQuery.data.providerId}::${agentQuery.data.model}` : '');
     setConfigModelParameters(agentQuery.data.modelParameters ?? {});
-    setExtensionPrompt(agentQuery.data.chatConfiguration?.extensionPrompt ?? '');
+    setSystemPrompt(agentQuery.data.systemPrompt ?? '');
     setSummarizePrompt(agentQuery.data.chatConfiguration?.summarizePrompt ?? '');
     setTurnNotificationsEnabled(agentQuery.data.chatConfiguration?.turnNotificationsEnabled ?? true);
     setTurnNotificationSound(agentQuery.data.chatConfiguration?.turnNotificationSound ?? CHAT_TURN_NOTIFICATION_DEFAULT_SOUND);
     setChatSkillIds(agentQuery.data.chatConfiguration?.skillIds ?? []);
   }, [agentQuery.data]);
 
-  const saveConfiguration = async (selection: string, prompt = extensionPrompt, summarize = summarizePrompt, skillIds?: string[], notifications = { enabled: turnNotificationsEnabled, sound: turnNotificationSound }, modelParameters = configModelParameters) => {
+  const saveConfiguration = async (selection: string, prompt = systemPrompt, summarize = summarizePrompt, skillIds?: string[], notifications = { enabled: turnNotificationsEnabled, sound: turnNotificationSound }, modelParameters = configModelParameters) => {
     if (configSaving) return;
     const separator = selection.indexOf('::');
     setConfigSaving(true);
@@ -181,7 +181,7 @@ function ChatWorkspace() {
         providerId: separator >= 0 ? selection.slice(0, separator) : null,
         model: separator >= 0 ? selection.slice(separator + 2) : '',
         modelParameters, runtime: { kind: 'native' },
-        extensionPrompt: prompt, summarizePrompt: summarize, expectedConfigurationRevision: agentQuery.data?.chatConfiguration?.revision,
+        systemPrompt: prompt, summarizePrompt: summarize, expectedConfigurationRevision: agentQuery.data?.chatConfiguration?.revision,
         turnNotificationsEnabled: notifications.enabled, turnNotificationSound: notifications.sound,
         ...(skillIds === undefined ? {} : { skillIds }),
       });
@@ -191,7 +191,7 @@ function ChatWorkspace() {
       if (agentQuery.data) {
         setConfigSelection(agentQuery.data.providerId && agentQuery.data.model ? `${agentQuery.data.providerId}::${agentQuery.data.model}` : '');
         setConfigModelParameters(agentQuery.data.modelParameters ?? {});
-        setExtensionPrompt(agentQuery.data.chatConfiguration?.extensionPrompt ?? '');
+        setSystemPrompt(agentQuery.data.systemPrompt ?? '');
         setSummarizePrompt(agentQuery.data.chatConfiguration?.summarizePrompt ?? '');
         setTurnNotificationsEnabled(agentQuery.data.chatConfiguration?.turnNotificationsEnabled ?? true);
         setTurnNotificationSound(agentQuery.data.chatConfiguration?.turnNotificationSound ?? CHAT_TURN_NOTIFICATION_DEFAULT_SOUND);
@@ -203,7 +203,7 @@ function ChatWorkspace() {
   function changeTurnNotifications(enabled: boolean, sound: string) {
     setTurnNotificationsEnabled(enabled);
     setTurnNotificationSound(sound);
-    void saveConfiguration(configSelection, extensionPrompt, summarizePrompt, undefined, { enabled, sound });
+    void saveConfiguration(configSelection, systemPrompt, summarizePrompt, undefined, { enabled, sound });
   }
 
   function openSettings(section: SettingsSection) {
@@ -1063,13 +1063,13 @@ function ChatWorkspace() {
               {settingsSection === 'channels' ? <ChannelConfiguration /> : null}
               {settingsSection === 'configuration' ? (
                 <Configuration providers={providersQuery.data ?? []} skills={skillsQuery.data ?? []} selectedSkillIds={chatSkillIds}
-                  onSkillIdsChange={(ids) => { setChatSkillIds(ids); void saveConfiguration(configSelection, extensionPrompt, summarizePrompt, ids); }}
+                  onSkillIdsChange={(ids) => { setChatSkillIds(ids); void saveConfiguration(configSelection, systemPrompt, summarizePrompt, ids); }}
                   skillsLoading={skillsQuery.isLoading} skillsLoadFailed={skillsQuery.isError}
                   modelParameters={configModelParameters}
-                  onModelParametersChange={(parameters) => { setConfigModelParameters(parameters); void saveConfiguration(configSelection, extensionPrompt, summarizePrompt, undefined, undefined, parameters); }}
+                  onModelParametersChange={(parameters) => { setConfigModelParameters(parameters); void saveConfiguration(configSelection, systemPrompt, summarizePrompt, undefined, undefined, parameters); }}
                   selection={configSelection}
-                  onSelectionChange={(value) => { setConfigSelection(value); setConfigModelParameters({}); void saveConfiguration(value, extensionPrompt, summarizePrompt, undefined, undefined, {}); }}
-                  extensionPrompt={extensionPrompt} onPromptChange={setExtensionPrompt} onPromptSave={() => { if (extensionPrompt !== (agentQuery.data?.chatConfiguration?.extensionPrompt ?? '')) void saveConfiguration(configSelection); }}
+                  onSelectionChange={(value) => { setConfigSelection(value); setConfigModelParameters({}); void saveConfiguration(value, systemPrompt, summarizePrompt, undefined, undefined, {}); }}
+                  systemPrompt={systemPrompt} onPromptChange={setSystemPrompt} onPromptSave={() => { if (systemPrompt !== (agentQuery.data?.systemPrompt ?? '')) void saveConfiguration(configSelection); }}
                   summarizePrompt={summarizePrompt} onSummarizePromptChange={setSummarizePrompt} onSummarizePromptSave={() => { if (summarizePrompt !== (agentQuery.data?.chatConfiguration?.summarizePrompt ?? '')) void saveConfiguration(configSelection); }}
                   turnNotificationsEnabled={turnNotificationsEnabled} turnNotificationSound={turnNotificationSound} onTurnNotificationsChange={changeTurnNotifications}
                   saving={configSaving} error={configError} loading={agentQuery.isLoading}

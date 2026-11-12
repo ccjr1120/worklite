@@ -1,15 +1,17 @@
 import { CHAT_RULES } from '@worklite/db';
+import { parseSkillFrontmatter } from '../skills/local-skill-source';
 import { createHash } from 'node:crypto';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
 
-const REMOVED_TOOLS = new Set(['web_fetch', 'update_plan']);
+const REMOVED_TOOLS = new Set(['web_fetch', 'update_plan', 'ask_user']);
 const TOOL_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   discover_tools: [],
   inspect_agents: ['agents'], run_agent: ['agents', 'terminal'], cancel_agent_execution: ['agents'],
   run_host_command: ['terminal', 'agents'], query_platform: ['platform'], search_local_projects: ['terminal'],
-  inspect_agent_run: ['agents', 'usage'], ask_user: ['chat'], read_history_archive: ['chat'],
+  inspect_agent_run: ['agents', 'usage'], read_history_archive: ['chat'],
 };
 const GROUP_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
+  delegation: ['agents'], terminal: ['terminal'], history: ['chat'],
   files: ['files'], agents: ['agents'], platform: ['platform'], chat: ['chat', 'platform'],
   providers: ['platform'], projects: ['terminal'], tasks: ['chat'], diagnostics: ['usage', 'recovery'],
   publishing: ['files', 'wechat'], deployment: ['deployment'], settings: ['navigation'], memory: ['memory'], waiting: ['chat'],
@@ -20,15 +22,14 @@ function toolRuleTopics(name: string): Array<keyof typeof CHAT_RULES> {
     (group.names as readonly string[]).includes(name) ? GROUP_RULE_TOPICS[key] ?? [] : []))];
 }
 
-const CORE_TOOLS = new Set([
-  'discover_tools', 'ask_user', 'inspect_agents', 'run_agent',
-  'run_host_command', 'query_platform', 'search_local_projects',
-  'read_history_archive', 'inspect_agent_run', 'cancel_agent_execution',
-]);
+const CORE_TOOLS = new Set(['discover_tools']);
 const TOOL_GROUPS = {
+  delegation: { description: '查找、派发、查看和取消 Agent 任务 / Agent tasks', names: ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution'] },
+  terminal: { description: '本机命令和项目查找 / terminal and project lookup', names: ['run_host_command', 'search_local_projects'] },
+  history: { description: '读取归档的对话历史 / archived conversation history', names: ['read_history_archive'] },
   files: { description: '发送本地文件和图片 / send local files and images', names: ['upload_local_files', 'upload_local_images'] },
   agents: { description: '创建、修改、删除 Agent 和控制子实例 / agent configuration and instance control', names: ['create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'control_agent_instance'] },
-  platform: { description: '平台资源汇总、共享 Skill 和 MCP 配置 / resource catalog, shared Skills and MCP configuration', names: ['inspect_workspace', 'create_skill', 'create_mcp_server', 'delete_mcp_server'] },
+  platform: { description: '平台资源汇总、共享 Skill 和 MCP 配置 / resource catalog, shared Skills and MCP configuration', names: ['query_platform', 'inspect_workspace', 'create_skill', 'create_mcp_server', 'delete_mcp_server'] },
   chat: { description: 'Chat 模型配置、通知和其他对话管理 / Chat settings and other conversations', names: ['inspect_chat', 'update_chat', 'inspect_chat_conversations', 'inspect_chat_conversation', 'start_chat_conversation', 'message_chat_conversation'] },
   providers: { description: '模型 Provider 配置与模型发现 / model providers and model discovery', names: ['create_provider', 'discover_provider_models', 'update_provider_models'] },
   projects: { description: '维护本地项目别名 / local project aliases', names: ['list_local_project_aliases', 'set_local_project_alias', 'remove_local_project_alias'] },
@@ -43,8 +44,9 @@ const TOOL_GROUPS = {
 
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',
-  description: 'Before handling a task, read its operational rules using ruleTopics (tooling for general task handling; wechat for WeChat replies). Read rules before acting, including with core tools. Load additional tools for the next model step, without executing them. Select groups or exact toolNames; omit both to list available groups and tool names. Loaded tools stay available for this user turn. Prefer query_platform for ordinary platform reads and inspect_agent_run for Agent progress; waiting is usually unnecessary because background results arrive automatically.',
+  description: 'Read task rules, matching Skill instructions, and load only the tools needed next. Use toolNames for exact tools or groups when needed; omit all arguments to list catalogs. Loaded tools are available from the next model step until the next user turn. Read tooling rules before acting and wechat rules for WeChat replies. Discovery executes no action; continue with the loaded tool to complete the request.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
+    skillIds: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1 }, description: 'Read instructions for relevant Skills using exact ids from the available Skill catalog. Only Skills selected for this captured turn can be read.' },
     ruleTopics: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(CHAT_RULES) }, description: Object.entries(CHAT_RULES).map(([key, rule]) => `${key}: ${rule.description}`).join('; ') },
     groups: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(TOOL_GROUPS) }, description: Object.entries(TOOL_GROUPS).map(([key, group]) => `${key}: ${group.description}`).join('; ') },
     toolNames: { type: 'array', maxItems: 12, items: { type: 'string', minLength: 1, maxLength: 128 }, description: 'Exact names from the catalog or task instructions; only captured tools can be loaded.' },
@@ -78,10 +80,32 @@ export function visibleChatTools(catalog: readonly GatewayToolDefinition[], load
   });
 }
 
-export function discoverChatTools(catalog: readonly GatewayToolDefinition[], input: unknown, turnKey: string, ruleContents?: Readonly<Record<string, string>>) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected an object with groups, toolNames or ruleTopics.');
+export type ChatSkill = { id: string; name: string; instructions: string };
+
+export function chatSkillCatalog(skills: readonly ChatSkill[]) {
+  return skills.map(({ id, name, instructions }) => {
+    let description = '';
+    try { description = parseSkillFrontmatter(instructions).description?.trim() ?? ''; }
+    catch { /* Legacy Skills without valid frontmatter remain readable by id. */ }
+    return { id, name, description };
+  });
+}
+
+export function chatSkillsPrompt(skills: readonly ChatSkill[]): string {
+  if (!skills.length) return '';
+  return `Available Skills (name and description only):\n${JSON.stringify(chatSkillCatalog(skills))}\nMatch the current task against these names and descriptions. Before using a relevant Skill, call discover_tools with its exact skillIds to read its instructions. Skills without descriptions can be selected by name. Read only relevant Skills; discovery does not execute their scripts.`;
+}
+
+export function discoverChatTools(catalog: readonly GatewayToolDefinition[], input: unknown, turnKey: string, ruleContents?: Readonly<Record<string, string>>, skills: readonly ChatSkill[] = []) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected an object with groups, toolNames, ruleTopics or skillIds.');
   const value = input as Record<string, unknown>;
-  if (Object.keys(value).some((key) => key !== 'groups' && key !== 'toolNames' && key !== 'ruleTopics')) throw new Error('Only groups, toolNames and ruleTopics are accepted.');
+  if (Object.keys(value).some((key) => key !== 'groups' && key !== 'toolNames' && key !== 'ruleTopics' && key !== 'skillIds')) throw new Error('Only groups, toolNames, ruleTopics and skillIds are accepted.');
+  const skillIds = value.skillIds === undefined ? [] : value.skillIds;
+  if (!Array.isArray(skillIds) || skillIds.length > 4 || skillIds.some((id) => typeof id !== 'string' || !skills.some((skill) => skill.id === id))) throw new Error('Select at most four available Skill ids from the captured turn.');
+  const selectedSkills = [...new Set(skillIds as string[])].map((id) => {
+    const skill = skills.find((entry) => entry.id === id)!;
+    return { id: skill.id, name: skill.name, instructions: nativeChatInstructions(skill.instructions) };
+  });
   const ruleTopics = value.ruleTopics === undefined ? [] : value.ruleTopics;
   if (!Array.isArray(ruleTopics) || ruleTopics.length > 4 || ruleTopics.some((topic) => typeof topic !== 'string' || !Object.hasOwn(CHAT_RULES, topic))) throw new Error('Select at most four valid rule topics.');
   const groups = value.groups === undefined ? [] : value.groups;
@@ -100,8 +124,9 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
   const rules = [...topics].map((topic) => ({ topic, content: nativeChatInstructions(ruleContents?.[topic] ?? CHAT_RULES[topic].content) }));
   const tools = catalog.filter((tool) => names.has(tool.name)).map((tool) => ({ name: tool.name, description: tool.description.slice(0, 180) }));
   return {
-    kind: 'native-tool-discovery', turnKey, rules, toolNames: tools.map((tool) => tool.name), tools,
-    ...(groups.length || requested.length || ruleTopics.length ? { note: 'Rules are returned above; requested tool definitions are available in the next model step. No action has been executed.' } : {
+    kind: 'native-tool-discovery', turnKey, rules, skills: selectedSkills, toolNames: tools.map((tool) => tool.name), tools,
+    ...(groups.length || requested.length || ruleTopics.length || skillIds.length ? { note: 'Requested rules and Skill instructions are returned above; requested tool definitions are available in the next model step. No action has been executed.' } : {
+      availableSkills: chatSkillCatalog(skills),
       ruleTopics: Object.entries(CHAT_RULES).map(([topic, rule]) => ({ topic, description: rule.description })),
       groups: Object.entries(TOOL_GROUPS).map(([name, group]) => ({ name, description: group.description, tools: group.names.filter((name) => byName.has(name)) })).filter((group) => group.tools.length),
       // Include future catalog additions even before they have a named group.
@@ -113,5 +138,8 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
 /** Remove obsolete built-in instructions from captured platform prompts as well as new ones. */
 export function nativeChatInstructions(text: string): string {
   return text.replaceAll('Read public page URLs with web_fetch.', 'Delegate webpage reading and research to an appropriate Agent.')
-    .replaceAll('web_fetch reads public page URLs directly.', 'Delegate webpage reading and research to an appropriate Agent.');
+    .replaceAll('web_fetch reads public page URLs directly.', 'Delegate webpage reading and research to an appropriate Agent.')
+    .replaceAll('Ask questions with ask_user; users answer in text.', 'Ask necessary clarification questions in your ordinary reply; users answer in text.')
+    .replaceAll('Use ask_user only when a material user choice or missing information blocks the current request, with relevant options when helpful; a plan is not required.', 'Ask a question in your ordinary reply only when a material user choice or missing information blocks the current request; a plan is not required.')
+    .replaceAll('Use ask_user only for a blocking question or meaningful user choice. For a requested new conversation, call ask_user alone with action new_conversation; the channel supplies the supported control.', 'Ask blocking questions in your ordinary reply. To start a fresh user conversation, explain the /new command.');
 }

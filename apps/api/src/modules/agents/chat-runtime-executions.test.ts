@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
-import { agents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, chatConfigurations, chatMemories, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -42,10 +42,23 @@ async function settled(id: string) {
 }
 
 describe('native-only Chat', () => {
+  it('captures only the main prompt and adds the delivery channel at inference', async () => {
+    await setup();
+    db.update(agents).set({ systemPrompt: 'Single configured prompt.' }).where(eq(agents.id, chat)).run();
+    db.update(chatConfigurations).set({ extensionPrompt: 'Legacy extension must not load.' }).run();
+    db.insert(chatMemories).values({ id: 'memory', workspaceId: 'workspace_personal', category: 'preference', content: 'Memory must not be injected.' }).run();
+    gateway.generateAgentStep.mockResolvedValue(reply('Done'));
+    const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
+    await settled(first.id);
+    const snapshot = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.capabilitySnapshot!;
+    expect(snapshot.agent.systemPrompt).toBe('Single configured prompt.');
+    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toBe('Single configured prompt.\n\nCurrent conversation delivery channel: web.');
+  });
+
   it.each(['claude', 'codex'] as const)('rejects %s Chat configuration without a partial write', async (kind) => {
     const { workspace, resources } = await setup();
     const service = new AgentsService(db, workspace, resources as never);
-    await expect(service.update(request, 'personal', chat, { runtime: { kind, projectDirectory: '' }, extensionPrompt: 'Must not save' })).rejects.toThrow('Chat only supports the native runtime.');
+    await expect(service.update(request, 'personal', chat, { runtime: { kind, projectDirectory: '' }, systemPrompt: 'Must not save' })).rejects.toThrow('Chat only supports the native runtime.');
     expect(db.select().from(agents).where(eq(agents.id, chat)).get()?.runtime).toEqual({ kind: 'native' });
   });
 

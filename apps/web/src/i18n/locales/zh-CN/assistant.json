@@ -191,7 +191,7 @@
     "modelDirectoryUnavailable": "模型目录不可用",
     "modelDirectoryLoadFailed": "无法加载模型目录，当前 Chat 模型选择保持不变。",
     "saving": "保存中...",
-    "prompt": "Chat 补充提示词",
+    "prompt": "Chat 系统提示词",
     "promptHint": "仅影响 Chat 模型。离开输入框后保存，从下一轮对话生效。",
     "summarizePrompt": "总结提示词",
     "summarizePromptHint": "留空使用默认提示词，离开输入框后保存，从下一次 /summarize 生效。",
