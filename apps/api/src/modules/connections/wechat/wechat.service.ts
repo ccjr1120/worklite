@@ -1,3 +1,4 @@
+import { chatProgressText, chatTerminalSummary } from '@worklite/contracts';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -571,8 +572,10 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   private async deliver(submission: Submission): Promise<void> {
     const chatId = submission.chatId!;
     const reference = submission.reference;
+    if (reference?.kind === 'conversation' && reference.deliverAfter && Date.parse(reference.deliverAfter) > Date.now()) return;
     let text: string | null = null;
     let terminal = false;
+    let deliveredAgentSeq: number | undefined;
     if (submission.error) {
       text = `请求失败：${submission.error}`;
       terminal = true;
@@ -581,11 +584,18 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       const statuses: Record<string, string> = { proposed: '等待重新部署指令', authorized: '部署已启动', preflighting: '正在预检', draining: '正在交接任务', frozen: '即将切换', switching: '正在切换', recovering: '正在恢复旧版本', succeeded: '部署完成', rolled_back: '已恢复旧版本', failed: '部署未完成' };
       text = `【WorkLite 部署】${statuses[job.phase] ?? job.phase}\n版本：${job.releaseHash.slice(0, 12)}${job.error ? `\n${job.error}` : ''}`;
       terminal = ['proposed', 'succeeded', 'rolled_back', 'failed'].includes(job.phase);
+    } else if (reference?.kind === 'conversation' && reference.agentMessageId) {
+      const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
+      const message = execution.messages.find((item) => item.id === reference.agentMessageId);
+      if (!message) throw new Error('Agent message is unavailable.');
+      deliveredAgentSeq = message.agentMessage?.seq;
+      text = message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : `${message.agentMessage ? `@${message.agentMessage.agentName}\n` : ''}${message.content}`;
+      terminal = true;
     } else if (reference?.kind === 'conversation' && reference.dispatchNotice !== undefined) {
       // This closed window is committed with the launch, independent of the Chat turn's
       // state or later replies. It uses the ordinary receipts/retry path below.
       if (typeof reference.dispatchNotice !== 'string' || !reference.dispatchNotice.trim()) {
-        await this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id));
+        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
         return;
       }
       text = reference.dispatchNotice;
@@ -597,29 +607,29 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       if (action?.status === 'pending' && action.expiresAt && action.expiresAt.getTime() > Date.now() && action.expiresAt.toISOString() === notice.expiresAt) {
         text = `${notice.markdown}\n\n二维码有效期至 ${action.expiresAt.toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai' })}。`;
       } else if (action?.status === 'completed' || action?.status === 'cancelled' || !action) {
-        await this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id));
+        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
         return;
       } else text = notice.scanUrl === 'https://mp.weixin.qq.com/' ? '公众号登录等待已过期，请在对话中重新发起登录。' : `二维码已过期，可打开授权页面刷新：${notice.scanUrl}`;
       terminal = true;
     } else if (reference?.kind === 'conversation') {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
       const start = reference.afterMessageId ? execution.messages.findIndex((message) => message.id === reference.afterMessageId) + 1 : 0;
-      const executionStatus = reference.completionStatus ?? execution.status;
+      const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && execution.conversationStatus === 'running' ? 'running' : execution.status);
       terminal = ['completed', 'failed', 'cancelled'].includes(executionStatus);
-      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(eq(chatSubmissions.id, submission.id));
+      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       if (terminal) {
         const end = reference.untilMessageId ? execution.messages.findIndex((message) => message.id === reference.untilMessageId) + 1 : undefined;
-        const replies = execution.messages.slice(start, end).filter((message) => message.role === 'assistant').map((message) => message.content).filter(Boolean);
+        if (executionStatus === 'completed' && execution.messages.slice(start, end).some((message) => message.agentMessage?.format === 'result' || message.agentMessage?.dedupeKey?.startsWith('platform:'))) {
+          await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+          return;
+        }
+        const replies = execution.messages.slice(start, end).filter((message) => message.role === 'assistant' && !message.agentMessage).map((message) => message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : message.content).filter(Boolean);
         const failure = reference.completionError || (!reference.completionStatus ? execution.error : null);
-        if (executionStatus === 'failed') text = `对话失败：${failure ?? '未知错误'}${replies.length ? `\n\n${replies.join('\n\n')}` : ''}`;
+        if (executionStatus === 'failed') text = `失败：${execution.errorCode ?? 'internal'}${failure ? ` · ${failure}` : ''}${replies.length ? `\n\n${replies.join('\n\n')}` : ''}`;
         else if (executionStatus === 'cancelled') text = `本轮对话已取消。${replies.length ? `\n\n${replies.join('\n\n')}` : ''}`;
         else if (replies.length) text = replies.join('\n\n');
         else {
-          // A completed turn without a reply is one whose question the user already answered or
-          // whose conversation was replaced by "新对话"; the question was the last thing sent, so
-          // settle quietly instead of sending a filler message.
-          await this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id));
-          return;
+          text = chatTerminalSummary(executionStatus, execution.errorCode);
         }
       } else if (execution.status === 'waiting_for_input' && execution.pendingQuestion) {
         const question = execution.pendingQuestion;
@@ -656,7 +666,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       : formatWechatReply(text);
     const fingerprint = digest(JSON.stringify({ kind: reference?.kind ?? 'pending', parts, terminal }));
     if (fingerprint === submission.deliveryFingerprint) {
-      if (terminal) await this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id));
+      if (terminal) await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       return;
     }
     const [chat] = await this.db.select().from(externalChats).where(eq(externalChats.id, chatId)).limit(1);
@@ -710,7 +720,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
         lastMessageId = result.messageId || partClientId;
         await this.recordDelivery(chatId, partKey, 'done', { operation: 'message.send', clientId: partClientId, messageId: lastMessageId, text: partText });
       }
-      await this.db.update(chatSubmissions).set({ outputMessageId: lastMessageId || clientId, deliveryFingerprint: fingerprint, settled: terminal, updatedAt: new Date() }).where(eq(chatSubmissions.id, submission.id));
+      await this.db.update(chatSubmissions).set({ outputMessageId: lastMessageId || clientId, deliveryFingerprint: fingerprint, settled: terminal, updatedAt: new Date() }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
     } catch (error) {
       const reason = error instanceof ILinkApiError ? error.message : '微信消息发送暂时失败，恢复后将继续投递。';
       await this.recordDelivery(chatId, key, 'failed', { operation: 'message.send', clientId, text }, reason);

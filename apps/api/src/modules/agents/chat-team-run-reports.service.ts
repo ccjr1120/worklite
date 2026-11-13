@@ -94,13 +94,9 @@ export class ChatTeamRunReportsService implements OnModuleInit {
     if (view.status !== 'succeeded' && view.status !== 'failed') return;
     const finishedAt = view.finishedAt ? new Date(view.finishedAt) : null;
     if (submission.reportedAt && (!finishedAt || finishedAt <= submission.reportedAt)) return;
-    const groupContext = view.groupId ? `历史对话 ${view.groupId} 可通过 inspect_coder_group 查看。` : '';
     const note = view.status === 'succeeded'
-      ? `[后台 Coder 任务提醒] Coder 任务 ${view.id}（目录 ${view.projectDirectory}）已完成。${groupContext}结果摘要：${view.outcome?.summary ?? '无'}。请用简短回复向用户汇报该结果；不要向用户复述本提醒本身。`
-      : (() => {
-        const failedTask = [...view.tasks].reverse().find((task) => task.status === 'failed');
-        return `[后台 Coder 任务提醒] Coder 任务 ${view.id}（目录 ${view.projectDirectory}）失败。${groupContext}失败任务 ${failedTask?.taskKey ?? '未知'}：${failedTask?.error ?? '未知错误'}。请用简短回复向用户汇报失败原因；用户要求继续时，通过 Router 为失败角色创建关联的新尝试；不要恢复旧执行器会话，也不要自行重新派发。`;
-      })();
+      ? view.outcome?.summary || '完成（无结果输出）'
+      : `失败：${[...view.tasks].reverse().find((task) => task.status === 'failed')?.error ?? 'internal'}`;
     const result = await this.executions.reportTeamRunSettled(workspaceId, executionId, submissionId, note);
     // A conversation blocked for hours keeps its unreported marker for the startup sweep instead of polling forever.
     if (result === 'busy' && deferredAttempts < MAX_DEFERRED_ATTEMPTS) {

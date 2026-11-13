@@ -292,7 +292,7 @@ describe('WechatService#deliver typing indicator', () => {
     expect(sentTexts).toEqual(['请回复「新对话」开始新对话。']);
   });
 
-  it('settles an answered turn without sending a filler message', async () => {
+  it('sends a synthesized summary when a terminal window has no assistant text', async () => {
     const calls: string[] = [];
     const fetchImpl: FetchLike = async (input) => {
       calls.push(String(input).split('/ilink/bot/')[1]);
@@ -301,6 +301,7 @@ describe('WechatService#deliver typing indicator', () => {
     const updates: Array<Record<string, unknown>> = [];
     const db = {
       select: selectFrom([chatRow]),
+      insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
       update: () => { const query = { set: (patch: Record<string, unknown>) => { updates.push(patch); return query; }, where: () => Promise.resolve(undefined) }; return query; },
     };
     // The turn asked a question, then the user answered, so dispatch froze it as completed with
@@ -322,8 +323,8 @@ describe('WechatService#deliver typing indicator', () => {
 
     await (service as unknown as { deliver: (s: typeof submission) => Promise<void> }).deliver(submission);
 
-    expect(calls).not.toContain('sendmessage');
-    expect(updates).toEqual([{ settled: true }]);
+    expect(calls).toContain('sendmessage');
+    expect(updates.some((patch) => patch.settled === true)).toBe(true);
   });
 });
 

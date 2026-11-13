@@ -437,7 +437,7 @@ describe('initializeDatabase restart recovery', () => {
     expect(ruleReferences()).toContain('run_agent');
     expect(ruleReferences()).not.toMatch(/\b(?:inspect|patch|edit|create|publish)_workflow\b/);
     expect(ruleReferences()).toContain('run_agent');
-    expect(platformFile('scripts/query-platform.mjs').content).toContain("READ_PREFIXES = ['/agents'");
+    expect(platformFile('scripts/query-agents.mjs').content).toContain('READ_PREFIXES = ["/agents","/agent-actions"]');
   });
 
   it('registers query_platform as a bounded, redacting GET-only read tool', async () => {

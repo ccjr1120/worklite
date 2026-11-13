@@ -11,7 +11,10 @@ describe('Coder lifecycle platform integration', () => {
     expect(tools['scripts/create-coder.mjs']).toBeUndefined();
     expect(tools['scripts/create-agent.mjs']?.name).toBe('create_agent');
     expect(files.has('scripts/create-coder.mjs')).toBe(false);
-    expect(files.get('references/chat-rules/agents.md')).toContain('create_agent');
+    const agentRules = files.get('references/chat-rules/agents.md')!;
+    for (const operation of ['create_agent', 'update_agent', 'delete_agent', 'query_agents', 'send_chat_message']) expect(agentRules).toContain(operation);
+    expect(agentRules).toContain('offer to create one through Chat');
+    expect(agentRules).toContain('without a user request');
   });
 
   it('keeps edited role instructions when converting team configurations to Agents', async () => {

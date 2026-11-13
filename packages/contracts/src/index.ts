@@ -1,3 +1,5 @@
+export * from './chat-message';
+import type { ChatAgentMessage } from './chat-message';
 /** Parameters belong to a model use site, never to a Provider's defaults. */
 export type ModelParameters = {
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
@@ -165,7 +167,7 @@ export type ChatTarget =
   | { kind: 'workflow'; workflowId: string };
 
 export type ChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string }
+  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string }
   | { kind: 'coder'; coderId: string; runId: string; groupId?: string }
   | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
@@ -401,6 +403,7 @@ export type ChatProgressReport = {
 };
 
 export type AgentExecutionMessage = {
+  agentMessage?: ChatAgentMessage;
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -437,6 +440,7 @@ export type AgentPlanStep = {
 };
 
 export type AgentPendingQuestion = {
+  chatMessageExecutionId?: string;
   runtimeInteractionId?: string;
   action?: 'new_conversation' | 'confirm_execution';
   projectTaskId?: string;
@@ -641,6 +645,7 @@ export type AgentRunDetailView = {
 };
 
 export type AgentExecutionEventData =
+  | ({ kind: 'agent_message'; messageId: string; content: string } & ChatAgentMessage)
   | { kind: 'context_compaction'; progress: ChatContextCompactionProgress }
   | { kind: 'native_activity'; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
   | { kind: 'snapshot'; execution: AgentExecutionView }

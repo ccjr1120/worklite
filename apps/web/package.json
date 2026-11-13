@@ -1,6 +1,6 @@
 {
   "name": "@worklite/web",
-  "version": "0.1.189",
+  "version": "0.1.191",
   "private": true,
   "type": "module",
   "scripts": {

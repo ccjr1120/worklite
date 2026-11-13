@@ -240,7 +240,7 @@ describe('background Agent dispatch from Chat', () => {
   it.each(['failed', 'cancelled', 'waiting_for_input'] as const)('preserves %s turn controls while a background Agent runs', async (status) => {
     await savedInstance('running');
     db.update(agentExecutions).set({ status }).where(eq(agentExecutions.id, 'chat')).run();
-    expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat')).toMatchObject({ status, conversationStatus: 'running' });
+    expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat')).toMatchObject({ status, conversationStatus: status === 'waiting_for_input' ? status : 'running' });
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'saved')).run();
     expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat')).toMatchObject({ status, conversationStatus: status });
   });
@@ -345,6 +345,22 @@ describe('background Agent dispatch from Chat', () => {
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['completed', 'failed'] as const)('preserves a delivered result and still reports a subsequent %s state correctly', async (status) => {
+    const { internal, finish, fail } = await setup();
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    const worker = db.select(agentExecutionColumns).from(agentExecutions).all().find((row) => row.agentId === 'lead')!;
+    const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
+    expect(await channel.send({ workspaceId: 'workspace_personal', executionId: worker.id }, { format: 'result', payload: { text: '交付内容' } })).toMatchObject({ status: 'accepted' });
+    if (status === 'completed') finish(''); else fail(new Error('failure after delivery'));
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, worker.id)).get()!.status).toBe(status));
+    const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
+    await internal.reportBackgroundAgent(binding.id);
+    const messages = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages;
+    expect(messages[0].content).toBe('交付内容');
+    if (status === 'completed') expect(messages).toHaveLength(1);
+    else expect(messages.at(-1)!.content).toMatch(/^失败：/);
+  });
+
   it('reports a failed Agent separately from its successful launch receipt', async () => {
     const { internal, fail } = await setup();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
@@ -354,9 +370,9 @@ describe('background Agent dispatch from Chat', () => {
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, background.id)).get()?.status).toBe('failed'));
     const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
     await internal.reportBackgroundAgent(binding.id);
-    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(schedule).not.toHaveBeenCalled();
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()?.status).toBe('completed');
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()?.modelMessages.at(-1)).toMatchObject({ content: expect.stringContaining('failed') });
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()?.displayMessages.at(-1)).toMatchObject({ role: 'assistant', content: expect.stringContaining('失败') });
   });
 
   it('releases Chat before the Agent finishes, keeps execution independent, and reports once', async () => {
@@ -383,14 +399,15 @@ describe('background Agent dispatch from Chat', () => {
     finish('Investigation complete');
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, background.id)).get()?.status).toBe('completed'));
     await internal.reportBackgroundAgent(binding.id);
-    expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).not.toHaveProperty('reportedStatus');
+    expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).toHaveProperty('reportedStatus', 'completed');
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
     const schedule = vi.spyOn(service, 'schedule').mockImplementation(() => {});
     await internal.reportBackgroundAgent(binding.id);
     await internal.reportBackgroundAgent(binding.id);
-    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(schedule).not.toHaveBeenCalled();
     const chat = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!;
-    expect(chat.modelMessages.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('Investigation complete') });
+    expect(chat.displayMessages.at(-1)).toMatchObject({ role: 'assistant', content: '完成（无结果输出）' });
+    expect(chat.modelMessages.some((message) => typeof message.content === 'string' && message.content.includes('Investigation complete'))).toBe(false);
     expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).toHaveProperty('reportedStatus', 'completed');
   });
 });

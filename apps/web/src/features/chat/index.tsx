@@ -461,6 +461,14 @@ function ChatWorkspace() {
           void applyCompletedResults(data.execution);
         } else if (data.kind === 'context_compaction') {
           setExecution((current) => current && data.progress.userMessageId === current.messages.filter((item) => item.role === 'user').at(-1)?.id ? { ...current, contextCompaction: data.progress } : current);
+        } else if (data.kind === 'agent_message') {
+          setExecution((current) => {
+            if (!current) return current;
+            const message = { id: data.messageId, role: 'assistant' as const, content: data.content, createdAt: event.createdAt, agentMessage: data, ...(data.format === 'progress' ? { progressReport: data.payload } : {}) };
+            const existing = current.messages.find((item) => item.id === message.id);
+            if (existing?.agentMessage && existing.agentMessage.seq >= data.seq) return current;
+            return { ...current, messages: existing ? current.messages.map((item) => item.id === message.id ? message : item) : [...current.messages, message] };
+          });
         } else if (data.kind === 'message_delta') {
           setExecution((current) => {
             if (!current) return current;

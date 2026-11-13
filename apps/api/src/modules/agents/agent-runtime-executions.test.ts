@@ -230,7 +230,9 @@ describe('runtime-backed Agent execution API', () => {
     expect(row.displayMessages.map((message) => message.content)).toEqual(['hello', 'Reply: hello', 'continue', 'Reply: continue']);
     const second = adapter.execute.mock.calls[1][0];
     expect(second.launch.executor).toBe('codex');
-    expect(second.systemPrompt).toBe('Original instructions');
+    expect(second.systemPrompt).toContain('Original instructions');
+    expect(second.systemPrompt).toContain('send_chat_message');
+    expect(second.systemPrompt).not.toContain('Changed instructions');
     expect(second.runtimeSession?.resumeId).toBe('saved-thread');
     expect(second.input).toBe('continue');
     expect(db.select().from(agentRuntimeRuns).all()).toHaveLength(2);

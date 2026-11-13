@@ -1,4 +1,4 @@
-import type { ModelParameters } from '@worklite/contracts';
+import type { ChatAgentMessage, ModelParameters } from '@worklite/contracts';
 import { packedJson, packedText, packedEventJson } from '../packed-json';
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -55,7 +55,7 @@ export type StoredChatTarget =
   | { kind: 'coder'; coderId: string; projectDirectory: string; role?: string }
   | { kind: 'workflow'; workflowId: string };
 export type StoredChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
+  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
   | { kind: 'coder'; coderId: string; runId: string }
   | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
@@ -438,13 +438,12 @@ export type StoredAgentModelMessage =
   | { role: 'tool'; content: Array<{ type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'text' | 'error-text'; value: string } }> };
 
 export type StoredAgentDisplayMessage = {
+  agentMessage?: ChatAgentMessage;
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
-  progressReport?: {
-    items: Array<{ kind: 'task' | 'coder' | 'workflow' | 'agent'; id: string; title: string; status: string; agentId?: string; runId?: string }>;
-  };
+  progressReport?: import('@worklite/contracts').ChatProgressReport;
   // A summary divider marks where a /summarize compressed the model context; its content
   // retains the generated summary so a later summarize can build on it.
   kind?: 'summary_divider';
@@ -458,6 +457,7 @@ export type StoredAgentPlanStep = {
 };
 
 export type StoredAgentPendingQuestion = {
+  chatMessageExecutionId?: string;
   runtimeInteractionId?: string;
   action?: 'new_conversation' | 'confirm_execution';
   id: string;

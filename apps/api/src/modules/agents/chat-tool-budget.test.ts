@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutions, agentToolCalls, chatSubmissions, externalChats, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import type { ChatProjectTasksService } from './chat-project-tasks.service';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
@@ -68,17 +68,19 @@ describe('Chat tool execution', () => {
     expect(gateway.generateAgentStep.mock.calls[0]![0].systemPrompt).toContain(`Current conversation delivery channel: ${channel}.`);
   });
 
-  it('supplies delegation rules and built-in Agent tools before any discovery', async () => {
+  it('supplies Skill metadata, shared entry points and the bound delivery port before any action', async () => {
     const { service } = await setup(0);
     gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
 
     await advance(service);
 
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: Array<{ name: string; description: string }> };
-    expect(request.systemPrompt).toContain(CHAT_DELEGATION_RULE);
+    expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.\n\nCurrent conversation delivery channel: web.');
     expect(request.systemPrompt).toContain('search_memories');
-    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['inspect_agents', 'run_agent', 'discover_tools']);
+    expect(request.systemPrompt).toContain('Agent operation Skills (name and description only)');
+    expect(request.systemPrompt).not.toContain('inputSchema');
+    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
     expect(CHAT_RULES.agents.content).toContain('cancellation does not delete the instance');
     expect(CHAT_RULES.agents.content).toContain('Native Agent continuation reads the latest saved configuration');
@@ -313,14 +315,51 @@ describe('native Chat progressive tool exposure', () => {
   }
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
 
-  it('supplies Agent and memory tools directly while loading other groups on the next step', async () => {
+  it('executes the bound delivery tool directly and keeps the model context free of delivered content', async () => {
+    const { db, service } = await setup(0);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('deliver', 'send_chat_message', { format: 'note', payload: { text: '主动投递内容' }, dedupeKey: 'one' })).mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'deliver')).get()!;
+    expect(call).toMatchObject({ status: 'completed', commandExecutionId: null, resultAppended: true });
+    expect(JSON.parse(call.output)).toMatchObject({ status: 'accepted', seq: 1 });
+    const execution = db.select(agentExecutionColumns).from(agentExecutions).get()!;
+    expect(execution.displayMessages).toContainEqual(expect.objectContaining({ role: 'assistant', content: '主动投递内容', agentMessage: expect.objectContaining({ format: 'note' }) }));
+    expect(execution.modelMessages.filter((message) => message.role === 'user')).toHaveLength(1);
+  });
+
+  it('answers a channel question in the same native batch without injecting a user model message', async () => {
+    const { db, service } = await setup(0);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('question', 'send_chat_message', { format: 'question', payload: { question: '选择？', options: ['A', 'B'] } })).mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('waiting_for_input'));
+    const pending = db.select(agentExecutionColumns).from(agentExecutions).get()!.pendingQuestion!;
+    await service.answer({} as never, 'personal', CHAT_AGENT_ID, 'aex_budget', { questionId: pending.id, answer: 'A' });
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2);
+    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'question')).get()!;
+    expect(JSON.parse(call.output)).toMatchObject({ status: 'accepted', answer: 'A' });
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages.filter((message) => message.role === 'user')).toHaveLength(1);
+  });
+
+  it('cancels a pending channel question and releases its native tool batch', async () => {
+    const { db, service } = await setup(0);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('question', 'send_chat_message', { format: 'question', payload: { question: '继续？' } }));
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('waiting_for_input'));
+    await service.cancel({} as never, 'personal', CHAT_AGENT_ID, 'aex_budget');
+    await vi.waitFor(() => expect((service as unknown as { activeNativeBatches: Map<string, unknown> }).activeNativeBatches.size).toBe(0));
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!).toMatchObject({ status: 'cancelled', pendingQuestion: null });
+    expect(gateway.generateAgentStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads tools and rules on demand from the captured catalog', async () => {
     const { db, service } = await setup(0);
     const { files } = capturePlatform(db);
     gateway.generateAgentStep.mockResolvedValueOnce(step('discover_files', 'discover_tools', { groups: ['files'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(expect.arrayContaining(['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']));
-    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toHaveLength(14);
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
     expect(gateway.generateAgentStep.mock.calls[0][0].systemPrompt).not.toContain('Legacy platform rules');
     expect(gateway.generateAgentStep.mock.calls[1][0].systemPrompt).not.toContain(CHAT_RULES.files.content);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Local image');
@@ -378,6 +417,9 @@ describe('native Chat progressive tool exposure', () => {
     gateway.generateAgentStep.mockResolvedValueOnce(step('discover_files', 'discover_tools', { groups: ['files'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    // A completed operation must not make the tool resident in subsequent user turns.
+    db.insert(agentToolCalls).values({ id: 'used_image', executionId: 'aex_budget', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID,
+      toolCallId: 'used_image', toolName: 'skill_script', mcpToolName: 'upload_local_images', workingDirectory: '/tmp', status: 'completed', resultAppended: true }).run();
     db.update(agentExecutions).set(executionUpdates('aex_budget', { status: 'running', modelMessages: [{ role: 'user', content: 'Compacted checkpoint' }] })).run();
     gateway.generateAgentStep.mockResolvedValue(done);
     await advance(restartService());
@@ -440,37 +482,141 @@ describe('native Chat progressive tool exposure', () => {
 
   it.each([
     ['inspect_agents', {}],
+    ['query_agents', { path: '/agents/agent/history/run' }],
     ['run_agent', { agentId: 'agent', task: 'User task', mode: 'new' }],
     ['inspect_agent_run', { runId: 'run' }],
     ['cancel_agent_execution', { agentId: 'agent', executionId: 'execution' }],
     ['create_agent', { name: 'agent', responsibility: 'User tasks', systemPrompt: 'Complete user tasks.' }],
     ['update_agent', { agentId: 'agent', name: 'renamed' }],
     ['delete_agent', { agentId: 'agent' }],
-    ['refresh_agent_action', { actionId: 'action' }],
-  ])('admits %s immediately without a discovery call', async (name, input) => {
+  ])('executes Skill %s immediately without discovery', async (name, input) => {
     const { db, service } = await setup(0);
-    const { skill, files } = capturePlatform(db);
+    const { files } = capturePlatform(db);
     const manifest = JSON.parse(files.find((file) => file.path === 'scripts/tools.json')!.content);
-    const scriptPath = Object.keys(manifest).find((path) => manifest[path].name === name);
-    const call = scriptPath
-      ? { toolCallId: 'direct', toolName: 'skill_script', modelToolName: name, skillId: skill.id, scriptPath, input, arguments: [JSON.stringify(input)] }
-      : { toolCallId: 'direct', toolName: name, input };
-    const execute = vi.spyOn(service as unknown as { executeToolCall(...args: unknown[]): Promise<void> }, 'executeToolCall').mockImplementation(async (...args) => {
+    const definition = manifest[Object.keys(manifest).find((path) => manifest[path].name === name) ?? ''];
+    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
+    const execute = vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
       db.update(agentToolCalls).set({ status: 'completed', output: 'Agent operation result.' }).where(eq(agentToolCalls.id, String(args[5]))).run();
     });
-    gateway.generateAgentStep.mockResolvedValueOnce({ ...step('direct', name, input), toolCalls: [call] }).mockResolvedValue(done);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('direct', 'agent_skill', { name, input })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     expect(execute).toHaveBeenCalledOnce();
-    expect(db.select().from(agentToolCalls).all()).toEqual([expect.objectContaining({ mcpToolName: name, status: 'completed', resultAppended: true })]);
-    const request = gateway.generateAgentStep.mock.calls[0][0];
-    expect(names(request)).toContain(name);
-    expect(request.systemPrompt).toContain(CHAT_DELEGATION_RULE);
-    const definition = [...request.builtinTools, ...request.skillScripts.map((script: { tool: unknown }) => script.tool)].find((tool) => tool.name === name);
-    expect(definition.description).not.toContain('Before using this tool');
+    expect(db.select().from(agentToolCalls).all()).toContainEqual(expect.objectContaining({ mcpToolName: name, status: 'completed', resultAppended: true }));
+    const saved = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'direct')).get()!;
+    expect(saved.input).toEqual(input);
+    if (definition) {
+      expect(saved.arguments).toEqual([JSON.stringify(input)]);
+      expect(JSON.parse(saved.packageFiles.find((file) => file.path === 'scripts/tools.json')!.content)[saved.scriptPath!]).toEqual(definition);
+    }
+    for (const [request] of gateway.generateAgentStep.mock.calls) {
+      expect(names(request)).not.toContain(name);
+      expect(names(request)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+      expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
+    }
+    const response = gateway.generateAgentStep.mock.calls[1][0].messages.find((message: { role: string }) => message.role === 'tool');
+    expect(response.content[0].toolName).toBe('agent_skill');
+    expect(db.select().from(agentToolCalls).all().some((call) => call.mcpToolName === 'discover_tools')).toBe(false);
   });
 
-  it('uses captured direct-tool rules on each step, after compaction, and in a new turn', async () => {
+  it('reads a captured Skill contract only on request, without granting direct function exposure', async () => {
+    const { db, service } = await setup(0);
+    const { files } = capturePlatform(db);
+    files.find((file) => file.path === 'references/chat-rules/agents.md')!.content = 'Captured Agent instructions.';
+    const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
+    db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills: [{ ...snapshot.skills[0], files }] } }).run();
+    gateway.generateAgentStep.mockResolvedValueOnce(step('read', 'agent_skill', { name: 'run_agent' })).mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    const read = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read')).get()!;
+    expect(read).toMatchObject({ mcpToolName: 'agent_skill', status: 'completed', commandExecutionId: null });
+    expect(JSON.parse(read.output)).toMatchObject({ name: 'run_agent', inputSchema: { required: ['agentId', 'task', 'mode'] }, instructions: expect.stringContaining('Captured Agent instructions.') });
+    for (const [request] of gateway.generateAgentStep.mock.calls) {
+      expect(names(request)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+      expect(request.systemPrompt).not.toContain('Captured Agent instructions.');
+    }
+  });
+
+  it.each([
+    { name: 'run_agent', input: { agentId: 'agent', task: 'Task' } },
+    { name: 'run_agent', input: { agentId: 'agent', task: 'Task', mode: 'invalid' } },
+    { name: 'cancel_agent_execution', input: { agentId: 'agent', executionId: 'execution', runId: 'child' } },
+    { name: 'create_agent', input: {} },
+    { name: 'delete_agent', input: {} },
+    { name: 'control_agent_instance', input: { agentId: 'agent', executionId: 'execution', runId: 'child', action: 'pause' } },
+    { name: 'query_platform', input: { path: '/agents' } },
+  ])('rejects invalid Skill arguments before execution (%j)', async (input) => {
+    const { db, service } = await setup(0);
+    capturePlatform(db);
+    const execute = vi.spyOn(service as unknown as { executeToolCall(): Promise<void> }, 'executeToolCall');
+    gateway.generateAgentStep.mockResolvedValueOnce(step('invalid_skill', 'agent_skill', input)).mockResolvedValue(done);
+    await advance(service);
+    expect(execute).not.toHaveBeenCalled();
+    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'invalid_skill')).get()!;
+    expect(call).toMatchObject({ status: 'failed', commandExecutionId: null, resultAppended: true });
+    const failure = JSON.parse(call.output);
+    expect(failure).toMatchObject({ code: 'PLATFORM_INPUT_INVALID', effect: 'not_started' });
+    if (input.name === 'run_agent') expect(failure.evidence.skill.inputSchema.required).toEqual(['agentId', 'task', 'mode']);
+  });
+
+  it('executes an inspection through the original builtin path on the first step', async () => {
+    const { db, service } = await setup(0);
+    capturePlatform(db);
+    const list = vi.fn().mockReturnValue([{ id: 'chosen', name: 'Chosen', responsibility: 'User tasks' }]);
+    Object.assign(service, { collaboration: { list } });
+    gateway.generateAgentStep.mockResolvedValueOnce(step('inspect', 'agent_skill', { name: 'inspect_agents', input: {} })).mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    expect(list).toHaveBeenCalledWith(WORKSPACE_ID);
+    expect(db.select().from(agentToolCalls).get()).toMatchObject({ mcpToolName: 'inspect_agents', toolName: 'builtin', input: {}, status: 'completed' });
+    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Chosen');
+    expect(db.select().from(agentToolCalls).all()).toHaveLength(1);
+  });
+
+  it('executes a captured Agent script through the existing runner and blocks uncertain replays', async () => {
+    const { db, service } = await setup(0);
+    const { files } = capturePlatform(db);
+    db.insert(commandExecutions).values({ id: 'command', command: 'captured script', cwd: '/tmp', status: 'succeeded', exitCode: 0 }).run();
+    const start = vi.fn().mockResolvedValue({ id: 'command' });
+    const wait = vi.fn().mockResolvedValue({ execution: { id: 'command', status: 'succeeded', exitCode: 0 }, stdout: 'Invalid result after a possible write.', output: 'Invalid result after a possible write.' });
+    Object.assign(service, { skillScripts: { start, wait } });
+    const input = { agentId: 'owner', executionId: 'execution' };
+    gateway.generateAgentStep.mockResolvedValueOnce(step('first', 'agent_skill', { name: 'cancel_agent_execution', input }))
+      .mockResolvedValueOnce(step('replay', 'agent_skill', { name: 'cancel_agent_execution', input })).mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(files, 'scripts/cancel-agent-execution.mjs', [JSON.stringify(input)], expect.objectContaining({ chatContext: expect.objectContaining({ executionId: 'aex_budget' }) }));
+    const first = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'first')).get()!;
+    expect(first).toMatchObject({ toolName: 'skill_script', mcpToolName: 'cancel_agent_execution', commandExecutionId: 'command', status: 'failed' });
+    const replay = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'replay')).get()!;
+    expect(replay).toMatchObject({ status: 'failed', commandExecutionId: null });
+    expect(JSON.parse(replay.output)).toMatchObject({ code: 'PLATFORM_REPLAY_BLOCKED', effect: 'unknown' });
+    for (const [request] of gateway.generateAgentStep.mock.calls.slice(1)) {
+      for (const message of request.messages.filter((message: { role: string }) => message.role === 'tool')) {
+        for (const part of message.content) expect(part.toolName).toBe('agent_skill');
+      }
+    }
+  });
+
+  it('keeps the dispatch-only acknowledgement when invoked through a Skill', async () => {
+    const { db, service } = await setup(0);
+    capturePlatform(db);
+    const internal = service as unknown as { dispatchBackgroundAgent(...args: unknown[]): Promise<string> };
+    const dispatch = vi.spyOn(internal, 'dispatchBackgroundAgent').mockImplementation(async (...args) => {
+      const call = args[4] as typeof agentToolCalls.$inferSelect;
+      db.update(agentToolCalls).set({ input: { ...call.input as object, __backgroundExecutionId: 'background' } }).where(eq(agentToolCalls.id, call.id)).run();
+      return JSON.stringify({ executionId: 'background', background: true });
+    });
+    gateway.generateAgentStep.mockResolvedValueOnce(step('dispatch', 'agent_skill', { name: 'run_agent', input: { agentId: 'agent', task: 'Original task', mode: 'new' } }));
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(gateway.generateAgentStep).toHaveBeenCalledOnce();
+    expect(db.select().from(agentToolCalls).get()).toMatchObject({ mcpToolName: 'run_agent', toolName: 'builtin', status: 'completed', resultAppended: true });
+  });
+
+  it('keeps full rules out of system after compaction and in a new turn', async () => {
     const { db, service, restartService } = await setup(0);
     const { files } = capturePlatform(db);
     const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
@@ -483,12 +629,24 @@ describe('native Chat progressive tool exposure', () => {
       await advance(restartService());
     }
     for (const [request] of gateway.generateAgentStep.mock.calls) {
-      expect(request.systemPrompt).toContain('Captured Agent operation rules.');
+      expect(request.systemPrompt).not.toContain('Captured Agent operation rules.');
       expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
-      expect(names(request)).toContain('cancel_agent_execution');
+      expect(names(request)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
       expect(names(request)).not.toContain('upload_local_images');
     }
     expect(db.select().from(agentToolCalls).all()).toEqual([]);
+  });
+
+  it('rejects an undiscovered Agent dispatch without executing it', async () => {
+    const { db, service } = await setup(0);
+    capturePlatform(db);
+    const execute = vi.spyOn(service as unknown as { executeToolCall(): Promise<void> }, 'executeToolCall');
+    gateway.generateAgentStep.mockResolvedValueOnce(step('hidden_agent', 'run_agent', { agentId: 'agent', task: 'Task', mode: 'new' })).mockResolvedValue(done);
+    await advance(service);
+    expect(execute).not.toHaveBeenCalled();
+    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'hidden_agent')).get()!;
+    expect(call).toMatchObject({ status: 'failed', resultAppended: true, commandExecutionId: null });
+    expect(call.output).toContain('agent_skill');
   });
 
   it('rejects an undiscovered script without starting it and explains how to load it', async () => {
@@ -503,7 +661,7 @@ describe('native Chat progressive tool exposure', () => {
     expect(names(gateway.generateAgentStep.mock.calls[1][0])).not.toContain('upload_local_images');
   });
 
-  it('sends a WeChat start notice for every tool call and a repeating progress notice for a long-running one', async () => {
+  it('sends a WeChat tool start notice without periodic heartbeats', async () => {
     const { db, service } = await setup(0);
     db.insert(externalChats).values({ id: 'wechat:user', workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'aex_budget' }).run();
     const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
@@ -521,9 +679,9 @@ describe('native Chat progressive tool exposure', () => {
       const notices = () => db.select().from(chatSubmissions).all().map((row) => (row.reference as { dispatchNotice?: string } | null)?.dispatchNotice);
       expect(notices()).toEqual(['正在执行：discover_tools']);
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(notices()).toContain('仍在执行：discover_tools（已运行 20 秒）');
+      expect(notices()).toEqual(['正在执行：discover_tools']);
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(notices()).toContain('仍在执行：discover_tools（已运行 40 秒）');
+      expect(notices()).toEqual(['正在执行：discover_tools']);
       const beforeFinish = notices().length;
       finishTool();
       await vi.waitFor(() => expect(db.select().from(agentToolCalls).get()!.status).toBe('completed'));

@@ -138,7 +138,7 @@ export class ChatProgressReportsService implements OnModuleInit, OnModuleDestroy
       items: changed.map((item) => ({
         kind: item.kind,
         id: item.id,
-        title: item.kind === 'agent' ? item.agentName : item.kind === 'task' ? truncate(item.goal, TITLE_LIMIT) : item.kind === 'coder' ? truncate(item.intent, TITLE_LIMIT) : item.workflowName,
+        title: item.kind === 'agent' ? item.agentName : item.kind === 'task' ? `项目任务 ${item.id}（${truncate(item.goal, TITLE_LIMIT)}）` : item.kind === 'coder' ? truncate(item.intent, TITLE_LIMIT) : item.workflowName,
         status: item.kind === 'task' ? 'running' : item.status,
         stage: item.kind === 'task' ? item.stage : item.kind === 'workflow' ? item.currentStep : undefined,
         progress: item.kind === 'task'

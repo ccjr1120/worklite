@@ -231,6 +231,13 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCo
 }) {
   const { t } = useTranslation('assistant');
   const lastMessageSegment = [...segments].reverse().find((segment) => segment.kind === 'message');
+  const agentGroups = new Map<string, { first: string; messages: TranscriptMessage[] }>();
+  for (const segment of segments) {
+    if (segment.kind !== 'message' || !segment.item.agentMessage) continue;
+    const id = segment.item.agentMessage.executionId;
+    const group = agentGroups.get(id) ?? { first: segment.item.id, messages: [] };
+    group.messages.push(segment.item); agentGroups.set(id, group);
+  }
   return (
     <Message from="assistant" aria-label={t('speaker.assistant')} className="wl-enter group">
       <div className="grid min-w-0 w-full grid-cols-[2rem_minmax(0,1fr)] items-start gap-3">
@@ -239,7 +246,11 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCo
         </span>
         <MessageContent className="min-w-0 w-full pt-1 [&>:first-child]:mt-0">
           {segments.map((segment, index) => segment.kind === 'message'
-            ? segment.item.progressReport
+            ? segment.item.agentMessage
+              ? agentGroups.get(segment.item.agentMessage.executionId)?.first === segment.item.id
+                ? <details key={segment.item.id} open data-agent-execution-id={segment.item.agentMessage.executionId}><summary className="text-xs text-muted-foreground">{segment.item.agentMessage.agentName}</summary>{agentGroups.get(segment.item.agentMessage.executionId)!.messages.map((message) => <AgentDeliveredMessage key={message.id} message={message} markdownEnabled={markdownEnabled} />)}</details>
+                : null
+              : segment.item.progressReport
               ? <ProgressReportCard key={segment.item.id} message={segment.item} report={segment.item.progressReport} streaming={working && index === segments.length - 1} markdownEnabled={markdownEnabled} />
               : <div key={segment.item.id}>
                   {segment.item.reasoning ? <ReasoningDisclosure text={segment.item.reasoning} /> : null}
@@ -273,13 +284,22 @@ function ProgressReportCard({ report, streaming }: {
 }) {
   const { t } = useTranslation('assistant');
   return <div className="my-2 space-y-2" aria-busy={streaming || undefined}>
-    {report.items.map((item) => item.kind === 'agent' && item.agentId && item.runId ? <AgentTaskCard key={`${item.kind}:${item.id}`} agentId={item.agentId} runId={item.runId} agentName={item.title} task={item.task} status={item.status} progress={item.progress} /> : <article key={`${item.kind}:${item.id}`} className="rounded-lg border border-border bg-surface px-3 py-2.5">
+    {report.items.map((item) => item.kind === 'agent' && item.agentId && item.runId ? <AgentTaskCard key={`${item.kind}:${item.id}`} agentId={item.agentId} runId={item.runId} agentName={item.title} task={item.task} status={item.status} progress={[item.stage, item.progress].filter(Boolean).join(' — ')} /> : <article key={`${item.kind}:${item.id}`} className="rounded-lg border border-border bg-surface px-3 py-2.5">
       <div className="flex items-start justify-between gap-3">
         <p className="min-w-0 break-words text-sm font-medium">{item.kind === 'agent' && item.agentId && item.runId ? <Link to="/agents/$agentId" params={{ agentId: item.agentId }} search={{ runId: item.runId }} className="text-brand-text hover:underline">@{item.title}</Link> : item.title}</p>
         <StatusBadge status={toStatusKey(item.status)} className="shrink-0" />
       </div>
       {item.progress ? parseChecklistProgress(item.progress) ? <div className="mt-1"><ExecutionChecklist steps={parseChecklistProgress(item.progress)!} /></div> : <p className="mt-1 whitespace-pre-line break-words text-[13px] text-muted-foreground">{item.progress}</p> : item.kind === 'task' && item.stage ? <p className="mt-1 text-[13px] text-muted-foreground">{t(`codex.stage.${item.stage}`, { defaultValue: item.stage })}</p> : null}
     </article>)}
+  </div>;
+}
+
+function AgentDeliveredMessage({ message, markdownEnabled }: { message: TranscriptMessage; markdownEnabled: boolean }) {
+  const event = message.agentMessage!;
+  return <div data-agent-execution-id={event.executionId} data-reply-to={event.replyTo} className="min-w-0">
+    {message.progressReport ? <ProgressReportCard message={message} report={message.progressReport} streaming={false} markdownEnabled={markdownEnabled} />
+      : event.format === 'question' ? <AskedQuestion text={message.content} />
+      : <MessageResponse content={message.content} enabled={markdownEnabled} />}
   </div>;
 }
 

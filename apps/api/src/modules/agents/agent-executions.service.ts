@@ -1,6 +1,11 @@
+import { splitWechatText } from '../connections/wechat/wechat-reply-format';
+import { ChatMessageChannelService } from './chat-message-channel.service';
+import { chatDeliveryPolicy } from './chat-delivery-policy';
+import { SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
+import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
-import { DISCOVER_CHAT_TOOLS, capturedChatRuleContents, directChatRulesPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
+import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, DISCOVER_CHAT_TOOLS, capturedChatRuleContents, CHAT_TOOL_DISCOVERY_PROMPT, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, externalChats, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -16,10 +21,10 @@ import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat
 import { AgentCollaborationService, CHAT_AGENT_TOOLS } from './agent-collaboration.service';
 import { assertRuntimeAdmission } from '../../infrastructure/runtime-upgrade-state';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, type OnModuleInit } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from 'drizzle-orm';
 import type { Request } from 'express';
-import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ChatTaskReference, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
+import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
 import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, WORKLITE_PLATFORM_SKILL_NAME } from '@worklite/contracts';
 
 import { createModelGateway, estimateModelCost, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
@@ -74,7 +79,6 @@ const DEFERRED_TOOL_CALL_OUTPUT = 'This tool call was not executed: the model re
 // invisible there until the whole turn finishes. Every admitted tool call gets one short start
 // notice; a call still running past this interval gets a repeating "still running" notice so a
 // long host command or sub-Agent dispatch doesn't look stalled.
-const WECHAT_TOOL_PROGRESS_INTERVAL_MS = 20_000;
 
 export type ToolCallAdmission = {
   index: number;
@@ -168,7 +172,6 @@ export class AgentExecutionsService implements OnModuleInit {
   private readonly nativeLoop = new NativeAgentLoop();
   private readonly nativeToolProgress = new Map<string, (text: string) => Promise<void>>();
   private readonly activeNativeBatches = new Map<string, AbortController>();
-  private readonly wechatToolProgressTimers = new Map<string, NodeJS.Timeout>();
   private readonly logger = new Logger(AgentExecutionsService.name);
   private readonly activeModelRequests = new Map<string, AbortController>();
   private readonly activeMcpRequests = new Map<string, AbortController>();
@@ -198,9 +201,18 @@ export class AgentExecutionsService implements OnModuleInit {
     private readonly hostNotifications: HostNotificationsService,
     private readonly agentRuntime: AgentRuntimeService,
     private readonly collaboration?: AgentCollaborationService,
+    private readonly messageChannel?: ChatMessageChannelService,
   ) {}
 
+  private fallbackMessageChannel?: ChatMessageChannelService;
+  private get chatMessages() { return this.messageChannel ?? (this.fallbackMessageChannel ??= new ChatMessageChannelService(this.db)); }
+
   async onModuleInit(): Promise<void> {
+    this.chatMessages.subscribe((event) => {
+      for (const listener of this.listeners) listener(event);
+      const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, event.executionId)).get();
+      if (owner) void this.publishSnapshotForExecution(owner.workspaceId, event.executionId).catch((error) => this.logger.warn(String(error)));
+    });
     this.scheduleBackgroundAgentReports();
     const retired = await this.db.select({ executionId: auditLogs.resource, workspaceId: auditLogs.workspaceId }).from(auditLogs)
       .where(eq(auditLogs.action, 'chat_execution.question_retired')).groupBy(auditLogs.resource, auditLogs.workspaceId);
@@ -721,7 +733,7 @@ export class AgentExecutionsService implements OnModuleInit {
     if (shellCall) return this.retryShell(request, workspaceSlug, workspace.id, executionId, shellCall);
 
     let accepted = false;
-    const retryResults = unresolvedCalls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call), output: toolCallOutput(call.status === 'running' ? { ...call, status: 'failed', output: JSON.stringify({ failure: platformFailure('execution', 'PLATFORM_EXECUTION_INTERRUPTED', 'unknown') }) } : call, workspace.id) }));
+    const retryResults = unresolvedCalls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call, execution.modelMessages), output: toolCallOutput(call.status === 'running' ? { ...call, status: 'failed', output: JSON.stringify({ failure: platformFailure('execution', 'PLATFORM_EXECUTION_INTERRUPTED', 'unknown') }) } : call, workspace.id) }));
     const retryMessages = insertAgentToolResults(execution.modelMessages, retryResults);
     this.db.transaction((transaction) => {
       const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'running', phase: 'model', errorCode: null, error: null, pendingQuestion: null, modelMessages: retryMessages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'failed'))).run();
@@ -747,6 +759,11 @@ export class AgentExecutionsService implements OnModuleInit {
     const execution = await this.loadExecution(workspace.id, agentId, executionId);
     if (execution.status !== 'waiting_for_input' || !execution.pendingQuestion || execution.pendingQuestion.id !== input?.questionId) throw new ConflictException('This Agent execution is not waiting for that question.');
     const answer = normalizeUserMessage(input?.answer);
+    if (execution.pendingQuestion.chatMessageExecutionId) {
+      this.chatMessages.answer(workspace.id, executionId, input.questionId, answer, accept ? (tx) => accept(tx, executionId) : undefined);
+      await this.publishSnapshotForExecution(workspace.id, executionId);
+      return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
+    }
     if (execution.pendingQuestion.runtimeInteractionId) {
       await this.agentRuntime.answer(workspace.id, executionId, execution.pendingQuestion.runtimeInteractionId, answer, (transaction) => {
         const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'running', pendingQuestion: null, displayMessages: appendExecutionMessages(executionId, 'display', [{ id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(answer), createdAt: new Date().toISOString() }]), updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'waiting_for_input'), sql`json_extract(${agentExecutions.pendingQuestion}, '$.id') = ${input.questionId}`)).run();
@@ -832,7 +849,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const toolResults = calls.filter((call) => !call.resultAppended).map((call) => ({
       type: 'tool-result' as const,
       toolCallId: call.toolCallId,
-      toolName: modelToolName(call),
+      toolName: modelToolName(call, execution.modelMessages),
       output: { type: 'error-text' as const, value: call.status !== 'running' && call.output ? call.output : call.shell ? 'The Shell command was cancelled by the user. Inspect the linked Command evidence before repeating any effect.' : 'The tool execution was cancelled by the user.' },
     }));
 
@@ -889,9 +906,9 @@ export class AgentExecutionsService implements OnModuleInit {
     return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
   }
 
-  schedule(request: Request, workspaceSlug: string, executionId: string, progressReport?: ChatProgressReport): void {
+  schedule(request: Request, workspaceSlug: string, executionId: string): void {
     if (this.scheduledExecutions.has(executionId)) return;
-    const work = this.advance(request, workspaceSlug, executionId, progressReport)
+    const work = this.advance(request, workspaceSlug, executionId)
       .then(() => undefined)
       .catch(async (error) => {
         const workspace = await this.workspaces.getWorkspace(request, workspaceSlug).catch(() => null);
@@ -910,7 +927,7 @@ export class AgentExecutionsService implements OnModuleInit {
     this.scheduledExecutions.set(executionId, work);
   }
 
-  private async advance(request: Request, workspaceSlug: string, executionId: string, progressReport?: ChatProgressReport): Promise<AgentExecutionView> {
+  private async advance(request: Request, workspaceSlug: string, executionId: string): Promise<AgentExecutionView> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     this.consumeQueuedMessage(workspace.id, executionId);
     const [execution] = await this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id))).limit(1);
@@ -945,18 +962,16 @@ export class AgentExecutionsService implements OnModuleInit {
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
-    const catalog = [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
+    const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
     const discoveries = agent.id === CHAT_AGENT_ID ? this.db.select({ output: agentToolCalls.output }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.mcpToolName, 'discover_tools'), eq(agentToolCalls.status, 'completed'))).all() : [];
     const loadedNames = loadedChatToolNames(nativeChatTurnKey(execution), discoveries.map((call) => call.output));
-    // Preserve tools already used in an in-flight turn when upgrading from eager exposure.
-    for (const call of priorToolCalls) if (call.status === 'completed' && call.mcpToolName) loadedNames.add(call.mcpToolName);
     const visibleTools = new Map(visibleChatTools(catalog, loadedNames).map((tool) => [tool.name, tool]));
     const visibleNames = new Set(visibleTools.keys());
     const availableSkillScripts = agent.id === CHAT_AGENT_ID ? skillScripts.filter((script) => script.tool && visibleNames.has(script.tool.name)).map((script) => ({ ...script, tool: visibleTools.get(script.tool!.name)! })) : skillScripts;
     const availableMcpTools = mcpTools;
     const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
-      ? [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
-      : [];
+      ? [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
+      : [SEND_CHAT_MESSAGE_TOOL];
     const skillInstructions = agent.id === CHAT_AGENT_ID
       ? chatSkillsPrompt(assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)))
       : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
@@ -965,10 +980,12 @@ export class AgentExecutionsService implements OnModuleInit {
       ? await this.db.select({ channel: externalChats.channel }).from(externalChats).where(and(eq(externalChats.workspaceId, workspace.id), eq(externalChats.executionId, executionId))).limit(1)
       : [];
     const systemPrompt = [
+      chatDeliveryPolicy(assignedSkills),
       agent.id === CHAT_AGENT_ID ? buildChatMemoriesPrompt() : '',
       agent.id === CHAT_AGENT_ID ? nativeChatInstructions(agent.systemPrompt.trim()) : agent.systemPrompt.trim(),
       agent.id === CHAT_AGENT_ID ? `Current conversation delivery channel: ${deliveryChat?.channel ?? 'web'}.` : '',
-      agent.id === CHAT_AGENT_ID ? directChatRulesPrompt(catalog, capturedChatRuleContents(protectedPlatformSkill?.files ?? [])) : '',
+      agent.id === CHAT_AGENT_ID ? CHAT_TOOL_DISCOVERY_PROMPT : '',
+      agent.id === CHAT_AGENT_ID ? chatAgentSkillsPrompt(catalog) : '',
       skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
@@ -984,7 +1001,6 @@ export class AgentExecutionsService implements OnModuleInit {
       const runtime = await this.resources.providerRuntime(request, workspaceSlug, agent.providerId!, agent.model);
       const streamedMessageId = `msg_${randomUUID()}`;
       const streamedMessageCreatedAt = new Date().toISOString();
-      const messagePresentation = progressReport ? { progressReport } : {};
       const diagnosticCalls = agent.id === CHAT_AGENT_ID ? await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.skillId, protectedPlatformSkillIds(workspace.id)), eq(agentToolCalls.scriptPath, 'scripts/inspect-chat-conversation.mjs'), eq(agentToolCalls.status, 'completed'))) : [];
       let modelMessagesBeforeInference = normalizeAgentModelMessages(execution.modelMessages);
       if (JSON.stringify(modelMessagesBeforeInference) !== JSON.stringify(execution.modelMessages)) {
@@ -1021,7 +1037,7 @@ export class AgentExecutionsService implements OnModuleInit {
             if (updated.changes) persistedModelState = patch.encoded;
           }
         }, abortSignal: abortController.signal,
-        onTextDelta: (delta) => this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta, ...messagePresentation }),
+        onTextDelta: (delta) => this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta }),
         onReasoningDelta: (delta) => this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
       });
@@ -1039,7 +1055,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
       const nextUsage = agent.id === CHAT_AGENT_ID ? accumulateExecutionUsage(currentExecution.usage ?? {}, stepUsage, runtime.model) : currentExecution.usage;
       const reasoningText = result.reasoningText?.trim();
-      const displayMessages = responseText ? [...execution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...messagePresentation, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : execution.displayMessages;
+      const displayMessages = responseText ? [...execution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : execution.displayMessages;
       let status: 'running' | 'waiting_for_input' | 'completed' = result.toolCalls.length > 0 ? 'running' : 'completed';
       let phase: AgentExecutionPhase = result.toolCalls.length > 0 ? 'skill' : 'model';
       let pendingQuestion: AgentPendingQuestion | null = null;
@@ -1056,23 +1072,39 @@ export class AgentExecutionsService implements OnModuleInit {
         const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status, phase, errorCode: null, modelMessages: finalMessages.value, displayMessages, plan, pendingQuestion, contextDropped: (execution.contextDropped ?? 0) + result.contextDropped, usage: nextUsage, error: null, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
         if (updated.changes === 0) return;
         turnUpdated = true;
-        for (const [index, requestedCall] of result.toolCalls.entries()) {
+        for (const [index, modelCall] of result.toolCalls.entries()) {
+          let requestedCall = modelCall;
+          let agentSkill: ReturnType<typeof resolveChatAgentSkill> | undefined;
+          let skillError: string | undefined;
+          if (agent.id === CHAT_AGENT_ID && modelCall.toolName === CHAT_AGENT_SKILL_TOOL.name) {
+            try {
+              agentSkill = resolveChatAgentSkill(catalog, modelCall.input, capturedChatRuleContents(protectedPlatformSkill?.files ?? []));
+              if (!agentSkill.readOnly && !agentSkill.fields.length) {
+                const script = skillScripts.find((entry) => entry.tool === agentSkill?.definition);
+                requestedCall = script
+                  ? { ...modelCall, toolName: 'skill_script', modelToolName: agentSkill.definition.name, input: agentSkill.input, skillId: script.skillId, scriptPath: script.path, arguments: [JSON.stringify(agentSkill.input)] }
+                  : { ...modelCall, toolName: agentSkill.definition.name, input: agentSkill.input };
+              }
+            } catch (error) { skillError = error instanceof Error ? error.message : 'Invalid Agent Skill invocation.'; }
+          }
           const callId = `acall_${randomUUID()}`;
           const workingDirectory = process.cwd();
           const skill = requestedCall.toolName === 'skill_script' ? assignedSkills.find((item) => item.id === requestedCall.skillId && (agent.id !== CHAT_AGENT_ID || isProtectedPlatformSkillId(workspace.id, item.id))) : undefined;
-          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && availableSkillScripts.some((available) => available.skillId === skill.id && available.path === file.path));
+          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && (agentSkill && !agentSkill.readOnly && !agentSkill.fields.length || availableSkillScripts.some((available) => available.skillId === skill.id && available.path === file.path)));
           const mcpTool = mcpTools.find((tool) => tool.name === requestedCall.toolName);
           // A rejected call is recorded as a failed tool call with a credential-safe reason. The
           // model receives that reason as its tool result and can correct the request next step,
           // so one malformed or over-limit call never fails the whole turn.
-          const hiddenTool = agent.id === CHAT_AGENT_ID && requestedCall.toolName === 'skill_script' && skill && !script
-            ? 'This platform tool is not loaded. Call discover_tools with its exact toolNames, then retry in the next model step.' : null;
+          const hiddenTool = agent.id === CHAT_AGENT_ID && !agentSkill && ((requestedCall.toolName === 'skill_script' && skill && !script) || (catalog.some((tool) => tool.name === requestedCall.toolName) && !visibleNames.has(requestedCall.toolName)))
+            ? isChatAgentSkill(requestedCall.modelToolName ?? requestedCall.toolName)
+              ? 'Agent operations are Skills. Use agent_skill with name and input; no discovery is needed.'
+              : 'This platform tool is not loaded. Call discover_tools with its exact toolNames, then retry in the next model step.' : null;
           let rejection = requestedCall.rejection ?? hiddenTool ?? (result.finishReason === 'length' ? 'This tool was not executed because the model output was truncated. Reissue the call with complete arguments.' : null) ?? (priorToolCalls.length + index >= maxToolCalls ? TOOL_BUDGET_EXHAUSTED_MESSAGE : toolCallRejection({
             index,
             total: result.toolCalls.length,
             toolName: requestedCall.toolName,
             chatOnly: agent.id === CHAT_AGENT_ID,
-            hasBuiltinTool: builtinToolDefinitions.some((tool) => tool.name === requestedCall.toolName),
+            hasBuiltinTool: Boolean(agentSkill && !agentSkill.readOnly && !agentSkill.fields.length) || builtinToolDefinitions.some((tool) => tool.name === requestedCall.toolName),
             hasSkill: Boolean(skill),
             hasScript: Boolean(script),
             hasMcpTool: Boolean(mcpTool),
@@ -1081,6 +1113,13 @@ export class AgentExecutionsService implements OnModuleInit {
             pendingQuestion: pendingQuestion !== null,
           }));
           let failure: PlatformFailure | null = rejection ? platformFailure('admission', priorToolCalls.length + index >= maxToolCalls ? 'TOOL_BUDGET_EXHAUSTED' : 'TOOL_NOT_ADMITTED', 'not_started', { evidence: { reason: rejection } }) : null;
+          if (skillError || (agentSkill && !agentSkill.readOnly && agentSkill.fields.length)) {
+            failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', {
+              fields: agentSkill?.fields,
+              evidence: agentSkill ? { skill: agentSkill.skill } : { message: skillError },
+            });
+            rejection = JSON.stringify(failure);
+          }
           if (requestedCall.normalizationFailure) {
             failure = platformFailure('input', requestedCall.normalizationFailure, 'not_started');
             rejection = JSON.stringify(failure);
@@ -1169,7 +1208,6 @@ export class AgentExecutionsService implements OnModuleInit {
           },
           onProgress: (job, text) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_progress', toolCallId: job.id, text }),
           afterTool: async (job, error) => {
-            this.stopWechatToolProgress(job.id);
             const call = this.db.select({ status: agentToolCalls.status }).from(agentToolCalls).where(eq(agentToolCalls.id, job.id)).get();
             await this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_end', toolCallId: job.id, status: controller.signal.aborted ? 'cancelled' : error ? 'failed' : call?.status });
           },
@@ -1191,21 +1229,8 @@ export class AgentExecutionsService implements OnModuleInit {
       // about the new turn failed.
       if (abortController.signal.aborted) return this.toView(await this.loadExecution(workspace.id, execution.agentId, executionId));
       const failure = executionFailure(error);
-      if (progressReport && error instanceof ServiceUnavailableException && error.message === 'Portkey Gateway is unavailable.') {
-        this.logger.warn(`Agent execution ${executionId}: Gateway unavailable; using the recorded progress report.`);
-        // A progress notification can be rendered from the authoritative report without a model.
-        // Keep the conversation usable when the Gateway is temporarily unavailable.
-        const content = progressReport.items.map((item) => `${item.title}：${item.status}`).join('\n');
-        const message = { id: `msg_${randomUUID()}`, role: 'assistant' as const, content, createdAt: new Date().toISOString(), progressReport };
-        const updated = await this.db.update(agentExecutions).set(executionUpdates(executionId, { status: 'completed', phase: 'model', errorCode: null, error: null, displayMessages: appendExecutionMessages(executionId, 'display', [message]), modelMessages: appendExecutionMessages(executionId, 'model', [{ role: 'assistant' as const, content: [{ type: 'text' as const, text: content }] }]), updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).returning({ id: agentExecutions.id });
-        if (updated.length) {
-          await this.persistEvent(executionId, { kind: 'message_delta', messageId: message.id, delta: content, progressReport });
-          await this.publishSnapshotForExecution(workspace.id, executionId);
-        }
-      } else {
-        this.logger.warn(`Agent execution ${executionId} failed: phase=${failure.phase} code=${failure.code} source=${executionFailureSource(error)}: ${failure.message}`);
-        await this.markExecutionFailed(workspace.id, executionId, failure);
-      }
+      this.logger.warn(`Agent execution ${executionId} failed: phase=${failure.phase} code=${failure.code} source=${executionFailureSource(error)}: ${failure.message}`);
+      await this.markExecutionFailed(workspace.id, executionId, failure);
     } finally {
       if (this.activeModelRequests.get(executionId) === abortController) this.activeModelRequests.delete(executionId);
     }
@@ -1269,17 +1294,28 @@ export class AgentExecutionsService implements OnModuleInit {
     let phase: PlatformFailure['stage'] = 'start';
     try {
       if (agentId === CHAT_AGENT_ID && (call.mcpToolName === 'control_agent_instance' || (call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined))) throw new BadRequestException('Tell the owning Agent using run_agent mode=message; Chat cannot directly control child instances.');
-      if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'discover_tools') {
+      if (call.toolName === 'builtin' && call.mcpToolName === 'send_chat_message') {
+        const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
+        result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && (call.mcpToolName === 'discover_tools' || call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name)) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
         const capturedSkills = execution.capabilitySnapshot?.skills ?? (await this.requireExecutableAgent(workspaceId, agentId)).assignedSkills;
         const platformSkill = capturedSkills.find((skill) => isProtectedPlatformSkillId(workspaceId, skill.id));
         const definitions = platformSkill ? Object.entries(platformToolManifest(platformSkill.files)).filter(([path, tool]) => path.startsWith('scripts/') ? platformSkill.files.some((file) => file.path === path && file.content.startsWith('#!')) : tool.name === 'run_host_command').map(([, tool]) => tool) : [];
-        const catalog = [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...definitions];
-        let discovered: ReturnType<typeof discoverChatTools>;
-        try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), capturedChatRuleContents(platformSkill?.files ?? []), capturedSkills.filter((skill) => !isProtectedPlatformSkillId(workspaceId, skill.id))); }
-        catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid tool discovery request.'); }
-        result = { status: 'completed', output: JSON.stringify(discovered), result: null, exitCode: null, commandExecutionId: null };
+        const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...definitions];
+        if (call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name) {
+          // Calls with input are resolved at admission into the existing builtin/script path.
+          // A retained wrapper call only reads the captured Skill, without any side effect.
+          const resolved = resolveChatAgentSkill(catalog, call.input, capturedChatRuleContents(platformSkill?.files ?? []));
+          if (!resolved.readOnly) throw new BadRequestException('Executable Agent Skill calls must pass normal tool admission.');
+          result = { status: 'completed', output: JSON.stringify(resolved.skill), result: null, exitCode: null, commandExecutionId: null };
+        } else {
+          let discovered: ReturnType<typeof discoverChatTools>;
+          try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), capturedChatRuleContents(platformSkill?.files ?? []), capturedSkills.filter((skill) => !isProtectedPlatformSkillId(workspaceId, skill.id))); }
+          catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid tool discovery request.'); }
+          result = { status: 'completed', output: JSON.stringify(discovered), result: null, exitCode: null, commandExecutionId: null };
+        }
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
         const input = asRecord(call.input);
         result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 12000))), result: null, exitCode: null, commandExecutionId: null };
@@ -1467,21 +1503,7 @@ export class AgentExecutionsService implements OnModuleInit {
   // turn finishes. run_agent already sends its own richer dispatch notice (agent name and task
   // summary), so it is excluded here to avoid sending two notices for the same call.
   private startWechatToolProgress(workspaceId: string, executionId: string, callId: string, label: string): void {
-    const startedAt = Date.now();
     this.queueWechatToolNotice(workspaceId, executionId, `toolstart_${callId}`, `正在执行：${label}`);
-    const timer = setInterval(() => {
-      const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-      this.queueWechatToolNotice(workspaceId, executionId, `toolprogress_${callId}_${Date.now()}`, `仍在执行：${label}（已运行 ${elapsedSeconds} 秒）`);
-    }, WECHAT_TOOL_PROGRESS_INTERVAL_MS);
-    timer.unref();
-    this.wechatToolProgressTimers.set(callId, timer);
-  }
-
-  private stopWechatToolProgress(callId: string): void {
-    const timer = this.wechatToolProgressTimers.get(callId);
-    if (!timer) return;
-    clearInterval(timer);
-    this.wechatToolProgressTimers.delete(callId);
   }
 
   private readonly backgroundAgentReportTimers = new Map<string, NodeJS.Timeout>();
@@ -1508,22 +1530,17 @@ export class AgentExecutionsService implements OnModuleInit {
     if (!task || !['completed', 'failed', 'cancelled', 'waiting_for_input'].includes(task.status) || typeof meta.conversationId !== 'string') return;
     const reportKey = task.status === 'waiting_for_input' ? `${task.status}:${task.pendingQuestion?.id ?? task.updatedAt.toISOString()}` : task.status;
     if (meta.reportedKey === reportKey) return;
-    let accepted = false;
-    this.db.transaction((tx) => {
-      const conversation = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, meta.conversationId as string), eq(agentExecutions.workspaceId, binding.workspaceId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
-      const current = tx.select().from(auditLogs).where(eq(auditLogs.id, bindingId)).get();
-      if (!conversation || ['running', 'waiting_for_input'].includes(conversation.status) || asRecord(current?.metadata)?.reportedKey === reportKey) return;
-      const output = task.displayMessages.filter((message) => message.role === 'assistant').map((message) => message.content).join('\n\n');
-      const note = `[后台 Agent 执行结果] ${JSON.stringify({ agentName: meta.agentName, agentId: task.agentId, executionId: task.id, runId: meta.invocationId, status: task.status, task: task.displayMessages.find((message) => message.role === 'user')?.content, output: output.slice(-24000), error: task.error, pendingQuestion: task.pendingQuestion })}\n仅向用户汇报这个已发生的结果；区分成功、失败、取消和待回答。不要重新派发任务、等待或轮询。`;
-      tx.update(agentExecutions).set(executionUpdates(conversation.id, { status: 'running', phase: 'model', error: null, errorCode: null, modelMessages: appendExecutionMessages(conversation.id, 'model', [{ role: 'user', content: note }]), updatedAt: new Date() })).where(eq(agentExecutions.id, conversation.id)).run();
-      tx.update(auditLogs).set({ metadata: { ...meta, reportedStatus: task.status, reportedKey: reportKey } }).where(eq(auditLogs.id, bindingId)).run();
-      this.openConversationReportWindow(tx, binding.workspaceId, conversation.id, conversation.displayMessages);
-      accepted = true;
-    });
-    if (accepted) {
-      await this.publishSnapshotForExecution(binding.workspaceId, meta.conversationId as string);
-      this.schedule({} as Request, 'personal', meta.conversationId as string);
+    const delivered = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, binding.workspaceId), eq(auditLogs.resource, task.id), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.format') = 'result'`)).all();
+    const since = task.displayMessages.filter((message) => message.role === 'user').at(-1)?.createdAt ?? task.createdAt.toISOString();
+    if (!task.pendingQuestion?.chatMessageExecutionId && !(task.status === 'completed' && delivered.some((row) => row.createdAt.toISOString() >= since))) {
+      const text = task.status === 'waiting_for_input' ? task.pendingQuestion?.question ?? '等待输入' : chatTerminalSummary(task.status, task.errorCode);
+      for (const [index, part] of splitWechatText(text).entries()) {
+        const result = await this.chatMessages.send({ workspaceId: binding.workspaceId, executionId: task.id }, { format: 'note', payload: { text: part }, dedupeKey: `platform:${reportKey}:${since}:${index}` });
+        if (result.status !== 'accepted') return;
+      }
     }
+    this.db.update(auditLogs).set({ metadata: { ...meta, reportedStatus: task.status, reportedKey: reportKey } }).where(eq(auditLogs.id, bindingId)).run();
+    await this.publishSnapshotForExecution(binding.workspaceId, meta.conversationId as string);
   }
 
   private async answerShell(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, input: AnswerAgentQuestionRequest, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
@@ -1705,9 +1722,8 @@ export class AgentExecutionsService implements OnModuleInit {
     this.projectTaskReportTimers.set(taskId, timer);
   }
 
-  // One automatic report turn per task settlement: the notification is model-only, so the transcript
-  // shows only the assistant's brief report. A busy conversation defers the report until it idles.
-  private async reportProjectTaskSettled(workspaceId: string, executionId: string, taskId: string, deferredAttempts = 0): Promise<void> {
+  // Legacy task settlements also use the channel; no model turn is needed.
+  private async reportProjectTaskSettled(workspaceId: string, executionId: string, taskId: string, _deferredAttempts = 0): Promise<void> {
     const task = await this.db.select(projectTaskColumns).from(chatProjectTasks).where(eq(chatProjectTasks.id, taskId)).get();
     if (!task || task.reportedAt) return;
     if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input') return;
@@ -1715,33 +1731,9 @@ export class AgentExecutionsService implements OnModuleInit {
     for (const subscription of this.projectTasks.subscriptionsFor(taskId)) {
       this.scheduleSubscriptionReport(workspaceId, subscription.subscriberExecutionId, taskId, subscription.id);
     }
-    const execution = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    if (execution.status === 'running' || execution.status === 'waiting_for_input') {
-      // A conversation blocked for hours keeps its unreported marker for the startup sweep instead of polling forever.
-      if (deferredAttempts < 240) this.scheduleProjectTaskReport(workspaceId, executionId, taskId, 15000, deferredAttempts + 1);
-      return;
-    }
-    const note = buildTaskReportNote(task, false);
-    let accepted = false;
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
-        status: 'running', phase: 'model', errorCode: null, error: null,
-        modelMessages: appendExecutionMessages(executionId, 'model', [{ role: 'user', content: note }]),
-        updatedAt: new Date(),
-      })).where(and(eq(agentExecutions.id, executionId), inArray(agentExecutions.status, ['completed', 'cancelled', 'failed']))).run();
-      if (updated.changes === 0) return;
-      accepted = true;
-      transaction.update(chatProjectTasks).set({ reportedAt: new Date() }).where(eq(chatProjectTasks.id, taskId)).run();
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: `chat_project_task.${task.status}`, resource: taskId, metadata: { executionId, taskId, report: true } }).run();
-      this.openConversationReportWindow(transaction, workspaceId, executionId, execution.displayMessages);
-    });
-    if (!accepted) {
-      if (deferredAttempts < 240) this.scheduleProjectTaskReport(workspaceId, executionId, taskId, 15000, deferredAttempts + 1);
-      return;
-    }
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    // The report turn runs outside an HTTP request; the workspace and model runtime resolve without one.
-    this.schedule({} as Request, 'personal', executionId);
+    const result = await this.deliverTaskReport(workspaceId, executionId, task);
+    if (!result) return;
+    this.db.update(chatProjectTasks).set({ reportedAt: new Date() }).where(eq(chatProjectTasks.id, taskId)).run();
   }
 
   // New subscriptions on an already-settled task report immediately rather than at next boot.
@@ -1779,101 +1771,48 @@ export class AgentExecutionsService implements OnModuleInit {
       return;
     }
     if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input') return;
-    const execution = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    if (execution.status === 'running' || execution.status === 'waiting_for_input') {
-      if (deferredAttempts < 240) this.scheduleSubscriptionReport(workspaceId, executionId, taskId, subscriptionId, 15000, deferredAttempts + 1);
-      return;
-    }
-    const note = buildTaskReportNote(task, true);
-    let accepted = false;
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
-        status: 'running', phase: 'model', errorCode: null, error: null,
-        modelMessages: appendExecutionMessages(executionId, 'model', [{ role: 'user', content: note }]),
-        updatedAt: new Date(),
-      })).where(and(eq(agentExecutions.id, executionId), inArray(agentExecutions.status, ['completed', 'cancelled', 'failed']))).run();
-      if (updated.changes === 0) return;
-      accepted = true;
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: `chat_project_task.${task.status}`, resource: taskId, metadata: { executionId, taskId, report: true, subscriptionId } }).run();
-      this.openConversationReportWindow(transaction, workspaceId, executionId, execution.displayMessages);
-    });
-    if (!accepted) {
-      if (deferredAttempts < 240) this.scheduleSubscriptionReport(workspaceId, executionId, taskId, subscriptionId, 15000, deferredAttempts + 1);
-      return;
-    }
-    this.projectTasks.consumeSubscription(subscriptionId);
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    this.schedule({} as Request, 'personal', executionId);
+    if (await this.deliverTaskReport(workspaceId, executionId, task, subscriptionId)) this.projectTasks.consumeSubscription(subscriptionId);
   }
 
   // One automatic report turn per settled Coder Run dispatched from this conversation. The caller
   // (ChatTeamRunReportsService) owns submission resolution, the note content and busy-deferral.
   async reportTeamRunSettled(workspaceId: string, executionId: string, submissionId: string, note: string): Promise<'reported' | 'busy'> {
-    const execution = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    if (execution.status === 'running' || execution.status === 'waiting_for_input') return 'busy';
-    let accepted = false;
-    let busy = false;
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
-        status: 'running', phase: 'model', errorCode: null, error: null,
-        modelMessages: appendExecutionMessages(executionId, 'model', [{ role: 'user', content: note }]),
-        updatedAt: new Date(),
-      })).where(and(eq(agentExecutions.id, executionId), inArray(agentExecutions.status, ['completed', 'cancelled', 'failed']))).run();
-      if (updated.changes === 0) { busy = true; return; }
-      accepted = true;
-      transaction.update(chatSubmissions).set({ reportedAt: new Date() }).where(eq(chatSubmissions.id, submissionId)).run();
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_team_run.reported', resource: submissionId, metadata: { executionId, submissionId, report: true } }).run();
-    });
-    if (busy) return 'busy';
-    if (!accepted) return 'reported';
+    const submission = this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspaceId), eq(chatSubmissions.id, submissionId))).get();
+    if (!submission) return 'reported';
+    for (const [index, text] of splitWechatText(note).entries()) {
+      const result = await this.chatMessages.send({ workspaceId, executionId, agentName: 'Coder' }, { format: 'note', payload: { text }, dedupeKey: `team:${submissionId}:${index}:${createHash('sha256').update(note).digest('hex')}` });
+      if (result.status !== 'accepted') return 'busy';
+    }
+    this.db.update(chatSubmissions).set({ reportedAt: new Date() }).where(eq(chatSubmissions.id, submissionId)).run();
     await this.publishSnapshotForExecution(workspaceId, executionId);
-    // The report turn runs outside an HTTP request; the workspace and model runtime resolve without one.
-    this.schedule({} as Request, 'personal', executionId);
     return 'reported';
   }
 
-  // One progress report turn while the conversation has active background work. Unlike the
-  // one-shot settlement reports nothing is recorded per task or Run: the caller
-  // (ChatProgressReportsService) throttles by change signature and interval. A cancelled
-  // conversation stops receiving progress reports, matching the cancel-stops-reporting rule.
-  async reportActiveWorkProgress(workspaceId: string, executionId: string, note: string, progressReport: ChatProgressReport): Promise<'reported' | 'busy' | 'unavailable'> {
+  private async deliverTaskReport(workspaceId: string, executionId: string, task: typeof chatProjectTasks.$inferSelect, subscriptionId = ''): Promise<boolean> {
+    const key = `task:${task.id}:${task.status}:${task.updatedAt.toISOString()}:${subscriptionId}`;
+    const progress = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, {
+      format: 'progress', payload: { items: [{ kind: 'task', id: task.id, title: `项目任务 ${task.id}（${task.goal}）`, status: task.status }] }, dedupeKey: `${key}:progress`,
+    });
+    if (progress.status !== 'accepted') return false;
+    const output = task.status === 'waiting_for_input' ? task.pendingQuestion?.question : task.status === 'failed' ? `失败：${task.error || 'internal'}` : task.result || '完成（无结果输出）';
+    for (const [index, text] of splitWechatText(output || '').entries()) {
+      const result = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, { format: 'note', payload: { text }, dedupeKey: `${key}:output:${index}` });
+      if (result.status !== 'accepted') return false;
+    }
+    await this.publishSnapshotForExecution(workspaceId, executionId);
+    return true;
+  }
+
+  // Periodic structured fallback while background work is active. Agent progress takes priority.
+  async reportActiveWorkProgress(workspaceId: string, executionId: string, _note: string, progressReport: ChatProgressReport): Promise<'reported' | 'busy' | 'unavailable'> {
     const execution = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId).catch(() => null);
     if (!execution || execution.status === 'cancelled') return 'unavailable';
-    if (execution.status === 'running' || execution.status === 'waiting_for_input') return 'busy';
-    let accepted = false;
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
-        status: 'running', phase: 'model', errorCode: null, error: null,
-        modelMessages: appendExecutionMessages(executionId, 'model', [{ role: 'user', content: note }]),
-        updatedAt: new Date(),
-      })).where(and(eq(agentExecutions.id, executionId), inArray(agentExecutions.status, ['completed', 'failed']))).run();
-      if (updated.changes === 0) return;
-      accepted = true;
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_progress.reported', resource: executionId, metadata: { executionId, report: 'progress' } }).run();
-      this.openConversationReportWindow(transaction, workspaceId, executionId, execution.displayMessages);
-    });
-    if (!accepted) return 'busy';
+    const recent = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${executionId}`, sql`json_extract(${auditLogs.metadata}, '$.format') = 'progress'`)).orderBy(desc(auditLogs.createdAt)).get();
+    if (recent && Date.now() - recent.createdAt.getTime() < 300_000) return 'busy';
+    const result = await this.chatMessages.send({ workspaceId, executionId }, { format: 'progress', payload: progressReport });
+    if (result.status !== 'accepted') return 'unavailable';
     await this.publishSnapshotForExecution(workspaceId, executionId);
-    // The report turn runs outside an HTTP request; the workspace and model runtime resolve without one.
-    this.schedule({} as Request, 'personal', executionId, progressReport);
     return 'reported';
-  }
-
-  // A background report (project task settlement or periodic active-work progress) appends its
-  // reply to the execution's own message history, which Web already streams live. But the
-  // conversation's most recent 'conversation'-kind chatSubmissions row was frozen (completionStatus
-  // set, settled=true) when its own turn ended, and nothing else reopens that window — so a
-  // channel adapter whose delivery sweep only redelivers settled=false rows (WeChat, Feishu) never
-  // sees the new reply. Opening a fresh, narrowly-scoped row per report mirrors how upgrades.service
-  // already injects a mid-execution notification, and keeps the window just the new reply instead
-  // of replaying everything already delivered.
-  private openConversationReportWindow(transaction: AcceptanceTransaction, workspaceId: string, executionId: string, beforeMessages: StoredAgentDisplayMessage[]): void {
-    const chat = transaction.select({ id: externalChats.id }).from(externalChats).where(eq(externalChats.executionId, executionId)).limit(1).get();
-    if (!chat) return;
-    const reference: ChatTaskReference = { kind: 'conversation', executionId, afterMessageId: beforeMessages.at(-1)?.id ?? null, afterSequence: 0 };
-    transaction.insert(chatSubmissions).values({
-      id: `report_${randomUUID()}`, workspaceId, chatId: chat.id, executionId, message: '', target: { kind: 'conversation' }, reference,
-    }).run();
   }
 
   private async executeProjectTaskControlTool(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<void> {
@@ -1927,7 +1866,7 @@ export class AgentExecutionsService implements OnModuleInit {
       if (!execution || execution.status !== 'running') return;
       const calls = transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).all();
       if (!calls.length || calls.some((call) => call.status === 'running')) return;
-    const toolResults = calls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call), output: toolCallOutput(call, workspaceId) }));
+    const toolResults = calls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call, execution.modelMessages), output: toolCallOutput(call, workspaceId) }));
     const modelMessages = insertAgentToolResults(execution.modelMessages, toolResults);
     // A successful dispatch is already presented by its task card. Settle this Chat
     // turn without asking the model to write a second launch acknowledgement.
@@ -2112,15 +2051,19 @@ export class AgentExecutionsService implements OnModuleInit {
     this.activeModelRequests.set(execution.id, controller);
     const messageId = `msg_${randomUUID()}`;
     let partialText = '';
+    const bridge = await openChatRuntimeMcp({ definitions: [SEND_CHAT_MESSAGE_TOOL], execute: (name, input) => {
+      if (name !== 'send_chat_message') throw new BadRequestException('Unavailable delivery tool.');
+      return this.chatMessages.execute({ workspaceId, executionId: execution.id }, input, controller.signal);
+    } }, async () => { throw new BadRequestException('Use send_chat_message question.'); });
     try {
       // Recheck after async setup: cancellation may already have settled the conversation.
       const ready = await this.loadExecution(workspaceId, execution.agentId, execution.id);
       if (ready.status !== 'running') return this.toView(ready);
       const output = await this.agentRuntime.executeTurn({
         sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters: snapshot.agent.modelParameters,
-        projectDirectory: configuration.projectDirectory, systemPrompt: snapshot.agent.systemPrompt,
+        projectDirectory: configuration.projectDirectory, systemPrompt: `${snapshot.agent.systemPrompt}\n\n${chatDeliveryPolicy(snapshot.skills)}`,
         input: !existing?.externalSessionId && execution.modelMessages.length > 1 ? `Conversation history (context only; do not replay past operations):\n${JSON.stringify(execution.modelMessages.slice(0, -1))}\n\nCurrent user message:\n${input.content}` : runtimeInput, skills: snapshot.skills,
-        mcpServers: await this.executionMcpRuntimes(request, workspaceSlug, execution),
+        mcpServers: [...await this.executionMcpRuntimes(request, workspaceSlug, execution), { ...bridge.runtime, id: 'chat_delivery', name: 'Chat delivery' }],
         signal: controller.signal, correlation: { surface: 'agent', agentRunId: execution.id, agentExecutionId: execution.id },
         onTextDelta: (delta) => {
           partialText += delta;
@@ -2133,7 +2076,7 @@ export class AgentExecutionsService implements OnModuleInit {
           await this.publishSnapshotForExecution(workspaceId, execution.id);
         },
       });
-      if (!output.trim()) throw new Error('The Agent runtime returned no reply.');
+      if (!output.trim() && !this.db.select({ id: auditLogs.id }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, execution.id), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.format') = 'result'`, sql`${auditLogs.createdAt} >= ${execution.updatedAt.getTime()}`)).get()) throw new Error('The Agent runtime returned no reply.');
       this.db.transaction((transaction) => {
         transaction.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', pendingQuestion: null, error: null, errorCode: null,
           modelMessages: appendExecutionMessages(execution.id, 'model', [{ role: 'assistant', content: [{ type: 'text', text: output }] }]),
@@ -2152,6 +2095,7 @@ export class AgentExecutionsService implements OnModuleInit {
       await this.publishSnapshotForExecution(workspaceId, execution.id);
       throw error;
     } finally {
+      await bridge.close();
       this.activeModelRequests.delete(execution.id);
     }
   }
@@ -2235,6 +2179,7 @@ export class AgentExecutionsService implements OnModuleInit {
   async publishSnapshotForExecution(workspaceId: string, executionId: string): Promise<void> {
     const [execution] = await this.db.select(agentExecutionViewColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).limit(1);
     if (!execution) return;
+    if (['completed', 'failed', 'cancelled'].includes(execution.status)) this.chatMessages.retireQuestion(workspaceId, executionId);
     const view = await this.toView(execution);
     const status: AgentExecutionEventData = { kind: 'status', status: view.status, ...(view.conversationStatus ? { conversationStatus: view.conversationStatus } : {}), phase: view.phase, errorCode: view.errorCode, error: view.error };
     const [latestStatus] = await this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
@@ -2433,7 +2378,7 @@ function toolCallOutput(call: typeof agentToolCalls.$inferSelect, workspaceId: s
     : output;
   const expectedInput = call.status === 'failed' && isProtectedPlatformSkillId(workspaceId, call.skillId) && call.scriptPath
     ? platformToolManifest(call.packageFiles)[call.scriptPath]?.inputSchema
-    : undefined;
+    : call.status === 'failed' && call.mcpToolName && isChatAgentSkill(call.mcpToolName) ? CHAT_AGENT_TOOLS.find((tool) => tool.name === call.mcpToolName)?.inputSchema : undefined;
   const details = `${header}${boundedOutput}${expectedInput ? `\n\nExpected input for this tool (correct the request against it before retrying):\n${JSON.stringify(expectedInput)}` : ''}`;
   return call.status === 'completed' ? { type: 'text', value: details } : { type: 'error-text', value: details };
 }
@@ -2464,7 +2409,10 @@ function diagnosticModelMessages(messages: readonly StoredAgentModelMessage[], c
   return messages.map((message) => message.role === 'tool' ? { ...message, content: message.content.map((part) => references.has(part.toolCallId) ? { ...part, output: references.get(part.toolCallId)! } : part) } : message);
 }
 
-function modelToolName(call: typeof agentToolCalls.$inferSelect): string {
+function modelToolName(call: typeof agentToolCalls.$inferSelect, messages: readonly StoredAgentModelMessage[] = []): string {
+  for (const message of messages) {
+    if (message.role === 'assistant' && message.content.some((part) => part.type === 'tool-call' && part.toolCallId === call.toolCallId && part.toolName === CHAT_AGENT_SKILL_TOOL.name)) return CHAT_AGENT_SKILL_TOOL.name;
+  }
   if (call.toolName === 'builtin') return call.mcpToolName ?? 'builtin';
   if (call.toolName === 'mcp' && call.mcpServerId && call.mcpToolName) return `mcp_${call.mcpServerId}_${call.mcpToolName}`;
   // Script calls store the tool name the model used: a typed platform tool, or skill_script.
@@ -2612,23 +2560,4 @@ function createPendingQuestion(input: unknown): AgentPendingQuestion {
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-// The model-only settlement note appended to the owning conversation or to a subscribed one.
-// Historical Worktree merge outcomes remain reportable; new executor-managed Git choices are
-// summarized by the executor in the task result.
-function buildTaskReportNote(task: typeof chatProjectTasks.$inferSelect, subscribed: boolean): string {
-  const prefix = subscribed ? '[订阅项目任务提醒]' : '[后台项目任务提醒]';
-  const mergeNote = task.mergeStatus === 'merged' ? `改动已自动合并回分支 ${task.baseBranch ?? ''}，任务 worktree 已移除。`
-    : task.mergeStatus === 'merged_cleanup_pending' ? `改动已自动合并回分支 ${task.baseBranch ?? ''}；worktree ${task.worktreePath ?? ''} 未能自动清理，请手动删除。`
-      : task.mergeStatus === 'conflict' ? ''
-        : task.worktreePath ? `任务改动保留在 worktree ${task.worktreePath}（分支 ${task.worktreeBranch ?? ''}）。`
-          : '';
-  if (task.status === 'waiting_for_input') {
-    return `${prefix} 任务 ${task.id}（目录 ${task.projectDirectory}）正在等待用户回答：${task.pendingQuestion?.question ?? ''}（questionId: ${task.pendingQuestion?.id ?? ''}）。${mergeNote}请简要转述该问题，并说明用户可以直接在任务卡片中回答；不要向用户复述本提醒本身。`;
-  }
-  if (task.status === 'succeeded') {
-    return `${prefix} 任务 ${task.id}（目录 ${task.projectDirectory}）已完成。${mergeNote}任务结果摘要：${task.result ?? ''}。请用简短回复向用户汇报该结果；不要向用户复述本提醒本身。`;
-  }
-  return `${prefix} 任务 ${task.id}（目录 ${task.projectDirectory}）失败。错误：${task.error ?? '未知错误'}。请用简短回复向用户汇报失败原因；不要向用户复述本提醒本身。`;
 }

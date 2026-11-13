@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CHAT_AGENT_ID, SEND_CHAT_MESSAGE_TOOL, chatProgressText, chatTerminalSummary } from '@worklite/contracts';
+import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, agentExecutionEvents, agents, artifacts, auditLogs, chatChannels, chatSubmissions, externalChats, type Database } from '@worklite/db';
+import { eq } from 'drizzle-orm';
+import { ChatMessageChannelService } from './chat-message-channel.service';
+import { platformInputIssues } from './platform-failure';
+import { chatDeliveryPolicy } from './chat-delivery-policy';
+
+let db: Database;
+let service: ChatMessageChannelService;
+const source = { workspaceId: 'workspace_personal', executionId: 'worker' };
+const note = { format: 'note', payload: { text: '实质发现' } };
+const progress = { format: 'progress', payload: { text: '模型自述不得渲染', items: [{ kind: 'agent', id: 'worker', title: '@Agent', status: 'running', stage: '实现', progress: '已完成接口' }] } };
+function row(id = 'chat') { return db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, id)).get()!; }
+function sent() { return db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.sent')).all(); }
+beforeEach(async () => {
+  db = createDb(':memory:'); await initializeDatabase(db);
+  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected', feishuEnabled: true, feishuStatus: 'connected' }).run();
+  db.insert(agents).values({ id: 'agent', workspaceId: source.workspaceId, name: 'Agent', systemPrompt: '', responsibility: '', model: '' }).run();
+  db.insert(agentExecutions).values([
+    { id: 'chat', workspaceId: source.workspaceId, agentId: CHAT_AGENT_ID, status: 'completed' },
+    { id: 'other', workspaceId: source.workspaceId, agentId: CHAT_AGENT_ID, status: 'running' },
+    { id: 'worker', workspaceId: source.workspaceId, agentId: 'agent', status: 'running' },
+  ]).run();
+  db.insert(auditLogs).values({ id: 'binding', workspaceId: source.workspaceId, resource: 'worker', action: 'chat_agent.dispatched', metadata: { conversationId: 'chat' } }).run();
+  service = new ChatMessageChannelService(db);
+});
+afterEach(() => db.$client.close());
+
+describe('bound Agent → Chat delivery', () => {
+  it('appends assistant provenance without changing turn state, model context or queued input', async () => {
+    db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
+    const before = row(); const receipt = await service.send(source, note);
+    expect(receipt).toMatchObject({ status: 'accepted', seq: 1 });
+    expect(row()).toMatchObject({ status: 'running', modelMessages: before.modelMessages, queuedMessages: before.queuedMessages });
+    expect(row().displayMessages[0]).toMatchObject({ role: 'assistant', content: '实质发现', agentMessage: { executionId: 'worker', agentName: 'Agent', format: 'note', seq: 1, late: false } });
+    expect(row('other').displayMessages).toEqual([]);
+    expect(db.select().from(agentExecutionEvents).all()[0]).toMatchObject({ kind: 'agent_message' });
+  });
+  it.each(['conversationId', 'executionId', 'status', 'seq'])('rejects caller supplied %s at schema and service boundaries', async (key) => {
+    const input = { ...note, [key]: 'other' };
+    expect(platformInputIssues(input, SEND_CHAT_MESSAGE_TOOL.inputSchema).length).toBeGreaterThan(0);
+    expect(await service.send(source, input)).toMatchObject({ status: 'rejected', reason: 'invalid_schema' });
+    expect(row('other').displayMessages).toEqual([]);
+  });
+  it('deduplicates keyed and hash retries, including simultaneous calls, and allocates monotonic seq', async () => {
+    const results = await Promise.all([service.send(source, note), service.send(source, note), service.send(source, { ...note, dedupeKey: 'stable' }), service.send(source, { ...note, dedupeKey: 'stable' })]);
+    expect(results.map((item) => item.seq)).toEqual([1, 1, 2, 2]);
+    expect(row().displayMessages).toHaveLength(2); expect(sent()).toHaveLength(2);
+    const restarted = new ChatMessageChannelService(db);
+    expect(await restarted.send(source, note)).toEqual(results[0]);
+  });
+  it('hashes equivalent structured content independently of object property order', async () => {
+    const first = await service.send(source, progress);
+    const second = await service.send(source, { payload: { items: [{ progress: '已完成接口', stage: '实现', status: 'running', title: '@Agent', id: 'worker', kind: 'agent' }], text: '模型自述不得渲染' }, format: 'progress' });
+    expect(second).toEqual(first); expect(sent()).toHaveLength(1);
+  });
+
+  it('rejects and audits out-of-order trusted source sequence without writing transcript', async () => {
+    await service.send({ ...source, seq: 4 }, note);
+    expect(await service.send({ ...source, seq: 3 }, { ...note, payload: { text: 'late sequence' } })).toMatchObject({ status: 'rejected', reason: 'out_of_order', seq: 3 });
+    expect(row().displayMessages).toHaveLength(1);
+    expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.rejected')).get()!.metadata).toMatchObject({ reason: 'out_of_order', seq: 3 });
+  });
+  it('accepts late note/progress with provenance, but rejects terminal result/question', async () => {
+    db.update(agentExecutions).set({ status: 'failed', errorCode: 'internal' }).where(eq(agentExecutions.id, 'worker')).run();
+    expect(await service.send(source, note)).toMatchObject({ status: 'accepted' });
+    expect(await service.send(source, progress)).toMatchObject({ status: 'accepted' });
+    expect(row().displayMessages.every((message) => message.agentMessage?.late)).toBe(true);
+    expect(await service.send(source, { format: 'result', payload: { text: '假成功' } })).toMatchObject({ reason: 'execution_terminal' });
+    expect(await service.send(source, { format: 'question', payload: { question: '继续？' } })).toMatchObject({ reason: 'execution_terminal' });
+    expect(row('worker').status).toBe('failed'); expect(row().status).toBe('completed');
+  });
+  it('enforces UTF-8 byte limits rather than character counts', async () => {
+    expect(await service.send(source, { ...note, payload: { text: '中'.repeat(1167) } })).toMatchObject({ reason: 'message_too_large' });
+    expect(await service.send(source, { ...note, payload: { text: '中'.repeat(1166) } })).toMatchObject({ status: 'accepted' });
+  });
+  it('coalesces fast progress and opens a delayed summary delivery window', async () => {
+    db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId: 'chat' }).run();
+    const first = await service.send(source, progress);
+    db.update(chatSubmissions).set({ settled: true }).run();
+    const second = await service.send(source, { ...progress, payload: { ...progress.payload, items: [{ ...progress.payload.items[0], progress: '新的进展' }] } });
+    expect(second).toMatchObject({ status: 'accepted', seq: 2, messageId: first.messageId, merged: true });
+    expect(row().displayMessages).toHaveLength(1);
+    const windows = db.select().from(chatSubmissions).all();
+    expect(windows).toHaveLength(2);
+    expect(windows[1].reference).toMatchObject({ deliverAfter: expect.any(String) });
+    expect(row().displayMessages[0].content).toContain('新的进展');
+    expect(row().displayMessages[0].content).not.toContain('模型自述');
+  });
+  it('does not consume an existing pending question with a note', async () => {
+    const question = { id: 'existing', question: '回答？', options: [], createdAt: new Date().toISOString() };
+    db.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question }).where(eq(agentExecutions.id, 'chat')).run();
+    await service.send(source, note);
+    expect(row()).toMatchObject({ status: 'waiting_for_input', pendingQuestion: question });
+    expect(await service.send(source, { format: 'question', payload: { question: '冲突？' } })).toMatchObject({ reason: 'question_already_pending' });
+  });
+  it('commits the question event and both pending states atomically, answers the same live operation', async () => {
+    const events: unknown[] = []; service.subscribe((event) => events.push(event));
+    const controller = new AbortController();
+    const pending = service.execute(source, { format: 'question', payload: { question: '选择方案？', options: ['A', 'B'] } }, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(row().status).toBe('waiting_for_input'); expect(row('worker').status).toBe('waiting_for_input');
+    expect(events).toHaveLength(1);
+    const id = row().pendingQuestion!.id;
+    expect(() => service.answer(source.workspaceId, 'other', id, 'A')).toThrow();
+    service.answer(source.workspaceId, 'chat', id, 'A');
+    expect(JSON.parse(await pending)).toMatchObject({ status: 'accepted', answer: 'A' });
+    expect(row()).toMatchObject({ status: 'completed', pendingQuestion: null });
+    expect(row('worker')).toMatchObject({ status: 'running', pendingQuestion: null });
+    expect(row().modelMessages).toEqual([]);
+  });
+  it('rolls back question state and transcript if its event cannot commit', async () => {
+    db.$client.exec("CREATE TRIGGER reject_agent_message BEFORE INSERT ON agent_execution_events BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+    await expect(service.send(source, { format: 'question', payload: { question: 'Q' } })).rejects.toThrow('write failed');
+    expect(row()).toMatchObject({ status: 'completed', pendingQuestion: null, displayMessages: [] });
+    expect(row('worker').status).toBe('running'); expect(sent()).toHaveLength(0);
+  });
+  it('rejects text-only question and missing/expired bindings explicitly', async () => {
+    expect(await service.send(source, { format: 'question', payload: { text: '幽灵问题' } })).toMatchObject({ reason: 'invalid_schema' });
+    db.delete(auditLogs).where(eq(auditLogs.id, 'binding')).run();
+    expect(await service.send(source, note)).toMatchObject({ reason: 'channel_unbound' });
+    db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', executionId: 'chat' }).run();
+    expect(await service.send({ ...source, executionId: 'chat' }, note)).toMatchObject({ reason: 'channel_expired' });
+  });
+  it('rejects a disabled or known expired external channel rather than silently queueing', async () => {
+    db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'known-context', executionId: 'chat' }).run();
+    db.update(chatChannels).set({ wechatEnabled: false }).run();
+    expect(await service.send(source, note)).toMatchObject({ status: 'rejected', reason: 'channel_unbound' });
+    db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'error' }).run();
+    expect(await service.send(source, note)).toMatchObject({ status: 'rejected', reason: 'channel_expired' });
+    expect(row().displayMessages).toEqual([]);
+  });
+
+  it('delivers only registered workspace artifacts and records a result without claiming completion', async () => {
+    db.insert(artifacts).values({ id: 'art_report', workspaceId: source.workspaceId, name: 'report.md', format: 'markdown', content: 'report' }).run();
+    expect(await service.send(source, { format: 'artifact', payload: { artifactId: 'art_missing' } })).toMatchObject({ reason: 'artifact_unavailable' });
+    expect(await service.send(source, { format: 'result', payload: { text: '报告', attachments: ['art_report'] } })).toMatchObject({ status: 'accepted' });
+    expect(row().displayMessages[0].content).toContain('[report.md](/api/artifacts/art_report/content?download=true)');
+    expect(row('worker').status).toBe('running'); expect(sent()[0].metadata.format).toBe('result');
+  });
+});
+
+describe('channel rendering and policy', () => {
+  it('folds whole items without truncation or including model text and stays within 3500 bytes', () => {
+    const report = { items: Array.from({ length: 100 }, (_, i) => ({ kind: 'agent' as const, id: String(i), title: `@Agent-${i}`, status: 'running', stage: '实现', progress: '完整字段'.repeat(50) })) };
+    const text = chatProgressText(report, '2026-11-13T10:00:00Z');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3500); expect(text).toContain('…另有'); expect(text).toContain('完整字段'.repeat(50));
+    expect(chatTerminalSummary('completed')).toBe('完成（无结果输出）'); expect(chatTerminalSummary('failed', 'provider')).toBe('失败：provider'); expect(chatTerminalSummary('cancelled')).toBe('已取消');
+  });
+  it('captures package policy per invocation and preserves mechanical constraints', () => {
+    const skills = [{ name: 'chat-delivery', instructions: '仅在方向转折时汇报' }];
+    const activePolicy = chatDeliveryPolicy(skills);
+    skills[0].instructions = '每个里程碑汇报';
+    expect(activePolicy).toContain('仅在方向转折时汇报'); expect(activePolicy).not.toContain('每个里程碑汇报');
+    expect(chatDeliveryPolicy(skills)).toContain('每个里程碑汇报'); expect(activePolicy).toContain('cannot be overridden');
+  });
+});
+
+describe('question retry lifecycle', () => {
+  it('shares a pending question waiter and replays the recorded answer after restart', async () => {
+    const input = { format: 'question', payload: { question: 'Continue?' }, dedupeKey: 'q' };
+    const controller = new AbortController();
+    const first = service.execute(source, input, controller.signal);
+    const retry = service.execute(source, input, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const questionId = row().pendingQuestion!.id;
+    service.answer(source.workspaceId, 'chat', questionId, 'yes');
+    expect(await first).toBe(await retry);
+    expect(await new ChatMessageChannelService(db).execute(source, input, controller.signal)).toBe(await first);
+    expect(row().displayMessages.filter((message) => message.agentMessage?.format === 'question')).toHaveLength(1);
+  });
+});

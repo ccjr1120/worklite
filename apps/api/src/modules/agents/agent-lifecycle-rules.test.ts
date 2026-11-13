@@ -20,6 +20,7 @@ let directory: string;
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   db?.$client.close();
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
@@ -27,6 +28,9 @@ afterEach(() => {
 async function setup() {
   mkdirSync('.data', { recursive: true });
   directory = mkdtempSync(resolve('.data/test-agent-rules-'));
+  // This in-memory fixture must not inherit a host/Gateway test registry. Production
+  // migration still honors PORTKEY_GATEWAY_DB_PATH; restore the ambient value after each test.
+  vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', undefined);
   db = createDb(':memory:');
   await initializeDatabase(db);
   const root = join(directory, 'agents');
@@ -36,6 +40,19 @@ async function setup() {
   const service = new AgentsService(db, new WorkspaceService(db), resources as never);
   const lead = await service.create(request, 'personal', { ...definition, name: 'lead' });
   return { service, catalog, root, lead, resources };
+}
+
+async function assertLegacyProviderMigration() {
+  const { service, catalog, root } = await setup();
+  const agent = await service.create(request, 'personal', { ...definition, name: 'legacy' });
+  const path = join(root, 'legacy', 'AGENT.md');
+  writeFileSync(path, `---\nid: ${agent.id}\nname: legacy\nresponsibility: Work\nproviderId: codex-provider\nmodel: gpt-test\nruntime: {kind: native}\n---\n\nKeep the original instructions.`);
+  catalog.refresh(workspace);
+  const migrated = await service.get(request, 'personal', agent.id);
+  expect(migrated).toMatchObject({ providerId: null, model: 'gpt-test', runtime: { kind: 'codex' }, systemPrompt: 'Keep the original instructions.' });
+  expect(readFileSync(path, 'utf8')).not.toContain('codex-provider');
+  initializeAgentFiles(db, root);
+  expect((await service.get(request, 'personal', agent.id)).runtime?.kind).toBe('codex');
 }
 
 describe('Agent ownership and transactional package lifecycle', () => {
@@ -65,16 +82,20 @@ describe('Agent ownership and transactional package lifecycle', () => {
   });
 
   it('rewrites an existing file-backed Codex Provider reference without resurrecting it in SQL', async () => {
-    const { service, catalog, root } = await setup();
-    const agent = await service.create(request, 'personal', { ...definition, name: 'legacy' });
-    const path = join(root, 'legacy', 'AGENT.md');
-    writeFileSync(path, `---\nid: ${agent.id}\nname: legacy\nresponsibility: Work\nproviderId: codex-provider\nmodel: gpt-test\nruntime: {kind: native}\n---\n\nKeep the original instructions.`);
-    catalog.refresh(workspace);
-    const migrated = await service.get(request, 'personal', agent.id);
-    expect(migrated).toMatchObject({ providerId: null, model: 'gpt-test', runtime: { kind: 'codex' }, systemPrompt: 'Keep the original instructions.' });
-    expect(readFileSync(path, 'utf8')).not.toContain('codex-provider');
-    initializeAgentFiles(db, root);
-    expect((await service.get(request, 'personal', agent.id)).runtime?.kind).toBe('codex');
+    await assertLegacyProviderMigration();
+  });
+
+  it('isolates file-backed migration from an ambient active Gateway Provider', async () => {
+    mkdirSync('.data', { recursive: true });
+    const ambientDirectory = mkdtempSync(resolve('.data/test-ambient-gateway-'));
+    const gatewayPath = join(ambientDirectory, 'gateway.db');
+    const gateway = createDb(gatewayPath);
+    try {
+      gateway.$client.exec("CREATE TABLE gateway_providers(id TEXT PRIMARY KEY, name TEXT, protocol TEXT); INSERT INTO gateway_providers VALUES ('codex-provider', 'codex', 'codex/responses')");
+    } finally { gateway.$client.close(); }
+    vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', gatewayPath);
+    try { await assertLegacyProviderMigration(); }
+    finally { rmSync(ambientDirectory, { recursive: true, force: true }); }
   });
 
   it('keeps a restored active Codex Provider selection when importing the Agent file again', async () => {

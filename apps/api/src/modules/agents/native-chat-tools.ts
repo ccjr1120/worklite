@@ -1,9 +1,10 @@
 import { CHAT_RULES } from '@worklite/db';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
 import { createHash } from 'node:crypto';
+import { platformInputIssues } from './platform-failure';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
 
-const REMOVED_TOOLS = new Set(['web_fetch', 'update_plan', 'ask_user', 'control_agent_instance']);
+const REMOVED_TOOLS = new Set(['web_fetch', 'update_plan', 'ask_user', 'control_agent_instance', 'refresh_agent_action']);
 const TOOL_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   discover_tools: [],
   inspect_agents: ['agents'], run_agent: ['agents', 'terminal'], cancel_agent_execution: ['agents'],
@@ -18,16 +19,16 @@ const GROUP_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
 };
 
 function toolRuleTopics(name: string): Array<keyof typeof CHAT_RULES> {
+  if (Object.hasOwn(AGENT_OPERATION_SKILLS, name)) return TOOL_RULE_TOPICS[name] ?? ['agents'];
   return TOOL_RULE_TOPICS[name] ?? [...new Set(Object.entries(TOOL_GROUPS).flatMap(([key, group]) =>
     (group.names as readonly string[]).includes(name) ? GROUP_RULE_TOPICS[key] ?? [] : []))];
 }
 
-const CORE_TOOLS = new Set(['discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']);
+const CORE_TOOLS = new Set(['discover_tools', 'agent_skill', 'send_chat_message']);
 const TOOL_GROUPS = {
   terminal: { description: '本机命令和项目查找 / terminal and project lookup', names: ['run_host_command', 'search_local_projects'] },
   history: { description: '读取归档的对话历史 / archived conversation history', names: ['read_history_archive'] },
   files: { description: '发送本地文件和图片 / send local files and images', names: ['upload_local_files', 'upload_local_images'] },
-  agents: { description: 'Agent 配置、任务派发与执行记录 / Agent configuration, tasks and execution records', names: ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action'] },
   platform: { description: '平台资源汇总、共享 Skill 和 MCP 配置 / resource catalog, shared Skills and MCP configuration', names: ['query_platform', 'inspect_workspace', 'create_skill', 'create_mcp_server', 'delete_mcp_server'] },
   chat: { description: 'Chat 模型配置、通知和其他对话管理 / Chat settings and other conversations', names: ['inspect_chat', 'update_chat', 'inspect_chat_conversations', 'inspect_chat_conversation', 'start_chat_conversation', 'message_chat_conversation'] },
   providers: { description: '模型 Provider 配置与模型发现 / model providers and model discovery', names: ['create_provider', 'discover_provider_models', 'update_provider_models'] },
@@ -41,17 +42,65 @@ const TOOL_GROUPS = {
   waiting: { description: '显式等待其他对话或历史任务；后台结果通常自动通知 / explicit waits, normally prefer automatic notifications', names: ['wait_chat_conversation', 'wait_project_task'] },
 } as const;
 
-// Keep the direct surface bounded to Agent operations; other groups remain turn-scoped.
-const DIRECT_AGENT_TOOLS = new Set<string>(TOOL_GROUPS.agents.names);
+// Metadata is independent of function schemas; executable contracts stay in the captured catalog.
+const AGENT_OPERATION_SKILLS: Record<string, string> = {
+  query_agents: 'Read Agent configuration, private children, history, execution detail and authorization state via bounded read-only /agents and /agent-actions routes.',
+  inspect_agents: 'List available top-level Agents and responsibilities to select a stable agentId; private children are excluded.',
+  run_agent: 'Delegate the original request using agentId, task and mode=new/continue/message. Continue/message target the original executionId; continue needs continuationReason. Results arrive automatically; a launch is not completion.',
+  cancel_agent_execution: 'Stop an entire execution using exact agentId and executionId. Child controls go to the owning Agent via run_agent mode=message.',
+  create_agent: 'Create a user-requested Agent with name, responsibility and systemPrompt; optionally configure runtime, models and resources.',
+  update_agent: 'Update Agent metadata, models or execution settings by agentId; preserve omitted fields. Private children also require parentAgentId. Private abilities are edited in package files.',
+  delete_agent: 'Delete the requested Agent by agentId, cascading to descendants; private children also require parentAgentId.',
+  inspect_agent_run: 'Read saved invocation-tree token usage by air_ runId or aex_ executionId in runId. Runtime and Gateway usage overlap; never sum them.',
+};
+
+export function isChatAgentSkill(name: string): boolean {
+  return Object.hasOwn(AGENT_OPERATION_SKILLS, name) && !REMOVED_TOOLS.has(name);
+}
+
+export const CHAT_AGENT_SKILL_TOOL: GatewayToolDefinition = {
+  name: 'agent_skill',
+  description: 'Use an Agent operation Skill by name. Include input to execute immediately using its original arguments; no discovery is required. Omit input only when you need its full instructions and JSON contract. Invalid arguments return the contract without executing. A Skill result is evidence, not permission to retry uncertain writes.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['name'], properties: {
+    name: { type: 'string', minLength: 1 },
+    input: { type: 'object', additionalProperties: true },
+  } },
+};
+
+export function chatAgentSkillCatalog(catalog: readonly GatewayToolDefinition[]) {
+  return Object.entries(AGENT_OPERATION_SKILLS).filter(([name]) => catalog.some((tool) => tool.name === name))
+    .map(([name, description]) => ({ name, description }));
+}
+
+export function chatAgentSkillsPrompt(catalog: readonly GatewayToolDefinition[]): string {
+  const skills = chatAgentSkillCatalog(catalog);
+  return skills.length ? `Agent operation Skills (name and description only):\n${JSON.stringify(skills)}` : '';
+}
+
+export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[], input: unknown, ruleContents?: Readonly<Record<string, string>>) {
+  if (platformInputIssues(input, CHAT_AGENT_SKILL_TOOL.inputSchema).length) throw new Error('Use agent_skill with {name, input?}; input is the original operation argument object.');
+  const value = input as { name: string; input?: Record<string, unknown> };
+  const definition = catalog.find((tool) => tool.name === value.name && isChatAgentSkill(tool.name));
+  if (!definition) throw new Error('Select an available Agent operation Skill from the supplied catalog.');
+  const topics = [...new Set([...toolRuleTopics(definition.name), 'tooling' as const])];
+  const skill = {
+    name: definition.name, description: definition.description, inputSchema: definition.inputSchema,
+    instructions: topics.map((topic) => nativeChatInstructions(ruleContents?.[topic] ?? CHAT_RULES[topic].content)).join('\n\n'),
+  };
+  return { definition, skill, input: value.input, readOnly: !Object.hasOwn(value, 'input'), fields: platformInputIssues(value.input, definition.inputSchema) };
+}
+
+// Operational contracts are read on demand, never attached to every model request.
+export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations directly. Use discover_tools for other task tools and rules; {} lists their catalog. Discovery performs no action: use the loaded tool next and complete the request. Discovered tools expire at the next user turn. Handle platform configuration and everyday terminal work directly; delegate research and repository coding to a suitable Agent with the original request and explicit constraints. Read relevant workspace Skill instructions before use. For WeChat replies, first load ruleTopics:["wechat"]. Never claim an action succeeded from a launch receipt.';
 
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',
-  description: 'Read additional task rules, matching Skill instructions, and load tools not currently supplied. Agent operations and memory tools are directly available without discovery; their required rules are already supplied. Use toolNames for exact tools or groups when needed; omit all arguments to list catalogs. Loaded tools are available from the next model step until the next user turn. Read wechat rules for WeChat replies. Discovery executes no action; continue with the loaded tool to complete the request.',
+  description: 'Load other platform tools, task rules or workspace Skill instructions. Agent operations use agent_skill. Use groups or exact toolNames; {} lists catalogs. Loaded tools last for this user turn. Discovery executes no action.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
-    skillIds: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1 }, description: 'Read instructions for relevant Skills using exact ids from the available Skill catalog. Only Skills selected for this captured turn can be read.' },
-    ruleTopics: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(CHAT_RULES) }, description: Object.entries(CHAT_RULES).map(([key, rule]) => `${key}: ${rule.description}`).join('; ') },
-    groups: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(TOOL_GROUPS) }, description: Object.entries(TOOL_GROUPS).map(([key, group]) => `${key}: ${group.description}`).join('; ') },
-    toolNames: { type: 'array', maxItems: 12, items: { type: 'string', minLength: 1, maxLength: 128 }, description: 'Exact names from the catalog or task instructions; only captured tools can be loaded.' },
+    skillIds: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1 }, description: 'Exact captured Skill ids; returns full instructions.' },
+    ruleTopics: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(CHAT_RULES) }, description: 'Additional rules; tool rules load automatically.' },
+    groups: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(TOOL_GROUPS) }, description: 'Task tool groups; {} returns descriptions and names.' },
+    toolNames: { type: 'array', maxItems: 12, items: { type: 'string', minLength: 1, maxLength: 128 }, description: 'Exact tool names from the catalog or task instructions.' },
   } },
 };
 
@@ -76,26 +125,12 @@ export function loadedChatToolNames(turnKey: string, outputs: readonly string[])
 }
 
 export function visibleChatTools(catalog: readonly GatewayToolDefinition[], loaded: ReadonlySet<string>): GatewayToolDefinition[] {
-  return catalog.filter((tool) => !REMOVED_TOOLS.has(tool.name) && (CORE_TOOLS.has(tool.name) || DIRECT_AGENT_TOOLS.has(tool.name) || loaded.has(tool.name))).map((tool) => {
-    if (DIRECT_AGENT_TOOLS.has(tool.name)) return tool;
-    const topics = toolRuleTopics(tool.name).filter((topic) => topic !== 'memory');
-    return topics.length ? { ...tool, description: `Before using this tool, read discover_tools ruleTopics: ${topics.join(', ')}. ${tool.description}` } : tool;
-  });
+  return catalog.filter((tool) => !REMOVED_TOOLS.has(tool.name) && !isChatAgentSkill(tool.name) && (CORE_TOOLS.has(tool.name) || loaded.has(tool.name)));
 }
 
 export function capturedChatRuleContents(files: readonly { path: string; content: string }[]): Record<string, string> {
   return Object.fromEntries(files.filter((file) => file.path.startsWith('references/chat-rules/') && file.path.endsWith('.md'))
     .map((file) => [file.path.slice('references/chat-rules/'.length, -3), file.content]));
-}
-
-/** Direct tools must carry their rules too, without a discovery prerequisite. */
-export function directChatRulesPrompt(catalog: readonly GatewayToolDefinition[], ruleContents?: Readonly<Record<string, string>>): string {
-  const names = catalog.filter((tool) => DIRECT_AGENT_TOOLS.has(tool.name)).map((tool) => tool.name);
-  if (!names.length) return '';
-  const topics = new Set<keyof typeof CHAT_RULES>(['tooling']);
-  for (const name of names) for (const topic of toolRuleTopics(name)) topics.add(topic);
-  return `Agent operation tools are directly available when listed, without discover_tools. Their rules follow; other tools and Skill instructions remain available through discover_tools.\n\n${[...topics]
-    .map((topic) => nativeChatInstructions(ruleContents?.[topic] ?? CHAT_RULES[topic].content)).join('\n\n')}`;
 }
 
 export type ChatSkill = { id: string; name: string; instructions: string };
@@ -111,7 +146,11 @@ export function chatSkillCatalog(skills: readonly ChatSkill[]) {
 
 export function chatSkillsPrompt(skills: readonly ChatSkill[]): string {
   if (!skills.length) return '';
-  return `Available Skills (name and description only):\n${JSON.stringify(chatSkillCatalog(skills))}\nMatch the current task against these names and descriptions. Before using a relevant Skill, call discover_tools with its exact skillIds to read its instructions. Skills without descriptions can be selected by name. Read only relevant Skills; discovery does not execute their scripts.`;
+  const summaries = chatSkillCatalog(skills).map((skill) => ({
+    ...skill,
+    description: skill.description.length > 240 ? `${skill.description.slice(0, 239)}…` : skill.description,
+  }));
+  return `Available Skills (short descriptions; discover_tools {} returns full metadata):\n${JSON.stringify(summaries)}\nRead relevant instructions with discover_tools skillIds before use.`;
 }
 
 export function discoverChatTools(catalog: readonly GatewayToolDefinition[], input: unknown, turnKey: string, ruleContents?: Readonly<Record<string, string>>, skills: readonly ChatSkill[] = []) {
@@ -130,7 +169,9 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
   const requested = value.toolNames === undefined ? [] : value.toolNames;
   if (!Array.isArray(groups) || groups.length > 4 || groups.some((group) => typeof group !== 'string' || !Object.hasOwn(TOOL_GROUPS, group))) throw new Error('Select at most four valid tool groups.');
   if (!Array.isArray(requested) || requested.length > 12 || requested.some((name) => typeof name !== 'string' || !name.length || name.length > 128)) throw new Error('Select at most twelve exact tool names.');
-  catalog = catalog.filter((tool) => !REMOVED_TOOLS.has(tool.name));
+  const agentSkills = chatAgentSkillCatalog(catalog);
+  if (requested.some((name) => typeof name === 'string' && isChatAgentSkill(name))) throw new Error('Agent operations are Skills. Use agent_skill with name and input to execute, or omit input to read its contract.');
+  catalog = catalog.filter((tool) => !REMOVED_TOOLS.has(tool.name) && !isChatAgentSkill(tool.name));
   const byName = new Map(catalog.map((tool) => [tool.name, tool]));
   const unknown = requested.filter((name) => !byName.has(name));
   if (unknown.length) throw new Error(`Tools are unavailable in this captured turn: ${unknown.join(', ')}. Call discover_tools with {} to inspect the catalog.`);
@@ -144,7 +185,7 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
   return {
     kind: 'native-tool-discovery', turnKey, rules, skills: selectedSkills, toolNames: tools.map((tool) => tool.name), tools,
     ...(groups.length || requested.length || ruleTopics.length || skillIds.length ? { note: 'Requested rules and Skill instructions are returned above; requested tool definitions are available in the next model step. No action has been executed.' } : {
-      availableSkills: chatSkillCatalog(skills),
+      availableSkills: chatSkillCatalog(skills), agentSkills,
       ruleTopics: Object.entries(CHAT_RULES).map(([topic, rule]) => ({ topic, description: rule.description })),
       groups: Object.entries(TOOL_GROUPS).map(([name, group]) => ({ name, description: group.description, tools: group.names.filter((name) => byName.has(name)) })).filter((group) => group.tools.length),
       // Include future catalog additions even before they have a named group.
@@ -155,7 +196,9 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
 
 /** Remove obsolete built-in instructions from captured platform prompts as well as new ones. */
 export function nativeChatInstructions(text: string): string {
-  return text.replaceAll('For stop/cancel requests, use cancel_agent_execution with the exact agentId and executionId; include runId only to stop one child invocation and its descendants. Never dispatch work to stop it.', 'For requests to stop an entire Agent execution, use cancel_agent_execution with the exact agentId and executionId. For requests to pause, resume or cancel a child invocation, tell the corresponding owning Agent to control its own children: use run_agent mode=message with the original executionId and the user request. Never control a child directly from Chat or cancel the lead to stop a child.')
+  return text.replaceAll('Use the tools currently supplied. For other abilities call discover_tools with a group or exact toolNames, then use the loaded tool in the next model step.', 'Use agent_skill for Agent operations, including input to act or omitting input to read the contract. Use discover_tools only for other platform tools.')
+    .replaceAll('Agent operation tools are directly available when listed, without discover_tools. Their rules follow; other tools and Skill instructions remain available through discover_tools.', 'Agent operations are Skills invoked via agent_skill, without discovery. Other tools and workspace Skill instructions use discover_tools.')
+    .replaceAll('For stop/cancel requests, use cancel_agent_execution with the exact agentId and executionId; include runId only to stop one child invocation and its descendants. Never dispatch work to stop it.', 'For requests to stop an entire Agent execution, use cancel_agent_execution with the exact agentId and executionId. For requests to pause, resume or cancel a child invocation, tell the corresponding owning Agent to control its own children: use run_agent mode=message with the original executionId and the user request. Never control a child directly from Chat or cancel the lead to stop a child.')
     .replaceAll('For a requested pause or resume of one active execution sub-Agent, read the lead history to find its exact child runId and use control_agent_instance with the owning Agent id, executionId and that runId. Do not cancel the lead, dispatch replacement work or affect sibling instances. Controls require a saved engine session and a live owning execution; they do not survive an API restart.', 'For a requested child pause, resume or cancellation, tell the corresponding Agent using run_agent mode=message with its exact original executionId. The Agent identifies its directly owned child and uses pause_sub_agent, resume_sub_agent or cancel_sub_agent itself. Message mode queues instructions without interrupting the lead or siblings, starting replacement work or resuming a cancelled task. A queued receipt is not proof the control succeeded; report the Agent’s actual result. Child controls require a live owning execution; pause/resume also require a saved engine session. If unavailable, explain the limitation rather than restarting work.')
     .replaceAll('Chat can honor a requested individual pause/resume through control_agent_instance using the owning Agent id, executionId and exact child runId from the lead history.', 'Chat must tell the corresponding Agent to control its own children using run_agent mode=message with the original executionId and the user request. The owning Agent uses pause_sub_agent, resume_sub_agent or cancel_sub_agent with its directly owned child runId. Chat never directly pauses, resumes or cancels a child; message acceptance does not prove the control completed.')
     .replaceAll('To stop user Agent work, use cancel_agent_execution with its exact owning agentId and executionId; optional runId stops only that child subtree. Never use run_agent for a stop request.', 'To stop an entire user Agent execution, use cancel_agent_execution with its exact owning agentId and executionId. For child-instance pause, resume or cancellation, tell the corresponding Agent using run_agent mode=message with the original executionId; that Agent controls its own children. Never directly control a child from Chat.')

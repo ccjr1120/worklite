@@ -1,3 +1,4 @@
+import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
 import { CHAT_ROLE_PROMPT, CHAT_RULES } from './chat-rules';
 import { migrateCodexProviders } from './migrate-codex-providers';
 import { migrateNativeChat } from './migrate-native-chat';
@@ -20,7 +21,7 @@ import type { StoredAgentModelMessage } from './schema';
 const CHAT_PROMPT = CHAT_ROLE_PROMPT;
 const WORKLITE_PLATFORM_SKILL_MD = `# worklite-platform
 
-Use discover_tools to read operational rules by ruleTopics and load tools by groups or toolNames. Rule text is stored in references/chat-rules/*.md and is loaded on demand.`;
+Agent operations are Skills listed by name and description. Use agent_skill with name and original input to execute immediately; omit input to read the full contract and rules. Use discover_tools for other operational rules by ruleTopics and tools by groups or toolNames. Rule text is stored in references/chat-rules/*.md and is loaded on demand.`;
 
 const WORKLITE_PLATFORM_LIB_MJS = `import { createHash } from 'node:crypto';
 const baseUrl = process.env.WORKLITE_API_URL;
@@ -206,7 +207,6 @@ const WORKLITE_PLATFORM_TOOL_SPECS: Array<[path: string, description: string, in
       description: { type: 'string', minLength: 1, maxLength: 200, pattern: String.raw`^[^/\\\x00-\x1f\x7f\u2028\u2029]+$`, description: 'Optional single-line image description, without path separators. Defaults to an image number.' },
     }, ['path']) },
   }, ['files'])],
-  ['scripts/refresh-agent-action.mjs', 'Refresh the exact pending Agent authorization actionId when the user requests a fresh code. Returns qrImage.markdown for native image delivery, scanUrl for the same session and expiresAt. Share the returned markdown verbatim; a waiting authorization is not task completion.', toolInput({ actionId: toolString() }, ['actionId'])],
   ['scripts/create-agent.mjs', 'Create a persistent Agent requested by the user. Choose native, Codex or Claude Code execution; configure a saved provider/model or collaboration.publicModels for native execution. Collaboration is optional for a standalone Agent. Native Agents support collaboration.privateTools, persisted as tools/*.yaml in their own ~/.worklite/agents package, never in the shared Skills catalog. Agent prompts and metadata persist in AGENT.md; child Agents persist in subagents/.', toolInput({ parentAgentId: toolString('Optional parent Agent id; the sub-Agent is created and assigned atomically.'), runtime: { type: 'object' }, providerId: { type: ['string', 'null'], description: 'Saved provider id from inspect_workspace; null clears the provider.' }, model: toolString('Model configured on the selected provider.'), name: toolString(), responsibility: toolString(), systemPrompt: toolString(), collaboration: { type: 'object' }, skillIds: { type: 'array', items: { type: 'string' } }, mcpServerIds: { type: 'array', items: { type: 'string' } } }, ['name', 'responsibility', 'systemPrompt'])],
   ['scripts/update-agent.mjs', 'Update Agent metadata, model or execution settings after reading current configuration. Private children require parentAgentId. Omitted fields are preserved. To add or change private Skills or Tools, use run_host_command to write the owning Agent package files directly; do not install new abilities through this API.', toolInput({ parentAgentId: toolString('Owning Agent id when updating a private sub-Agent.'), agentId: toolString(), runtime: { type: 'object' }, providerId: { type: ['string', 'null'], description: 'Saved provider id from inspect_workspace; null clears the provider.' }, model: toolString('Model configured on the selected provider.'), name: toolString(), responsibility: toolString(), systemPrompt: toolString(), collaboration: { type: ['object', 'null'] }, skillIds: { type: 'array', items: { type: 'string' } }, mcpServerIds: { type: 'array', items: { type: 'string' } } }, ['agentId'])],
   ['scripts/cancel-agent-execution.mjs', 'Stop an entire user Agent execution when explicitly requested. Supply the exact owning agentId and aex_ executionId from its launch receipt or saved records. Existing evidence is retained and interrupted work is not automatically replayed. To pause, resume or cancel a child, tell its owning Agent using run_agent mode=message with the original executionId; that Agent controls its own children.', toolInput({ agentId: toolString('Owning Agent id.'), executionId: toolString('Exact aex_ execution id.') }, ['agentId', 'executionId'])],
@@ -219,10 +219,16 @@ const WORKLITE_PLATFORM_TOOL_SPECS: Array<[path: string, description: string, in
     versions: { type: 'string', enum: ['latest', 'all', 'none'], description: 'Full immutable definitions to include: latest (default) only the newest published version, all every published version, none metadata only.' },
     runLimit: { type: 'integer', minimum: 0, maximum: 20, description: 'Recent Run summaries to return; defaults to 5.' },
   })],
-  ['scripts/query-platform.mjs', 'Query the internal WorkLite platform API for platform facts when no dedicated typed tool covers the route. Supported read-only GET prefixes: /workflows, /workflow-versions, /runs (an array of every Run by default; paged=1 or cursor with workflowId and limit returns { items, nextCursor } pages; latestSucceededPerWorkflow=1 returns the newest succeeded Run of each Workflow on its latest published version), /artifacts, /home/board-categories, /skills, /mcp-servers, /portkey-gateway, /coders (Coder list, detail, roles, /coders/:coderId/runs and /coders/:coderId/memories), /coder-groups, /coder-runs (including /coder-runs/status-counts: queued and active Run counts per Coder), /coder-documents, /chat/conversations, /chat/project-tasks, /chat/memories, /chat/channels, /usage, /audit-logs, /api-request-logs (local WorkLite API request timings kept for 3 days by default: the list filters by from, to, method, route, minDurationMs and statusClass and pages with nextCursor; /api-request-logs/stats ranks non-streaming routes by p95 duration), /platform/snapshot, /settings and /local-projects. Event streams are not supported. Large responses include a truncation marker with a bounded preview.', toolInput({
+  ['scripts/query-platform.mjs', 'Read non-Agent platform facts through an allowed site-relative GET. Supports /artifacts, /skills, /mcp-servers, /portkey-gateway, /chat/conversations, /chat/project-tasks, /chat/memories, /chat/channels, /usage, /audit-logs, /api-request-logs, /platform/snapshot, /settings and /local-projects. For /agents and /agent-actions use the query_agents Agent Skill. Responses redact secrets and bound large results.', toolInput({
     method: { type: 'string', enum: ['GET'], description: 'Only GET is allowed; omit it for GET.' },
-    path: toolString('Site-relative path beginning with /, such as /workflows or /workflow-versions/:versionId. Pass query parameters through query.'),
-    query: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] }, description: 'Optional flat scalar query parameters, such as limit or workflowId.' },
+    path: toolString('Site-relative path beginning with /, such as /artifacts. Pass query parameters through query.'),
+    query: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] }, description: 'Optional flat scalar query parameters, such as limit.' },
+    cursor: toolString('Pagination cursor from a previous page; sent as the cursor query parameter.'),
+  }, ['path'])],
+  ['scripts/query-agents.mjs', 'Read Agent configuration, owner-scoped sub-Agents, history, execution detail and authorization state through GET /agents or /agent-actions. Use inspect_agents to select top-level Agents and inspect_agent_run for token usage. Supports flat query parameters and cursor pagination; event streams are excluded. Responses redact secrets and bound large results.', toolInput({
+    method: { type: 'string', enum: ['GET'], description: 'Only GET is allowed; omit it for GET.' },
+    path: toolString('Site-relative path beginning with /, such as /agents/:agentId, /agents/:parentId/sub-agents/:childId, /agents/:agentId/history/:runId, /agents/:agentId/executions/:executionId or /agent-actions/:actionId. Pass query parameters through query.'),
+    query: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] }, description: 'Optional flat scalar query parameters, such as limit.' },
     cursor: toolString('Pagination cursor from a previous page; sent as the cursor query parameter.'),
   }, ['path'])],
   ['scripts/web-fetch.mjs', 'Fetch one public http(s) page and return its readable text with the page title. Redirects, response size and time are bounded, and the text is truncated with an explicit marker when it exceeds maxChars. Use it to read a known public URL; do not delegate web reading to a Coder Run.', toolInput({
@@ -619,11 +625,131 @@ const WORKLITE_PLATFORM_RUNTIME_TOOL_SPECS: Array<[key: string, name: string, de
 const WORKLITE_PLATFORM_TOOLS = Object.fromEntries([
   ...WORKLITE_PLATFORM_TOOL_SPECS.filter(([path]) => !path.includes('workflow') && !path.includes('coder') && path !== 'scripts/dispatch-task.mjs').map(([path, description, inputSchema]) => [path, {
     name: path.slice('scripts/'.length, -'.mjs'.length).replaceAll('-', '_'),
-    description: path === 'scripts/inspect-workspace.mjs' ? 'Read configured Providers, Skills, MCP servers, Agents, sub-Agent assignments, capability tools.' : path === 'scripts/query-platform.mjs' ? 'Read platform facts through an allowed site-relative GET: /agents, /artifacts, /skills, /mcp-servers, /portkey-gateway, /chat, /usage, /audit-logs, /api-request-logs, /platform/snapshot, /settings or /local-projects. Responses redact secrets and bound large results.' : description.replaceAll('Workflow Run', 'Agent execution'),
+    description: path === 'scripts/inspect-workspace.mjs' ? 'Read configured Providers, Skills, MCP servers, Agents, sub-Agent assignments, capability tools.' : description.replaceAll('Workflow Run', 'Agent execution'),
     inputSchema,
   }]),
+  ['@runtime/send-chat-message', SEND_CHAT_MESSAGE_TOOL],
   ...WORKLITE_PLATFORM_RUNTIME_TOOL_SPECS.map(([key, name, description, inputSchema]) => [key, { name, description, inputSchema }]),
 ]);
+
+// Keep bounded GET validation, redaction and pagination identical across read Skills.
+function readOnlyQueryScript(toolName: string, prefixes: readonly string[]): string {
+  return `#!/usr/bin/env node
+import { call, exactKeys, input, print, requiredString } from './lib.mjs';
+
+// Keep this result below the 60000-character Chat script-output limit and mark every omission.
+const MAX_OUTPUT_CHARS = 50000;
+const RESERVE_CHARS = 3000;
+const BACKSLASH = String.fromCharCode(92);
+const READ_PREFIXES = ${JSON.stringify(prefixes)};
+const SENSITIVE_KEYS = new Set(['apikey', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'secret', 'clientsecret', 'password', 'passwd', 'credential', 'credentials', 'authorization', 'privatekey', 'accesskey', 'sessionkey', 'bearer', 'cookie', 'encryptedstorage', 'storagestate', 'encryptedkey', 'encryptionkey']);
+
+const raw = input();
+exactKeys(raw, ['method', 'path', 'query', 'cursor']);
+if (raw.method !== undefined && raw.method !== 'GET') throw new Error('Only GET is allowed.');
+const path = requiredString(raw.path, 'path', 2000);
+const cursor = raw.cursor === undefined ? undefined : requiredString(raw.cursor, 'cursor', 2000);
+
+function reject(message) {
+  throw new Error(message + ' ${toolName} accepts one site-relative GET under a supported read-only prefix; pass query parameters through query.');
+}
+if (path.charAt(0) !== '/') reject('path must begin with /.');
+if (path.length < 2) reject('path must name a resource.');
+if (path.charAt(1) === '/') reject('Protocol-relative paths are not allowed.');
+if (path.charAt(path.length - 1) === '/') reject('path must not end with /.');
+if (path.indexOf('?') !== -1) reject('Put query parameters in query, not in path.');
+if (path.indexOf('#') !== -1) reject('Fragments are not allowed.');
+if (path.indexOf(':') !== -1) reject('Absolute URLs and protocols are not allowed.');
+if (path.indexOf(BACKSLASH) !== -1) reject('Backslashes are not allowed.');
+if (path.indexOf('//') !== -1) reject('Empty path segments are not allowed.');
+for (let index = 0; index < path.length; index += 1) {
+  const code = path.charCodeAt(index);
+  if (code < 32 || code === 127 || code === 32) reject('Control characters and spaces are not allowed; percent-encode them.');
+}
+for (const segment of path.slice(1).split('/')) {
+  if (!segment) reject('Empty path segments are not allowed.');
+  let decoded;
+  try { decoded = decodeURIComponent(segment); } catch { reject('Malformed percent-encoding in path.'); }
+  if (decoded === '.' || decoded === '..') reject('Path traversal is not allowed.');
+  if (decoded.indexOf('/') !== -1 || decoded.indexOf(BACKSLASH) !== -1) reject('Encoded path separators are not allowed.');
+  for (let index = 0; index < decoded.length; index += 1) {
+    const code = decoded.charCodeAt(index);
+    if (code < 32 || code === 127) reject('Control characters are not allowed.');
+  }
+}
+const allowed = READ_PREFIXES.some((prefix) => path === prefix || path.indexOf(prefix + '/') === 0);
+if (!allowed) reject('path is outside the supported read-only prefixes.');
+if (path.slice(-7) === '/events') reject('Event streams are not supported; read a saved execution or history record instead.');
+
+function normalizeQuery(value) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('query must be a flat object of string, number or boolean values.');
+  const keys = Object.keys(value);
+  if (keys.length > 30) throw new Error('query may contain at most 30 parameters.');
+  const normalized = {};
+  for (const key of keys) {
+    if (!key || key.length > 120) throw new Error('Every query key must be a non-empty string no longer than 120 characters.');
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') throw new Error('Unsupported query key: ' + key + '.');
+    for (let index = 0; index < key.length; index += 1) {
+      const code = key.charCodeAt(index);
+      if (code < 32 || code === 127) throw new Error('Query keys must not contain control characters.');
+    }
+    const item = value[key];
+    if (item === undefined || item === null) continue;
+    const type = typeof item;
+    if (type !== 'string' && type !== 'number' && type !== 'boolean') throw new Error('Query value for ' + key + ' must be a string, number or boolean.');
+    if (type === 'number' && !Number.isFinite(item)) throw new Error('Query number for ' + key + ' must be finite.');
+    if (type === 'string' && item.length > 2000) throw new Error('Query string for ' + key + ' must be no longer than 2000 characters.');
+    normalized[key] = item;
+  }
+  return normalized;
+}
+const query = normalizeQuery(raw.query);
+if (cursor !== undefined) query.cursor = cursor;
+const params = new URLSearchParams();
+for (const [key, value] of Object.entries(query)) params.set(key, String(value));
+const requestPath = path + (params.size > 0 ? '?' + params.toString() : '');
+// Internal API only: never follow a redirect out of the WorkLite host.
+const body = await call(requestPath, { redirect: 'error' });
+
+const redactedFields = [];
+function sensitiveKey(key) {
+  const normalized = key.toLowerCase().replaceAll('-', '').replaceAll('_', '').replaceAll(' ', '');
+  if (normalized === 'maskedkey' || normalized === 'maskedapikey' || normalized === 'hasapikey' || normalized === 'apikeyset') return false;
+  if (SENSITIVE_KEYS.has(normalized)) return true;
+  // Only suffix matches for short words so usage counters such as tokenCount stay readable.
+  if (normalized.includes('secret') || normalized.includes('password') || normalized.includes('credential')) return true;
+  return normalized.endsWith('apikey') || normalized.endsWith('accesskey') || normalized.endsWith('privatekey') || normalized.endsWith('token');
+}
+function redact(value, trail) {
+  if (Array.isArray(value)) return value.map((item, index) => redact(item, trail + '[' + index + ']'));
+  if (!value || typeof value !== 'object') return value;
+  const output = {};
+  for (const [key, item] of Object.entries(value)) {
+    const keyPath = trail ? trail + '.' + key : key;
+    if (sensitiveKey(key) && typeof item !== 'boolean' && item !== null) {
+      if (typeof item === 'string' && item.length === 0) { output[key] = item; continue; }
+      output[key] = '[redacted]';
+      if (redactedFields.length < 50 && !redactedFields.includes(keyPath)) redactedFields.push(keyPath);
+      continue;
+    }
+    output[key] = redact(item, keyPath);
+  }
+  return output;
+}
+const redacted = redact(body, '');
+const serialized = JSON.stringify(redacted);
+const meta = { method: 'GET', path, query, redactedFields };
+if (JSON.stringify(meta).length + serialized.length + RESERVE_CHARS <= MAX_OUTPUT_CHARS) {
+  print({ worklite: { type: 'snapshot' }, data: { ...meta, truncated: false, body: redacted } });
+} else {
+  const note = 'The response body exceeded the size limit; narrow the request with filters, limit or cursor. bodyPreview is a character prefix and may cut JSON mid-structure.';
+  const probe = { ...meta, truncated: true, bodyCharacters: serialized.length, maxCharacters: MAX_OUTPUT_CHARS, bodyPreview: '', note };
+  const available = Math.max(0, MAX_OUTPUT_CHARS - RESERVE_CHARS - JSON.stringify(probe).length);
+  print({ worklite: { type: 'snapshot' }, data: { ...probe, bodyPreview: serialized.slice(0, available) } });
+}
+`;
+}
 
 const WORKLITE_PLATFORM_FILES: Array<[string, string]> = [
   ['SKILL.md', WORKLITE_PLATFORM_SKILL_MD],
@@ -1135,121 +1261,8 @@ if (characters() > MAX_OUTPUT_CHARS) {
   print({ worklite: { type: 'snapshot' }, data: result });
 }
 `],
-  ['scripts/query-platform.mjs', `#!/usr/bin/env node
-import { call, exactKeys, input, print, requiredString } from './lib.mjs';
-
-// Keep this result below the 60000-character Chat script-output limit and mark every omission.
-const MAX_OUTPUT_CHARS = 50000;
-const RESERVE_CHARS = 3000;
-const BACKSLASH = String.fromCharCode(92);
-const READ_PREFIXES = ['/agents', '/agent-actions', '/artifacts', '/skills', '/mcp-servers', '/portkey-gateway', '/chat/conversations', '/chat/project-tasks', '/chat/memories', '/chat/channels', '/usage', '/audit-logs', '/api-request-logs', '/platform/snapshot', '/settings', '/local-projects'];
-const SENSITIVE_KEYS = new Set(['apikey', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'secret', 'clientsecret', 'password', 'passwd', 'credential', 'credentials', 'authorization', 'privatekey', 'accesskey', 'sessionkey', 'bearer', 'cookie', 'encryptedstorage', 'storagestate', 'encryptedkey', 'encryptionkey']);
-
-const raw = input();
-exactKeys(raw, ['method', 'path', 'query', 'cursor']);
-if (raw.method !== undefined && raw.method !== 'GET') throw new Error('Only GET is allowed.');
-const path = requiredString(raw.path, 'path', 2000);
-const cursor = raw.cursor === undefined ? undefined : requiredString(raw.cursor, 'cursor', 2000);
-
-function reject(message) {
-  throw new Error(message + ' query_platform accepts one site-relative GET under a supported read-only prefix; pass query parameters through query.');
-}
-if (path.charAt(0) !== '/') reject('path must begin with /.');
-if (path.length < 2) reject('path must name a resource.');
-if (path.charAt(1) === '/') reject('Protocol-relative paths are not allowed.');
-if (path.charAt(path.length - 1) === '/') reject('path must not end with /.');
-if (path.indexOf('?') !== -1) reject('Put query parameters in query, not in path.');
-if (path.indexOf('#') !== -1) reject('Fragments are not allowed.');
-if (path.indexOf(':') !== -1) reject('Absolute URLs and protocols are not allowed.');
-if (path.indexOf(BACKSLASH) !== -1) reject('Backslashes are not allowed.');
-if (path.indexOf('//') !== -1) reject('Empty path segments are not allowed.');
-for (let index = 0; index < path.length; index += 1) {
-  const code = path.charCodeAt(index);
-  if (code < 32 || code === 127 || code === 32) reject('Control characters and spaces are not allowed; percent-encode them.');
-}
-for (const segment of path.slice(1).split('/')) {
-  if (!segment) reject('Empty path segments are not allowed.');
-  let decoded;
-  try { decoded = decodeURIComponent(segment); } catch { reject('Malformed percent-encoding in path.'); }
-  if (decoded === '.' || decoded === '..') reject('Path traversal is not allowed.');
-  if (decoded.indexOf('/') !== -1 || decoded.indexOf(BACKSLASH) !== -1) reject('Encoded path separators are not allowed.');
-  for (let index = 0; index < decoded.length; index += 1) {
-    const code = decoded.charCodeAt(index);
-    if (code < 32 || code === 127) reject('Control characters are not allowed.');
-  }
-}
-const allowed = READ_PREFIXES.some((prefix) => path === prefix || path.indexOf(prefix + '/') === 0);
-if (!allowed) reject('path is outside the supported read-only prefixes.');
-if (path.slice(-7) === '/events') reject('Event streams are not supported; read the settled Run with inspect_workflow_run.');
-
-function normalizeQuery(value) {
-  if (value === undefined) return {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('query must be a flat object of string, number or boolean values.');
-  const keys = Object.keys(value);
-  if (keys.length > 30) throw new Error('query may contain at most 30 parameters.');
-  const normalized = {};
-  for (const key of keys) {
-    if (!key || key.length > 120) throw new Error('Every query key must be a non-empty string no longer than 120 characters.');
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') throw new Error('Unsupported query key: ' + key + '.');
-    for (let index = 0; index < key.length; index += 1) {
-      const code = key.charCodeAt(index);
-      if (code < 32 || code === 127) throw new Error('Query keys must not contain control characters.');
-    }
-    const item = value[key];
-    if (item === undefined || item === null) continue;
-    const type = typeof item;
-    if (type !== 'string' && type !== 'number' && type !== 'boolean') throw new Error('Query value for ' + key + ' must be a string, number or boolean.');
-    if (type === 'number' && !Number.isFinite(item)) throw new Error('Query number for ' + key + ' must be finite.');
-    if (type === 'string' && item.length > 2000) throw new Error('Query string for ' + key + ' must be no longer than 2000 characters.');
-    normalized[key] = item;
-  }
-  return normalized;
-}
-const query = normalizeQuery(raw.query);
-if (cursor !== undefined) query.cursor = cursor;
-const params = new URLSearchParams();
-for (const [key, value] of Object.entries(query)) params.set(key, String(value));
-const requestPath = path + (params.size > 0 ? '?' + params.toString() : '');
-// Internal API only: never follow a redirect out of the WorkLite host.
-const body = await call(requestPath, { redirect: 'error' });
-
-const redactedFields = [];
-function sensitiveKey(key) {
-  const normalized = key.toLowerCase().replaceAll('-', '').replaceAll('_', '').replaceAll(' ', '');
-  if (normalized === 'maskedkey' || normalized === 'maskedapikey' || normalized === 'hasapikey' || normalized === 'apikeyset') return false;
-  if (SENSITIVE_KEYS.has(normalized)) return true;
-  // Only suffix matches for short words so usage counters such as tokenCount stay readable.
-  if (normalized.includes('secret') || normalized.includes('password') || normalized.includes('credential')) return true;
-  return normalized.endsWith('apikey') || normalized.endsWith('accesskey') || normalized.endsWith('privatekey') || normalized.endsWith('token');
-}
-function redact(value, trail) {
-  if (Array.isArray(value)) return value.map((item, index) => redact(item, trail + '[' + index + ']'));
-  if (!value || typeof value !== 'object') return value;
-  const output = {};
-  for (const [key, item] of Object.entries(value)) {
-    const keyPath = trail ? trail + '.' + key : key;
-    if (sensitiveKey(key) && typeof item !== 'boolean' && item !== null) {
-      if (typeof item === 'string' && item.length === 0) { output[key] = item; continue; }
-      output[key] = '[redacted]';
-      if (redactedFields.length < 50 && !redactedFields.includes(keyPath)) redactedFields.push(keyPath);
-      continue;
-    }
-    output[key] = redact(item, keyPath);
-  }
-  return output;
-}
-const redacted = redact(body, '');
-const serialized = JSON.stringify(redacted);
-const meta = { method: 'GET', path, query, redactedFields };
-if (JSON.stringify(meta).length + serialized.length + RESERVE_CHARS <= MAX_OUTPUT_CHARS) {
-  print({ worklite: { type: 'snapshot' }, data: { ...meta, truncated: false, body: redacted } });
-} else {
-  const note = 'The response body exceeded the size limit; narrow the request with filters, limit or cursor. bodyPreview is a character prefix and may cut JSON mid-structure.';
-  const probe = { ...meta, truncated: true, bodyCharacters: serialized.length, maxCharacters: MAX_OUTPUT_CHARS, bodyPreview: '', note };
-  const available = Math.max(0, MAX_OUTPUT_CHARS - RESERVE_CHARS - JSON.stringify(probe).length);
-  print({ worklite: { type: 'snapshot' }, data: { ...probe, bodyPreview: serialized.slice(0, available) } });
-}
-`],
+  ['scripts/query-platform.mjs', readOnlyQueryScript('query_platform', ['/artifacts', '/skills', '/mcp-servers', '/portkey-gateway', '/chat/conversations', '/chat/project-tasks', '/chat/memories', '/chat/channels', '/usage', '/audit-logs', '/api-request-logs', '/platform/snapshot', '/settings', '/local-projects'])],
+  ['scripts/query-agents.mjs', readOnlyQueryScript('query_agents', ['/agents', '/agent-actions'])],
   ['scripts/inspect-agent-run.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print, stringValue } from './lib.mjs';
 const raw = input(); exactKeys(raw, ['runId']);

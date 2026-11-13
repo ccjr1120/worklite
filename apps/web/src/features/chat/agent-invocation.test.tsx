@@ -61,3 +61,18 @@ describe('Agent invocation display', () => {
     expect(screen.queryByText('保留现有改动')).not.toBeInTheDocument();
   });
 });
+
+describe('Agent → Chat transcript events', () => {
+  it('groups concurrent executions separately and renders structured progress instead of prose', () => {
+    const message = (id: string, executionId: string, agentName: string, seq: number) => ({ id, role: 'assistant' as const, content: '事件内容', createdAt: '2026-11-13T10:00:00Z', agentMessage: { agentName, executionId, seq, late: false, format: 'note' as const, payload: { text: '事件内容' } } });
+    const first = message('one', 'worker-one', 'AgentOne', 1);
+    const second = message('two', 'worker-two', 'AgentTwo', 1);
+    const progress = { ...message('three', 'worker-one', 'AgentOne', 2), content: '不应显示的模型自述', progressReport: { items: [{ kind: 'task' as const, id: 'task', title: '任务', status: 'running', stage: '验证', progress: '构建完成' }] } };
+    const { container } = render(<AssistantTurn segments={[first, second, progress].map((item) => ({ kind: 'message', item }))} working={false} markdownEnabled={false} />);
+    const one = container.querySelector('details[data-agent-execution-id="worker-one"]');
+    const two = container.querySelector('details[data-agent-execution-id="worker-two"]');
+    expect(one).toHaveTextContent('AgentOne'); expect(one).toHaveTextContent('构建完成');
+    expect(two).toHaveTextContent('AgentTwo'); expect(two).not.toHaveTextContent('构建完成');
+    expect(screen.queryByText('不应显示的模型自述')).not.toBeInTheDocument();
+  });
+});

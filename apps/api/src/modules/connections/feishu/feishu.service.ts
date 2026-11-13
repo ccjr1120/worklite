@@ -1,9 +1,11 @@
+import { chatProgressText, chatTerminalSummary } from '@worklite/contracts';
+import { ArtifactStorageService } from '../../artifacts/artifact-storage.service';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Client, EventDispatcher, LoggerLevel, WSClient } from '@larksuiteoapi/node-sdk';
 import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { Request } from 'express';
-import { chatSubmissions, externalChats, feishuDeliveries, feishuEvents, type Database } from '@worklite/db';
+import { artifacts, chatSubmissions, externalChats, feishuDeliveries, feishuEvents, type Database } from '@worklite/db';
 import { DATABASE } from '../../../infrastructure/database.module';
 import { AgentExecutionsService } from '../../agents/agent-executions.service';
 import { CHAT_AGENT_ID, ChatDispatchService } from '../../agents/chat-dispatch.service';
@@ -50,6 +52,7 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
     private readonly teams: CodersService,
     private readonly runs: RunsService,
     private readonly upgrades: UpgradesService,
+    private readonly artifactStorage?: ArtifactStorageService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -327,7 +330,7 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
         const [latest] = await this.db.select({ id: chatSubmissions.id }).from(chatSubmissions).where(and(eq(chatSubmissions.chatId, chatId), sql`json_extract(${chatSubmissions.reference}, '$.kind') = 'conversation'`)).orderBy(desc(chatSubmissions.createdAt), sql`chat_submissions.rowid desc`).limit(1);
         if (latest?.id !== parentId || turn?.reference?.kind !== 'conversation') throw new ConflictException('This conversation turn has already ended.');
         if (action.action === 'retry' && turn.reference.completionStatus === 'failed') {
-          const { completionStatus, completionError, untilMessageId, ...reference } = turn.reference;
+          const { completionStatus: _completionStatus, completionError: _completionError, untilMessageId: _untilMessageId, ...reference } = turn.reference;
           await this.db.update(chatSubmissions).set({ reference }).where(eq(chatSubmissions.id, parentId));
         } else if (turn.reference.completionStatus) throw new ConflictException('This conversation turn has already ended.');
       }
@@ -354,8 +357,10 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
   private async deliver(submission: Submission): Promise<void> {
     const chatId = submission.chatId!;
     const reference = submission.reference;
+    if (reference?.kind === 'conversation' && reference.deliverAfter && Date.parse(reference.deliverAfter) > Date.now()) return;
     const state: CardState = { title: 'Chat', status: '已排队', content: submission.target.kind === 'conversation' ? '' : submission.message, buttons: [], conversation: submission.target.kind === 'conversation' };
     let terminal = false;
+    let deliveredAgentSeq: number | undefined;
     // Project tasks dispatched in this submission's conversation turn each get their own card.
     let turnTasks: ChatProjectTaskView[] = [];
     const files: Array<{ id: string; name: string; content: string }> = [];
@@ -369,6 +374,20 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
       state.content = `版本：${job.releaseHash.slice(0, 12)}\n${job.summary}`;
       if (job.error) state.content += `\n\n${job.error}`;
       terminal = ['proposed', 'succeeded', 'rolled_back', 'failed'].includes(job.phase);
+    } else if (reference?.kind === 'conversation' && reference.agentMessageId) {
+      const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
+      const message = execution.messages.find((item) => item.id === reference.agentMessageId);
+      if (!message?.agentMessage) throw new Error('Agent message is unavailable.');
+      deliveredAgentSeq = message.agentMessage.seq;
+      state.title = message.agentMessage.agentName; state.status = '';
+      state.content = message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : message.content;
+      if (message.agentMessage.format === 'question' && execution.pendingQuestion?.id === message.id) {
+        const question = execution.pendingQuestion;
+        const action: Extract<FeishuAction, { kind: 'agent_answer' }> = { kind: 'agent_answer', executionId: execution.id, questionId: question.id };
+        state.question = { text: question.question, action, replyOnly: !!question.recovery || question.options.length > 0 };
+        state.buttons.push(...question.options.map((option) => ({ label: option, action: { ...action, answer: option } })));
+      }
+      terminal = true;
     } else if (reference?.kind === 'conversation') {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
       const start = reference.afterMessageId ? execution.messages.findIndex((message) => message.id === reference.afterMessageId) + 1 : 0;
@@ -376,15 +395,19 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
       const replies = new Map<string, string>();
       if (!reference.completionStatus) {
         const events = await this.executions.events(request, 'personal', CHAT_AGENT_ID, reference.executionId, reference.afterSequence);
-        for (const { data } of events) {
-          if (data.kind === 'message_delta') replies.set(data.messageId, (replies.get(data.messageId) ?? '') + data.delta);
+        for (const { data, createdAt } of events) {
+          if (data.kind === 'message_delta') replies.set(data.messageId, data.progressReport ? chatProgressText(data.progressReport, createdAt) : (replies.get(data.messageId) ?? '') + data.delta);
         }
       }
       for (const message of execution.messages.slice(start, end)) {
-        if (message.role === 'assistant') replies.set(message.id, message.content);
+        if (message.role === 'assistant' && !message.agentMessage) replies.set(message.id, message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : message.content);
+      }
+      if ((reference.completionStatus ?? (execution.status === 'completed' && execution.conversationStatus === 'running' ? 'running' : execution.status)) === 'completed' && execution.messages.slice(start, end).some((message) => message.agentMessage?.format === 'result' || message.agentMessage?.dedupeKey?.startsWith('platform:'))) {
+        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+        return;
       }
       const response = [...replies.values()].join('\n\n');
-      const executionStatus = reference.completionStatus ?? execution.status;
+      const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && execution.conversationStatus === 'running' ? 'running' : execution.status);
       state.status = executionStatus === 'completed' ? '' : executionStatus === 'running'
         ? execution.phase === 'model' ? response ? '正在回复…' : '正在思考…' : '正在处理…'
         : statusText[executionStatus] ?? executionStatus;
@@ -395,9 +418,10 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
       state.content = reference.completionStatus && previousCard?.content
         ? previousCard.content
         : [response, executionStatus === 'failed' ? failure : null].filter(Boolean).join('\n\n');
-      if (!state.content && executionStatus === 'completed') state.content = previousCard?.questionText || '本轮对话已结束。';
+      if (!state.content && executionStatus === 'completed') state.content = chatTerminalSummary(executionStatus, execution.errorCode);
       terminal = ['completed', 'failed', 'cancelled'].includes(executionStatus);
-      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(eq(chatSubmissions.id, submission.id));
+      if (!state.content && terminal) state.content = chatTerminalSummary(executionStatus, execution.errorCode);
+      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       if (!reference.completionStatus && execution.status === 'waiting_for_input' && execution.pendingQuestion) {
         const question = execution.pendingQuestion;
         const action: Extract<FeishuAction, { kind: 'agent_answer' }> = { kind: 'agent_answer', executionId: execution.id, questionId: question.id };
@@ -481,6 +505,17 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
       }
       for (const artifact of run.artifacts ?? []) files.push({ id: `artifact:${artifact.id}`, name: `${artifact.name.replace(/[\/\\]/g, '_')}.${artifact.format === 'markdown' ? 'md' : artifact.format === 'json' ? 'json' : 'txt'}`, content: artifact.content });
     }
+    if (reference?.kind === 'conversation' && reference.agentMessageId) {
+      const pattern = /!?\[[^\]]*\]\(\/api\/artifacts\/(art_[A-Za-z0-9_-]+)\/content\?download=true\)/g;
+      for (const match of state.content.matchAll(pattern)) {
+        const [artifact] = await this.db.select().from(artifacts).where(and(eq(artifacts.id, match[1]!), eq(artifacts.workspaceId, submission.workspaceId))).limit(1);
+        if (!artifact) throw new Error('Artifact is unavailable for delivery.');
+        const body = artifact.objectKey ? await this.artifactStorage?.read(artifact.objectKey) : Buffer.from(artifact.content);
+        if (!body) throw new Error('Artifact storage is unavailable.');
+        await this.file(chatId, `artifact:${artifact.id}`, artifact.name, body);
+      }
+      state.content = state.content.replace(pattern, '').trim();
+    }
     for (const file of files) {
       try { await this.file(chatId, file.id, file.name, file.content); }
       catch { state.content += `\n\n文件「${file.name}」发送失败，请重试文件交付。`; state.buttons.push({ label: '重试文件交付', action: { kind: 'delivery' } }); }
@@ -505,7 +540,7 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
     const tasksChanged = taskCards.some(({ task, fingerprint: fp }) => fp !== taskEntries[task.id]?.fingerprint || taskEntries[task.id]?.transport?.pending);
     const tasksTerminal = taskCards.every(({ task }) => ['succeeded', 'failed', 'cancelled'].includes(task.status));
     if (fingerprint === submission.deliveryFingerprint && cardUnchanged && !transport?.pending && !renewStream && !tasksChanged) {
-      if (terminal && tasksTerminal) await this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id));
+      if (terminal && tasksTerminal) await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       return;
     }
     await this.deliverCard(submission, 'reply', saved, renewStream);
@@ -516,10 +551,10 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
       const [current] = await this.db.select({ cards: chatSubmissions.renderedTaskCards }).from(chatSubmissions).where(eq(chatSubmissions.id, submission.id)).limit(1);
       const cards: TaskCardMap = { ...((current?.cards as TaskCardMap | null) ?? {}) };
       if (cards[task.id]) cards[task.id] = { ...cards[task.id], fingerprint: fp };
-      await this.db.update(chatSubmissions).set({ renderedTaskCards: cards as unknown as Record<string, Record<string, unknown>> }).where(eq(chatSubmissions.id, submission.id));
+      await this.db.update(chatSubmissions).set({ renderedTaskCards: cards as unknown as Record<string, Record<string, unknown>> }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       submission.renderedTaskCards = cards as unknown as Submission['renderedTaskCards'];
     }
-    await this.db.update(chatSubmissions).set({ deliveryFingerprint: fingerprint, settled: terminal && tasksTerminal, updatedAt: new Date() }).where(eq(chatSubmissions.id, submission.id));
+    await this.db.update(chatSubmissions).set({ deliveryFingerprint: fingerprint, settled: terminal && tasksTerminal, updatedAt: new Date() }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
   }
 
   private slotSaved(submission: Submission, slotKey: string): SavedCard | null {
@@ -719,7 +754,7 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
     if (status === 'failed' && retryable) buttons.push({ label: '重试失败步骤', action: { kind: 'control', domain, runId, action: 'retry', taskKey: retryable } });
   }
 
-  private async file(chatId: string, id: string, name: string, content: string): Promise<void> {
+  private async file(chatId: string, id: string, name: string, content: string | Buffer): Promise<void> {
     const key = `${chatId}:${id}`;
     const [existing] = await this.db.select().from(feishuDeliveries).where(eq(feishuDeliveries.id, key)).limit(1);
     if (existing?.messageId) return;
@@ -735,9 +770,9 @@ export class FeishuService implements OnModuleInit, OnModuleDestroy {
       if (sent.code) { reason = `飞书拒绝发送文件（${sent.code}）：${sent.msg ?? ''}`; throw new Error(reason); }
       if (!sent.data?.message_id) { reason = '飞书接受了文件消息，但未返回消息 ID。'; throw new Error(reason); }
       await this.db.insert(feishuDeliveries).values({ id: key, chatId, messageId: sent.data.message_id }).onConflictDoUpdate({ target: feishuDeliveries.id, set: { messageId: sent.data.message_id } });
-      await this.recordDelivery(chatId, key, 'done', { operation: 'file.send', name, content, platform, messageId: sent.data.message_id });
+      await this.recordDelivery(chatId, key, 'done', { operation: 'file.send', name, sizeBytes: Buffer.byteLength(content), platform, messageId: sent.data.message_id });
     } catch (error) {
-      await this.recordDelivery(chatId, key, 'failed', { operation: 'file.send', name, content, platform }, reason);
+      await this.recordDelivery(chatId, key, 'failed', { operation: 'file.send', name, sizeBytes: Buffer.byteLength(content), platform }, reason);
       throw error;
     }
   }

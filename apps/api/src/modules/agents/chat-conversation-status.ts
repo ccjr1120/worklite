@@ -31,5 +31,5 @@ export async function activeChatBackgroundExecutionIds(db: Database, workspaceId
 export function chatConversationStatus(turnStatus: AgentExecutionStatus, hasActiveBackgroundWork: boolean): AgentExecutionStatus {
   // Pending questions and failures remain on the turn, while unfinished background work
   // takes precedence for the whole conversation. This does not change turn controls.
-  return hasActiveBackgroundWork ? 'running' : turnStatus;
+  return turnStatus === 'waiting_for_input' ? turnStatus : hasActiveBackgroundWork ? 'running' : turnStatus;
 }

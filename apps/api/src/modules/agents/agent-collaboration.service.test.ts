@@ -637,6 +637,7 @@ describe('Agent-selected collaboration', () => {
       try {
         const launch = await invoke('run_sub_agent', { agentId: 'writer', task: 'Work', background: true });
         expect(launch.result.status).toBe('running');
+        await vi.waitFor(() => expect(childSignal).toBeDefined());
         service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer child', 'engine-control');
         const wait = await invoke('wait_sub_agent', { runId: launch.result.runId });
         expect(wait.instructionsFromChat).toEqual(['Cancel your writer child']);

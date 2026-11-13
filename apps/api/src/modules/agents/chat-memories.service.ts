@@ -9,7 +9,7 @@ export const CHAT_MEMORY_CONTENT_MAX_CHARS = 2000;
 export const CHAT_MEMORY_MAX_COUNT = 100;
 // The prompt contains guidance only; memory contents and catalogs are retrieved on demand.
 export function buildChatMemoriesPrompt(_memories: Array<{ id: string; content: string; category: ChatMemoryCategory }> = []): string {
-  return 'Long-term memory is available through search_memories. Search by relevant project or topic when needed; read exact entries with list_memories and memoryId. Do not list or inject all memories at the start of a turn. Save only durable user-stated facts and preferences.';
+  return 'For earlier facts or durable user preferences, load discover_tools groups:["memory"]. Use search_memories on demand; never list all memories at turn start or save transient task details.';
 }
 
 const toView = (row: ChatMemory): ChatMemoryView => ({

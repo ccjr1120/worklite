@@ -1,5 +1,6 @@
+import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createDb, initializeDatabase, agentExecutions, agentToolCalls, chatProjectTasks, chatSubmissions, externalChats, type Database } from '@worklite/db';
+import { agentExecutionColumns, createDb, initializeDatabase, agentExecutions, agentToolCalls, chatProjectTasks, chatChannels, chatSubmissions, externalChats, type Database } from '@worklite/db';
 import type { ChatProgressReport } from '@worklite/contracts';
 import { AgentExecutionsService } from './agent-executions.service';
 import type { ChatProjectTasksService } from './chat-project-tasks.service';
@@ -20,6 +21,7 @@ async function setup() {
   const db = createDb(':memory:');
   dbs.push(db);
   await initializeDatabase(db);
+  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected', feishuEnabled: true, feishuStatus: 'connected' }).run();
   // Minimal stand-ins: the code paths under test never call these collaborators.
   const unused = {} as never;
   const projectTasks = { subscriptionsFor: () => [], list: () => [] } as unknown as ChatProjectTasksService;
@@ -38,7 +40,7 @@ function insertExecution(db: Database, id: string, status: 'running' | 'complete
 }
 
 function bindWechatChat(db: Database, chatId: string, executionId: string) {
-  db.insert(externalChats).values({ id: chatId, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'user-a', userId: 'user-a', executionId }).run();
+  db.insert(externalChats).values({ id: chatId, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'user-a', userId: 'user-a', contextToken: 'valid', executionId }).run();
 }
 
 function insertProjectTask(db: Database, taskId: string, executionId: string, status: 'succeeded' | 'failed' | 'waiting_for_input') {
@@ -103,7 +105,7 @@ describe('AgentExecutionsService.reportActiveWorkProgress opens a conversation d
     expect(opened.some((row) => row.chatId === 'wechat:user-b')).toBe(true);
   });
 
-  it('reports busy without opening a window while the execution is already running', async () => {
+  it('writes progress while running without starting another turn', async () => {
     const { db, service } = await setup();
     insertExecution(db, 'aex_4', 'running');
     bindWechatChat(db, 'wechat:user-c', 'aex_4');
@@ -111,8 +113,9 @@ describe('AgentExecutionsService.reportActiveWorkProgress opens a conversation d
 
     const result = await service.reportActiveWorkProgress(WORKSPACE_ID, 'aex_4', '[活跃工作进展提醒] ...', report);
 
-    expect(result).toBe('busy');
+    expect(result).toBe('reported');
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'aex_4')).get()!.status).toBe('running');
     const rows = db.select().from(chatSubmissions).all();
-    expect(rows).toHaveLength(0);
+    expect(rows).toHaveLength(1);
   });
 });

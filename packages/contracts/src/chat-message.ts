@@ -1,0 +1,45 @@
+import type { ChatProgressReport } from './index';
+
+export type ChatMessageInput = { dedupeKey?: string; replyTo?: string } & (
+  | { format: 'note'; payload: { text: string } }
+  | { format: 'progress'; payload: ChatProgressReport & { text?: string } }
+  | { format: 'question'; payload: { question: string; options?: string[]; recovery?: { operationKey: string; commandExecutionId?: string } } }
+  | { format: 'result'; payload: { text: string; attachments?: string[] } }
+  | { format: 'artifact'; payload: { artifactId?: string; path?: string; caption?: string } }
+);
+export type ChatAgentMessage = ChatMessageInput & {
+  agentName: string; executionId: string; seq: number; late: boolean; merged?: boolean;
+};
+const text = { type: 'string', minLength: 1, maxLength: 3500 };
+const object = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', additionalProperties: false, properties, required });
+const item = object({ kind: { enum: ['task', 'coder', 'workflow', 'agent'] }, id: text, title: text, status: text,
+  agentId: text, runId: text, task: text, stage: text, progress: text, updatedAt: text }, ['kind', 'id', 'title', 'status']);
+export const SEND_CHAT_MESSAGE_TOOL = {
+  name: 'send_chat_message',
+  description: 'Deliver to your bound Chat without starting a turn. Choose note, structured progress, question, result or artifact. A question atomically waits for user input. Status belongs to the platform. No conversationId/executionId arguments. Text must fit 3500 UTF-8 bytes. dedupeKey retries are idempotent.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['format', 'payload'], properties: { format: { type: 'string', enum: ['note', 'progress', 'question', 'result', 'artifact'] }, payload: { type: 'object' }, dedupeKey: text, replyTo: text }, anyOf: [
+    ['note', object({ text }, ['text'])],
+    ['progress', object({ items: { type: 'array', minItems: 1, maxItems: 100, items: item }, text }, ['items'])],
+    ['question', object({ question: text, options: { type: 'array', maxItems: 20, items: text }, recovery: object({ operationKey: text, commandExecutionId: text }, ['operationKey']) }, ['question'])],
+    ['result', object({ text, attachments: { type: 'array', maxItems: 8, items: text } }, ['text'])],
+    ['artifact', { anyOf: [object({ artifactId: text, caption: text }, ['artifactId']), object({ path: text, caption: text }, ['path'])] }],
+  ].map(([format, payload]) => object({ format: { enum: [format] }, payload, dedupeKey: text, replyTo: text }, ['format', 'payload'])) },
+};
+const status: Record<string, string> = { running: '执行中', waiting_for_input: '等待输入', completed: '已完成', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
+/** Channel summary deliberately reads only structured presentation fields. Never model prose. */
+export function chatProgressText(report: ChatProgressReport, createdAt: string): string {
+  const header = `进展 · ${new Date(createdAt).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' })}`;
+  const lines: string[] = [];
+  const bytes = (value: string) => new TextEncoder().encode(value).length;
+  for (const [i, entry] of report.items.entries()) {
+    const line = `${i + 1}. ${entry.kind === 'agent' && !entry.title.startsWith('@') ? `@${entry.title}` : entry.title} ${status[entry.status] ?? entry.status}${entry.stage ? ` — 阶段 ${entry.stage}` : ''}${entry.progress ? ` — ${entry.progress}` : ''}`;
+    const remaining = report.items.length - i - 1;
+    const candidate = [header, ...lines, line, ...(remaining ? [`…另有 ${remaining} 项`] : []), `（共 ${report.items.filter((item) => ['running', 'waiting_for_input'].includes(item.status)).length} 项进行中）`].join('\n');
+    if (bytes(candidate) > 3500) break;
+    lines.push(line);
+  }
+  return [header, ...lines, ...(lines.length < report.items.length ? [`…另有 ${report.items.length - lines.length} 项`] : []), `（共 ${report.items.filter((item) => ['running', 'waiting_for_input'].includes(item.status)).length} 项进行中）`].join('\n');
+}
+export function chatTerminalSummary(state: string, errorCode?: string | null): string {
+  return state === 'failed' ? `失败：${errorCode || 'internal'}` : state === 'cancelled' ? '已取消' : '完成（无结果输出）';
+}
