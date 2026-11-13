@@ -68,9 +68,10 @@ describe('WeChat Agent dispatch notice delivery', () => {
   let failureCode: number;
   let networkFailure: boolean;
   let updates: unknown[];
+  let executionView: Partial<AgentExecutionView> | null;
 
   const restart = () => {
-    const executions = { get: async () => { throw new Error('Launch notices must not read the live Chat turn'); } };
+    const executions = { get: async () => { if (executionView) return executionView; throw new Error('Launch notices must not read the live Chat turn'); } };
     const configuration = { updateWechat: async (update: unknown) => { updates.push(update); } };
     const service = new WechatService(db, configuration as never, {} as never, executions as never, {} as never, {} as never, {} as never);
     const fetchImpl: FetchLike = async (input, init) => {
@@ -90,13 +91,43 @@ describe('WeChat Agent dispatch notice delivery', () => {
   beforeEach(async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
-    attempts = []; updates = []; failureCode = 0; networkFailure = false;
+    attempts = []; updates = []; failureCode = 0; networkFailure = false; executionView = null;
     db.insert(agentExecutions).values({ id: 'chat-launch', workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat', status: 'running' }).run();
     db.insert(externalChats).values({ id: 'wechat:launch', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'chat-launch', contextToken: 'ctx-launch' }).run();
     db.insert(chatSubmissions).values({ id: 'dispatch_call', workspaceId: 'workspace_personal', chatId: 'wechat:launch', executionId: 'chat-launch', message: '', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId: 'chat-launch', afterMessageId: null, afterSequence: 0, completionStatus: 'completed', dispatchNotice: '已派 @codex：修复问题，正在执行' } }).run();
     instance = restart();
   });
   afterEach(() => db.$client.close());
+
+  it('delivers durable compaction progress, throttles intermediate updates and still sends the final answer', async () => {
+    db.update(chatSubmissions).set({ reference: { kind: 'conversation', executionId: 'chat-launch', afterMessageId: null, afterSequence: 0 } }).run();
+    executionView = { status: 'running', messages: [], contextCompaction: { id: 'compact', status: 'running', round: 1, completed: 0, total: 8 } };
+    await work();
+    expect(attempts.at(-1)?.msg.item_list[0].text_item.text).toContain('0/8 段');
+    instance = restart(); await work();
+    expect(attempts).toHaveLength(1);
+    executionView.contextCompaction!.completed = 1;
+    await work(); expect(attempts).toHaveLength(1);
+    db.update(chatSubmissions).set({ updatedAt: new Date(Date.now() - 31_000) }).run();
+    await work(); expect(attempts.at(-1)?.msg.item_list[0].text_item.text).toContain('1/8 段');
+    executionView.contextCompaction!.status = 'completed';
+    await work(); expect(attempts.at(-1)?.msg.item_list[0].text_item.text).toContain('压缩完成');
+    expect(db.select().from(chatSubmissions).get()?.settled).toBe(false);
+    executionView = { status: 'completed', messages: [{ id: 'answer', role: 'assistant', content: '已完成优化', createdAt: new Date().toISOString() }] };
+    await work(); await work();
+    expect(attempts).toHaveLength(4);
+    expect(attempts.at(-1)?.msg.item_list[0].text_item.text).toBe('已完成优化');
+    expect(db.select().from(chatSubmissions).get()?.settled).toBe(true);
+  });
+
+  it('retries a failed compaction notice after restart using the same client id', async () => {
+    db.update(chatSubmissions).set({ reference: { kind: 'conversation', executionId: 'chat-launch', afterMessageId: null, afterSequence: 0 } }).run();
+    executionView = { status: 'running', messages: [], contextCompaction: { id: 'compact', status: 'running', round: 1, completed: 0, total: 3 } };
+    networkFailure = true; await work();
+    networkFailure = false; instance = restart(); await work();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0].msg.client_id).toBe(attempts[1].msg.client_id);
+  });
 
   it('delivers a text-only closed window while Chat runs and stays settled after restart', async () => {
     await work();

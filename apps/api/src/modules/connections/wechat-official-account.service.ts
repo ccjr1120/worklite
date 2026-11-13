@@ -201,6 +201,10 @@ export class WechatOfficialAccountService {
     await this.expire(actionId, action?.type === 'wechat_login' ? publication?.accountId : undefined);
   }
 
+  hasLoginBrowser(actionId: string): boolean {
+    return this.hasSession(actionId) && this.sessions.get(actionId)?.headed === true;
+  }
+
   hasSession(actionId: string): boolean {
     const session = this.sessions.get(actionId);
     return !!session && session.browser.isConnected() && !session.page.isClosed() && (!session.expiresAt || session.expiresAt > Date.now());
@@ -208,7 +212,7 @@ export class WechatOfficialAccountService {
 
   private async startLogin(actionId: string, accountId: string, waitForPendingAction = false): Promise<PendingNodeExecutionResult['pendingAction']> {
     const action = this.db.select().from(workflowPendingActions).where(eq(workflowPendingActions.id, actionId)).get();
-    if (this.hasSession(actionId) && action?.status === 'pending' && action.qrCode && action.expiresAt && action.expiresAt.getTime() > Date.now()) {
+    if (this.hasSession(actionId) && action?.status === 'pending' && action.expiresAt && action.expiresAt.getTime() > Date.now()) {
       return { id: action.id, type: action.type, title: action.title, description: action.description, qrCode: action.qrCode, expiresAt: action.expiresAt };
     }
     if (this.sessions.has(actionId)) await this.expire(actionId, accountId);
@@ -218,12 +222,12 @@ export class WechatOfficialAccountService {
     // attempt is under way.
     try {
       await this.resetAccountForLogin(accountId);
-      const session = await this.createSession();
+      const session = await this.openLoginBrowser();
       this.sessions.set(actionId, session);
-      await session.page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded' });
-      await showScanLogin(session.page);
-      const qrCode = await captureLoginQrCode(session.page);
-      const expiresAt = new Date(Date.now() + QR_LIFETIME_MS);
+      // The user signs in inside the real official window. Do not capture a QR whose
+      // short lifetime differs from this browser session, or drive their login panel.
+      const qrCode = null;
+      const expiresAt = new Date(Date.now() + BROWSER_LOGIN_LIFETIME_MS);
       session.expiresAt = expiresAt.getTime();
       await this.db.update(wechatOfficialAccounts).set({ status: 'qr_pending', qrCode, qrExpiresAt: expiresAt, lastError: null, updatedAt: new Date() }).where(eq(wechatOfficialAccounts.id, accountId));
       this.watchLogin(actionId, accountId, session, expiresAt, waitForPendingAction);
@@ -454,7 +458,7 @@ export class WechatOfficialAccountService {
   }
 
   private async monitorLogin(actionId: string, accountId: string, session: BrowserSession, expiresAt: Date, waitForPendingAction: boolean): Promise<void> {
-    let lastQrSource = waitForPendingAction ? null : await loginQrCode(session.page).getAttribute('src', { timeout: 1_000 }).catch(() => null);
+    let lastQrSource = waitForPendingAction || session.headed ? null : await loginQrCode(session.page).getAttribute('src', { timeout: 1_000 }).catch(() => null);
     let lastDiagnostics = '';
     while (this.sessions.get(actionId) === session) {
       await delay(1_000);
@@ -474,12 +478,12 @@ export class WechatOfficialAccountService {
         this.complete(actionId);
         return;
       }
-      const diagnostics = await loginDiagnostics(session);
+      const diagnostics = session.headed ? 'Waiting for official browser login' : await loginDiagnostics(session);
       if (diagnostics !== lastDiagnostics) {
         lastDiagnostics = diagnostics;
         this.logger.debug(`WeChat login ${actionId}: ${diagnostics}`);
       }
-      if (!waitForPendingAction) {
+      if (!waitForPendingAction && !session.headed) {
         const currentQrSource = await loginQrCode(session.page).getAttribute('src', { timeout: 1_000 }).catch(() => null);
         if (currentQrSource && currentQrSource !== lastQrSource) {
           lastQrSource = currentQrSource;
@@ -902,41 +906,6 @@ const QR_BITMAP_DATA_URL = `(qrSelector) => {
 
 async function waitForScannableQrCode(page: Page, selector: string): Promise<void> {
   await page.waitForFunction(SCANNABLE_QR_PREDICATE, selector, { timeout: 20_000, polling: 100 });
-}
-
-async function showScanLogin(page: Page): Promise<void> {
-  const qr = loginQrCode(page);
-  const accountPanel = page.locator('.login__type__container__account').first();
-  const scanPanel = page.locator('.login__type__container__scan').first();
-  await accountPanel.or(scanPanel).first().waitFor({ state: 'attached', timeout: 20_000 });
-  // The login page opens on the account-password panel or on the scan panel's
-  // fast-login iframe, and only the scan panel's direct QR image is capturable.
-  // Walk towards it — switching the account panel to scan login, or revealing
-  // the direct QR behind the fast-login iframe — and keep retrying until the
-  // overall deadline in case a late re-render resets the panel state.
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if (await qr.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true).catch(() => false)) return;
-    if (Date.now() >= deadline) break;
-    if (await accountPanel.isVisible().catch(() => false)) {
-      // The account-password panel is active: switch it to scan login. WeChat's
-      // panel handlers can ignore untrusted DOM clicks, so click for real and
-      // fall back to a DOM click only when the link renders without layout.
-      const switchToScan = page.locator('a.login__type__container__select-type__scan').first();
-      await switchToScan.click({ timeout: 3_000 }).catch(() =>
-        switchToScan.evaluate(`element => { if (element instanceof HTMLElement) element.click(); }`).catch(() => undefined));
-    } else if (await scanPanel.isVisible().catch(() => false)) {
-      // The scan panel shows the fast-login iframe first: reveal the direct QR.
-      // Click only while the 扫码登录 entry is visible — once the direct QR
-      // panel is showing, its click target is the 微信快捷登录 switch-back.
-      const toggle = page.locator('a.login__type__container__link_text').filter({ hasText: '扫码登录' }).first();
-      if (await toggle.isVisible().catch(() => false)) {
-        await toggle.click({ timeout: 3_000 }).catch(() =>
-          toggle.evaluate(`element => { if (element instanceof HTMLElement) element.click(); }`).catch(() => undefined));
-      }
-    }
-  }
-  await qr.waitFor({ state: 'visible', timeout: 20_000 });
 }
 
 function loginQrCode(page: Page) {

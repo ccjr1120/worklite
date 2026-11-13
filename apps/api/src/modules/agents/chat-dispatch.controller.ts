@@ -86,9 +86,9 @@ export class ChatDispatchController {
   }
 
   @Get('memories')
-  async listMemories(@Req() request: Request, @Query('category') category?: string) {
+  async listMemories(@Req() request: Request, @Query('category') category?: string, @Query('query') query?: string, @Query('limit') limit?: string) {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    return this.memories.list(workspace.id, { category: category as SaveChatMemoryRequest['category'] });
+    return this.memories.list(workspace.id, { category: category as SaveChatMemoryRequest['category'], query, limit: limit === undefined ? undefined : Number(limit) });
   }
 
   @Get('memories/:id')

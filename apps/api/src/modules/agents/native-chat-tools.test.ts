@@ -1,28 +1,53 @@
 import { CHAT_DELEGATION_RULE, CHAT_RULES } from '@worklite/db';
 import { describe, expect, it } from 'vitest';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
-import { DISCOVER_CHAT_TOOLS, chatSkillsPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, visibleChatTools } from './native-chat-tools';
+import { DISCOVER_CHAT_TOOLS, capturedChatRuleContents, directChatRulesPrompt, chatSkillsPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, visibleChatTools } from './native-chat-tools';
 
 const tool = (name: string): GatewayToolDefinition => ({ name, description: 'Exact tool contract.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } });
 const catalog = [DISCOVER_CHAT_TOOLS, ...['ask_user', 'query_platform', 'run_agent', 'upload_local_images', 'upload_local_files', 'update_chat', 'wait_chat_conversation', 'custom_future_tool'].map(tool)];
 
 describe('native Chat tool discovery', () => {
-  it('starts with only discovery and exposes discovery without side effects', () => {
-    expect(visibleChatTools(catalog, new Set()).map((entry) => entry.name)).toEqual(['discover_tools']);
+  it('keeps memory search and management directly available across turns', () => {
+    const names = ['search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory'];
+    const visible = visibleChatTools([...catalog, ...names.map(tool)], new Set());
+    expect(visible.map((entry) => entry.name)).toEqual(['discover_tools', 'run_agent', ...names]);
+    expect(visible.find((entry) => entry.name === 'search_memories')?.description).not.toContain('Before using this tool');
+  });
+  it('starts with Agent operations and exposes discovery without side effects', () => {
+    expect(visibleChatTools(catalog, new Set()).map((entry) => entry.name)).toEqual(['discover_tools', 'run_agent']);
     const result = discoverChatTools(catalog, {}, 'turn');
     expect(result.toolNames).toEqual([]);
     expect('groups' in result ? result.groups : undefined).toContainEqual(expect.objectContaining({ name: 'files', tools: ['upload_local_files', 'upload_local_images'] }));
     expect('otherTools' in result ? result.otherTools : undefined).toContain('custom_future_tool');
   });
-  it('makes former core tools discoverable and loads only requested tools', () => {
-    const deferred = ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'run_host_command', 'query_platform', 'search_local_projects', 'read_history_archive'];
-    const all = [DISCOVER_CHAT_TOOLS, tool('ask_user'), ...deferred.map(tool)];
-    const index = discoverChatTools(all, {}, 'turn');
-    const grouped = 'groups' in index ? index.groups!.flatMap((group) => group.tools) : [];
-    expect(grouped).toEqual(expect.arrayContaining(deferred));
-    const result = discoverChatTools(all, { toolNames: ['inspect_agents'] }, 'turn');
-    expect(visibleChatTools(all, loadedChatToolNames('turn', [JSON.stringify(result)])).map((entry) => entry.name)).toEqual(['discover_tools', 'inspect_agents']);
-    expect(visibleChatTools(all, loadedChatToolNames('next-turn', [JSON.stringify(result)])).map((entry) => entry.name)).toEqual(['discover_tools']);
+  it('keeps all Agent operations directly available across turns with unchanged contracts', () => {
+    const direct = ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'control_agent_instance'];
+    const deferred = ['run_host_command', 'query_platform', 'search_local_projects', 'read_history_archive'];
+    const all = [DISCOVER_CHAT_TOOLS, ...direct.map(tool), ...deferred.map(tool)];
+    const result = discoverChatTools(all, { groups: ['delegation', 'agents'], toolNames: ['query_platform'] }, 'turn');
+    for (const turn of ['turn', 'next-turn']) {
+      const visible = visibleChatTools(all, loadedChatToolNames(turn, [JSON.stringify(result)]));
+      expect(visible.map((entry) => entry.name)).toEqual(['discover_tools', ...direct, ...(turn === 'turn' ? ['query_platform'] : [])]);
+      for (const name of direct) expect(visible.find((entry) => entry.name === name)).toBe(all.find((entry) => entry.name === name));
+    }
+    expect(visibleChatTools([DISCOVER_CHAT_TOOLS], new Set(direct))).toEqual([DISCOVER_CHAT_TOOLS]);
+  });
+  it('supplies only direct-tool rules once, using captured references and fallback rules', () => {
+    const rules = capturedChatRuleContents([
+      { path: 'references/chat-rules/agents.md', content: 'Captured Agent rules.' },
+      { path: 'references/chat-rules/usage.md', content: 'Captured usage rules.' },
+      { path: 'scripts/ignored.md', content: 'Not a rule.' },
+    ]);
+    const prompt = directChatRulesPrompt([tool('run_agent'), tool('inspect_agents'), tool('inspect_agent_run'), tool('upload_local_images')], rules);
+    expect(prompt.match(/Captured Agent rules\./g)).toHaveLength(1);
+    expect(prompt).toContain('Captured usage rules.');
+    expect(prompt).toContain(CHAT_RULES.terminal.content);
+    expect(prompt).not.toContain(CHAT_DELEGATION_RULE);
+    expect(prompt).not.toContain(CHAT_RULES.files.content);
+    expect(prompt).not.toContain('Not a rule.');
+    expect(directChatRulesPrompt([tool('inspect_agents')])).toContain(CHAT_DELEGATION_RULE);
+    expect(directChatRulesPrompt([tool('inspect_agents')])).not.toContain(CHAT_RULES.usage.content);
+    expect(directChatRulesPrompt([tool('query_platform')])).toBe('');
   });
   it('loads groups and exact tools using unchanged schemas, with per-turn durable union', () => {
     const files = discoverChatTools(catalog, { groups: ['files'], toolNames: ['update_chat'] }, 'turn');
@@ -64,7 +89,7 @@ describe('native Chat tool discovery', () => {
     expect(result.rules.map((rule) => rule.topic)).toEqual(['agents', 'terminal', 'tooling']);
     const legacy = discoverChatTools(catalog, { ruleTopics: ['agents'] }, 'turn');
     expect(legacy.rules.find((rule) => rule.topic === 'agents')?.content).toContain(CHAT_DELEGATION_RULE);
-    expect(visibleChatTools(catalog, new Set(['run_agent'])).find((tool) => tool.name === 'run_agent')?.description).toContain('ruleTopics: agents, terminal');
+    expect(visibleChatTools(catalog, new Set(['run_agent'])).find((tool) => tool.name === 'run_agent')?.description).not.toContain('Before using this tool');
   });
   it('advertises metadata only and reads just the requested captured Skill', () => {
     const skills = [

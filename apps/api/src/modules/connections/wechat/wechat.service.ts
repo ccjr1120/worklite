@@ -599,7 +599,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       } else if (action?.status === 'completed' || action?.status === 'cancelled' || !action) {
         await this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id));
         return;
-      } else text = `二维码已过期，可打开授权页面刷新：${notice.scanUrl}`;
+      } else text = notice.scanUrl === 'https://mp.weixin.qq.com/' ? '公众号登录等待已过期，请在对话中重新发起登录。' : `二维码已过期，可打开授权页面刷新：${notice.scanUrl}`;
       terminal = true;
     } else if (reference?.kind === 'conversation') {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
@@ -631,6 +631,15 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
           if (question.recovery) text += `\n\n请回复「采用已有命令结果」或「标记操作失败」。${question.recovery.commandExecutionId ? '也可回复其他内容说明处理方式。' : ''}`;
           else text += '\n\n请直接回复你的答案。';
         }
+      } else if (execution.contextCompaction) {
+        const progress = execution.contextCompaction;
+        if (progress.status === 'running') {
+          // Send the start immediately, then at most one intermediate update per 30 seconds.
+          // Completion/failure bypass this throttle and use the durable receipt path below.
+          if (submission.deliveryFingerprint && progress.completed > 0 && Date.now() - submission.updatedAt.getTime() < 30_000) return;
+          text = `正在压缩对话历史（第 ${progress.round} 轮，${progress.completed}/${progress.total} 段），完成后继续处理你的要求。`;
+        } else if (progress.status === 'completed') text = '对话历史压缩完成，正在继续处理你的要求。';
+        else if (progress.status === 'failed') text = '对话历史压缩失败，原始记录已保留。';
       }
     }
     if (text === null) {

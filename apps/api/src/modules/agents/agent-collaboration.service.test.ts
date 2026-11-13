@@ -33,7 +33,7 @@ async function setup() {
   const executors = { captureLaunch: async () => ({ executor: 'codex', model: 'provider/model', commandArguments: [] }), execute: executeEngine } as unknown as ProjectExecutorService;
   const builtinTools = { start: vi.fn(async () => ({ id: 'command-private' })), wait: vi.fn(async () => ({ execution: { exitCode: 0 }, output: 'Saved' })), cancel: vi.fn(async () => ({})) };
   const executeAssignedTool = vi.fn<IsolatedAgentInvocationService['executeAssignedTool']>(async () => ({ type: 'text', value: 'Existing evidence' }));
-  const actions = new AgentActionsService(db, { hasSession: () => true } as unknown as WechatOfficialAccountService, { create: async () => ({ id: 'att_qr', markdown: '![公众号授权二维码](/api/chat/attachments/att_qr)', expiresAt: new Date(Date.now() + 120_000).toISOString() }) } as unknown as ChatAttachmentsService, new ConfigService({ WORKLITE_PUBLIC_URL: 'https://worklite.example' }));
+  const actions = new AgentActionsService(db, { hasSession: () => true, hasLoginBrowser: () => true } as unknown as WechatOfficialAccountService, { create: async () => ({ id: 'att_qr', markdown: '![公众号授权二维码](/api/chat/attachments/att_qr)', expiresAt: new Date(Date.now() + 120_000).toISOString() }) } as unknown as ChatAttachmentsService, new ConfigService({ WORKLITE_PUBLIC_URL: 'https://worklite.example' }));
   const newService = () => new AgentCollaborationService(db, resources, { execute, executeAssignedTool } as unknown as IsolatedAgentInvocationService, { execute: capability } as unknown as AgentCapabilitiesService, executors, builtinTools as unknown as BuiltinAgentToolsService, actions);
   return { service: newService(), newService, execute, capability, executeEngine, builtinTools, executeAssignedTool };
 }
@@ -267,7 +267,7 @@ describe('Agent-selected collaboration', () => {
       const first = JSON.parse(await request.executeManagedTool!(tool('publish_private', { input: { article: 'Original' } })));
       expect(first.result.status).toBe('waiting_for_input');
       expect(first.result.qrImage.markdown).toBe('![公众号授权二维码](/api/chat/attachments/att_qr)');
-      expect(first.result.scanUrl).toMatch(/^https:\/\/worklite\.example\/api\/agent-actions\/scan\//);
+      expect(first.result.scanUrl).toBe('https://mp.weixin.qq.com/');
       expect(first.result.markdown).toContain(first.result.scanUrl);
       const second = JSON.parse(await request.executeManagedTool!(tool('publish_private', { input: { article: 'Changed' }, resumeCallId: first.result.callId })));
       expect(second.result.status).toBe('completed');

@@ -22,7 +22,7 @@ function toolRuleTopics(name: string): Array<keyof typeof CHAT_RULES> {
     (group.names as readonly string[]).includes(name) ? GROUP_RULE_TOPICS[key] ?? [] : []))];
 }
 
-const CORE_TOOLS = new Set(['discover_tools']);
+const CORE_TOOLS = new Set(['discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']);
 const TOOL_GROUPS = {
   delegation: { description: '查找、派发、查看和取消 Agent 任务 / Agent tasks', names: ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution'] },
   terminal: { description: '本机命令和项目查找 / terminal and project lookup', names: ['run_host_command', 'search_local_projects'] },
@@ -38,13 +38,16 @@ const TOOL_GROUPS = {
   publishing: { description: '微信公众号草稿修改与配图 / WeChat article drafts and illustrations', names: ['inspect_wechat_draft', 'render_article_image', 'revise_wechat_draft', 'resolve_wechat_draft_revision'] },
   deployment: { description: 'WorkLite 升级部署 / upgrades and deployment', names: ['propose_upgrade', 'redeploy', 'inspect_upgrade'] },
   settings: { description: '外观设置和页面导航 / appearance and navigation', names: ['update_settings', 'navigate'] },
-  memory: { description: '长期记忆的查询和增删改 / long-term memory', names: ['list_memories', 'save_memory', 'update_memory', 'delete_memory'] },
+  memory: { description: '长期记忆的查询和增删改 / long-term memory', names: ['search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory'] },
   waiting: { description: '显式等待其他对话或历史任务；后台结果通常自动通知 / explicit waits, normally prefer automatic notifications', names: ['wait_chat_conversation', 'wait_project_task'] },
 } as const;
 
+// Keep the direct surface bounded to Agent operations; other groups remain turn-scoped.
+const DIRECT_AGENT_TOOLS = new Set<string>([...TOOL_GROUPS.delegation.names, ...TOOL_GROUPS.agents.names]);
+
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',
-  description: 'Read task rules, matching Skill instructions, and load only the tools needed next. Use toolNames for exact tools or groups when needed; omit all arguments to list catalogs. Loaded tools are available from the next model step until the next user turn. Read tooling rules before acting and wechat rules for WeChat replies. Discovery executes no action; continue with the loaded tool to complete the request.',
+  description: 'Read additional task rules, matching Skill instructions, and load tools not currently supplied. Agent operations and memory tools are directly available without discovery; their required rules are already supplied. Use toolNames for exact tools or groups when needed; omit all arguments to list catalogs. Loaded tools are available from the next model step until the next user turn. Read wechat rules for WeChat replies. Discovery executes no action; continue with the loaded tool to complete the request.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
     skillIds: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1 }, description: 'Read instructions for relevant Skills using exact ids from the available Skill catalog. Only Skills selected for this captured turn can be read.' },
     ruleTopics: { type: 'array', maxItems: 4, items: { type: 'string', enum: Object.keys(CHAT_RULES) }, description: Object.entries(CHAT_RULES).map(([key, rule]) => `${key}: ${rule.description}`).join('; ') },
@@ -74,10 +77,26 @@ export function loadedChatToolNames(turnKey: string, outputs: readonly string[])
 }
 
 export function visibleChatTools(catalog: readonly GatewayToolDefinition[], loaded: ReadonlySet<string>): GatewayToolDefinition[] {
-  return catalog.filter((tool) => !REMOVED_TOOLS.has(tool.name) && (CORE_TOOLS.has(tool.name) || loaded.has(tool.name))).map((tool) => {
-    const topics = toolRuleTopics(tool.name);
+  return catalog.filter((tool) => !REMOVED_TOOLS.has(tool.name) && (CORE_TOOLS.has(tool.name) || DIRECT_AGENT_TOOLS.has(tool.name) || loaded.has(tool.name))).map((tool) => {
+    if (DIRECT_AGENT_TOOLS.has(tool.name)) return tool;
+    const topics = toolRuleTopics(tool.name).filter((topic) => topic !== 'memory');
     return topics.length ? { ...tool, description: `Before using this tool, read discover_tools ruleTopics: ${topics.join(', ')}. ${tool.description}` } : tool;
   });
+}
+
+export function capturedChatRuleContents(files: readonly { path: string; content: string }[]): Record<string, string> {
+  return Object.fromEntries(files.filter((file) => file.path.startsWith('references/chat-rules/') && file.path.endsWith('.md'))
+    .map((file) => [file.path.slice('references/chat-rules/'.length, -3), file.content]));
+}
+
+/** Direct tools must carry their rules too, without a discovery prerequisite. */
+export function directChatRulesPrompt(catalog: readonly GatewayToolDefinition[], ruleContents?: Readonly<Record<string, string>>): string {
+  const names = catalog.filter((tool) => DIRECT_AGENT_TOOLS.has(tool.name)).map((tool) => tool.name);
+  if (!names.length) return '';
+  const topics = new Set<keyof typeof CHAT_RULES>(['tooling']);
+  for (const name of names) for (const topic of toolRuleTopics(name)) topics.add(topic);
+  return `Agent operation tools are directly available when listed, without discover_tools. Their rules follow; other tools and Skill instructions remain available through discover_tools.\n\n${[...topics]
+    .map((topic) => nativeChatInstructions(ruleContents?.[topic] ?? CHAT_RULES[topic].content)).join('\n\n')}`;
 }
 
 export type ChatSkill = { id: string; name: string; instructions: string };
@@ -137,7 +156,8 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
 
 /** Remove obsolete built-in instructions from captured platform prompts as well as new ones. */
 export function nativeChatInstructions(text: string): string {
-  return text.replaceAll('Read public page URLs with web_fetch.', 'Delegate webpage reading and research to an appropriate Agent.')
+  return text.replaceAll('Rules and preferences are injected; read relevant project-category memories on demand before project work.', 'Memory contents are never automatically injected. Use search_memories with relevant keywords before relying on earlier facts; do not list all memories at turn start.')
+    .replaceAll('Read public page URLs with web_fetch.', 'Delegate webpage reading and research to an appropriate Agent.')
     .replaceAll('web_fetch reads public page URLs directly.', 'Delegate webpage reading and research to an appropriate Agent.')
     .replaceAll('Ask questions with ask_user; users answer in text.', 'Ask necessary clarification questions in your ordinary reply; users answer in text.')
     .replaceAll('Use ask_user only when a material user choice or missing information blocks the current request, with relevant options when helpful; a plan is not required.', 'Ask a question in your ordinary reply only when a material user choice or missing information blocks the current request; a plan is not required.')

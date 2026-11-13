@@ -272,8 +272,8 @@ export type SummarizeChatConversationResponse = AgentExecutionView;
 export const CHAT_MEMORY_CATEGORIES = ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'] as const;
 export type ChatMemoryCategory = (typeof CHAT_MEMORY_CATEGORIES)[number];
 export const CHAT_MEMORY_CATEGORY_META: Record<ChatMemoryCategory, { injection: 'always' | 'on_demand' }> = {
-  rule: { injection: 'always' },
-  preference: { injection: 'always' },
+  rule: { injection: 'on_demand' },
+  preference: { injection: 'on_demand' },
   project: { injection: 'on_demand' },
   project_state: { injection: 'on_demand' },
   workflow: { injection: 'on_demand' },
@@ -569,7 +569,17 @@ export type QueuedAgentMessage = {
   createdAt: string;
 };
 
+export type ChatContextCompactionProgress = {
+  id: string;
+  userMessageId?: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  round: number;
+  completed: number;
+  total: number;
+};
+
 export type AgentExecutionView = {
+  contextCompaction?: ChatContextCompactionProgress;
   queuedMessages?: QueuedAgentMessage[];
   executionAuthorization: ChatExecutionAuthorization | null;
   id: string;
@@ -631,6 +641,7 @@ export type AgentRunDetailView = {
 };
 
 export type AgentExecutionEventData =
+  | { kind: 'context_compaction'; progress: ChatContextCompactionProgress }
   | { kind: 'native_activity'; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
   | { kind: 'snapshot'; execution: AgentExecutionView }
   | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport }

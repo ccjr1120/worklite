@@ -34,6 +34,28 @@ describe('native context compaction', () => {
     const controller = new AbortController();
     await expect(compactNativeContext({ ...input(), signal: controller.signal, summarize: async () => { controller.abort(); return 'summary'; } })).rejects.toBeDefined();
   });
+  it('reports segment progress before waiting and finishes without exposing history', async () => {
+    const progress: Array<{ status: string; completed: number; total: number }> = [];
+    const options = input();
+    await compactNativeContext({ ...options, onProgress: async (value) => { progress.push(value); }, summarize: async () => {
+      expect(progress.at(-1)?.status).toBe('running');
+      return 'Verified progress.';
+    } });
+    expect(progress[0]).toMatchObject({ status: 'running', completed: 0 });
+    expect(progress[0].total).toBeGreaterThan(1);
+    expect(progress.at(-1)).toMatchObject({ status: 'completed', completed: progress[0].total });
+    expect(JSON.stringify(progress)).not.toContain('Old evidence');
+  });
+  it.each(['failed', 'cancelled'] as const)('reports %s compaction while retaining original history', async (status) => {
+    const controller = new AbortController();
+    const progress = vi.fn(async (_value: { status: string }) => {});
+    await expect(compactNativeContext({ ...input(), signal: controller.signal, onProgress: progress, summarize: async () => {
+      if (status === 'cancelled') controller.abort();
+      throw new Error('Interrupted');
+    } })).rejects.toThrow('Interrupted');
+    expect(progress.mock.calls.at(-1)?.[0]).toMatchObject({ status });
+    expect(messages.at(-1)?.role).toBe('tool');
+  });
   it('distinguishes context limits from quota and unrelated invalid requests', () => {
     expect(isContextLimitError(new Error('HTTP 400: maximum context length exceeded'))).toBe(true);
     expect(isContextLimitError(new Error('wrapper', { cause: new Error('prompt is too long') }))).toBe(true);

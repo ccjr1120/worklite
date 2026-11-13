@@ -585,13 +585,18 @@ const WORKLITE_PLATFORM_TOOL_SPECS: Array<[path: string, description: string, in
       { type: 'string', pattern: '^/workflows/.+', description: '/workflows/<workflowId-or-name>' },
     ] },
   }, ['target'])],
-  ['scripts/list-memories.mjs', 'Read workspace long-term memories saved from earlier conversations, most recently updated first. Rule and preference memories are already injected into the prompt in full; other categories appear as a catalog, so filter by category or pass memoryId to read full text on demand — for project or development requests, read the project category before acting.', toolInput({
+  ['scripts/search-memories.mjs', 'Search durable workspace memories by relevant keywords, optionally narrowed by category. All keywords must match literally, case-insensitively. Use this on demand before relying on earlier facts; no memories are injected at turn start.', toolInput({
+    query: { type: 'string', minLength: 1, maxLength: 240, description: 'Relevant project or topic keywords, separated by spaces.' },
+    category: { type: 'string', enum: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'] },
+    limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Maximum results; defaults to 20.' },
+  }, ['query'])],
+  ['scripts/list-memories.mjs', 'Read a known memory by memoryId or explicitly review saved memories. For task context use search_memories with relevant keywords; never list all memories automatically at turn start.', toolInput({
     category: { type: 'string', enum: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], description: 'Optional category filter.' },
-    memoryId: toolString('Optional memory id from the prompt catalog or a previous list; returns that single entry\'s full text.'),
+    memoryId: toolString('Optional memory id from search results or a previous list; returns that single entry\'s full text.'),
   })],
-  ['scripts/save-memory.mjs', 'Save one durable user preference, fact or correction the user explicitly stated or asked to remember, so it applies to every later conversation. Do not save transient task details. The workspace holds at most 100 memories; when saving is rejected, list memories and delete an obsolete entry first.', toolInput({
+  ['scripts/save-memory.mjs', 'Save one durable user preference, fact or correction the user explicitly stated or asked to remember, so relevant future conversations can retrieve it by search. Do not save transient task details. The workspace holds at most 100 memories; when saving is rejected, list memories and delete an obsolete entry first.', toolInput({
     content: toolString('One self-contained memory in the user\'s language.'),
-    category: { type: 'string', enum: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], description: 'Memory category; defaults to preference. rule and preference are always injected into the prompt; other categories are read on demand.' },
+    category: { type: 'string', enum: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], description: 'Memory category; defaults to preference. All categories are searched on demand.' },
   }, ['content'])],
   ['scripts/update-memory.mjs', 'Replace the content and/or category of one saved long-term memory identified by its id from list_memories. At least one of content or category is required.', toolInput({
     memoryId: toolString('Memory id from list_memories.'),
@@ -1788,6 +1793,19 @@ if (value.startsWith('/workflows/')) {
 }
 const action = await call('/navigation/resolve', { method: 'POST', body: { target } });
 print({ worklite: action });
+`],
+  ['scripts/search-memories.mjs', `#!/usr/bin/env node
+import { call, exactKeys, input, oneOf, print, requiredString } from './lib.mjs';
+const raw = input(); exactKeys(raw, ['query', 'category', 'limit']);
+const query = requiredString(raw.query, 'query', 240);
+const params = new URLSearchParams({ query });
+if (raw.category !== undefined) params.set('category', oneOf(raw.category, 'category', ['rule', 'preference', 'project', 'project_state', 'workflow', 'other']));
+if (raw.limit !== undefined) {
+  if (!Number.isSafeInteger(raw.limit) || raw.limit < 1 || raw.limit > 100) throw new Error('limit must be an integer from 1 to 100.');
+  params.set('limit', String(raw.limit));
+}
+const data = await call('/chat/memories?' + params);
+print({ worklite: { type: 'snapshot' }, data });
 `],
   ['scripts/list-memories.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, oneOf, optionalString, print } from './lib.mjs';

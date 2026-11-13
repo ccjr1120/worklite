@@ -459,6 +459,8 @@ function ChatWorkspace() {
         if (data.kind === 'snapshot') {
           setExecution((current) => mergeExecutionSnapshot(current, data.execution));
           void applyCompletedResults(data.execution);
+        } else if (data.kind === 'context_compaction') {
+          setExecution((current) => current && data.progress.userMessageId === current.messages.filter((item) => item.role === 'user').at(-1)?.id ? { ...current, contextCompaction: data.progress } : current);
         } else if (data.kind === 'message_delta') {
           setExecution((current) => {
             if (!current) return current;
@@ -995,7 +997,7 @@ function ChatWorkspace() {
                     switch (entry.kind) {
                       case 'user': return <UserMessage key={entry.item.id} message={entry.item} editable={rewindable} onEdit={(messageId, text) => void rewindExecution(messageId, text)} />;
                       case 'summaryDivider': return <SummaryDivider key={entry.item.id} label={t('assistant:summarize.divider')} message={entry.item} />;
-                      case 'assistant': return <AssistantTurn key={entry.segments[0].item.id} segments={entry.segments} working={showWorkingInLastTurn && index === visibleTimeline.length - 1} markdownEnabled regenerable={rewindable} onRegenerate={(messageId) => void rewindExecution(messageId)} />;
+                      case 'assistant': return <AssistantTurn key={entry.segments[0].item.id} segments={entry.segments} working={showWorkingInLastTurn && index === visibleTimeline.length - 1} contextCompaction={visibleExecution?.contextCompaction} markdownEnabled regenerable={rewindable} onRegenerate={(messageId) => void rewindExecution(messageId)} />;
                       case 'agentInvocation': return <AgentInvocationMessage key={entry.call.id} call={entry.call} />;
                       case 'task': return <TaskCard key={entry.submission.id} submission={entry.submission} />;
                       case 'workflowRun': return null;
@@ -1006,7 +1008,7 @@ function ChatWorkspace() {
                     }
                   })}
                   {visiblePendingAnswer ? <UserMessage key={visiblePendingAnswer.id} message={{ id: visiblePendingAnswer.id, role: 'user', content: visiblePendingAnswer.text, createdAt: visiblePendingAnswer.createdAt }} pending /> : null}
-                  {(running && !showWorkingInLastTurn || busy && !cancelling && !running && (!waitingForInput || visiblePendingAnswer)) ? <AssistantTurn segments={[]} working markdownEnabled /> : null}
+                  {(running && !showWorkingInLastTurn || busy && !cancelling && !running && (!waitingForInput || visiblePendingAnswer)) ? <AssistantTurn segments={[]} working contextCompaction={visibleExecution?.contextCompaction} markdownEnabled /> : null}
                   <QueueRows queued={(visibleExecution?.queuedMessages ?? []).map((entry) => ({ id: entry.id, text: `${t(`assistant:composer.${entry.mode === 'steering' ? 'steering' : 'followUp'}`)}: ${entry.message}` }))} paused={visibleExecution?.status === 'failed' || visibleExecution?.status === 'cancelled' || waitingForInput} sendingId={null} onRemove={(id) => void removeServerQueuedMessage(id)} />
                   <QueueRows queued={queued} paused={queuePaused} sendingId={queueSendingId} onRemove={(id) => setQueued((current) => current.filter((item) => item.id !== id))} />
                   {error ? <p className="wl-enter mt-4 rounded-md border border-danger/25 bg-danger-subtle px-3 py-2 text-[13px] text-danger" role="alert">{error}</p> : null}

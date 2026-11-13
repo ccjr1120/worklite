@@ -356,7 +356,9 @@ describe('initializeDatabase restart recovery', () => {
     expect(tools['scripts/save-memory.mjs'].inputSchema.required).toEqual(['content']);
     expect(tools['scripts/update-memory.mjs'].inputSchema.properties.category.enum).toEqual(categories);
     expect(tools['scripts/update-memory.mjs'].inputSchema.required).toEqual(['memoryId']);
-    expect(ruleReferences()).toContain('project-category memories');
+    expect(ruleReferences()).toContain('search_memories');
+    expect(tools['scripts/search-memories.mjs'].inputSchema.required).toEqual(['query']);
+    expect(platformFile('scripts/search-memories.mjs').content).toContain("'/chat/memories?'");
   });
   it('registers the read-only local project lookup tool', async () => {
     db = createDb(':memory:');

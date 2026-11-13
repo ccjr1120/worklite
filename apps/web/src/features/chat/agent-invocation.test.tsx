@@ -8,6 +8,10 @@ vi.mock('@tanstack/react-router', () => ({ Link: ({ params, search, children }: 
 afterEach(cleanup);
 
 describe('Agent invocation display', () => {
+  it('shows compaction progress even when the last assistant segment is prose', () => {
+    render(<AssistantTurn segments={[{ kind: 'message', item: { id: 'm', role: 'assistant', content: '正在检查', createdAt: '' } }]} working contextCompaction={{ id: 'c', status: 'running', round: 1, completed: 2, total: 8 }} markdownEnabled />);
+    expect(screen.getByRole('status')).toHaveTextContent('正在压缩对话历史（第 1 轮，2/8 段）');
+  });
   it('does not infer a running Agent from a completed launch with missing execution state', () => {
     render(<ToolCallPanel call={{ status: 'completed', agentInvocation: { agentId: 'agent', agentName: 'qcoder', runId: 'air_run', task: '修复任务卡片' } } as AgentToolCallView} />);
     expect(screen.getByText('状态未知')).toBeVisible();

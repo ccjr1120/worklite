@@ -1,5 +1,6 @@
+import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
-import { DISCOVER_CHAT_TOOLS, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
+import { DISCOVER_CHAT_TOOLS, capturedChatRuleContents, directChatRulesPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, externalChats, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -964,8 +965,10 @@ export class AgentExecutionsService implements OnModuleInit {
       ? await this.db.select({ channel: externalChats.channel }).from(externalChats).where(and(eq(externalChats.workspaceId, workspace.id), eq(externalChats.executionId, executionId))).limit(1)
       : [];
     const systemPrompt = [
+      agent.id === CHAT_AGENT_ID ? buildChatMemoriesPrompt() : '',
       agent.id === CHAT_AGENT_ID ? nativeChatInstructions(agent.systemPrompt.trim()) : agent.systemPrompt.trim(),
       agent.id === CHAT_AGENT_ID ? `Current conversation delivery channel: ${deliveryChat?.channel ?? 'web'}.` : '',
+      agent.id === CHAT_AGENT_ID ? directChatRulesPrompt(catalog, capturedChatRuleContents(protectedPlatformSkill?.files ?? [])) : '',
       skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
@@ -1273,7 +1276,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const definitions = platformSkill ? Object.entries(platformToolManifest(platformSkill.files)).filter(([path, tool]) => path.startsWith('scripts/') ? platformSkill.files.some((file) => file.path === path && file.content.startsWith('#!')) : tool.name === 'run_host_command').map(([, tool]) => tool) : [];
         const catalog = [HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, DISCOVER_CHAT_TOOLS, ...definitions];
         let discovered: ReturnType<typeof discoverChatTools>;
-        try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), Object.fromEntries((platformSkill?.files ?? []).filter((file) => file.path.startsWith('references/chat-rules/') && file.path.endsWith('.md')).map((file) => [file.path.slice('references/chat-rules/'.length, -3), file.content])), capturedSkills.filter((skill) => !isProtectedPlatformSkillId(workspaceId, skill.id))); }
+        try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), capturedChatRuleContents(platformSkill?.files ?? []), capturedSkills.filter((skill) => !isProtectedPlatformSkillId(workspaceId, skill.id))); }
         catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid tool discovery request.'); }
         result = { status: 'completed', output: JSON.stringify(discovered), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
@@ -2184,6 +2187,13 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   private async toView(execution: AgentExecutionViewRow): Promise<AgentExecutionView> {
+    const latestUserId = execution.displayMessages.filter((message) => message.role === 'user').at(-1)?.id;
+    const compaction = execution.agentId === CHAT_AGENT_ID && execution.status === 'running'
+      ? this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
+        .where(and(eq(agentExecutionEvents.executionId, execution.id), eq(agentExecutionEvents.kind, 'context_compaction')))
+        .orderBy(desc(agentExecutionEvents.sequence)).limit(1).get() : undefined;
+    const compactionEvent = compaction?.data as AgentExecutionEventData | undefined;
+    const contextCompaction = compactionEvent?.kind === 'context_compaction' && compactionEvent.progress.userMessageId === latestUserId ? compactionEvent.progress : undefined;
     const calls = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, execution.id)).orderBy(agentToolCalls.createdAt);
     const projectTasks = new Map(this.projectTasks.list(execution.id).map((task) => [task.id, task]));
     const invocationRows = await this.db.select({ id: auditLogs.id, metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.workspaceId, execution.workspaceId), eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, execution.id))).orderBy(auditLogs.createdAt, auditLogs.id);
@@ -2197,7 +2207,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const conversationStatus = execution.agentId === CHAT_AGENT_ID
       ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id))
       : undefined;
-    return { queuedMessages: execution.queuedMessages, executionAuthorization: execution.executionAuthorization ?? null, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}), ...(call.toolName === 'builtin' && call.mcpToolName === 'project_task' ? { projectTask: projectTasks.get(call.id) } : {}) })), error: execution.error, plan: execution.plan ?? [], pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
+    return { ...(contextCompaction ? { contextCompaction } : {}), queuedMessages: execution.queuedMessages, executionAuthorization: execution.executionAuthorization ?? null, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}), ...(call.toolName === 'builtin' && call.mcpToolName === 'project_task' ? { projectTask: projectTasks.get(call.id) } : {}) })), error: execution.error, plan: execution.plan ?? [], pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
   }
 
   private async failBackgroundExecution(workspaceId: string, executionId: string, error: unknown): Promise<void> {

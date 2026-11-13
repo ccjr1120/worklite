@@ -19,7 +19,7 @@ describe('retiring executable plugins', () => {
     await initializeDatabase(db);
     expect(db.select().from(schema.chatChannels).where(eq(schema.chatChannels.id, 'wechat')).get()).toMatchObject({ wechatBotToken: 'encrypted-token', wechatAllowedUserId: 'user', wechatSyncBuf: 'cursor', wechatEnabled: true });
     const chat = db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_system_helper_chat')).get()!;
-    expect(chat.systemPrompt).toContain('Codex App Server and Claude Agent SDK are built-in Agent runtimes');
+    expect(chat.systemPrompt).toBe('You are Chat, the WorkLite conversation Agent for Web, Feishu and WeChat.');
     expect(chat.systemPrompt).not.toContain('/plugins');
   });
 

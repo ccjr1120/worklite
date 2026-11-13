@@ -11,7 +11,7 @@ describe('Coder lifecycle platform integration', () => {
     expect(tools['scripts/create-coder.mjs']).toBeUndefined();
     expect(tools['scripts/create-agent.mjs']?.name).toBe('create_agent');
     expect(files.has('scripts/create-coder.mjs')).toBe(false);
-    expect(files.get('SKILL.md')).toContain('create_agent');
+    expect(files.get('references/chat-rules/agents.md')).toContain('create_agent');
   });
 
   it('keeps edited role instructions when converting team configurations to Agents', async () => {

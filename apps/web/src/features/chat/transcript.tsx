@@ -219,9 +219,10 @@ function ReasoningDisclosure({ text }: { text: string }) {
   );
 }
 
-const AssistantTurn = memo(function AssistantTurn({ segments, working, markdownEnabled, regenerable = false, onRegenerate }: {
+const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCompaction, markdownEnabled, regenerable = false, onRegenerate }: {
   segments: TurnSegment[];
   working: boolean;
+  contextCompaction?: AgentExecutionView['contextCompaction'];
   markdownEnabled: boolean;
   // Only the conversation's latest reply offers regeneration, for the same reason editing is
   // limited to the latest user message: rewinding discards everything after the target message.
@@ -247,7 +248,7 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, markdownE
             : segment.kind === 'question'
               ? <AskedQuestion key={segment.item.id} text={segment.text} />
               : <ToolCallPanel key={segment.item.id} call={segment.item} />)}
-          {working && segments[segments.length - 1]?.kind !== 'message' ? <WorkingNote /> : null}
+          {working && (contextCompaction?.status === 'running' || segments[segments.length - 1]?.kind !== 'message') ? <WorkingNote contextCompaction={contextCompaction} /> : null}
           {regenerable && !working && lastMessageSegment?.kind === 'message' ? (
             <Button type="button" variant="ghost" size="compact" className="mt-1 h-6 px-1.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRegenerate?.(lastMessageSegment.item.id)}>
               <RefreshCw className="size-3" aria-hidden="true" />{t('edit.regenerate')}
@@ -257,7 +258,7 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, markdownE
       </div>
     </Message>
   );
-}, (left, right) => left.working === right.working && left.markdownEnabled === right.markdownEnabled && left.regenerable === right.regenerable && sameSegments(left.segments, right.segments));
+}, (left, right) => left.working === right.working && left.contextCompaction === right.contextCompaction && left.markdownEnabled === right.markdownEnabled && left.regenerable === right.regenerable && sameSegments(left.segments, right.segments));
 
 // Expansion is one shared choice for the whole conversation: every progress card follows it,
 // so a later periodic report keeps the reader's current selection. The owner resets it to the
@@ -291,12 +292,12 @@ function AskedQuestion({ text }: { text: string }) {
   );
 }
 
-function WorkingNote() {
+function WorkingNote({ contextCompaction }: { contextCompaction?: AgentExecutionView['contextCompaction'] }) {
   const { t } = useTranslation('assistant');
   return (
     <p className="wl-fade inline-flex items-center gap-2.5 rounded-full bg-brand-subtle px-3 py-1.5 text-[13px] font-medium text-brand-text" role="status">
       <span className="wl-live text-brand" aria-hidden="true" />
-      {t('execution.working')}
+      {contextCompaction?.status === 'running' ? t('execution.compacting', { round: contextCompaction.round, completed: contextCompaction.completed, total: contextCompaction.total }) : t('execution.working')}
     </p>
   );
 }

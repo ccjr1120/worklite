@@ -30,7 +30,7 @@ describe('Agent authorization delivery and browser entry', () => {
   let refresh: ReturnType<typeof vi.fn>;
   const png = qrPng();
   const nextPng = qrPng(1);
-  const pending = () => ({ id: 'apa_action', type: 'wechat_login' as const, title: 'Scan to sign in', description: 'Scan with administrator WeChat', qrCode: `data:image/png;base64,${png.toString('base64')}`, expiresAt: new Date(Date.now() + 120_000) });
+  const pending = () => ({ id: 'apa_action', type: 'wechat_publish_confirmation' as const, title: 'Scan to sign in', description: 'Scan with administrator WeChat', qrCode: `data:image/png;base64,${png.toString('base64')}`, expiresAt: new Date(Date.now() + 120_000) });
 
   beforeEach(async () => {
     await mkdir(resolve('.log/test-tmp'), { recursive: true });
@@ -42,9 +42,21 @@ describe('Agent authorization delivery and browser entry', () => {
     attachments = new ChatAttachmentsService(db, config);
     hasSession = vi.fn(() => true);
     refresh = vi.fn(async () => ({ ...pending(), qrCode: `data:image/png;base64,${nextPng.toString('base64')}` }));
-    service = new AgentActionsService(db, { hasSession, refresh, cancel: vi.fn() } as unknown as WechatOfficialAccountService, attachments, config);
+    service = new AgentActionsService(db, { hasLoginBrowser: () => true, hasSession, refresh, cancel: vi.fn() } as unknown as WechatOfficialAccountService, attachments, config);
   });
   afterEach(async () => { vi.restoreAllMocks(); await service?.onModuleDestroy(); db?.$client.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+  it('uses the real official login browser instead of generating a custom login page', async () => {
+    const result = await service.save('workspace_personal', 'execution', 'call', { ...pending(), type: 'wechat_login' });
+    expect(result.scanUrl).toBe('https://mp.weixin.qq.com/');
+    expect(result.markdown).toContain('已在本机打开公众号官方登录浏览器');
+    expect(result.markdown).not.toContain('/scan/');
+    hasSession.mockReturnValue(false);
+    const expired = await service.share('workspace_personal', 'apa_action');
+    expect(expired.qrImage).toBeNull();
+    expect(expired.markdown).toContain('重新发起登录');
+    expect(expired.scanUrl).toBe('https://mp.weixin.qq.com/');
+  });
 
   it('queues the QR immediately to the task’s originating WeChat conversation without waiting for its model', async () => {
     db.insert(agentExecutions).values({ id: 'conversation', workspaceId: 'workspace_personal', agentId: 'agent_chat', status: 'running' }).run();

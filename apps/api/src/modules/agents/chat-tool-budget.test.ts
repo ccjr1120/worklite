@@ -68,16 +68,17 @@ describe('Chat tool execution', () => {
     expect(gateway.generateAgentStep.mock.calls[0]![0].systemPrompt).toContain(`Current conversation delivery channel: ${channel}.`);
   });
 
-  it('keeps delegation rules discoverable without adding them to the system prompt', async () => {
+  it('supplies delegation rules and built-in Agent tools before any discovery', async () => {
     const { service } = await setup(0);
     gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
 
     await advance(service);
 
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: Array<{ name: string; description: string }> };
-    expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
-    expect(request.systemPrompt).toBe('You are Chat.\n\nCurrent conversation delivery channel: web.');
-    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['discover_tools']);
+    expect(request.systemPrompt).toContain(CHAT_DELEGATION_RULE);
+    expect(request.systemPrompt).toContain('You are Chat.\n\nCurrent conversation delivery channel: web.');
+    expect(request.systemPrompt).toContain('search_memories');
+    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['control_agent_instance', 'inspect_agents', 'run_agent', 'discover_tools']);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
     expect(CHAT_RULES.agents.content).toContain('cancellation does not delete the instance');
     expect(CHAT_RULES.agents.content).toContain('Native Agent continuation reads the latest saved configuration');
@@ -312,13 +313,14 @@ describe('native Chat progressive tool exposure', () => {
   }
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
 
-  it('reduces the real platform catalog to one default tool and loads a group on the next step', async () => {
+  it('supplies Agent and memory tools directly while loading other groups on the next step', async () => {
     const { db, service } = await setup(0);
     const { files } = capturePlatform(db);
     gateway.generateAgentStep.mockResolvedValueOnce(step('discover_files', 'discover_tools', { groups: ['files'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(['discover_tools']);
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(expect.arrayContaining(['control_agent_instance', 'inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']));
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toHaveLength(15);
     expect(gateway.generateAgentStep.mock.calls[0][0].systemPrompt).not.toContain('Legacy platform rules');
     expect(gateway.generateAgentStep.mock.calls[1][0].systemPrompt).not.toContain(CHAT_RULES.files.content);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Local image');
@@ -329,7 +331,7 @@ describe('native Chat progressive tool exposure', () => {
     const manifest = JSON.parse(files.find((file) => file.path === 'scripts/tools.json')!.content);
     const request = gateway.generateAgentStep.mock.calls[0][0];
     const exposed = [...request.builtinTools, ...request.skillScripts.map((script: { tool: unknown }) => script.tool)];
-    expect(JSON.stringify(exposed).length).toBeLessThan(JSON.stringify(Object.values(manifest)).length * 0.15);
+    expect(JSON.stringify(exposed).length).toBeLessThan(JSON.stringify(Object.values(manifest)).length * 0.5);
     const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'discover_files')).get()!;
     expect(call).toMatchObject({ status: 'completed', resultAppended: true, commandExecutionId: null });
     expect(JSON.parse(call.output).rules).toContainEqual({ topic: 'files', content: CHAT_RULES.files.content });
@@ -436,27 +438,58 @@ describe('native Chat progressive tool exposure', () => {
     expect(names(gateway.generateAgentStep.mock.calls[3][0])).toContain('upload_local_images');
   });
 
-  it('requires discovery before a former core tool can execute', async () => {
+  it.each([
+    ['inspect_agents', {}],
+    ['run_agent', { agentId: 'agent', task: 'User task', mode: 'new' }],
+    ['control_agent_instance', { agentId: 'agent', executionId: 'execution', runId: 'run', action: 'pause' }],
+    ['inspect_agent_run', { runId: 'run' }],
+    ['cancel_agent_execution', { agentId: 'agent', executionId: 'execution' }],
+    ['create_agent', { name: 'agent', responsibility: 'User tasks', systemPrompt: 'Complete user tasks.' }],
+    ['update_agent', { agentId: 'agent', name: 'renamed' }],
+    ['delete_agent', { agentId: 'agent' }],
+    ['refresh_agent_action', { actionId: 'action' }],
+  ])('admits %s immediately without a discovery call', async (name, input) => {
     const { db, service } = await setup(0);
-    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
-    const execute = internal.executeToolCall.bind(internal);
-    const effects: string[] = [];
-    vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
-      const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, String(args[5]))).get()!;
-      if (call.mcpToolName !== 'inspect_agents') return execute(...args);
-      effects.push(call.toolCallId);
-      db.update(agentToolCalls).set({ status: 'completed', output: 'Agent catalog.' }).where(eq(agentToolCalls.id, call.id)).run();
+    const { skill, files } = capturePlatform(db);
+    const manifest = JSON.parse(files.find((file) => file.path === 'scripts/tools.json')!.content);
+    const scriptPath = Object.keys(manifest).find((path) => manifest[path].name === name);
+    const call = scriptPath
+      ? { toolCallId: 'direct', toolName: 'skill_script', modelToolName: name, skillId: skill.id, scriptPath, input, arguments: [JSON.stringify(input)] }
+      : { toolCallId: 'direct', toolName: name, input };
+    const execute = vi.spyOn(service as unknown as { executeToolCall(...args: unknown[]): Promise<void> }, 'executeToolCall').mockImplementation(async (...args) => {
+      db.update(agentToolCalls).set({ status: 'completed', output: 'Agent operation result.' }).where(eq(agentToolCalls.id, String(args[5]))).run();
     });
-    gateway.generateAgentStep
-      .mockResolvedValueOnce(step('hidden_inspect', 'inspect_agents', {}))
-      .mockResolvedValueOnce(step('load_inspect', 'discover_tools', { toolNames: ['inspect_agents'] }))
-      .mockResolvedValueOnce(step('loaded_inspect', 'inspect_agents', {}))
-      .mockResolvedValue(done);
+    gateway.generateAgentStep.mockResolvedValueOnce({ ...step('direct', name, input), toolCalls: [call] }).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    expect(effects).toEqual(['loaded_inspect']);
-    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'hidden_inspect')).get()!.status).toBe('failed');
-    expect(names(gateway.generateAgentStep.mock.calls[2][0])).toEqual(['inspect_agents', 'discover_tools']);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(db.select().from(agentToolCalls).all()).toEqual([expect.objectContaining({ mcpToolName: name, status: 'completed', resultAppended: true })]);
+    const request = gateway.generateAgentStep.mock.calls[0][0];
+    expect(names(request)).toContain(name);
+    expect(request.systemPrompt).toContain(CHAT_DELEGATION_RULE);
+    const definition = [...request.builtinTools, ...request.skillScripts.map((script: { tool: unknown }) => script.tool)].find((tool) => tool.name === name);
+    expect(definition.description).not.toContain('Before using this tool');
+  });
+
+  it('uses captured direct-tool rules on each step, after compaction, and in a new turn', async () => {
+    const { db, service, restartService } = await setup(0);
+    const { files } = capturePlatform(db);
+    const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
+    files.find((file) => file.path === 'references/chat-rules/agents.md')!.content = 'Captured Agent operation rules.';
+    db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills: [{ ...snapshot.skills[0], files }] } }).run();
+    gateway.generateAgentStep.mockResolvedValue(done);
+    await advance(service);
+    for (const id of ['compacted', 'next-user-turn']) {
+      db.update(agentExecutions).set(executionUpdates('aex_budget', { status: 'running', modelMessages: [{ role: 'user', content: 'Continue' }], displayMessages: [{ id, role: 'user', content: 'Continue', createdAt: new Date().toISOString() }] })).run();
+      await advance(restartService());
+    }
+    for (const [request] of gateway.generateAgentStep.mock.calls) {
+      expect(request.systemPrompt).toContain('Captured Agent operation rules.');
+      expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
+      expect(names(request)).toContain('cancel_agent_execution');
+      expect(names(request)).not.toContain('upload_local_images');
+    }
+    expect(db.select().from(agentToolCalls).all()).toEqual([]);
   });
 
   it('rejects an undiscovered script without starting it and explains how to load it', async () => {

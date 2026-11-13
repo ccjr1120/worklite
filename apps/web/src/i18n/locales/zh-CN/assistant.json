@@ -83,6 +83,7 @@
   "execution": {
     "loading": "正在加载服务端执行",
     "working": "正在处理...",
+    "compacting": "正在压缩对话历史（第 {{round}} 轮，{{completed}}/{{total}} 段）",
     "cancelled": "当前回复已中断。",
     "loadFailed": "无法加载已保存的执行。",
     "requestFailed": "Chat 无法完成此请求。",
@@ -212,7 +213,7 @@
     "memories": "记忆"
   },
   "memories": {
-    "hint": "Chat 在对话中保存的长期记忆。规则与偏好每轮始终注入生效，其他分类以目录形式呈现、按需读取。",
+    "hint": "Chat 在对话中保存的长期记忆。所有分类均按需搜索读取，不会在开始时自动注入对话。",
     "empty": "暂无已保存的记忆。",
     "delete": "删除",
     "deleteFailed": "无法删除记忆，请重试。",

@@ -1,60 +1,15 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
-import { CHAT_MEMORY_CATEGORIES, CHAT_MEMORY_CATEGORY_META, CHAT_MEMORY_DEFAULT_CATEGORY, type ChatMemoryCategory, type ChatMemoryList, type ChatMemoryView, type SaveChatMemoryRequest, type UpdateChatMemoryRequest } from '@worklite/contracts';
+import { CHAT_MEMORY_CATEGORIES, CHAT_MEMORY_DEFAULT_CATEGORY, type ChatMemoryCategory, type ChatMemoryList, type ChatMemoryView, type SaveChatMemoryRequest, type UpdateChatMemoryRequest } from '@worklite/contracts';
 import { chatMemories, type ChatMemory, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 
 export const CHAT_MEMORY_CONTENT_MAX_CHARS = 2000;
 export const CHAT_MEMORY_MAX_COUNT = 100;
-export const CHAT_MEMORY_PROMPT_MAX_COUNT = 50;
-export const CHAT_MEMORY_PROMPT_MAX_CHARS = 6000;
-export const CHAT_MEMORY_CATALOG_MAX_COUNT = 50;
-export const CHAT_MEMORY_CATALOG_MAX_CHARS = 2000;
-export const CHAT_MEMORY_CATALOG_SUMMARY_CHARS = 80;
-
-// Bounded prompt projection: newest-updated first, capped by count and total characters.
-export function selectChatMemoriesForPrompt<T extends { content: string }>(memories: T[], maxCount = CHAT_MEMORY_PROMPT_MAX_COUNT, maxChars = CHAT_MEMORY_PROMPT_MAX_CHARS): T[] {
-  const selected: T[] = [];
-  let chars = 0;
-  for (const memory of memories) {
-    if (selected.length >= maxCount) break;
-    if (chars + memory.content.length > maxChars) continue;
-    selected.push(memory);
-    chars += memory.content.length;
-  }
-  return selected;
-}
-
-export function formatChatMemoriesPrompt(memories: Array<{ content: string }>): string {
-  if (memories.length === 0) return '';
-  return ['Long-term memories saved from earlier conversations; apply them naturally to this conversation:', ...memories.map((memory) => `- ${memory.content}`)].join('\n');
-}
-
-// One-line catalog summary for an on-demand memory: its first line, truncated.
-export function chatMemoryCatalogSummary(content: string): string {
-  const firstLine = content.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
-  return firstLine.length > CHAT_MEMORY_CATALOG_SUMMARY_CHARS ? `${firstLine.slice(0, CHAT_MEMORY_CATALOG_SUMMARY_CHARS)}…` : firstLine;
-}
-
-// Prompt partition: rule and preference categories stay fully injected exactly as before;
-// every other category appears only as a bounded id/category/summary catalog the model reads on demand.
-export function buildChatMemoriesPrompt(memories: Array<{ id: string; content: string; category: ChatMemoryCategory }>): string {
-  const always = selectChatMemoriesForPrompt(memories.filter((memory) => CHAT_MEMORY_CATEGORY_META[memory.category]?.injection === 'always'));
-  const catalogEntries = memories.filter((memory) => CHAT_MEMORY_CATEGORY_META[memory.category]?.injection !== 'always')
-    .map((memory) => `- [${memory.category}] ${memory.id}: ${chatMemoryCatalogSummary(memory.content)}`);
-  const catalog: string[] = [];
-  let catalogChars = 0;
-  for (const entry of catalogEntries) {
-    if (catalog.length >= CHAT_MEMORY_CATALOG_MAX_COUNT) break;
-    if (catalogChars + entry.length > CHAT_MEMORY_CATALOG_MAX_CHARS) continue;
-    catalog.push(entry);
-    catalogChars += entry.length;
-  }
-  const sections: string[] = [];
-  if (always.length > 0) sections.push(['Long-term memory rules and preferences saved from earlier conversations; always apply them naturally to this conversation:', ...always.map((memory) => `- ${memory.content}`)].join('\n'));
-  if (catalog.length > 0) sections.push(['More long-term memories are available on demand. Each line shows a memory category, id and summary; read the full text with list_memories (filter by category or pass memoryId) before relying on it. When a request names a specific project or involves development, debugging, research or deployment work, read the project-category memories first:', ...catalog].join('\n'));
-  return sections.join('\n\n');
+// The prompt contains guidance only; memory contents and catalogs are retrieved on demand.
+export function buildChatMemoriesPrompt(_memories: Array<{ id: string; content: string; category: ChatMemoryCategory }> = []): string {
+  return 'Long-term memory is available through search_memories. Search by relevant project or topic when needed; read exact entries with list_memories and memoryId. Do not list or inject all memories at the start of a turn. Save only durable user-stated facts and preferences.';
 }
 
 const toView = (row: ChatMemory): ChatMemoryView => ({
@@ -70,12 +25,16 @@ const toView = (row: ChatMemory): ChatMemoryView => ({
 export class ChatMemoriesService {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
 
-  async list(workspaceId: string, filter: { category?: ChatMemoryCategory } = {}): Promise<ChatMemoryList> {
+  async list(workspaceId: string, filter: { category?: ChatMemoryCategory; query?: string; limit?: number } = {}): Promise<ChatMemoryList> {
     const category = this.validateCategory(filter.category);
     const rows = await this.db.select().from(chatMemories)
       .where(category ? and(eq(chatMemories.workspaceId, workspaceId), eq(chatMemories.category, category)) : eq(chatMemories.workspaceId, workspaceId))
       .orderBy(desc(chatMemories.updatedAt));
-    return { items: rows.map(toView) };
+    if (filter.query !== undefined && (typeof filter.query !== 'string' || !filter.query.trim() || filter.query.length > 240)) throw new ConflictException('query must contain 1 to 240 characters.');
+    if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit < 1 || filter.limit > 100)) throw new ConflictException('limit must be an integer from 1 to 100.');
+    const terms = filter.query?.trim().toLocaleLowerCase().split(/\s+/) ?? [];
+    const matches = rows.filter((row) => terms.every((term) => row.content.toLocaleLowerCase().includes(term)));
+    return { items: matches.slice(0, filter.limit ?? (terms.length ? 20 : 100)).map(toView) };
   }
 
   async get(workspaceId: string, id: string): Promise<ChatMemoryView> {

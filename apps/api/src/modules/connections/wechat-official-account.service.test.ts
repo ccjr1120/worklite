@@ -10,6 +10,8 @@ type Session = { browser: Browser; context: BrowserContext; page: Page; headed?:
 type Internals = {
   sessions: Map<string, Session>; activeActionId: string | null;
   assertAccountAvailable(id: string): Promise<void>;
+  openLoginBrowser(): Promise<Session>;
+  watchLogin(...args: unknown[]): void;
   startLogin(id: string, accountId: string, waiting?: boolean): Promise<PendingNodeExecutionResult['pendingAction']>;
   createSession(): Promise<Session>;
   monitorLogin(id: string, accountId: string, session: Session, expires: Date, waiting: boolean): Promise<void>;
@@ -72,8 +74,22 @@ describe('WeChat authorization session recovery', () => {
     expect(pending).toMatchObject({ id: 'old', qrCode: 'old-qr' }); expect(create).not.toHaveBeenCalled();
   });
 
+  it('starts the existing official browser flow and keeps it open even without a QR capture', async () => {
+    const current = { ...session(), headed: true };
+    const open = vi.spyOn(internal, 'openLoginBrowser').mockResolvedValue(current);
+    const watch = vi.spyOn(internal, 'watchLogin').mockImplementation(() => {});
+    const create = vi.spyOn(internal, 'createSession');
+    const pending = await internal.startLogin('new', accountId, true);
+    expect(open).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+    expect(pending.expiresAt!.getTime() - Date.now()).toBeGreaterThan(14 * 60_000);
+    expect(service.hasLoginBrowser('new')).toBe(true);
+    expect(watch).toHaveBeenCalledWith('new', accountId, current, pending.expiresAt, true);
+    expect(current.browser.close).not.toHaveBeenCalled();
+  });
+
   it('releases a reservation immediately when Chromium cannot start', async () => {
-    vi.spyOn(internal, 'createSession').mockRejectedValue(new Error('Chromium launch failed'));
+    vi.spyOn(internal, 'openLoginBrowser').mockRejectedValue(new Error('Chromium launch failed'));
     await expect(service.startAccountLogin()).rejects.toThrow('Chromium launch failed');
     expect(internal.activeActionId).toBeNull();
     await expect(internal.assertAccountAvailable('next')).resolves.toBeUndefined();

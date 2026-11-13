@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { createDb, initializeDatabase, type Database } from '@worklite/db';
-import { buildChatMemoriesPrompt, CHAT_MEMORY_CATALOG_MAX_CHARS, CHAT_MEMORY_CATALOG_SUMMARY_CHARS, CHAT_MEMORY_CONTENT_MAX_CHARS, CHAT_MEMORY_MAX_COUNT, CHAT_MEMORY_PROMPT_MAX_CHARS, CHAT_MEMORY_PROMPT_MAX_COUNT, ChatMemoriesService, chatMemoryCatalogSummary, formatChatMemoriesPrompt, selectChatMemoriesForPrompt } from './chat-memories.service';
+import { buildChatMemoriesPrompt, CHAT_MEMORY_CONTENT_MAX_CHARS, CHAT_MEMORY_MAX_COUNT, ChatMemoriesService } from './chat-memories.service';
 
 let db: Database | undefined;
 
@@ -17,34 +17,6 @@ async function service() {
   await initializeDatabase(db);
   return new ChatMemoriesService(db);
 }
-
-describe('selectChatMemoriesForPrompt', () => {
-  it('keeps the newest-updated order and caps the entry count', () => {
-    const memories = Array.from({ length: CHAT_MEMORY_PROMPT_MAX_COUNT + 10 }, (_, index) => ({ content: `memory ${index}` }));
-    const selected = selectChatMemoriesForPrompt(memories);
-    expect(selected).toHaveLength(CHAT_MEMORY_PROMPT_MAX_COUNT);
-    expect(selected[0].content).toBe('memory 0');
-  });
-
-  it('caps total characters and skips entries that do not fit', () => {
-    const memories = [{ content: 'a'.repeat(CHAT_MEMORY_PROMPT_MAX_CHARS) }, { content: 'fits' }];
-    expect(selectChatMemoriesForPrompt(memories).map((memory) => memory.content)).toEqual(['a'.repeat(CHAT_MEMORY_PROMPT_MAX_CHARS)]);
-    const oversized = [{ content: 'a'.repeat(CHAT_MEMORY_PROMPT_MAX_CHARS + 1) }, { content: 'fits' }];
-    expect(selectChatMemoriesForPrompt(oversized).map((memory) => memory.content)).toEqual(['fits']);
-  });
-});
-
-describe('formatChatMemoriesPrompt', () => {
-  it('returns an empty string when no memory is selected', () => {
-    expect(formatChatMemoriesPrompt([])).toBe('');
-  });
-
-  it('lists each memory as a bullet under one header', () => {
-    const prompt = formatChatMemoriesPrompt([{ content: 'prefers zh-CN' }, { content: 'uses pnpm' }]);
-    expect(prompt).toContain('- prefers zh-CN');
-    expect(prompt).toContain('- uses pnpm');
-  });
-});
 
 describe('ChatMemoriesService', () => {
   it('saves, lists, updates and deletes memories scoped to the workspace', async () => {
@@ -119,57 +91,23 @@ describe('ChatMemoriesService', () => {
   });
 });
 
-describe('buildChatMemoriesPrompt', () => {
-  it('injects rule and preference content in full and keeps other categories as an id catalog', () => {
-    const prompt = buildChatMemoriesPrompt([
-      { id: 'mem_rule', content: 'always follow the branch rule', category: 'rule' },
-      { id: 'mem_pref', content: 'prefers concise answers', category: 'preference' },
-      { id: 'mem_project', content: 'project index\nalpha and beta full detail', category: 'project' },
-      { id: 'mem_state', content: 'alpha blocked\nfull CI detail', category: 'project_state' },
-      { id: 'mem_flow', content: 'weekly writing workflow\nfull workflow detail', category: 'workflow' },
-      { id: 'mem_other', content: 'misc note\nfull misc detail', category: 'other' },
-    ]);
-    expect(prompt).toContain('- always follow the branch rule');
-    expect(prompt).toContain('- prefers concise answers');
-    expect(prompt).not.toContain('alpha and beta full detail');
-    expect(prompt).not.toContain('full CI detail');
-    expect(prompt).not.toContain('full workflow detail');
-    expect(prompt).not.toContain('full misc detail');
-    expect(prompt).toContain('- [project] mem_project: project index');
-    expect(prompt).toContain('- [project_state] mem_state: alpha blocked');
-    expect(prompt).toContain('- [workflow] mem_flow: weekly writing workflow');
-    expect(prompt).toContain('- [other] mem_other: misc note');
-    expect(prompt).toContain('list_memories');
+describe('memory prompt policy', () => {
+  it('contains search guidance without injecting memory contents or an id catalog', () => {
+    const prompt = buildChatMemoriesPrompt([{ id: 'private-id', content: 'private rule content', category: 'rule' }]);
+    expect(prompt).toContain('search_memories');
+    expect(prompt).not.toContain('private-id');
+    expect(prompt).not.toContain('private rule content');
   });
-
-  it('returns an empty string when there is nothing to inject', () => {
-    expect(buildChatMemoriesPrompt([])).toBe('');
-  });
-
-  it('renders only the catalog when no always-injected memory exists', () => {
-    const prompt = buildChatMemoriesPrompt([{ id: 'mem_project', content: 'project index', category: 'project' }]);
-    expect(prompt).not.toContain('always apply');
-    expect(prompt).toContain('- [project] mem_project: project index');
-  });
-
-  it('bounds the catalog by total characters and stops at the cap', () => {
-    const memories = Array.from({ length: 40 }, (_, index) => ({
-      id: `mem_${String(index).padStart(3, '0')}`,
-      content: `summary ${'y'.repeat(CHAT_MEMORY_CATALOG_SUMMARY_CHARS)}`,
-      category: 'project' as const,
-    }));
-    const prompt = buildChatMemoriesPrompt(memories);
-    const catalogLines = prompt.split('\n').filter((line) => line.startsWith('- [project]'));
-    expect(catalogLines.length).toBeGreaterThan(0);
-    expect(catalogLines.length).toBeLessThan(memories.length);
-    expect(catalogLines.reduce((total, line) => total + line.length, 0)).toBeLessThanOrEqual(CHAT_MEMORY_CATALOG_MAX_CHARS);
-  });
-
-  it('truncates the catalog summary to one bounded line', () => {
-    const long = `first line ${'y'.repeat(CHAT_MEMORY_CATALOG_SUMMARY_CHARS)}\nsecond line`;
-    const summary = chatMemoryCatalogSummary(long);
-    expect(summary.length).toBeLessThanOrEqual(CHAT_MEMORY_CATALOG_SUMMARY_CHARS + 1);
-    expect(summary).not.toContain('second line');
+  it('searches all categories with literal, case-insensitive keywords and bounded results', async () => {
+    const memories = await service();
+    const found = await memories.save('workspace_personal', { content: 'WorkLite 使用 pnpm，不扫描 company/*', category: 'rule' });
+    await memories.save('workspace_personal', { content: 'other project uses npm', category: 'project' });
+    expect((await memories.list('workspace_personal', { query: 'worklite pnpm', limit: 1 })).items.map((m) => m.id)).toEqual([found.id]);
+    expect((await memories.list('workspace_personal', { query: 'company/*' })).items).toHaveLength(1);
+    expect((await memories.list('workspace_personal', { query: 'pnpm', category: 'project' })).items).toEqual([]);
+    expect((await memories.list('workspace_other', { query: 'pnpm' })).items).toEqual([]);
+    await expect(memories.list('workspace_personal', { query: ' ' })).rejects.toThrow('query');
+    await expect(memories.list('workspace_personal', { limit: 0 })).rejects.toThrow('limit');
   });
 });
 
