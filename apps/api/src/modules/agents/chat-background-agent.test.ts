@@ -21,7 +21,7 @@ async function setup() {
   let finish!: (value: string) => void;
   let fail!: (error: Error) => void;
   const work = new Promise<string>((resolve, reject) => { finish = resolve; fail = reject; });
-  const collaboration = { list: () => [{ id: 'lead', name: 'qcoder' }], run: vi.fn<AgentCollaborationService['run']>(() => work) };
+  const collaboration = { message: vi.fn(() => ({ status: 'queued', messageId: 'dispatch' })), list: () => [{ id: 'lead', name: 'qcoder' }], run: vi.fn<AgentCollaborationService['run']>(() => work) };
   const resources = { reconcileWorkspaceSkills: async () => {}, providerRuntime: async () => ({ provider: { id: 'provider', adapter: 'openai', apiKey: 'key' }, model: 'model', protocol: 'openai/responses' }) };
   const unused = {} as never;
   service = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources as never, unused, { discover: async () => [] } as never, unused, unused, unused, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, { describe: () => undefined, load: () => undefined } as never, unused, { notify: () => {} } as never, unused, collaboration as never);
@@ -38,6 +38,33 @@ describe('background Agent dispatch from Chat', () => {
   function bindChannel(channel: 'wechat' | 'feishu', workspaceId = 'workspace_personal') {
     db.insert(externalChats).values({ id: 'bound-chat', workspaceId, channel, externalId: 'user', userId: 'user', executionId: 'chat' }).run();
   }
+
+  it('forwards child-control instructions to the original Agent without continuing or cancelling its execution', async () => {
+    const { internal, collaboration } = await setup();
+    db.insert(agentExecutions).values({ id: 'owning-execution', workspaceId: 'workspace_personal', agentId: 'lead', status: 'running' }).run();
+    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Pause your implementation child', mode: 'message', executionId: 'owning-execution' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    const continuation = vi.spyOn(service, 'continue');
+    const cancellation = vi.spyOn(service, 'controlSubAgent');
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    expect(collaboration.message).toHaveBeenCalledExactlyOnceWith('workspace_personal', 'owning-execution', 'lead', 'Pause your implementation child', 'dispatch');
+    expect(continuation).not.toHaveBeenCalled();
+    expect(cancellation).not.toHaveBeenCalled();
+    expect(collaboration.run).not.toHaveBeenCalled();
+    expect(db.select(agentExecutionColumns).from(agentExecutions).all()).toHaveLength(2);
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'owning-execution')).get()?.status).toBe('running');
+    expect(JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output)).toMatchObject({ status: 'queued', executionId: 'owning-execution' });
+  });
+
+  it.each(['control_agent_instance', 'cancel_agent_execution'])('rejects direct child controls from old %s tool records', async (name) => {
+    const { internal, collaboration } = await setup();
+    db.update(agentToolCalls).set({ mcpToolName: name, input: { agentId: 'lead', executionId: 'owning-execution', runId: 'child', action: 'pause' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    const control = vi.spyOn(service, 'controlSubAgent');
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()?.status).toBe('failed');
+    expect(control).not.toHaveBeenCalled();
+    expect(collaboration.message).not.toHaveBeenCalled();
+    expect(collaboration.run).not.toHaveBeenCalled();
+  });
 
   it('atomically queues one short WeChat launch notice without adding a Web reply', async () => {
     const { internal } = await setup();

@@ -1268,6 +1268,7 @@ export class AgentExecutionsService implements OnModuleInit {
     let failure: PlatformFailure | null = null;
     let phase: PlatformFailure['stage'] = 'start';
     try {
+      if (agentId === CHAT_AGENT_ID && (call.mcpToolName === 'control_agent_instance' || (call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined))) throw new BadRequestException('Tell the owning Agent using run_agent mode=message; Chat cannot directly control child instances.');
       if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'discover_tools') {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
@@ -1282,12 +1283,10 @@ export class AgentExecutionsService implements OnModuleInit {
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
         const input = asRecord(call.input);
         result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 12000))), result: null, exitCode: null, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_agent', 'control_agent_instance'].includes(call.mcpToolName ?? '')) {
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_agent'].includes(call.mcpToolName ?? '')) {
         const value = call.mcpToolName === 'inspect_agents'
           ? JSON.stringify(this.collaboration!.list(workspaceId))
-          : call.mcpToolName === 'control_agent_instance'
-            ? await this.controlBackgroundInstance(request, workspaceSlug, call.input)
-            : await this.dispatchBackgroundAgent(request, workspaceSlug, workspaceId, executionId, call);
+          : await this.dispatchBackgroundAgent(request, workspaceSlug, workspaceId, executionId, call);
         result = { status: 'completed', output: value, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin') {
         if (!call.mcpToolName) throw new Error('Built-in tool is no longer available.');
@@ -1378,15 +1377,9 @@ export class AgentExecutionsService implements OnModuleInit {
     if (finalized && result.status !== 'cancelled') await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, agentId, executionId);
   }
 
-  private async controlBackgroundInstance(request: Request, workspaceSlug: string, value: unknown): Promise<string> {
-    const input = asRecord(value);
-    if (!input || !['agentId', 'executionId', 'runId'].every((key) => typeof input[key] === 'string' && (input[key] as string).trim()) || (input.action !== 'pause' && input.action !== 'resume' && input.action !== 'cancel')) throw new BadRequestException('An owning Agent, execution, exact sub-Agent runId and pause/resume/cancel action are required.');
-    return JSON.stringify(await this.controlSubAgent(request, workspaceSlug, input.agentId as string, input.executionId as string, input.runId as string, input.action));
-  }
-
   private async dispatchBackgroundAgent(request: Request, workspaceSlug: string, workspaceId: string, conversationId: string, call: typeof agentToolCalls.$inferSelect): Promise<string> {
     const input = asRecord(call.input);
-    if (input?.mode !== 'new' && input?.mode !== 'continue') throw new BadRequestException('Choose mode=new for independent work or mode=continue for the same task. Read saved records for status/explanation; use cancellation controls for stop requests.');
+    if (input?.mode !== 'new' && input?.mode !== 'continue' && input?.mode !== 'message') throw new BadRequestException('Choose mode=new for independent work, mode=continue for the same task, or mode=message to ask the owning Agent to control its children. Read saved records for status/explanation; cancel_agent_execution stops the entire task.');
     if (input.mode === 'continue' && (typeof input.continuationReason !== 'string' || !input.continuationReason.trim())) throw new BadRequestException('continuationReason must explain which existing task is being continued and what changed.');
     if (input.mode === 'new' && input.executionId !== undefined) throw new BadRequestException('New tasks cannot carry executionId. Pass only necessary background or result references.');
     const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
@@ -1404,14 +1397,18 @@ export class AgentExecutionsService implements OnModuleInit {
     const lastUser = [...conversation.displayMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
     const mention = /\[@[^\]\n]+\]\(\/agents\/([^?/)]+)\?runId=([A-Za-z0-9_-]+)(?:&executionId=[^\s)]+)?\)/.exec(lastUser);
     if (input?.executionId !== undefined && (typeof input.executionId !== 'string' || !input.executionId.trim())) throw new BadRequestException('A non-empty executionId is required to continue an instance.');
-    if (input.mode === 'continue' && mention && lastUser.slice(mention.index, lastUser.indexOf(')', mention.index)).includes('&executionId=') && decodeURIComponent(mention[1]!) !== agentId) throw new BadRequestException('Continue the explicitly selected Agent instance.');
-    const mentionedExecutionId = input.mode === 'continue' && mention && decodeURIComponent(mention[1]!) === agentId
+    if (input.mode !== 'new' && mention && lastUser.slice(mention.index, lastUser.indexOf(')', mention.index)).includes('&executionId=') && decodeURIComponent(mention[1]!) !== agentId) throw new BadRequestException('Continue the explicitly selected Agent instance.');
+    const mentionedExecutionId = input.mode !== 'new' && mention && decodeURIComponent(mention[1]!) === agentId
       ? /[?&]executionId=([^&)]+)/.exec(lastUser.slice(mention.index, lastUser.indexOf(')', mention.index)))?.[1] : undefined;
     const targetExecutionId = mentionedExecutionId ? decodeURIComponent(mentionedExecutionId) : typeof input?.executionId === 'string' ? input.executionId.trim() : '';
     if (mentionedExecutionId && input?.executionId && input.executionId !== targetExecutionId) throw new BadRequestException('The selected Agent instance does not match executionId.');
-    if (input.mode === 'continue' && !targetExecutionId) throw new BadRequestException('Select the exact executionId of the same task; do not guess among previous tasks.');
+    if (input.mode !== 'new' && !targetExecutionId) throw new BadRequestException('Select the exact executionId of the same task; do not guess among previous tasks.');
     if (targetExecutionId) {
       const target = await this.loadExecution(workspaceId, agentId, targetExecutionId);
+      if (input.mode === 'message') {
+        const receipt = this.collaboration!.message(workspaceId, targetExecutionId, agentId, normalizeUserMessage(typeof input.task === 'string' ? input.task : JSON.stringify(input.task)), call.id);
+        return JSON.stringify({ ...receipt, agentId, executionId: targetExecutionId, message: '已告知对应 Agent，由它自行控制子实例；消息排队不代表控制已完成。' });
+      }
       if (target.status === 'cancelled' && input.resumeCancelled !== true) throw new BadRequestException('This task was cancelled. Set resumeCancelled=true only when the user explicitly requests resuming it.');
       const binding = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
       const root = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${agentId}`)).get();

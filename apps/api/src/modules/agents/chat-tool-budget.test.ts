@@ -78,7 +78,7 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.\n\nCurrent conversation delivery channel: web.');
     expect(request.systemPrompt).toContain('search_memories');
-    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['control_agent_instance', 'inspect_agents', 'run_agent', 'discover_tools']);
+    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['inspect_agents', 'run_agent', 'discover_tools']);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
     expect(CHAT_RULES.agents.content).toContain('cancellation does not delete the instance');
     expect(CHAT_RULES.agents.content).toContain('Native Agent continuation reads the latest saved configuration');
@@ -319,8 +319,8 @@ describe('native Chat progressive tool exposure', () => {
     gateway.generateAgentStep.mockResolvedValueOnce(step('discover_files', 'discover_tools', { groups: ['files'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(expect.arrayContaining(['control_agent_instance', 'inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']));
-    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toHaveLength(15);
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(expect.arrayContaining(['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']));
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toHaveLength(14);
     expect(gateway.generateAgentStep.mock.calls[0][0].systemPrompt).not.toContain('Legacy platform rules');
     expect(gateway.generateAgentStep.mock.calls[1][0].systemPrompt).not.toContain(CHAT_RULES.files.content);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Local image');
@@ -441,7 +441,6 @@ describe('native Chat progressive tool exposure', () => {
   it.each([
     ['inspect_agents', {}],
     ['run_agent', { agentId: 'agent', task: 'User task', mode: 'new' }],
-    ['control_agent_instance', { agentId: 'agent', executionId: 'execution', runId: 'run', action: 'pause' }],
     ['inspect_agent_run', { runId: 'run' }],
     ['cancel_agent_execution', { agentId: 'agent', executionId: 'execution' }],
     ['create_agent', { name: 'agent', responsibility: 'User tasks', systemPrompt: 'Complete user tasks.' }],

@@ -21,8 +21,7 @@ async function runScript(path: string, input: unknown, data: unknown, status = 2
 describe('packaged protected tool result contracts', () => {
   it.each([
     [{ agentId: 'agent/one', executionId: 'aex_one' }, '/agents/agent%2Fone/executions/aex_one/cancel'],
-    [{ agentId: 'agent', executionId: 'aex_one', runId: 'air_child' }, '/agents/agent/executions/aex_one/sub-agents/air_child/cancel'],
-  ])('cancels the exact Agent execution or child through the protected script', async (input, route) => {
+  ])('cancels the entire exact Agent execution through the protected script', async (input, route) => {
     const data = { id: 'aex_one', status: 'cancelled' };
     const { result, fetch } = await runScript('scripts/cancel-agent-execution.mjs', input, data);
     expect(fetch).toHaveBeenCalledExactlyOnceWith(`http://worklite.test/api${route}`, expect.objectContaining({ method: 'POST', body: '{}' }));
@@ -33,7 +32,7 @@ describe('packaged protected tool result contracts', () => {
   it.each([
     { agentId: 'agent' },
     { agentId: 'agent', executionId: '' },
-    { agentId: 'agent', executionId: 'execution', runId: '' },
+    { agentId: 'agent', executionId: 'execution', runId: 'air_child' },
     { agentId: 'agent', executionId: 'execution', action: 'restart' },
   ])('rejects invalid cancellation input before sending a request', async (input) => {
     await expect(runScript('scripts/cancel-agent-execution.mjs', input, {})).rejects.toThrow();

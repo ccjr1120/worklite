@@ -21,16 +21,21 @@ describe('native Chat tool discovery', () => {
     expect('otherTools' in result ? result.otherTools : undefined).toContain('custom_future_tool');
   });
   it('keeps all Agent operations directly available across turns with unchanged contracts', () => {
-    const direct = ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'control_agent_instance'];
+    const direct = ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action'];
     const deferred = ['run_host_command', 'query_platform', 'search_local_projects', 'read_history_archive'];
     const all = [DISCOVER_CHAT_TOOLS, ...direct.map(tool), ...deferred.map(tool)];
-    const result = discoverChatTools(all, { groups: ['delegation', 'agents'], toolNames: ['query_platform'] }, 'turn');
+    const result = discoverChatTools(all, { groups: ['agents'], toolNames: ['query_platform'] }, 'turn');
     for (const turn of ['turn', 'next-turn']) {
       const visible = visibleChatTools(all, loadedChatToolNames(turn, [JSON.stringify(result)]));
       expect(visible.map((entry) => entry.name)).toEqual(['discover_tools', ...direct, ...(turn === 'turn' ? ['query_platform'] : [])]);
       for (const name of direct) expect(visible.find((entry) => entry.name === name)).toBe(all.find((entry) => entry.name === name));
     }
     expect(visibleChatTools([DISCOVER_CHAT_TOOLS], new Set(direct))).toEqual([DISCOVER_CHAT_TOOLS]);
+    const index = discoverChatTools(all, {}, 'turn');
+    if (!('groups' in index)) throw new Error('Expected tool group catalog');
+    expect(index.groups?.find((group) => group.name === 'agents')?.tools).toEqual(direct);
+    expect(index.groups?.some((group) => group.name === 'delegation')).toBe(false);
+    expect(() => discoverChatTools(all, { groups: ['delegation'] }, 'turn')).toThrow('valid tool groups');
   });
   it('supplies only direct-tool rules once, using captured references and fallback rules', () => {
     const rules = capturedChatRuleContents([
@@ -65,13 +70,17 @@ describe('native Chat tool discovery', () => {
     expect(() => discoverChatTools(catalog, input, 'turn')).toThrow();
   });
   it('cannot restore removed tools from old discovery results or prompt snapshots', () => {
-    const oldCatalog = [...catalog, tool('web_fetch'), tool('update_plan'), tool('ask_user')];
-    const loaded = new Set(['web_fetch', 'update_plan', 'ask_user']);
+    const oldCatalog = [...catalog, tool('web_fetch'), tool('update_plan'), tool('ask_user'), tool('control_agent_instance')];
+    const loaded = new Set(['web_fetch', 'update_plan', 'ask_user', 'control_agent_instance']);
     expect(visibleChatTools(oldCatalog, loaded).some((entry) => loaded.has(entry.name))).toBe(false);
-    expect(JSON.stringify(discoverChatTools(oldCatalog, {}, 'turn'))).not.toMatch(/web_fetch|update_plan|ask_user/);
+    expect(JSON.stringify(discoverChatTools(oldCatalog, {}, 'turn'))).not.toMatch(/web_fetch|update_plan|ask_user|control_agent_instance/);
     for (const name of loaded) expect(() => discoverChatTools(oldCatalog, { toolNames: [name] }, 'turn')).toThrow('unavailable');
     expect(nativeChatInstructions('Ask questions with ask_user; users answer in text.')).not.toContain('ask_user');
     expect(nativeChatInstructions('Read public page URLs with web_fetch. Other instructions. web_fetch reads public page URLs directly.')).not.toContain('web_fetch');
+    const oldControl = 'For a requested pause or resume of one active execution sub-Agent, read the lead history to find its exact child runId and use control_agent_instance with the owning Agent id, executionId and that runId. Do not cancel the lead, dispatch replacement work or affect sibling instances. Controls require a saved engine session and a live owning execution; they do not survive an API restart.';
+    expect(nativeChatInstructions(oldControl)).not.toContain('control_agent_instance');
+    expect(nativeChatInstructions(oldControl)).toContain('run_agent mode=message');
+    expect(CHAT_RULES.agents.content).toContain('cancel_sub_agent');
   });
   it('lists rule topics without rule bodies, and can read every topic without loading tools', () => {
     const index = discoverChatTools(catalog, {}, 'turn');

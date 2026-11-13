@@ -436,7 +436,7 @@ describe('Agent-selected collaboration', () => {
       const client = new Client({ name: 'engine-test', version: '1' });
       await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { authorization: `Bearer ${server.authToken}` } } }));
       try {
-        expect((await client.listTools()).tools.map((tool) => tool.name)).toContain('run_sub_agent');
+        expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['run_sub_agent', 'pause_sub_agent', 'resume_sub_agent', 'cancel_sub_agent', 'wait_sub_agent']));
         const child = await client.callTool({ name: 'run_sub_agent', arguments: { agentId: 'writer', task: 'Write' } });
         expect(child).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('Written') }] });
         const result = await client.callTool({ name: 'use_capability', arguments: { capabilityId: 'image', input: {} } });
@@ -525,14 +525,161 @@ describe('Agent-selected collaboration', () => {
       const launch = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Work', background: true })));
       childRunId = launch.result.runId;
       await vi.waitFor(() => expect(executeEngine).toHaveBeenCalledOnce());
-      await service.controlInstance('workspace_personal', 'execution', childRunId, 'pause');
-      expect(await service.controlInstance('workspace_personal', 'execution', childRunId, 'cancel')).toMatchObject({ status: 'cancelled' });
+      await request.executeManagedTool!(tool('pause_sub_agent', { runId: childRunId }));
+      expect(JSON.parse(await request.executeManagedTool!(tool('cancel_sub_agent', { runId: childRunId })))).toMatchObject({ result: { status: 'cancelled' } });
       await expect(service.controlInstance('workspace_personal', 'execution', childRunId, 'resume')).rejects.toThrow('Only a paused');
       return 'Stopped child';
     });
     await service.run('workspace_personal', 'execution', 'lead', 'Work', new AbortController().signal, undefined, process.cwd());
     expect(executeEngine).toHaveBeenCalledOnce();
     expect(db.select().from(auditLogs).where(eq(auditLogs.id, childRunId)).get()!.metadata).toMatchObject({ status: 'cancelled', finishedAt: expect.any(String) });
+  });
+
+  it('delivers child controls to a waiting lead without interrupting its children or duplicating messages', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() } }).where(eq(agents.id, 'writer')).run();
+    const childSignals: AbortSignal[] = [];
+    let phase = '';
+    executeEngine.mockImplementation(async (request) => {
+      childSignals.push(request.signal);
+      await request.runtimeSession!.onSession('saved-child');
+      return new Promise<string>((_, reject) => {
+        const abort = () => reject(request.signal.reason);
+        request.signal.addEventListener('abort', abort, { once: true });
+        if (request.signal.aborted) abort();
+      });
+    });
+    execute.mockImplementation(async (request) => {
+      const invoke = async (name: string, input: unknown) => JSON.parse(await request.executeManagedTool!(tool(name, input)));
+      const child = (await invoke('run_sub_agent', { agentId: 'writer', task: 'Work', background: true })).result;
+      await vi.waitFor(() => expect(childSignals).toHaveLength(1));
+      phase = 'pause';
+      const pause = await invoke('wait_sub_agent', { runId: child.runId });
+      expect(pause).toMatchObject({ instructionsFromChat: ['Pause the child'], result: { status: 'waiting' } });
+      expect(childSignals[0].aborted).toBe(false);
+      expect(request.signal.aborted).toBe(false);
+      expect(await invoke('pause_sub_agent', { runId: child.runId })).toMatchObject({ result: { status: 'paused' } });
+      phase = 'resume';
+      expect(await invoke('wait_sub_agent', { runId: child.runId })).toMatchObject({ instructionsFromChat: ['Resume the child'] });
+      expect(await invoke('resume_sub_agent', { runId: child.runId })).toMatchObject({ result: { status: 'running' } });
+      await vi.waitFor(() => expect(childSignals).toHaveLength(2));
+      phase = 'cancel';
+      expect(await invoke('wait_sub_agent', { runId: child.runId })).toMatchObject({ instructionsFromChat: ['Cancel the child'] });
+      expect(await invoke('cancel_sub_agent', { runId: child.runId })).toMatchObject({ result: { status: 'cancelled' } });
+      expect(request.signal.aborted).toBe(false);
+      return 'Child cancelled by its owning Agent';
+    });
+    const controller = new AbortController();
+    const work = service.run('workspace_personal', 'execution', 'lead', 'Goal', controller.signal, undefined, process.cwd());
+    try {
+      await vi.waitFor(() => expect(phase).toBe('pause'));
+      expect(() => service.message('other-workspace', 'execution', 'lead', 'Pause the child', 'wrong')).toThrow('not found');
+      expect(() => service.message('workspace_personal', 'execution', 'writer', 'Pause the child', 'wrong-owner')).toThrow('not found');
+      expect(service.message('workspace_personal', 'execution', 'lead', 'Pause the child', 'pause')).toMatchObject({ status: 'queued' });
+      service.message('workspace_personal', 'execution', 'lead', 'Pause the child', 'pause');
+      expect(() => service.message('workspace_personal', 'execution', 'lead', 'Cancel instead', 'pause')).toThrow('another request');
+      await vi.waitFor(() => expect(phase).toBe('resume'));
+      service.message('workspace_personal', 'execution', 'lead', 'Resume the child', 'resume');
+      await vi.waitFor(() => expect(phase).toBe('cancel'));
+      service.message('workspace_personal', 'execution', 'lead', 'Cancel the child', 'cancel');
+      expect(await work).toBe('Child cancelled by its owning Agent');
+      expect(() => service.message('workspace_personal', 'execution', 'lead', 'Resume', 'after-end')).toThrow('not found');
+    } finally { controller.abort(); await Promise.allSettled([work]); }
+  });
+
+  it('returns a message to the same native lead context when its model finished before its child', async () => {
+    const { service, execute } = await setup();
+    let childRunId = '';
+    let leadCalls = 0;
+    let rootRunId: string | undefined;
+    execute.mockImplementation(async (request) => {
+      if (request.systemPrompt.startsWith('writer')) return new Promise<string>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+      if (++leadCalls === 1) {
+        rootRunId = request.correlation?.agentRunId;
+        const launch = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Work', background: true })));
+        childRunId = launch.result.runId;
+        await request.onMessages?.([{ role: 'user', content: 'Original goal' }, { role: 'assistant', content: [{ type: 'text', text: 'Waiting for writer' }] }]);
+        return 'Waiting for writer';
+      }
+      expect(request.correlation?.agentRunId).toBe(rootRunId);
+      expect(JSON.stringify(request.initialMessages)).toContain('Original goal');
+      expect(JSON.stringify(request.initialMessages)).toContain('Cancel your writer');
+      expect(JSON.parse(await request.executeManagedTool!(tool('cancel_sub_agent', { runId: childRunId })))).toMatchObject({ result: { status: 'cancelled' } });
+      return 'Writer cancelled';
+    });
+    const controller = new AbortController();
+    const work = service.run('workspace_personal', 'execution', 'lead', 'Original goal', controller.signal);
+    try {
+      await vi.waitFor(() => expect(childRunId).not.toBe(''));
+      service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer', 'after-model');
+      expect(await work).toBe('Writer cancelled');
+      expect(leadCalls).toBe(2);
+    } finally { controller.abort(); await Promise.allSettled([work]); }
+  });
+
+  it.each(['codex', 'claude'] as const)('lets a %s lead receive a Chat request and cancel its child through the scoped MCP tools', async (kind) => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind, projectDirectory: process.cwd() } }).where(eq(agents.id, 'lead')).run();
+    let childSignal: AbortSignal | undefined;
+    execute.mockImplementation(async (request) => {
+      childSignal = request.signal;
+      return new Promise<string>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+    });
+    executeEngine.mockImplementation(async (request) => {
+      const server = request.mcpServers.find((server) => server.id === 'agent_tools')!;
+      const client = new Client({ name: 'control-test', version: '1' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { authorization: `Bearer ${server.authToken}` } } }));
+      const invoke = async (name: string, input: Record<string, unknown>) => {
+        const reply = await client.callTool({ name, arguments: input });
+        const content = reply.content as Array<{ type: string; text: string }>;
+        return JSON.parse(content[0].text);
+      };
+      try {
+        const launch = await invoke('run_sub_agent', { agentId: 'writer', task: 'Work', background: true });
+        expect(launch.result.status).toBe('running');
+        service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer child', 'engine-control');
+        const wait = await invoke('wait_sub_agent', { runId: launch.result.runId });
+        expect(wait.instructionsFromChat).toEqual(['Cancel your writer child']);
+        expect(childSignal?.aborted).toBe(false);
+        expect(await invoke('cancel_sub_agent', { runId: launch.result.runId })).toMatchObject({ result: { status: 'cancelled' } });
+        expect(childSignal?.aborted).toBe(true);
+        expect(request.signal.aborted).toBe(false);
+      } finally { await client.close(); }
+      return 'Cancelled by the owning engine lead';
+    });
+    expect(await service.run('workspace_personal', 'execution', 'lead', 'Work', new AbortController().signal, undefined, process.cwd())).toBe('Cancelled by the owning engine lead');
+  });
+
+  it('lets a lead cancel a native background child while preserving a sibling and enforcing ownership', async () => {
+    const { service, execute } = await setup();
+    let childSignal: AbortSignal | undefined;
+    let siblingSignal: AbortSignal | undefined;
+    let finishSibling!: (result: string) => void;
+    execute.mockImplementation(async (request) => {
+      if (request.systemPrompt.startsWith('researcher')) {
+        childSignal = request.signal;
+        return new Promise<string>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+      }
+      if (request.systemPrompt.startsWith('writer')) {
+        siblingSignal = request.signal;
+        return new Promise<string>((resolve) => { finishSibling = resolve; });
+      }
+      const invoke = async (name: string, input: unknown) => JSON.parse(await request.executeManagedTool!(tool(name, input)));
+      const child = (await invoke('run_sub_agent', { agentId: 'researcher', task: 'Work', background: true })).result;
+      expect(child).toMatchObject({ status: 'running' });
+      const sibling = (await invoke('run_sub_agent', { agentId: 'writer', task: 'Sibling', background: true })).result;
+      expect(await invoke('cancel_sub_agent', { runId: 'not-owned' })).toMatchObject({ status: 'failed' });
+      expect(childSignal?.aborted).toBe(false);
+      expect(await invoke('run_sub_agent', { agentId: 'researcher', runId: child.runId, task: 'Invalid running continuation', background: true })).toMatchObject({ result: { status: 'failed' } });
+      expect(await invoke('cancel_sub_agent', { runId: child.runId })).toMatchObject({ result: { status: 'cancelled' } });
+      expect(childSignal?.aborted).toBe(true);
+      expect(siblingSignal?.aborted).toBe(false);
+      finishSibling('Sibling result');
+      expect(await invoke('wait_sub_agent', { runId: sibling.runId })).toMatchObject({ result: { result: 'Sibling result' } });
+      expect(request.signal.aborted).toBe(false);
+      return 'Done';
+    });
+    expect(await service.run('workspace_personal', 'execution', 'lead', 'Goal', new AbortController().signal)).toBe('Done');
   });
 
   it('propagates cancellation to the active model and does not commit a tool result afterwards', async () => {

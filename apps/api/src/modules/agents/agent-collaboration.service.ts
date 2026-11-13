@@ -28,9 +28,8 @@ import type { ProjectExecutorActivity } from './project-executor.types';
 
 const invocationSchema = { type: 'object', additionalProperties: false, required: ['agentId', 'task'], properties: { agentId: { type: 'string' }, task: { description: 'The complete task and relevant context, or {$result: resultRef, path?: "$.field"}.' } } };
 export const CHAT_AGENT_TOOLS: GatewayToolDefinition[] = [
-  { name: 'control_agent_instance', description: 'Cancel one native or engine-backed child invocation and its descendants, or pause/resume one engine-backed sub-Agent instance inside an active lead execution. Read the lead history to identify the exact child runId; never guess or start replacement work. Other instances continue. Pause requires a saved engine session; resume continues that same session. Controls last only for the owning execution lifetime, not across API restarts.', inputSchema: { type: 'object', additionalProperties: false, required: ['agentId', 'executionId', 'runId', 'action'], properties: { agentId: { type: 'string', description: 'Owning top-level Agent id.' }, executionId: { type: 'string' }, runId: { type: 'string', description: 'Exact child invocation id from the lead history.' }, action: { type: 'string', enum: ['pause', 'resume', 'cancel'] } } } },
   { name: 'inspect_agents', description: 'List the user-facing Agents and their responsibilities. Only top-level Agents are listed and counted. Sub-Agents are private implementation details of their owning Agent; do not enumerate them or classify Agents as built-in or Teams.', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
-  { name: 'run_agent', description: 'Delegate the original user request and explicit constraints; the selected Agent decides how to fulfill the goal. Do not add extra research requirements or deliverables. Start or continue actual work, never a status/explanation query or stop request. mode=new starts an independent task with only necessary context. mode=continue appends new requirements to the exact same task; supply executionId and continuationReason. Same Agent, same project or an instance mention alone does not imply continuation. Read saved records to answer progress/failure questions; use cancellation APIs to stop. Cancelled tasks require an explicit user request to resume and resumeCancelled=true. For an explicit new direction on a running task, mode=continue interrupts the current turn and resumes the same session. Answer pending-input tasks through their question API. Inspect failed/uncertain external effects before retrying. A launch receipt is not completion; results are reported automatically.', inputSchema: { ...invocationSchema, required: ['agentId', 'task', 'mode'], properties: { ...invocationSchema.properties, mode: { type: 'string', enum: ['new', 'continue'] }, continuationReason: { type: 'string', description: 'For continue: identify the same task and the new requirement or supplied information. Do not use for status queries or unrelated goals.' }, resumeCancelled: { type: 'boolean', description: 'True only when the user explicitly asks to resume a cancelled task.' }, executionId: { type: 'string', description: 'Exact existing task for mode=continue only.' }, projectDirectory: { type: 'string', description: 'Absolute existing project directory; resolve names with search_local_projects.' } } } },
+  { name: 'run_agent', description: 'Delegate the original user request and explicit constraints; the selected Agent decides how to fulfill the goal. Do not add extra research requirements or deliverables. Start or continue actual work, never a status/explanation query. To pause, resume or cancel a child, use mode=message with the exact owning executionId and the user request; the owning Agent controls its own children. This queues a message without interrupting the lead or siblings. A queued receipt is not control completion. To stop an entire execution use cancel_agent_execution. mode=new starts an independent task with only necessary context. mode=continue appends new requirements to the exact same task; supply executionId and continuationReason. Same Agent, same project or an instance mention alone does not imply continuation. Read saved records to answer progress/failure questions; use cancellation APIs to stop. Cancelled tasks require an explicit user request to resume and resumeCancelled=true. For an explicit new direction on a running task, mode=continue interrupts the current turn and resumes the same session. Answer pending-input tasks through their question API. Inspect failed/uncertain external effects before retrying. A launch receipt is not completion; results are reported automatically.', inputSchema: { ...invocationSchema, required: ['agentId', 'task', 'mode'], properties: { ...invocationSchema.properties, mode: { type: 'string', enum: ['new', 'continue', 'message'] }, continuationReason: { type: 'string', description: 'For continue: identify the same task and the new requirement or supplied information. Do not use for status queries or unrelated goals.' }, resumeCancelled: { type: 'boolean', description: 'True only when the user explicitly asks to resume a cancelled task.' }, executionId: { type: 'string', description: 'Exact existing task for mode=continue or mode=message.' }, projectDirectory: { type: 'string', description: 'Absolute existing project directory; resolve names with search_local_projects.' } } } },
 ];
 const subInvocationSchema = { ...invocationSchema, properties: { ...invocationSchema.properties, runId: { type: 'string', description: 'Continue this exact completed or failed directly owned invocation with its saved context. Never replace it with a new instance.' }, overrides: delegationOverridesSchema, background: { type: 'boolean', description: 'Return the instance runId immediately so you can pause/resume it; collect its result with wait_sub_agent.' } } };
 const RESULT_TOOLS: GatewayToolDefinition[] = [
@@ -39,7 +38,8 @@ const RESULT_TOOLS: GatewayToolDefinition[] = [
 ];
 const instanceSchema = { type: 'object', additionalProperties: false, required: ['runId'], properties: { runId: { type: 'string', description: 'Exact instance runId returned by a background sub-Agent launch.' } } };
 const SUB_AGENT_TOOLS: GatewayToolDefinition[] = [
-  ...(['pause', 'resume', 'wait'] as const).map((action) => ({ name: `${action}_sub_agent`, description: action === 'pause' ? 'Pause one directly owned engine sub-Agent instance after its session is saved. Other instances continue. Existing file changes remain.' : action === 'resume' ? 'Resume a paused instance using its saved engine session and original runId. Inspect interrupted external effects before retrying.' : 'Wait for one directly owned instance and receive its result. Paused instances wait until resumed.', inputSchema: instanceSchema })),
+  { name: 'cancel_sub_agent', description: 'Cancel one directly owned native or engine-backed child invocation and its descendants using its exact runId. The lead and siblings continue. Retain evidence; do not restart without an explicit user request.', inputSchema: instanceSchema },
+  ...(['pause', 'resume', 'wait'] as const).map((action) => ({ name: `${action}_sub_agent`, description: action === 'pause' ? 'Pause one directly owned engine sub-Agent instance after its session is saved. Other instances continue. Existing file changes remain.' : action === 'resume' ? 'Resume a paused instance using its saved engine session and original runId. Inspect interrupted external effects before retrying.' : 'Wait for one directly owned native or engine instance and receive its result. A new instruction to the lead returns early without stopping the child. Paused engine instances wait until resumed.', inputSchema: instanceSchema })),
   { name: 'use_sub_agent_tool', description: 'Take over a directly assigned specialist’s tools yourself without launching its model. Omit toolName to inspect its assigned Skills, executable scripts and tool schemas; then supply an exact toolName and arguments. This does not grant unassigned tools or change saved templates.', inputSchema: { type: 'object', additionalProperties: false, required: ['agentId'], properties: { agentId: { type: 'string' }, toolName: { type: 'string' }, input: {}, skillId: { type: 'string' }, scriptPath: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' } } } } },
   { name: 'run_sub_agent', description: 'Ask one assigned sub-Agent to perform a task with explicit context. Choose the specialist and next task from current evidence. For questions about previous work, answer from existing results first; if needed, pass its runId to ask the original specialist using saved context.', inputSchema: subInvocationSchema },
   { name: 'run_sub_agents', description: 'Run independent assigned sub-Agent tasks concurrently and receive each result. Use a separate call when a task depends on an earlier result.', inputSchema: { type: 'object', additionalProperties: false, required: ['tasks'], properties: { tasks: { type: 'array', minItems: 1, maxItems: 4, items: subInvocationSchema } } } },
@@ -67,6 +67,22 @@ function required(value: unknown, name: string): string { if (typeof value !== '
 @Injectable()
 export class AgentCollaborationService {
   private readonly instances = new Map<string, SubAgentInstance>();
+  private readonly leadInboxes = new Map<string, { workspaceId: string; agentId: string; messages: string[]; changed: AbortController }>();
+
+  message(workspaceId: string, executionId: string, agentId: string, message: string, messageId: string) {
+    const receiptId = `agent_message:${messageId}`;
+    const saved = this.db.select().from(auditLogs).where(eq(auditLogs.id, receiptId)).get();
+    if (saved) {
+      if (saved.workspaceId !== workspaceId || saved.resource !== executionId || saved.metadata?.agentId !== agentId || saved.metadata?.message !== message) throw new BadRequestException('This messageId belongs to another request.');
+      return { status: 'queued' as const, messageId };
+    }
+    const inbox = this.leadInboxes.get(executionId);
+    if (!inbox || inbox.workspaceId !== workspaceId || inbox.agentId !== agentId) throw new NotFoundException('Live owning Agent not found. Child controls require its original execution to remain alive.');
+    this.db.insert(auditLogs).values({ id: receiptId, workspaceId, resource: executionId, action: 'agent.message', metadata: { agentId, message } }).run();
+    inbox.messages.push(message);
+    inbox.changed.abort();
+    return { status: 'queued' as const, messageId };
+  }
 
   async controlInstance(workspaceId: string, executionId: string, runId: string, action: 'pause' | 'resume' | 'cancel', parentRunId?: string) {
     if (action === 'cancel') return this.cancelInvocation(workspaceId, executionId, runId, parentRunId);
@@ -160,6 +176,23 @@ export class AgentCollaborationService {
       capture(agentId, []);
       if (!this.list(workspaceId).some((agent) => agent.id === agentId)) throw new BadRequestException('Select a top-level Agent. Sub-Agents are private to their owning Agent.');
     });
+    const inbox = { workspaceId, agentId, messages: [] as string[], changed: new AbortController() };
+    const takeMessages = () => {
+      const messages = inbox.messages.splice(0);
+      inbox.changed = new AbortController();
+      return messages;
+    };
+    // Wake a waiting lead for a new instruction without interrupting any child.
+    const waitForWork = async <T,>(work: Promise<T>): Promise<{ interrupted: true } | { interrupted: false; result: T }> => {
+      if (inbox.messages.length) return { interrupted: true };
+      const changed = inbox.changed.signal;
+      let wake!: () => void;
+      const message = new Promise<{ interrupted: true }>((resolve) => { wake = () => resolve({ interrupted: true }); changed.addEventListener('abort', wake, { once: true }); });
+      try { return await Promise.race([work.then((result) => ({ interrupted: false as const, result })), message]); }
+      finally { changed.removeEventListener('abort', wake); }
+    };
+    const backgroundWork = new Map<string, { parentRunId: string; agentId: string; work: Promise<unknown> }>();
+    let leadMessages: GatewayAgentMessage[] | undefined;
     let remainingCalls = 128;
     const finishReserve = 16;
     const resolve = (value: unknown): unknown => {
@@ -265,7 +298,25 @@ export class AgentCollaborationService {
             tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'agent.artifact', resource: executionId, metadata: { invocationId: runId, artifactId } }).run();
           });
         }
-        if (!parentRunId) await Promise.allSettled([...this.instances.values()].filter((instance) => instance.executionId === executionId && instance.workspaceId === workspaceId).map((instance) => instance.done));
+        if (!parentRunId) {
+          while (true) {
+            const children = [...backgroundWork.values()];
+            await waitForWork(Promise.allSettled(children.map((entry) => entry.work)));
+            invocationSignal.throwIfAborted();
+            if (!inbox.messages.length) {
+              if ([...backgroundWork.values()].some((entry) => !children.includes(entry))) continue;
+              if (this.leadInboxes.get(executionId) === inbox) this.leadInboxes.delete(executionId);
+              break;
+            }
+            const messages = takeMessages();
+            context = { instructionsFromChat: messages };
+            if (directory.get(id)!.agent.runtime.kind !== 'native' && !state.resumeId) throw new BadRequestException('The owning engine session was not saved; cannot deliver instructions without starting replacement work.');
+            leadMessages = [...(state.messages ?? owner.modelMessages as GatewayAgentMessage[]), { role: 'user', content: JSON.stringify(context) }];
+            state.messages = leadMessages;
+            saveState();
+            result = await execute(invocationSignal);
+          }
+        }
         invocationSignal.throwIfAborted();
         run.status = 'completed';
         run.output = typeof result === 'string' ? result : JSON.stringify(result) ?? '';
@@ -401,11 +452,14 @@ export class AgentCollaborationService {
                 if (completed.execution.exitCode !== 0) throw new Error(`Private tool exited with code ${completed.execution.exitCode}: ${completed.output}`);
                 output = completed.output;
               } finally { signal.removeEventListener('abort', cancel); }
-            } else if (call.toolName === 'pause_sub_agent' || call.toolName === 'resume_sub_agent') {
-              output = await this.controlInstance(workspaceId, executionId, required(input.runId, 'runId'), call.toolName === 'pause_sub_agent' ? 'pause' : 'resume', runId);
+            } else if (call.toolName === 'pause_sub_agent' || call.toolName === 'resume_sub_agent' || call.toolName === 'cancel_sub_agent') {
+              output = await this.controlInstance(workspaceId, executionId, required(input.runId, 'runId'), call.toolName === 'pause_sub_agent' ? 'pause' : call.toolName === 'resume_sub_agent' ? 'resume' : 'cancel', runId);
             } else if (call.toolName === 'wait_sub_agent') {
-              const instance = this.instance(workspaceId, executionId, required(input.runId, 'runId'), runId);
-              output = { runId: instance.runId, agentId: instance.agentId, status: 'completed', result: await instance.done };
+              const childRunId = required(input.runId, 'runId');
+              const child = backgroundWork.get(childRunId);
+              if (!child || child.parentRunId !== runId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
+              const settled = ancestors.length === 0 ? await waitForWork(child.work) : { interrupted: false as const, result: await child.work };
+              output = settled.interrupted ? { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' } : { runId: childRunId, agentId: child.agentId, status: 'completed', result: settled.result };
             } else if (call.toolName === 'run_sub_agent' || call.toolName === 'run_sub_agents') {
               const tasks = call.toolName === 'run_sub_agent' ? [input] : input.tasks;
               if (!Array.isArray(tasks) || !tasks.length || tasks.length > 4) throw new BadRequestException('Provide one to four sub-Agent tasks.');
@@ -419,16 +473,17 @@ export class AgentCollaborationService {
                   if (request.background !== undefined && typeof request.background !== 'boolean') throw new BadRequestException('background must be a boolean.');
                   const followUpRunId = request.runId === undefined ? undefined : required(request.runId, 'runId');
                   childRunId = followUpRunId ?? `air_${randomUUID()}`;
-                  const previousInstance = this.instances.get(childRunId);
+                  const previousInvocation = this.activeInvocations.get(childRunId);
                   const work = invoke(child, request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId);
+                  // Rejected continuations must not replace the original live child's work.
+                  if (this.activeInvocations.get(childRunId) === previousInvocation) await work;
+                  backgroundWork.set(childRunId, { parentRunId: runId, agentId: child, work });
+                  void work.catch(() => {});
                   if (request.background === true) {
-                    // Controllable background instances require a resumable execution engine.
-                    void work.catch(() => {});
-                    if (directory.get(child)!.agent.runtime.kind === 'native') return { agentId: child, runId: childRunId, status: 'completed', result: await work };
-                    if (this.instances.get(childRunId) === previousInstance) await work;
                     return { agentId: child, runId: childRunId, status: 'running', background: true };
                   }
-                  return { agentId: child, runId: childRunId, status: 'completed', result: await work }; }
+                  const settled = ancestors.length === 0 ? await waitForWork(work) : { interrupted: false as const, result: await work };
+                  return settled.interrupted ? { agentId: child, runId: childRunId, status: 'running', background: true } : { agentId: child, runId: childRunId, status: 'completed', result: settled.result }; }
                 catch (error) {
                   if (signal.aborted) throw error;
                   const cancelled = childRunId && this.db.select().from(auditLogs).where(eq(auditLogs.id, childRunId)).get()?.metadata?.status === 'cancelled';
@@ -463,7 +518,7 @@ export class AgentCollaborationService {
             } else throw new BadRequestException('Unavailable Agent tool.');
             signal.throwIfAborted();
             const resultRef = `acr_${randomUUID()}`;
-            const safe = JSON.stringify({ ...(object(output).status === 'failed' ? { status: 'failed' } : {}), callId, resultRef, result: preview(output), budget: { remainingCalls, finishReserve, delegationAvailable: remainingCalls > finishReserve } });
+            const safe = JSON.stringify({ ...(ancestors.length === 0 && inbox.messages.length ? { instructionsFromChat: takeMessages() } : {}), ...(object(output).status === 'failed' ? { status: 'failed' } : {}), callId, resultRef, result: preview(output), budget: { remainingCalls, finishReserve, delegationAvailable: remainingCalls > finishReserve } });
             this.db.transaction((tx) => {
               tx.insert(agentCapabilityResults).values({ id: resultRef, executionId, value: output ?? null }).run();
               tx.update(agentToolCalls).set({ status: 'completed', output: safe, finishedAt: new Date() }).where(eq(agentToolCalls.id, callId)).run();
@@ -514,7 +569,7 @@ export class AgentCollaborationService {
           this.db.insert(agentCapabilityResults).values({ id: resultRef, executionId, value: { kind: 'task-checkpoint', runId, ...checkpoint } }).run();
           return resultRef;
         },
-        initialMessages: ancestors.length === 0 && owner.agentId === id && owner.modelMessages.length ? owner.modelMessages as GatewayAgentMessage[] : state.messages,
+        initialMessages: ancestors.length === 0 && owner.agentId === id ? leadMessages ?? (owner.modelMessages.length ? owner.modelMessages as GatewayAgentMessage[] : state.messages) : state.messages,
         onMessages: (messages) => {
           signal.throwIfAborted();
           checkpoint = messages;
@@ -565,13 +620,16 @@ export class AgentCollaborationService {
     };
     const lifetime = new AbortController();
     const executionSignal = AbortSignal.any([signal, lifetime.signal]);
+    this.leadInboxes.set(executionId, inbox);
     try {
       const result = await invoke(agentId, task, [], null, {}, executionSignal);
       // A launch receipt cannot finish a task while its background specialists are active.
-      await Promise.allSettled([...this.instances.values()].filter((instance) => instance.executionId === executionId && instance.workspaceId === workspaceId).map((instance) => instance.done));
+      await Promise.allSettled([...backgroundWork.values()].map((entry) => entry.work));
       return typeof result === 'string' ? result : JSON.stringify(result);
     } finally {
+      if (this.leadInboxes.get(executionId) === inbox) this.leadInboxes.delete(executionId);
       lifetime.abort(new Error('Owning Agent execution ended.'));
+      await Promise.allSettled([...backgroundWork.values()].map((entry) => entry.work));
       const owned = [...this.instances.values()].filter((instance) => instance.executionId === executionId && instance.workspaceId === workspaceId);
       await Promise.allSettled(owned.map((instance) => instance.done));
       for (const instance of owned) this.instances.delete(instance.runId);

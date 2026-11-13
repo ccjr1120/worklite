@@ -356,7 +356,7 @@ function readTools(root: string): NonNullable<AgentRow['collaboration']>['privat
   if (!existsSync(root)) return [];
   ensureDirectory(root);
   const tools = readdirSync(root).filter((name) => !name.startsWith('.') && /\.ya?ml$/.test(name)).sort().map((name) => record(parse(readText(join(root, name)), { maxAliasCount: 0 })));
-  const reserved = new Set(['run_sub_agent', 'run_sub_agents', 'pause_sub_agent', 'resume_sub_agent', 'wait_sub_agent', 'use_sub_agent_tool', 'use_capability', 'read_result', 'store_result', 'bash', 'read', 'write', 'glob', 'grep', 'skill_script', 'mcp', 'control_agent_instance', 'process_reference', 'read_coder_document', 'update_plan', 'ask_user']);
+  const reserved = new Set(['run_sub_agent', 'run_sub_agents', 'pause_sub_agent', 'resume_sub_agent', 'cancel_sub_agent', 'wait_sub_agent', 'use_sub_agent_tool', 'use_capability', 'read_result', 'store_result', 'bash', 'read', 'write', 'glob', 'grep', 'skill_script', 'mcp', 'control_agent_instance', 'process_reference', 'read_coder_document', 'update_plan', 'ask_user']);
   const names = new Set<string>();
   for (const tool of tools) {
     const name = requiredString(tool.name, 'Tool name');

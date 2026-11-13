@@ -3,7 +3,7 @@ import { parseSkillFrontmatter } from '../skills/local-skill-source';
 import { createHash } from 'node:crypto';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
 
-const REMOVED_TOOLS = new Set(['web_fetch', 'update_plan', 'ask_user']);
+const REMOVED_TOOLS = new Set(['web_fetch', 'update_plan', 'ask_user', 'control_agent_instance']);
 const TOOL_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   discover_tools: [],
   inspect_agents: ['agents'], run_agent: ['agents', 'terminal'], cancel_agent_execution: ['agents'],
@@ -11,7 +11,7 @@ const TOOL_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   inspect_agent_run: ['agents', 'usage'], read_history_archive: ['chat'],
 };
 const GROUP_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
-  delegation: ['agents'], terminal: ['terminal'], history: ['chat'],
+  terminal: ['terminal'], history: ['chat'],
   files: ['files'], agents: ['agents'], platform: ['platform'], chat: ['chat', 'platform'],
   providers: ['platform'], projects: ['terminal'], tasks: ['chat'], diagnostics: ['usage', 'recovery'],
   publishing: ['files', 'wechat'], deployment: ['deployment'], settings: ['navigation'], memory: ['memory'], waiting: ['chat'],
@@ -24,11 +24,10 @@ function toolRuleTopics(name: string): Array<keyof typeof CHAT_RULES> {
 
 const CORE_TOOLS = new Set(['discover_tools', 'search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory']);
 const TOOL_GROUPS = {
-  delegation: { description: '查找、派发、查看和取消 Agent 任务 / Agent tasks', names: ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution'] },
   terminal: { description: '本机命令和项目查找 / terminal and project lookup', names: ['run_host_command', 'search_local_projects'] },
   history: { description: '读取归档的对话历史 / archived conversation history', names: ['read_history_archive'] },
   files: { description: '发送本地文件和图片 / send local files and images', names: ['upload_local_files', 'upload_local_images'] },
-  agents: { description: '创建、修改、删除 Agent 和控制子实例 / agent configuration and instance control', names: ['create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action', 'control_agent_instance'] },
+  agents: { description: 'Agent 配置、任务派发与执行记录 / Agent configuration, tasks and execution records', names: ['inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'refresh_agent_action'] },
   platform: { description: '平台资源汇总、共享 Skill 和 MCP 配置 / resource catalog, shared Skills and MCP configuration', names: ['query_platform', 'inspect_workspace', 'create_skill', 'create_mcp_server', 'delete_mcp_server'] },
   chat: { description: 'Chat 模型配置、通知和其他对话管理 / Chat settings and other conversations', names: ['inspect_chat', 'update_chat', 'inspect_chat_conversations', 'inspect_chat_conversation', 'start_chat_conversation', 'message_chat_conversation'] },
   providers: { description: '模型 Provider 配置与模型发现 / model providers and model discovery', names: ['create_provider', 'discover_provider_models', 'update_provider_models'] },
@@ -43,7 +42,7 @@ const TOOL_GROUPS = {
 } as const;
 
 // Keep the direct surface bounded to Agent operations; other groups remain turn-scoped.
-const DIRECT_AGENT_TOOLS = new Set<string>([...TOOL_GROUPS.delegation.names, ...TOOL_GROUPS.agents.names]);
+const DIRECT_AGENT_TOOLS = new Set<string>(TOOL_GROUPS.agents.names);
 
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',
@@ -156,7 +155,11 @@ export function discoverChatTools(catalog: readonly GatewayToolDefinition[], inp
 
 /** Remove obsolete built-in instructions from captured platform prompts as well as new ones. */
 export function nativeChatInstructions(text: string): string {
-  return text.replaceAll('Rules and preferences are injected; read relevant project-category memories on demand before project work.', 'Memory contents are never automatically injected. Use search_memories with relevant keywords before relying on earlier facts; do not list all memories at turn start.')
+  return text.replaceAll('For stop/cancel requests, use cancel_agent_execution with the exact agentId and executionId; include runId only to stop one child invocation and its descendants. Never dispatch work to stop it.', 'For requests to stop an entire Agent execution, use cancel_agent_execution with the exact agentId and executionId. For requests to pause, resume or cancel a child invocation, tell the corresponding owning Agent to control its own children: use run_agent mode=message with the original executionId and the user request. Never control a child directly from Chat or cancel the lead to stop a child.')
+    .replaceAll('For a requested pause or resume of one active execution sub-Agent, read the lead history to find its exact child runId and use control_agent_instance with the owning Agent id, executionId and that runId. Do not cancel the lead, dispatch replacement work or affect sibling instances. Controls require a saved engine session and a live owning execution; they do not survive an API restart.', 'For a requested child pause, resume or cancellation, tell the corresponding Agent using run_agent mode=message with its exact original executionId. The Agent identifies its directly owned child and uses pause_sub_agent, resume_sub_agent or cancel_sub_agent itself. Message mode queues instructions without interrupting the lead or siblings, starting replacement work or resuming a cancelled task. A queued receipt is not proof the control succeeded; report the Agent’s actual result. Child controls require a live owning execution; pause/resume also require a saved engine session. If unavailable, explain the limitation rather than restarting work.')
+    .replaceAll('Chat can honor a requested individual pause/resume through control_agent_instance using the owning Agent id, executionId and exact child runId from the lead history.', 'Chat must tell the corresponding Agent to control its own children using run_agent mode=message with the original executionId and the user request. The owning Agent uses pause_sub_agent, resume_sub_agent or cancel_sub_agent with its directly owned child runId. Chat never directly pauses, resumes or cancels a child; message acceptance does not prove the control completed.')
+    .replaceAll('To stop user Agent work, use cancel_agent_execution with its exact owning agentId and executionId; optional runId stops only that child subtree. Never use run_agent for a stop request.', 'To stop an entire user Agent execution, use cancel_agent_execution with its exact owning agentId and executionId. For child-instance pause, resume or cancellation, tell the corresponding Agent using run_agent mode=message with the original executionId; that Agent controls its own children. Never directly control a child from Chat.')
+    .replaceAll('Rules and preferences are injected; read relevant project-category memories on demand before project work.', 'Memory contents are never automatically injected. Use search_memories with relevant keywords before relying on earlier facts; do not list all memories at turn start.')
     .replaceAll('Read public page URLs with web_fetch.', 'Delegate webpage reading and research to an appropriate Agent.')
     .replaceAll('web_fetch reads public page URLs directly.', 'Delegate webpage reading and research to an appropriate Agent.')
     .replaceAll('Ask questions with ask_user; users answer in text.', 'Ask necessary clarification questions in your ordinary reply; users answer in text.')
