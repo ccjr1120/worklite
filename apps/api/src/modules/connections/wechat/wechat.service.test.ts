@@ -186,7 +186,7 @@ describe('WeChat Agent dispatch notice delivery', () => {
 function selectFrom(rows: unknown[]): unknown {
   return () => ({
     from: (table: unknown) => {
-      const query = { where: () => query, orderBy: () => query, limit: () => query, then: (onFulfilled?: (value: unknown[]) => unknown) => Promise.resolve(table === externalChats ? rows : []).then(onFulfilled) };
+      const query = { where: () => query, orderBy: () => query, limit: () => query, then: (onFulfilled?: (value: unknown[]) => unknown) => Promise.resolve(table === externalChats ? rows : table === chatSubmissions ? [{ settled: false }] : []).then(onFulfilled) };
       return query;
     },
   });
@@ -341,7 +341,7 @@ describe('WechatService "新对话" command', () => {
     item_list: [{ type: 1, text_item: { text } }],
   });
 
-  function service(options: { execution?: Partial<AgentExecutionView> | null; dispatch?: () => Promise<unknown>; transport?: boolean } = {}) {
+  function service(options: { execution?: Partial<AgentExecutionView> | null; dispatch?: () => Promise<unknown>; transport?: boolean; onSend?: (text: string) => Promise<void> } = {}) {
     const getCalls: string[] = [];
     const executions = {
       get: async (_request: unknown, _workspace: string, _agentId: string, id: string) => {
@@ -363,13 +363,17 @@ describe('WechatService "新对话" command', () => {
       const endpoint = String(input).split('/ilink/bot/')[1];
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) as { msg?: { item_list?: Array<{ text_item?: { text?: string } }> } } : {};
       if (endpoint === 'sendmessage') {
-        sends.push(body.msg?.item_list?.[0]?.text_item?.text ?? '');
+        const text = body.msg?.item_list?.[0]?.text_item?.text ?? '';
+        sends.push(text);
+        await options.onSend?.(text);
         return { ok: true, status: 200, text: async () => '{"ret":0,"message_id":"reply-1"}' };
       }
       return { ok: true, status: 200, text: async () => '{}' };
     };
     const instance = new WechatService(db as never, {} as never, dispatches as never, executions as never, {} as never, {} as never, {} as never);
     (instance as unknown as { allowedUserId: string }).allowedUserId = ALLOWED_USER;
+    // Drive queue processing explicitly in these command tests.
+    (instance as unknown as { stopped: boolean }).stopped = true;
     if (options.transport) {
       (instance as unknown as { fetchImpl: FetchLike }).fetchImpl = fetchImpl;
       (instance as unknown as { baseUrl: string }).baseUrl = 'https://ilink.example';
@@ -408,6 +412,102 @@ describe('WechatService "新对话" command', () => {
     const receipt = events.find((event) => event.id === 'message:msg-1');
     expect(receipt?.status).toBe('done');
     expect(receipt?.payload).toMatchObject({ command: 'new_conversation', text: '新对话' });
+  });
+
+  it('retires queued receipts and pending deliveries only on the channel being reset', async () => {
+    db.insert(externalChats).values([
+      { id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' },
+      { id: 'wechat:other', workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'other', userId: 'other', executionId: 'aex_1' },
+    ]).run();
+    db.insert(chatSubmissions).values([
+      { id: 'old-notice', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_older', message: '', target: { kind: 'conversation' }, error: '旧通知' },
+      { id: 'old-queued', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1', message: '旧请求', target: { kind: 'conversation' } },
+      { id: 'other-channel', workspaceId: WORKSPACE_ID, chatId: 'wechat:other', executionId: 'aex_1', message: '', target: { kind: 'conversation' } },
+    ]).run();
+    db.insert(wechatEvents).values({ id: 'old-queued', chatId: CHAT_ID, payload: { text: '旧请求' }, status: 'queued' }).run();
+    const { instance, sends, dispatched } = service({ transport: true });
+    const staleDelivery = db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'old-notice')).get()!;
+    const staleEvent = db.select().from(wechatEvents).where(eq(wechatEvents.id, 'old-queued')).get()!;
+    await receive(instance, rawMessage('reset-backlog', '新对话'));
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'old-notice')).get()?.settled).toBe(true);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'old-queued')).get()?.settled).toBe(true);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'other-channel')).get()?.settled).toBe(false);
+    expect(db.select().from(wechatEvents).where(eq(wechatEvents.id, 'old-queued')).get()?.status).toBe('done');
+    // A worker may already have read both queues before reset committed.
+    await (instance as unknown as { deliver: (value: typeof staleDelivery) => Promise<void> }).deliver(staleDelivery);
+    await (instance as unknown as { processEvent: (value: typeof staleEvent) => Promise<void> }).processEvent(staleEvent);
+    expect(sends).toEqual([WECHAT_NEW_CONVERSATION_REPLY]);
+    expect(dispatched).toHaveLength(0);
+    await receive(instance, rawMessage('fresh-message', '你好'));
+    const fresh = db.select().from(wechatEvents).where(eq(wechatEvents.id, 'message:fresh-message')).get()!;
+    await (instance as unknown as { processEvent: (value: typeof fresh) => Promise<void> }).processEvent(fresh);
+    expect(db.select().from(externalChats).where(eq(externalChats.id, CHAT_ID)).get()?.executionId).toBe('aex_new');
+    expect(dispatched).toHaveLength(1);
+  });
+
+  it('retires legacy pending deliveries on reconnect without closing newer windows', async () => {
+    db.insert(externalChats).values([
+      { id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER },
+      { id: 'wechat:other', workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'other', userId: 'other' },
+    ]).run();
+    db.insert(chatSubmissions).values([
+      { id: 'before-reset', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '', target: { kind: 'conversation' }, createdAt: new Date(1000) },
+      { id: 'after-reset', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '', target: { kind: 'conversation' }, createdAt: new Date(3000) },
+      { id: 'other-channel', workspaceId: WORKSPACE_ID, chatId: 'wechat:other', message: '', target: { kind: 'conversation' }, createdAt: new Date(1000) },
+    ]).run();
+    db.insert(wechatEvents).values({ id: 'old-queued', chatId: CHAT_ID, payload: { text: '旧请求' }, status: 'queued' }).run();
+    db.insert(wechatEvents).values({ id: 'legacy-reset', chatId: CHAT_ID, payload: { command: 'new_conversation' }, status: 'done', createdAt: new Date(2000) }).run();
+    const { instance } = service();
+    await (instance as unknown as { retireSupersededQueues: () => Promise<void> }).retireSupersededQueues();
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'before-reset')).get()?.settled).toBe(true);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'after-reset')).get()?.settled).toBe(false);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'other-channel')).get()?.settled).toBe(false);
+    expect(db.select().from(wechatEvents).where(eq(wechatEvents.id, 'old-queued')).get()?.status).toBe('done');
+  });
+
+  it('keeps a newer window open across reconnect even when it shares the reset timestamp', async () => {
+    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER }).run();
+    const { instance } = service();
+    await receive(instance, rawMessage('reset-same-second', '新对话'));
+    const reset = db.select().from(wechatEvents).get()!;
+    db.insert(chatSubmissions).values({ id: 'fresh-after-reset', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '新请求', target: { kind: 'conversation' }, createdAt: new Date(Math.floor(reset.createdAt.getTime() / 1000) * 1000) }).run();
+    await (instance as unknown as { retireSupersededQueues: () => Promise<void> }).retireSupersededQueues();
+    expect(db.select().from(chatSubmissions).get()?.settled).toBe(false);
+  });
+
+  it('does not send a late old-execution delivery into the new binding', async () => {
+    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_new' }).run();
+    const { instance, sends } = service({ transport: true });
+    const late = db.insert(chatSubmissions).values({ id: 'late-old', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_previous', message: '', target: { kind: 'conversation' }, error: '旧通知' }).returning().get();
+    await (instance as unknown as { deliver: (value: typeof late) => Promise<void> }).deliver(late);
+    expect(sends).toHaveLength(0);
+  });
+
+  it('stops remaining reply parts when a reset arrives during a send', async () => {
+    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
+    const stale = db.insert(chatSubmissions).values({ id: 'long-old-reply', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1', message: '', target: { kind: 'conversation' }, error: '旧消息'.repeat(1000) }).returning().get();
+    const { instance, sends } = service({ transport: true, onSend: async (text) => {
+      if (text.startsWith('请求失败：')) await receive(instance, rawMessage('reset-during-send', '新对话'));
+    } });
+    await (instance as unknown as { deliver: (value: typeof stale) => Promise<void> }).deliver(stale);
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toBe(WECHAT_NEW_CONVERSATION_REPLY);
+    expect(db.select().from(chatSubmissions).get()?.settled).toBe(true);
+  });
+
+  it('does not let a dispatch already in flight rebind the channel after reset', async () => {
+    let finish!: (value: unknown) => void;
+    const dispatch = new Promise((resolve) => { finish = resolve; });
+    const { instance, dispatched } = service({ dispatch: () => dispatch });
+    await receive(instance, rawMessage('before-reset', '旧请求'));
+    const event = db.select().from(wechatEvents).where(eq(wechatEvents.id, 'message:before-reset')).get()!;
+    const processing = (instance as unknown as { processEvent: (value: typeof event) => Promise<void> }).processEvent(event);
+    await waitFor(() => dispatched.length === 1);
+    await receive(instance, rawMessage('reset-inflight', '新对话'));
+    finish({ reference: { kind: 'conversation', executionId: 'aex_previous' } });
+    await processing;
+    expect(db.select().from(externalChats).get()?.executionId).toBeNull();
+    expect(db.select().from(chatSubmissions).get()?.settled).toBe(true);
   });
 
   it('accepts the trimmed command and its explicit slash spelling', async () => {
@@ -669,7 +769,8 @@ describe('WechatService native reply images', () => {
     expect(messages.map((message) => message.type)).toEqual([4, 4, 1]);
     expect(mediaTypes).toEqual([3, 3]);
 
-    // A new reply has its own fingerprint. Only a successfully delivered fallback settles it.
+    // A new reply opens a new delivery window; the completed window stays closed.
+    submission = db.insert(chatSubmissions).values({ ...submission, id: 'sub-fallback' }).returning().get();
     reply = '[被拒](/api/artifacts/art_binary/content?download=true)';
     rejectFileCode = -2; rejectFallback = true;
     await expect(deliver()).rejects.toThrow('Fallback failed');

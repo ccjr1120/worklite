@@ -244,6 +244,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       await this.configuration.updateWechat({ wechatStatus: 'disconnected', wechatLastError: null });
       return;
     }
+    await this.retireSupersededQueues();
     this.stopped = false;
     this.allowedUserId = config.wechatAllowedUserId;
     this.workspaceId = config.workspaceId;
@@ -392,6 +393,23 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     void this.work();
   }
 
+  // Repair windows left open by versions that only detached the execution binding.
+  private async retireSupersededQueues(): Promise<void> {
+    await this.db.update(chatSubmissions).set({ settled: true, updatedAt: new Date() }).where(and(
+      eq(chatSubmissions.settled, false),
+      sql`exists (select 1 from wechat_events reset where reset.chat_id = ${chatSubmissions.chatId}
+        and json_extract(reset.payload, '$.command') = 'new_conversation'
+        and (case when json_type(reset.payload, '$.submissionBoundary') = 'integer'
+          then chat_submissions.rowid <= json_extract(reset.payload, '$.submissionBoundary')
+          else reset.created_at >= ${chatSubmissions.createdAt} + 1000 end))`,
+    ));
+    await this.db.update(wechatEvents).set({ status: 'done' }).where(and(
+      eq(wechatEvents.status, 'queued'),
+      sql`exists (select 1 from wechat_events reset where reset.chat_id = ${wechatEvents.chatId}
+        and json_extract(reset.payload, '$.command') = 'new_conversation' and reset.rowid > wechat_events.rowid)`,
+    ));
+  }
+
   // "新对话" mirrors Web's New Conversation navigation: it only moves this channel off its
   // current execution, so the next real message creates the new conversation lazily. The old
   // execution keeps running (or stays inspectable) with its history and task evidence intact.
@@ -402,10 +420,12 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     const eventId = `message:${message.messageId}`;
     let accepted = false;
     this.db.transaction((transaction) => {
+      const boundary = transaction.select({ value: sql<number>`coalesce(max(chat_submissions.rowid), 0)` }).from(chatSubmissions).where(eq(chatSubmissions.chatId, chat.id)).get()!.value;
       const receipt = transaction.insert(wechatEvents).values({
-        id: eventId, chatId: chat.id, status: 'done',
+        id: eventId, chatId: chat.id, status: 'done', createdAt: new Date(),
         payload: {
           command: 'new_conversation',
+          submissionBoundary: boundary,
           text: message.text,
           context: {
             messageId: message.messageId, createTimeMs: message.createTimeMs,
@@ -416,10 +436,16 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       }).onConflictDoNothing().run();
       if (receipt.changes === 0) return;
       accepted = true;
+      // A channel reset also retires its pending inbox and outbox. Keeping those windows
+      // open replays the old conversation as soon as a fresh context token becomes available.
+      transaction.update(chatSubmissions).set({ settled: true, updatedAt: new Date() })
+        .where(and(eq(chatSubmissions.chatId, chat.id), eq(chatSubmissions.settled, false))).run();
+      transaction.update(wechatEvents).set({ status: 'done' })
+        .where(and(eq(wechatEvents.chatId, chat.id), eq(wechatEvents.status, 'queued'))).run();
       if (!chat.executionId) return;
       const unbound = transaction.update(externalChats).set({ executionId: null, updatedAt: new Date() }).where(and(eq(externalChats.id, chat.id), eq(externalChats.executionId, chat.executionId))).run();
       if (unbound.changes === 0) throw new ConflictException('This WeChat conversation is no longer bound to that Agent execution.');
-    });
+    }, { behavior: 'immediate' });
     if (accepted) await this.confirmNewConversation(chat, eventId);
   }
 
@@ -490,6 +516,9 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async processEvent(event: typeof wechatEvents.$inferSelect): Promise<void> {
+    // work() may have captured this receipt before a reset retired the queue.
+    const [current] = await this.db.select({ status: wechatEvents.status }).from(wechatEvents).where(eq(wechatEvents.id, event.id)).limit(1);
+    if (current?.status !== 'queued') return;
     const [chat] = await this.db.select().from(externalChats).where(eq(externalChats.id, event.chatId)).limit(1);
     const payload = event.payload;
     if (payload.action) {
@@ -505,11 +534,12 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   private async dispatchFromChannel(input: import('@worklite/contracts').DispatchChatRequest, chatId: string) {
     const [chat] = await this.db.select().from(externalChats).where(eq(externalChats.id, chatId)).limit(1);
     await this.db.insert(chatSubmissions).values({ id: input.submissionId, workspaceId: chat.workspaceId, chatId, executionId: input.executionId, message: input.message, target: input.target }).onConflictDoNothing();
+    if (!await this.deliveryOpen(input.submissionId)) return;
     const result = await this.dispatches.dispatch(request, input);
     if (result.reference.kind === 'conversation') {
       const executionId = result.reference.executionId;
       this.db.transaction((transaction) => {
-        const bound = transaction.update(externalChats).set({ executionId, updatedAt: new Date() }).where(and(eq(externalChats.id, chatId), input.executionId ? eq(externalChats.executionId, input.executionId) : isNull(externalChats.executionId))).run();
+        const bound = transaction.update(externalChats).set({ executionId, updatedAt: new Date() }).where(and(eq(externalChats.id, chatId), sql`exists (select 1 from chat_submissions where id = ${input.submissionId} and settled = 0)`, input.executionId ? eq(externalChats.executionId, input.executionId) : isNull(externalChats.executionId))).run();
         if (bound.changes > 0) transaction.update(chatSubmissions).set({ executionId }).where(and(eq(chatSubmissions.chatId, chatId), isNull(chatSubmissions.executionId))).run();
       });
     }
@@ -543,7 +573,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Resolve registered bytes within the conversation workspace; never follow supplied URLs.
-  private async sendReplyMedia(chat: typeof externalChats.$inferSelect, reference: WechatReplyImage, key: string, kind: 'image' | 'file'): Promise<{ messageId: string; mimeType: string; size: number }> {
+  private async sendReplyMedia(chat: typeof externalChats.$inferSelect, reference: WechatReplyImage, key: string, kind: 'image' | 'file', submissionId: string): Promise<{ messageId: string; mimeType: string; size: number } | null> {
     const clientId = digest(`wechat:${key}`).slice(0, 32);
     if (kind === 'file') {
       let file: { content: Buffer; fileName: string; mimeType: string };
@@ -554,6 +584,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       }
       inspectWechatFile(file.content);
       const uploaded = await uploadFileToCdn(this.fetchImpl, { baseUrl: this.baseUrl, token: this.token, toUserId: chat.externalId, content: file.content });
+      if (!await this.deliveryOpen(submissionId)) return null;
       const result = await sendFileMessage(this.fetchImpl, { baseUrl: this.baseUrl, token: this.token, toUserId: chat.externalId, file: uploaded, fileName: file.fileName, contextToken: chat.contextToken ?? '', clientId });
       return { messageId: result.messageId || clientId, mimeType: file.mimeType, size: file.content.length };
     }
@@ -562,6 +593,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       : await readLocalFile(this.attachments.open(chat.workspaceId, reference.id).path, MAX_LOCAL_FILE_BYTES, '图片');
     const { mimeType } = await inspectWechatImage(image);
     const uploaded = await uploadImageToCdn(this.fetchImpl, { baseUrl: this.baseUrl, token: this.token, toUserId: chat.externalId, image });
+    if (!await this.deliveryOpen(submissionId)) return null;
     const result = await sendImageMessage(this.fetchImpl, { baseUrl: this.baseUrl, token: this.token, toUserId: chat.externalId, image: uploaded, contextToken: chat.contextToken ?? '', clientId });
     return { messageId: result.messageId || clientId, mimeType, size: image.length };
   }
@@ -570,6 +602,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   // The fingerprint therefore covers only deliverable states — acceptance, a pending question,
   // a task status change, or the terminal reply — so ordinary model deltas never send.
   private async deliver(submission: Submission): Promise<void> {
+    if (!await this.deliveryOpen(submission.id)) return;
     const chatId = submission.chatId!;
     const reference = submission.reference;
     if (reference?.kind === 'conversation' && reference.deliverAfter && Date.parse(reference.deliverAfter) > Date.now()) return;
@@ -595,7 +628,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       // This closed window is committed with the launch, independent of the Chat turn's
       // state or later replies. It uses the ordinary receipts/retry path below.
       if (typeof reference.dispatchNotice !== 'string' || !reference.dispatchNotice.trim()) {
-        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
         return;
       }
       text = reference.dispatchNotice;
@@ -607,7 +640,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       if (action?.status === 'pending' && action.expiresAt && action.expiresAt.getTime() > Date.now() && action.expiresAt.toISOString() === notice.expiresAt) {
         text = `${notice.markdown}\n\n二维码有效期至 ${action.expiresAt.toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai' })}。`;
       } else if (action?.status === 'completed' || action?.status === 'cancelled' || !action) {
-        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
         return;
       } else text = notice.scanUrl === 'https://mp.weixin.qq.com/' ? '公众号登录等待已过期，请在对话中重新发起登录。' : `二维码已过期，可打开授权页面刷新：${notice.scanUrl}`;
       terminal = true;
@@ -616,11 +649,11 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       const start = reference.afterMessageId ? execution.messages.findIndex((message) => message.id === reference.afterMessageId) + 1 : 0;
       const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && execution.conversationStatus === 'running' ? 'running' : execution.status);
       terminal = ['completed', 'failed', 'cancelled'].includes(executionStatus);
-      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       if (terminal) {
         const end = reference.untilMessageId ? execution.messages.findIndex((message) => message.id === reference.untilMessageId) + 1 : undefined;
         if (executionStatus === 'completed' && execution.messages.slice(start, end).some((message) => message.agentMessage?.format === 'result' || message.agentMessage?.dedupeKey?.startsWith('platform:'))) {
-          await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+          await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
           return;
         }
         const replies = execution.messages.slice(start, end).filter((message) => message.role === 'assistant' && !message.agentMessage).map((message) => message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : message.content).filter(Boolean);
@@ -657,7 +690,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       // signal typing instead of sending a placeholder text message. Best-effort and silent;
       // the user sees no feedback only if the platform itself cannot carry typing status.
       const [chat] = await this.db.select().from(externalChats).where(eq(externalChats.id, chatId)).limit(1);
-      if (chat) await this.signalTyping(chat.externalId, chat.contextToken ?? undefined, false);
+      if (chat && await this.deliveryOpen(submission.id)) await this.signalTyping(chat.externalId, chat.contextToken ?? undefined, false);
       return;
     }
     // Send prose and every media reference in source order; text limits must never discard later media.
@@ -666,7 +699,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       : formatWechatReply(text);
     const fingerprint = digest(JSON.stringify({ kind: reference?.kind ?? 'pending', parts, terminal }));
     if (fingerprint === submission.deliveryFingerprint) {
-      if (terminal) await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+      if (terminal) await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       return;
     }
     const [chat] = await this.db.select().from(externalChats).where(eq(externalChats.id, chatId)).limit(1);
@@ -686,6 +719,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
           lastMessageId = delivered.messageId || lastMessageId;
           continue;
         }
+        if (!await this.deliveryOpen(submission.id)) return;
         const partClientId = digest(`wechat:${partKey}`).slice(0, 32);
         let partText: string;
         if (part.kind === 'text') partText = part.text;
@@ -694,7 +728,9 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
           let mediaKind: 'image' | 'file' = part.asFile ? 'file' : 'image';
           try {
             mediaKind = await this.replyMediaKind(chat, part);
-            sent = await this.sendReplyMedia(chat, part, partKey, mediaKind);
+            const media = await this.sendReplyMedia(chat, part, partKey, mediaKind, submission.id);
+            if (!media) return;
+            sent = media;
           } catch (error) {
             const reason = error instanceof Error ? error.message : '微信附件发送失败。';
             await this.recordDelivery(chatId, partKey, 'failed', { operation: `${mediaKind}.send`, purpose: `chat-${part.kind}`, mediaId: part.id }, reason);
@@ -703,6 +739,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
             if (error instanceof ILinkApiError && (error.errcode === ILINK_STALE_TOKEN_ERRCODE || error.ret === ILINK_STALE_TOKEN_ERRCODE)) throw error;
             partText = mediaKind === 'file' ? wechatFileFailureText(error) : wechatImageFailureText(error);
             const fallbackClientId = digest(`wechat:${partKey}:fallback`).slice(0, 32);
+            if (!await this.deliveryOpen(submission.id)) return;
             const fallback = await sendTextMessage(this.fetchImpl, { baseUrl: this.baseUrl, token: this.token, toUserId: chat.externalId, text: partText, contextToken: chat.contextToken ?? '', clientId: fallbackClientId });
             lastMessageId = fallback.messageId || fallbackClientId;
             // A delivered fallback settles only this occurrence, allowing later media through.
@@ -720,7 +757,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
         lastMessageId = result.messageId || partClientId;
         await this.recordDelivery(chatId, partKey, 'done', { operation: 'message.send', clientId: partClientId, messageId: lastMessageId, text: partText });
       }
-      await this.db.update(chatSubmissions).set({ outputMessageId: lastMessageId || clientId, deliveryFingerprint: fingerprint, settled: terminal, updatedAt: new Date() }).where(and(eq(chatSubmissions.id, submission.id), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+      await this.db.update(chatSubmissions).set({ outputMessageId: lastMessageId || clientId, deliveryFingerprint: fingerprint, settled: terminal, updatedAt: new Date() }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
     } catch (error) {
       const reason = error instanceof ILinkApiError ? error.message : '微信消息发送暂时失败，恢复后将继续投递。';
       await this.recordDelivery(chatId, key, 'failed', { operation: 'message.send', clientId, text }, reason);
@@ -746,6 +783,13 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.debug(`WeChat typing indicator signal failed (non-fatal): ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  private async deliveryOpen(submissionId: string): Promise<boolean> {
+    const [submission] = await this.db.select({ settled: chatSubmissions.settled }).from(chatSubmissions).where(and(eq(chatSubmissions.id, submissionId),
+      sql`(${chatSubmissions.executionId} is null or exists (select 1 from external_chats route where route.id = ${chatSubmissions.chatId} and route.execution_id = ${chatSubmissions.executionId}))`,
+    )).limit(1);
+    return submission?.settled === false;
   }
 
   /** Successful text, image and fallback receipts survive a partial-delivery retry. */
