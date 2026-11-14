@@ -1,4 +1,4 @@
-import type { ChatProgressReport } from './index';
+import type { ChatProgressReport } from './index.ts';
 
 export type ChatMessageInput = { dedupeKey?: string; replyTo?: string } & (
   | { format: 'note'; payload: { text: string } }

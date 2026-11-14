@@ -1,5 +1,5 @@
-export * from './chat-message';
-import type { ChatAgentMessage } from './chat-message';
+export * from './chat-message.ts';
+import type { ChatAgentMessage } from './chat-message.ts';
 /** Parameters belong to a model use site, never to a Provider's defaults. */
 export type ModelParameters = {
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
