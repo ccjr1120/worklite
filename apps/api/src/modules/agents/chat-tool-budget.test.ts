@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
@@ -14,15 +17,18 @@ vi.mock('@worklite/model-gateway', async (importOriginal) => ({
 const WORKSPACE_ID = 'workspace_personal';
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
 const dbs: Database[] = [];
+const tempDirectories: string[] = [];
 
 afterEach(() => {
   for (const db of dbs.splice(0)) db.$client.close();
+  for (const directory of tempDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+  vi.restoreAllMocks();
   gateway.generateAgentStep.mockReset();
   gateway.streamText.mockReset();
 });
 
-async function setup(priorToolCalls: number) {
-  const db = createDb(':memory:');
+async function setup(priorToolCalls: number, path = ':memory:') {
+  const db = createDb(path);
   dbs.push(db);
   await initializeDatabase(db);
   const calls = Array.from({ length: priorToolCalls }, (_, index) => `call_${index}`);
@@ -60,6 +66,56 @@ async function advance(service: AgentExecutionsService) {
 }
 
 describe('Chat tool execution', () => {
+  it('returns a rejected image call to the model while database maintenance attempts a concurrent write', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'worklite-tool-settlement-'));
+    tempDirectories.push(directory);
+    const path = join(directory, 'worklite.db');
+    const { db, service } = await setup(0, path);
+    const peer = createDb(path);
+    dbs.push(peer);
+    peer.$client.pragma('busy_timeout = 0');
+    peer.$client.exec('CREATE TABLE maintenance_probe (value INTEGER)');
+    db.update(agentExecutions).set(executionUpdates('aex_budget', {
+      modelMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'rejected_image', toolName: 'upload_local_images', input: { files: [] } }] }],
+    })).run();
+    db.insert(agentToolCalls).values({
+      id: 'acall_rejected_image', executionId: 'aex_budget', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID,
+      toolCallId: 'rejected_image', toolName: 'skill_script', mcpToolName: 'upload_local_images', workingDirectory: '/tmp',
+      status: 'failed', output: 'Image description must not contain path separators.', resultAppended: false,
+    }).run();
+    // Commit maintenance after the settlement transaction has read its tool calls. A deferred
+    // transaction cannot promote that old WAL snapshot to a writer, even with busy_timeout.
+    let maintenanceAttempted = false;
+    const prepare = db.$client.prepare.bind(db.$client);
+    vi.spyOn(db.$client, 'prepare').mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (sql.includes('from "agent_tool_calls"')) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: unknown[]) => {
+          const rows = all(...parameters);
+          if (db.$client.inTransaction && !maintenanceAttempted) {
+            maintenanceAttempted = true;
+            try { peer.$client.exec('INSERT INTO maintenance_probe VALUES (1)'); }
+            catch (error) { if ((error as { code?: string }).code !== 'SQLITE_BUSY') throw error; }
+          }
+          return rows;
+        };
+      }
+      return statement;
+    });
+    const nextStep = vi.spyOn(service as never as { advance: () => Promise<unknown> }, 'advance').mockResolvedValue({ status: 'completed' });
+    await (service as unknown as { resumeAfterToolCalls: (...args: unknown[]) => Promise<unknown> })
+      .resumeAfterToolCalls({}, 'personal', WORKSPACE_ID, CHAT_AGENT_ID, 'aex_budget');
+    expect(maintenanceAttempted).toBe(true);
+    expect(db.select().from(agentToolCalls).get()?.resultAppended).toBe(true);
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.modelMessages.at(-1)).toMatchObject({
+      role: 'tool', content: [{ toolCallId: 'rejected_image', output: { type: 'error-text', value: expect.stringContaining('Image description') } }],
+    });
+    expect(nextStep).toHaveBeenCalledOnce();
+    // Maintenance succeeds once settlement releases the writer.
+    peer.$client.exec('INSERT INTO maintenance_probe VALUES (2)');
+  });
+
   it.each(['wechat', 'feishu', 'web'] as const)('supplies the actual %s delivery channel to Chat', async (channel) => {
     const { db, service } = await setup(0);
     if (channel !== 'web') db.insert(externalChats).values({ id: `${channel}:user`, workspaceId: WORKSPACE_ID, channel, externalId: 'user', userId: 'user', executionId: 'aex_budget' }).run();

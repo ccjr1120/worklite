@@ -23,5 +23,8 @@ export function executionFailure(error: unknown): ExecutionFailure {
 }
 
 export function executionFailureSource(error: unknown): string {
-  return error instanceof Error && /^[A-Za-z0-9_.-]+$/.test(error.name) ? error.name : typeof error;
+  const name = error instanceof Error && /^[A-Za-z0-9_.-]+$/.test(error.name) ? error.name : typeof error;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  // SQLite codes identify lock/snapshot failures without exposing SQL, inputs or credentials.
+  return typeof code === 'string' && /^SQLITE_[A-Z_]+$/.test(code) ? `${name}:${code}` : name;
 }

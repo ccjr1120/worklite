@@ -1861,6 +1861,8 @@ export class AgentExecutionsService implements OnModuleInit {
     }
     let shouldAdvance = false;
     let dispatchOnly = false;
+    // Reserve the WAL writer before reading. Maintenance may otherwise commit between
+    // the reads and the result update, causing SQLITE_BUSY_SNAPSHOT and stranding the call.
     this.db.transaction((transaction) => {
       const execution = transaction.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.agentId, agentId), eq(agentExecutions.workspaceId, workspaceId))).get();
       if (!execution || execution.status !== 'running') return;
@@ -1882,7 +1884,7 @@ export class AgentExecutionsService implements OnModuleInit {
         transaction.update(agentSubSessions).set({ unread: true, updatedAt: new Date() }).where(eq(agentSubSessions.executionId, executionId)).run();
         transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'agent_execution.completed', resource: executionId, metadata: { agentId, executionId, phase: 'model', errorCode: null } }).run();
       }
-    });
+    }, { behavior: 'immediate' });
     if (!shouldAdvance) return this.toView(await this.loadExecution(workspaceId, agentId, executionId));
     await this.publishSnapshotForExecution(workspaceId, executionId);
     if (dispatchOnly) {

@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { executionFailure, executionFailureSource } from './agent-execution-failure';
 
 describe('executionFailure', () => {
+  it('preserves safe SQLite diagnostic codes without exposing database error details', () => {
+    const error = Object.assign(new Error('SQL containing private input'), { name: 'SqliteError', code: 'SQLITE_BUSY_SNAPSHOT' });
+    expect(executionFailureSource(error)).toBe('SqliteError:SQLITE_BUSY_SNAPSHOT');
+    expect(executionFailure(error).message).not.toContain('private');
+    error.code = 'secret invalid code';
+    expect(executionFailureSource(error)).toBe('SqliteError');
+  });
+
   it('maps missing AI tool results to a recognizable model error', () => {
     const error = new Error('Model messages are invalid');
     error.name = 'AI_MissingToolResultsError';
