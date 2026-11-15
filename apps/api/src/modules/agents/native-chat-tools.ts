@@ -91,7 +91,7 @@ export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[],
 }
 
 // Operational contracts are read on demand, never attached to every model request.
-export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations directly. Use discover_tools for other task tools and rules; {} lists their catalog. Discovery performs no action: use the loaded tool next and complete the request. Discovered tools expire at the next user turn. Handle platform configuration and everyday terminal work directly; delegate research and repository coding to a suitable Agent with the original request and explicit constraints. Read relevant workspace Skill instructions before use. Never claim an action succeeded from a launch receipt.';
+export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations; discover_tools loads other tools and rules for this turn. Discovery performs no action. Delegate repository work to an Agent: architecture/source inspection, git checks, commits, merges, cleanup and build/test work, including follow-ups. Do not use run_host_command to do or verify that work, even when terminal rules permit general commands. For status, read saved Agent records; continue the original instance for requested further work. Handle platform configuration and non-repository terminal tasks directly. Read relevant Skills. Never claim success from a launch receipt.';
 
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',

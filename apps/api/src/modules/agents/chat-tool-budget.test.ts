@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import type { ChatProjectTasksService } from './chat-project-tasks.service';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
@@ -717,7 +717,7 @@ describe('native Chat progressive tool exposure', () => {
     expect(names(gateway.generateAgentStep.mock.calls[1][0])).not.toContain('upload_local_images');
   });
 
-  it('sends a WeChat tool start notice without periodic heartbeats', async () => {
+  it('records tool activity without queuing WeChat tool-start messages', async () => {
     const { db, service } = await setup(0);
     db.insert(externalChats).values({ id: 'wechat:user', workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'aex_budget' }).run();
     const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
@@ -733,11 +733,12 @@ describe('native Chat progressive tool exposure', () => {
       await advance(service);
       await vi.waitFor(() => expect(finishTool).toBeTypeOf('function'));
       const notices = () => db.select().from(chatSubmissions).all().map((row) => (row.reference as { dispatchNotice?: string } | null)?.dispatchNotice);
-      expect(notices()).toEqual(['正在执行：discover_tools']);
+      expect(notices()).toEqual([]);
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(notices()).toEqual(['正在执行：discover_tools']);
+      expect(notices()).toEqual([]);
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(notices()).toEqual(['正在执行：discover_tools']);
+      expect(notices()).toEqual([]);
+      expect(db.select().from(agentExecutionEvents).all().map((row) => row.data)).toContainEqual(expect.objectContaining({ kind: 'native_activity', phase: 'tool_start' }));
       const beforeFinish = notices().length;
       finishTool();
       await vi.waitFor(() => expect(db.select().from(agentToolCalls).get()!.status).toBe('completed'));

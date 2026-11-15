@@ -1,4 +1,4 @@
-import { queueAgentDispatch, queueToolStart } from '../connections/chat-channel-routing';
+import { queueAgentDispatch } from '../connections/chat-channel-routing';
 import { splitChatMessageText } from '@worklite/contracts';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { chatDeliveryPolicy } from './chat-delivery-policy';
@@ -1191,10 +1191,6 @@ export class AgentExecutionsService implements OnModuleInit {
             const current = await this.loadExecution(workspace.id, execution.agentId, executionId);
             if (current.status !== 'running') { controller.abort(); controller.signal.throwIfAborted(); }
             await this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_start', toolCallId: job.id });
-            if (execution.agentId === CHAT_AGENT_ID) {
-              const call = this.db.select({ toolName: agentToolCalls.toolName, scriptPath: agentToolCalls.scriptPath, mcpToolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(eq(agentToolCalls.id, job.id)).get();
-              if (call) queueToolStart(this.db, workspace.id, executionId, job.id, call);
-            }
           },
           onProgress: (job, text) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_progress', toolCallId: job.id, text }),
           afterTool: async (job, error) => {

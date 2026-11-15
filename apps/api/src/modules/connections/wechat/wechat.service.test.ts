@@ -483,6 +483,20 @@ describe('WechatService "新对话" command', () => {
     expect(sends).toHaveLength(0);
   });
 
+  it('retires legacy tool-start chatter while preserving task and result delivery windows', async () => {
+    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER }).run();
+    db.insert(chatSubmissions).values(['toolstart_old-call', 'toolprogress_old-call', 'dispatch_actual-task', 'report_actual-result'].map((id) => ({
+      id, workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '', target: { kind: 'conversation' as const },
+    }))).run();
+    const { instance } = service();
+    await (instance as unknown as { retireSupersededQueues: () => Promise<void> }).retireSupersededQueues();
+    const rows = db.select().from(chatSubmissions).all();
+    expect(rows.find((row) => row.id === 'toolstart_old-call')?.settled).toBe(true);
+    expect(rows.find((row) => row.id === 'toolprogress_old-call')?.settled).toBe(true);
+    expect(rows.find((row) => row.id === 'dispatch_actual-task')?.settled).toBe(false);
+    expect(rows.find((row) => row.id === 'report_actual-result')?.settled).toBe(false);
+  });
+
   it('stops remaining reply parts when a reset arrives during a send', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
     const stale = db.insert(chatSubmissions).values({ id: 'long-old-reply', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1', message: '', target: { kind: 'conversation' }, error: '旧消息'.repeat(1000) }).returning().get();

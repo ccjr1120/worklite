@@ -395,6 +395,10 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
 
   // Repair windows left open by versions that only detached the execution binding.
   private async retireSupersededQueues(): Promise<void> {
+    // Retire legacy tool-start chatter too; actual messages and task dispatches keep their windows.
+    await this.db.update(chatSubmissions).set({ settled: true, updatedAt: new Date() }).where(and(
+      eq(chatSubmissions.settled, false), sql`(substr(${chatSubmissions.id}, 1, 10) = 'toolstart_' or substr(${chatSubmissions.id}, 1, 13) = 'toolprogress_')`,
+    ));
     await this.db.update(chatSubmissions).set({ settled: true, updatedAt: new Date() }).where(and(
       eq(chatSubmissions.settled, false),
       sql`exists (select 1 from wechat_events reset where reset.chat_id = ${chatSubmissions.chatId}

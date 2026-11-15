@@ -37,12 +37,6 @@ export function queueAgentDispatch(tx: Transaction, workspaceId: string, convers
   queueNotice(tx, workspaceId, conversationId, `dispatch_${callId}`, `已派 @${name}：${summary}，正在执行`);
 }
 
-export function queueToolStart(db: Database, workspaceId: string, conversationId: string, callId: string, call: { toolName: string; scriptPath: string | null; mcpToolName: string | null }): void {
-  if (call.mcpToolName === 'run_agent') return;
-  const label = call.scriptPath?.split('/').pop() || call.mcpToolName || call.toolName;
-  queueNotice(db, workspaceId, conversationId, `toolstart_${callId}`, `正在执行：${label}`);
-}
-
 function queueNotice(db: Pick<Database, 'select' | 'insert'>, workspaceId: string, conversationId: string, noticeId: string, text: string): void {
   for (const binding of conversationChannelBindings(db, workspaceId, conversationId)) {
     if (binding.channel !== 'wechat') continue;
