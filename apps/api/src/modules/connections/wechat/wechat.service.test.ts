@@ -196,7 +196,7 @@ describe('WechatService#deliver typing indicator', () => {
   const baseSubmission = {
     id: 'sub-1', workspaceId: 'workspace_personal', chatId: 'wechat:user-a', executionId: null,
     message: 'hi', target: { kind: 'conversation' as const }, reference: null, outputMessageId: null,
-    renderedCard: null, renderedTaskCards: null, deliveryFingerprint: null, settled: false,
+    deliveryFingerprint: null, settled: false,
     reportedAt: null, error: null, createdAt: new Date(), updatedAt: new Date(),
   };
   const chatRow = { id: 'wechat:user-a', externalId: 'user-a', contextToken: 'ctx-1' };

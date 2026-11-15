@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ChatConversationSummary } from '@worklite/contracts';
-import { useChatChannelsQuery, useChatConversationsQuery } from '@/api/queries';
+import type { ChatConversation } from '@worklite/contracts';
+import { useChatConversationsQuery } from '@/api/queries';
 import { isLiveStatus, StatusDot, toStatusKey } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -12,14 +12,14 @@ import { formatDateTime } from '@/i18n/format';
 import { cn } from '@/lib/utils';
 import { messagePreview } from './attachment-preview';
 
-type Group = { id: 'today' | 'earlier'; items: ChatConversationSummary[] };
+type Group = { id: 'today' | 'earlier'; items: ChatConversation[] };
 
 // A running conversation stays in updatedAt order rather than a separate section.
-function groupConversations(items: ChatConversationSummary[]): Group[] {
+function groupConversations(items: ChatConversation[]): Group[] {
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
-  const today: ChatConversationSummary[] = [];
-  const earlier: ChatConversationSummary[] = [];
+  const today: ChatConversation[] = [];
+  const earlier: ChatConversation[] = [];
   for (const item of items) {
     if (new Date(item.updatedAt) >= startOfToday) today.push(item);
     else earlier.push(item);
@@ -27,14 +27,13 @@ function groupConversations(items: ChatConversationSummary[]): Group[] {
   return ([{ id: 'today', items: today }, { id: 'earlier', items: earlier }] satisfies Group[]).filter((group) => group.items.length > 0);
 }
 
-function rowStatusKey(status: ChatConversationSummary['status']) {
+function rowStatusKey(status: ChatConversation['status']) {
   return status === 'task' ? 'idle' : toStatusKey(status);
 }
 
 export function ConversationList({ selectedId, onSelect, variant = 'switcher' }: { selectedId: string | null; onSelect: (id: string | null) => void; variant?: 'sidebar' | 'switcher' }) {
   const { t } = useTranslation('assistant');
   const { locale } = useLocale();
-  const channels = useChatChannelsQuery();
   const query = useChatConversationsQuery();
   const listRef = useRef<HTMLDivElement>(null);
   const sidebar = variant === 'sidebar';
@@ -43,7 +42,6 @@ export function ConversationList({ selectedId, onSelect, variant = 'switcher' }:
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id))
     .slice(0, sidebar ? 20 : undefined), [query.data, sidebar]);
   const groups = useMemo(() => groupConversations(items), [items]);
-  const channelName = (id: string) => channels.data?.find((entry) => entry.id === id)?.name ?? id;
 
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The group delegates arrow-key focus to its native buttons.
@@ -130,7 +128,6 @@ export function ConversationList({ selectedId, onSelect, variant = 'switcher' }:
                               />
                             ) : null) : (
                               <span className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
-                                <TruncatedText text={channelName(item.channel)} className="inline" /><span aria-hidden="true">·</span>
                                 <span className={cn('min-w-0 truncate', live && 'font-medium text-brand-text', item.status === 'waiting_for_input' && 'text-warning', item.status === 'failed' && 'text-danger')}>{t(`status.${item.status}`)}</span>
                                 <time className="ml-auto shrink-0 whitespace-nowrap tabular-nums" dateTime={item.updatedAt}>{formatDateTime(item.updatedAt, locale)}</time>
                               </span>

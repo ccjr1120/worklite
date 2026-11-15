@@ -15,7 +15,7 @@ const GROUP_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   terminal: ['terminal'], history: ['chat'],
   files: ['files'], agents: ['agents'], platform: ['platform'], chat: ['chat', 'platform'],
   providers: ['platform'], projects: ['terminal'], tasks: ['chat'], diagnostics: ['usage', 'recovery'],
-  publishing: ['files', 'wechat'], deployment: ['deployment'], settings: ['navigation'], memory: ['memory'], waiting: ['chat'],
+  publishing: ['files', 'delivery'], deployment: ['deployment'], settings: ['navigation'], memory: ['memory'], waiting: ['chat'],
 };
 
 function toolRuleTopics(name: string): Array<keyof typeof CHAT_RULES> {
@@ -91,7 +91,7 @@ export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[],
 }
 
 // Operational contracts are read on demand, never attached to every model request.
-export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations directly. Use discover_tools for other task tools and rules; {} lists their catalog. Discovery performs no action: use the loaded tool next and complete the request. Discovered tools expire at the next user turn. Handle platform configuration and everyday terminal work directly; delegate research and repository coding to a suitable Agent with the original request and explicit constraints. Read relevant workspace Skill instructions before use. For WeChat replies, first load ruleTopics:["wechat"]. Never claim an action succeeded from a launch receipt.';
+export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations directly. Use discover_tools for other task tools and rules; {} lists their catalog. Discovery performs no action: use the loaded tool next and complete the request. Discovered tools expire at the next user turn. Handle platform configuration and everyday terminal work directly; delegate research and repository coding to a suitable Agent with the original request and explicit constraints. Read relevant workspace Skill instructions before use. Never claim an action succeeded from a launch receipt.';
 
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',

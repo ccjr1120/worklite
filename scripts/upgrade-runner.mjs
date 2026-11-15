@@ -874,7 +874,6 @@ async function run(state, id) {
       teamRuns: [...new Set([...(currentJob.interruptedWork?.teamRuns ?? []), ...(latest.pausedTeams ?? [])])],
       workflowRuns: [...new Set([...(currentJob.interruptedWork?.workflowRuns ?? []), ...(latest.pausedWorkflows ?? [])])],
       commands: [...new Set([...(currentJob.interruptedWork?.commands ?? []), ...activeCommands.map((command) => command.id)])],
-      feishuRegistration: false,
     };
     write(jobPath, currentJob);
   }
@@ -983,7 +982,7 @@ async function run(state, id) {
     write(currentPath, candidate);
     await ready(candidate.pid, candidate.ports, candidate.releaseHash, candidate.gateway);
     phase('succeeded', { interruptionPolicy: 'cancel_active_work_without_resume' });
-    stage = 'reconnecting Feishu';
+    stage = 'reconnecting channels';
     try { await call('complete'); }
     catch (error) { writeSync(log, `Upgrade ${id} channel reconnect notice: ${describeError(error)}\n`); }
   } catch (error) {

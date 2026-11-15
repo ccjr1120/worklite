@@ -116,12 +116,12 @@ describe('Chat tool execution', () => {
     peer.$client.exec('INSERT INTO maintenance_probe VALUES (2)');
   });
 
-  it.each(['wechat', 'feishu', 'web'] as const)('supplies the actual %s delivery channel to Chat', async (channel) => {
+  it.each(['wechat', 'web'] as const)('keeps the %s delivery channel out of the Agent prompt', async (channel) => {
     const { db, service } = await setup(0);
     if (channel !== 'web') db.insert(externalChats).values({ id: `${channel}:user`, workspaceId: WORKSPACE_ID, channel, externalId: 'user', userId: 'user', executionId: 'aex_budget' }).run();
     gateway.generateAgentStep.mockResolvedValueOnce({ text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
     await advance(service);
-    expect(gateway.generateAgentStep.mock.calls[0]![0].systemPrompt).toContain(`Current conversation delivery channel: ${channel}.`);
+    expect(gateway.generateAgentStep.mock.calls[0]![0].systemPrompt).not.toContain('Current conversation delivery channel:');
   });
 
   it('supplies Skill metadata, shared entry points and the bound delivery port before any action', async () => {
@@ -132,7 +132,7 @@ describe('Chat tool execution', () => {
 
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: Array<{ name: string; description: string }> };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
-    expect(request.systemPrompt).toContain('You are Chat.\n\nCurrent conversation delivery channel: web.');
+    expect(request.systemPrompt).toContain('You are Chat.');
     expect(request.systemPrompt).toContain('search_memories');
     expect(request.systemPrompt).toContain('Agent operation Skills (name and description only)');
     expect(request.systemPrompt).not.toContain('inputSchema');
@@ -439,9 +439,9 @@ describe('native Chat progressive tool exposure', () => {
     const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
     snapshot.agent.systemPrompt = 'Single main Chat prompt.';
     snapshot.skills.push({ id: 'selected_user_skill', name: 'selected-user-skill', instructions: '---\nname: selected-user-skill\ndescription: Use for selected user tasks.\n---\nKeep my selected Skill.', files: [] });
-    snapshot.skills[0].files.find((file) => file.path === 'references/chat-rules/wechat.md')!.content += '\nCaptured reference marker.';
+    snapshot.skills[0].files.find((file) => file.path === 'references/chat-rules/delivery.md')!.content += '\nCaptured reference marker.';
     db.update(agentExecutions).set({ capabilitySnapshot: snapshot }).run();
-    gateway.generateAgentStep.mockResolvedValueOnce(step('read_wechat', 'discover_tools', { ruleTopics: ['wechat'], skillIds: ['selected_user_skill'] })).mockResolvedValue(done);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('read_wechat', 'discover_tools', { ruleTopics: ['delivery'], skillIds: ['selected_user_skill'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     for (const [request] of gateway.generateAgentStep.mock.calls) {
@@ -453,7 +453,7 @@ describe('native Chat progressive tool exposure', () => {
       expect(request.systemPrompt).not.toContain('Keep my selected Skill.');
       expect(request.systemPrompt).toContain('selected-user-skill');
       expect(request.systemPrompt).toContain('Use for selected user tasks.');
-      expect(request.systemPrompt).not.toContain(CHAT_RULES.wechat.content);
+      expect(request.systemPrompt).not.toContain(CHAT_RULES.delivery.content);
       expect(names(request)).not.toContain('upload_local_images');
     }
     const output = JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read_wechat')).get()!.output);
@@ -461,7 +461,7 @@ describe('native Chat progressive tool exposure', () => {
     expect(output.skills).toEqual([expect.objectContaining({ id: 'selected_user_skill', instructions: expect.stringContaining('Keep my selected Skill.') })]);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[0][0].messages)).not.toContain('Keep my selected Skill.');
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Keep my selected Skill.');
-    expect(output.rules.map((rule: { topic: string }) => rule.topic)).toEqual(['wechat', 'tooling']);
+    expect(output.rules.map((rule: { topic: string }) => rule.topic)).toEqual(['delivery', 'tooling']);
     expect(output.rules[0].content).toContain('Captured reference marker.');
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Captured reference marker.');
   });

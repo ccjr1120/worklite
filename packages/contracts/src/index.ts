@@ -104,9 +104,8 @@ export type WorkspaceView = {
 };
 
 export type ChatChannelConfigurationView = {
-  id: 'feishu' | 'wechat';
+  id: 'wechat';
   updatedAt: string;
-  feishu?: FeishuConnectionView;
   wechat?: WechatConnectionView;
 };
 
@@ -121,23 +120,6 @@ export type WechatOfficialAccountView = {
   lastVerifiedAt: string | null;
   lastError: string | null;
   updatedAt: string;
-};
-
-export type FeishuRegistrationView = {
-  id: string;
-  status: 'pending' | 'completed' | 'needs_user_id' | 'denied' | 'expired' | 'error' | 'cancelled';
-  verificationUrl: string | null;
-  expiresAt: string | null;
-  error: string | null;
-};
-
-export type FeishuConnectionView = {
-  appId: string;
-  hasAppSecret: boolean;
-  allowedUserId: string;
-  status: 'disconnected' | 'connecting' | 'connected' | 'error';
-  lastError: string | null;
-  registration: FeishuRegistrationView | null;
 };
 
 export type WechatLoginView = {
@@ -157,7 +139,6 @@ export type WechatConnectionView = {
 };
 
 export type UpdateChatChannelRequest = {
-  feishu?: { appId: string; appSecret?: string; allowedUserId: string };
   wechat?: { allowedUserId: string };
 };
 
@@ -207,19 +188,26 @@ export type ChatChannelView = {
   presentation: string[];
 };
 
-export type ChatConversationSummary = {
+/** An external transport route, independent of conversation content and Agent output. */
+export type ChatChannelBinding = {
+  id: string;
+  workspaceId: string;
+  conversationId: string;
+  channel: 'wechat';
+  externalId: string;
+};
+
+export type ChatConversation = {
   id: string;
   executionId: string | null;
   title: string;
-  channel: string;
-  channelConversationId: string | null;
   status: AgentExecutionStatus | 'queued' | 'task';
   createdAt: string;
   updatedAt: string;
 };
 
 export type ChatConversationList = {
-  items: ChatConversationSummary[];
+  items: ChatConversation[];
   nextCursor: string | null;
 };
 
@@ -227,11 +215,10 @@ export { chatSuggestionContext } from './chat-suggestions.ts';
 export type { ChatSuggestion, ChatSuggestionResponse } from './chat-suggestions.ts';
 
 export type ChatConversationView = {
-  conversation: ChatConversationSummary;
+  conversation: ChatConversation;
   execution: AgentExecutionView | null;
   pendingReceipts: Array<{ id: string; text: string; status: 'queued' | 'failed'; error: string | null; createdAt: string }>;
   submissions: ChatSubmissionView[];
-  channelDelivery: 'web' | 'connected' | 'disconnected' | 'unbound';
 };
 
 export type ChatSubmissionView = {
@@ -241,8 +228,6 @@ export type ChatSubmissionView = {
   message: string;
   reference: ChatTaskReference | null;
   outputMessageId: string | null;
-  renderedCard: Record<string, unknown> | null;
-  renderedTaskCards?: Record<string, Record<string, unknown>> | null;
   settled: boolean;
   error: string | null;
   createdAt: string;
@@ -250,12 +235,12 @@ export type ChatSubmissionView = {
 };
 
 export type ChatConversationRecords = {
-  conversation: ChatConversationSummary;
+  conversation: ChatConversation;
   execution: AgentExecutionView | null;
   events: AgentExecutionEvent[];
-  /** The newest 500 channel events of the bound chat, oldest first. */
+  /** The newest 500 events across the independent channel routes, oldest first. */
   receipts: Array<{ id: string; payload: Record<string, unknown>; status: 'queued' | 'done' | 'failed'; error: string | null; createdAt: string }>;
-  /** All channel events of the bound chat; larger than receipts.length when older ones were omitted. */
+  /** Total events across the independent channel routes; may exceed receipts.length. */
   receiptsTotal: number;
   submissions: ChatSubmissionView[];
   deliveries: Array<{ id: string; messageId: string | null }>;

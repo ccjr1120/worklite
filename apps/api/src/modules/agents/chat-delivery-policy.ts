@@ -5,7 +5,7 @@ Default timing: progress for meaningful progress or a direction change; question
 Do not send heartbeats, repeat unchanged status or duplicate the platform dispatch notice. End with a result or explain why there is no output.
 A package skills/chat-delivery/SKILL.md or AGENT.md may override timing only. Status ownership, terminal delivery, schema and limits cannot be overridden.
 Choose structured progress items. A question must use question format (options when applicable); the platform atomically creates pendingQuestion and waiting_for_input.
-Use artifact references for attachments. Text is limited to 3500 UTF-8 bytes. WeChat receives plain text and native media, never interactive cards.
+Use artifact references for attachments. Produce the same canonical formats for every conversation. Text is limited to 65536 UTF-8 bytes. Channel adapters own formatting, transport limits, native media and interactive controls; do not choose output based on a channel.
 Do not speak after terminal delivery. Failures/cancellation and missing results are reported by the platform.`;
 export function chatDeliveryPolicy(skills: readonly { name: string; instructions?: string; files?: readonly { path: string; content: string }[] }[]): string {
   const override = skills.find((skill) => skill.name === 'chat-delivery');

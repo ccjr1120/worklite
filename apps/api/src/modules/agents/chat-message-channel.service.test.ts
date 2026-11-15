@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CHAT_AGENT_ID, SEND_CHAT_MESSAGE_TOOL, chatProgressText, chatTerminalSummary } from '@worklite/contracts';
+import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, SEND_CHAT_MESSAGE_TOOL, chatProgressText, chatTerminalSummary } from '@worklite/contracts';
 import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, agentExecutionEvents, agents, artifacts, auditLogs, chatChannels, chatSubmissions, externalChats, type Database } from '@worklite/db';
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
@@ -15,7 +15,7 @@ function row(id = 'chat') { return db.select(agentExecutionColumns).from(agentEx
 function sent() { return db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.sent')).all(); }
 beforeEach(async () => {
   db = createDb(':memory:'); await initializeDatabase(db);
-  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected', feishuEnabled: true, feishuStatus: 'connected' }).run();
+  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected' }).run();
   db.insert(agents).values({ id: 'agent', workspaceId: source.workspaceId, name: 'Agent', systemPrompt: '', responsibility: '', model: '' }).run();
   db.insert(agentExecutions).values([
     { id: 'chat', workspaceId: source.workspaceId, agentId: CHAT_AGENT_ID, status: 'completed' },
@@ -72,8 +72,8 @@ describe('bound Agent → Chat delivery', () => {
     expect(row('worker').status).toBe('failed'); expect(row().status).toBe('completed');
   });
   it('enforces UTF-8 byte limits rather than character counts', async () => {
-    expect(await service.send(source, { ...note, payload: { text: '中'.repeat(1167) } })).toMatchObject({ reason: 'message_too_large' });
-    expect(await service.send(source, { ...note, payload: { text: '中'.repeat(1166) } })).toMatchObject({ status: 'accepted' });
+    expect(await service.send(source, { ...note, payload: { text: '中'.repeat(Math.floor(CHAT_MESSAGE_MAX_BYTES / 3) + 1) } })).toMatchObject({ reason: 'message_too_large' });
+    expect(await service.send(source, { ...note, payload: { text: '中'.repeat(Math.floor(CHAT_MESSAGE_MAX_BYTES / 3)) } })).toMatchObject({ status: 'accepted' });
   });
   it('coalesces fast progress and opens a delayed summary delivery window', async () => {
     db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId: 'chat' }).run();
@@ -121,15 +121,16 @@ describe('bound Agent → Chat delivery', () => {
     db.delete(auditLogs).where(eq(auditLogs.id, 'binding')).run();
     expect(await service.send(source, note)).toMatchObject({ reason: 'channel_unbound' });
     db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', executionId: 'chat' }).run();
-    expect(await service.send({ ...source, executionId: 'chat' }, note)).toMatchObject({ reason: 'channel_expired' });
+    expect(await service.send({ ...source, executionId: 'chat' }, note)).toMatchObject({ status: 'accepted' });
   });
-  it('rejects a disabled or known expired external channel rather than silently queueing', async () => {
+  it('persists canonical output even when the external adapter is disabled or expired', async () => {
     db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'known-context', executionId: 'chat' }).run();
     db.update(chatChannels).set({ wechatEnabled: false }).run();
-    expect(await service.send(source, note)).toMatchObject({ status: 'rejected', reason: 'channel_unbound' });
+    expect(await service.send(source, note)).toMatchObject({ status: 'accepted' });
     db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'error' }).run();
-    expect(await service.send(source, note)).toMatchObject({ status: 'rejected', reason: 'channel_expired' });
-    expect(row().displayMessages).toEqual([]);
+    expect(await service.send(source, { ...note, dedupeKey: 'after-expiry' })).toMatchObject({ status: 'accepted' });
+    expect(row().displayMessages).toHaveLength(2);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(2);
   });
 
   it('delivers only registered workspace artifacts and records a result without claiming completion', async () => {
@@ -142,10 +143,10 @@ describe('bound Agent → Chat delivery', () => {
 });
 
 describe('channel rendering and policy', () => {
-  it('folds whole items without truncation or including model text and stays within 3500 bytes', () => {
+  it('preserves all structured progress items independently of transport limits', () => {
     const report = { items: Array.from({ length: 100 }, (_, i) => ({ kind: 'agent' as const, id: String(i), title: `@Agent-${i}`, status: 'running', stage: '实现', progress: '完整字段'.repeat(50) })) };
     const text = chatProgressText(report, '2026-11-13T10:00:00Z');
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3500); expect(text).toContain('…另有'); expect(text).toContain('完整字段'.repeat(50));
+    expect(Buffer.byteLength(text)).toBeGreaterThan(3500); expect(text).toContain('@Agent-99'); expect(text).not.toContain('…另有'); expect(text).toContain('完整字段'.repeat(50));
     expect(chatTerminalSummary('completed')).toBe('完成（无结果输出）'); expect(chatTerminalSummary('failed', 'provider')).toBe('失败：provider'); expect(chatTerminalSummary('cancelled')).toBe('已取消');
   });
   it('captures package policy per invocation and preserves mechanical constraints', () => {

@@ -19,12 +19,6 @@ export const workspaceSettings = sqliteTable('workspace_settings', {
 export const chatChannels = sqliteTable('chat_channels', {
   id: text('id').primaryKey(),
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  feishuAppId: text('feishu_app_id').notNull().default(''),
-  feishuAppSecret: text('feishu_app_secret'),
-  feishuAllowedUserId: text('feishu_allowed_user_id').notNull().default(''),
-  feishuEnabled: integer('feishu_enabled', { mode: 'boolean' }).notNull().default(false),
-  feishuStatus: text('feishu_status').$type<'disconnected' | 'connecting' | 'connected' | 'error'>().notNull().default('disconnected'),
-  feishuLastError: text('feishu_last_error'),
   wechatBotId: text('wechat_bot_id').notNull().default(''),
   wechatBotToken: text('wechat_bot_token'),
   wechatBaseUrl: text('wechat_base_url').notNull().default(''),
@@ -33,20 +27,6 @@ export const chatChannels = sqliteTable('chat_channels', {
   wechatStatus: text('wechat_status').$type<'disconnected' | 'connecting' | 'connected' | 'error'>().notNull().default('disconnected'),
   wechatLastError: text('wechat_last_error'),
   wechatSyncBuf: text('wechat_sync_buf').notNull().default(''),
-  updatedAt: timestamp('updated_at'),
-});
-
-export const feishuRegistrations = sqliteTable('feishu_registrations', {
-  channelId: text('channel_id').primaryKey().references(() => chatChannels.id, { onDelete: 'cascade' }),
-  id: text('id').notNull().unique(),
-  status: text('status').$type<'pending' | 'completed' | 'needs_user_id' | 'denied' | 'expired' | 'error' | 'cancelled'>().notNull(),
-  deviceCode: text('device_code'),
-  verificationUrl: text('verification_url'),
-  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
-  intervalSeconds: integer('interval_seconds').notNull().default(5),
-  nextPollAt: integer('next_poll_at', { mode: 'timestamp_ms' }),
-  error: text('error'),
-  createdAt: timestamp('created_at'),
   updatedAt: timestamp('updated_at'),
 });
 
@@ -60,15 +40,12 @@ export type StoredChatTaskReference =
   | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
 
-// Channel-neutral external chat binding shared by every external conversation
-// channel. `channel + externalId` identifies the platform chat; Feishu rows
-// migrated from `feishu_chats` keep their bare chat id as `id`, WeChat rows
-// use `wechat:<ilink_user_id>`. `contextToken` carries the iLink reply context
-// WeChat must echo on outbound sends; it stays null for Feishu.
+// Channel-neutral external chat bindings. `channel + externalId` identifies
+// the platform chat; `contextToken` carries the iLink reply context.
 export const externalChats = sqliteTable('external_chats', {
   id: text('id').primaryKey(),
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  channel: text('channel').$type<'feishu' | 'wechat'>().notNull(),
+  channel: text('channel').$type<'wechat'>().notNull(),
   externalId: text('external_id').notNull(),
   userId: text('user_id').notNull(),
   executionId: text('execution_id'),
@@ -86,9 +63,6 @@ export const chatSubmissions = sqliteTable('chat_submissions', {
   target: text('target', { mode: 'json' }).$type<StoredChatTarget>().notNull(),
   reference: text('reference', { mode: 'json' }).$type<StoredChatTaskReference>(),
   outputMessageId: text('output_message_id'),
-  renderedCard: text('rendered_card', { mode: 'json' }).$type<Record<string, unknown>>(),
-  // Per-project-task Feishu cards of this submission, keyed by task id; each entry carries its own transport.
-  renderedTaskCards: text('rendered_task_cards', { mode: 'json' }).$type<Record<string, Record<string, unknown>>>(),
   deliveryFingerprint: text('delivery_fingerprint'),
   settled: integer('settled', { mode: 'boolean' }).notNull().default(false),
   reportedAt: integer('reported_at', { mode: 'timestamp_ms' }),
@@ -96,21 +70,6 @@ export const chatSubmissions = sqliteTable('chat_submissions', {
   createdAt: timestamp('created_at'),
   updatedAt: timestamp('updated_at'),
 }, (table) => [index('chat_submissions_execution_idx').on(table.executionId)]);
-
-export const feishuEvents = sqliteTable('feishu_events', {
-  id: text('id').primaryKey(),
-  chatId: text('chat_id').notNull().references(() => externalChats.id, { onDelete: 'cascade' }),
-  payload: text('payload', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
-  status: text('status').$type<'queued' | 'done' | 'failed'>().notNull().default('queued'),
-  error: text('error'),
-  createdAt: timestamp('created_at'),
-}, (table) => [index('feishu_events_chat_idx').on(table.chatId), index('feishu_events_chat_created_idx').on(table.chatId, table.createdAt), index('feishu_events_chat_event_idx').on(table.chatId, table.id)]);
-
-export const feishuDeliveries = sqliteTable('feishu_deliveries', {
-  id: text('id').primaryKey(),
-  chatId: text('chat_id').notNull().references(() => externalChats.id, { onDelete: 'cascade' }),
-  messageId: text('message_id'),
-});
 
 export const wechatEvents = sqliteTable('wechat_events', {
   id: text('id').primaryKey(),

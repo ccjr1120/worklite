@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chatSuggestionContext, type AgentExecutionView, type AgentToolCallView, type AgentView, type ChatConversationSummary, type ChatSuggestionResponse } from '@worklite/contracts';
+import { chatSuggestionContext, type AgentExecutionView, type AgentToolCallView, type AgentView, type ChatConversation, type ChatSuggestionResponse } from '@worklite/contracts';
 import '@/i18n/config';
 import { api } from '@/api/client';
 import { LocaleProvider } from '@/components/locale-provider';
@@ -24,8 +24,8 @@ vi.mock('@/components/ai-elements/conversation', () => ({
   ConversationContent: (props: ComponentProps<'div'>) => <div {...props} />,
 }));
 
-const earlier: ChatConversationSummary = { id: 'earlier', executionId: null, title: '较早的会话', channel: 'web', channelConversationId: null, status: 'completed', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T01:00:00Z' };
-const latest: ChatConversationSummary = { ...earlier, id: 'latest', title: '最近的会话', status: 'failed', updatedAt: '2026-11-02T01:00:00Z' };
+const earlier: ChatConversation = { id: 'earlier', executionId: null, title: '较早的会话', status: 'completed', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T01:00:00Z' };
+const latest: ChatConversation = { ...earlier, id: 'latest', title: '最近的会话', status: 'failed', updatedAt: '2026-11-02T01:00:00Z' };
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -37,7 +37,7 @@ beforeEach(() => {
   vi.spyOn(api, 'skills').mockResolvedValue([]);
   vi.spyOn(api, 'chatChannels').mockResolvedValue([]);
   vi.spyOn(api, 'chatConversations').mockResolvedValue({ items: [earlier, latest], nextCursor: null });
-  vi.spyOn(api, 'chatConversation').mockImplementation(async (id) => ({ conversation: id === earlier.id ? earlier : latest, execution: null, submissions: [], pendingReceipts: [], channelDelivery: 'web' }));
+  vi.spyOn(api, 'chatConversation').mockImplementation(async (id) => ({ conversation: id === earlier.id ? earlier : latest, execution: null, submissions: [], pendingReceipts: [] }));
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
 });
@@ -67,7 +67,7 @@ async function mountSuggestedChat(deferred?: Promise<ChatSuggestionResponse>) {
   vi.stubGlobal('EventSource', SuggestionEvents);
   vi.mocked(api.chatConversations).mockResolvedValue({ items: [summary, latest], nextCursor: null });
   vi.mocked(api.chatConversation).mockImplementation(async (selected) => ({ conversation: selected === id ? summary : latest,
-    execution: selected === id ? execution : null, submissions: [], pendingReceipts: [], channelDelivery: 'web' }));
+    execution: selected === id ? execution : null, submissions: [], pendingReceipts: [] }));
   const suggest = vi.spyOn(api, 'chatSuggestions').mockImplementation(async (_id, contextVersion) => deferred ?? ({ contextVersion, suggestion: chatSuggestionContext(execution).candidates[0]!, source: 'jev' }));
   const dispatch = vi.spyOn(api, 'dispatchChat');
   window.localStorage.setItem('worklite.chat.selected', id);

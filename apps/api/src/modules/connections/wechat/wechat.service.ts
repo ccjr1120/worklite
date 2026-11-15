@@ -224,7 +224,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       wechatBotId: result.botId,
       wechatBotToken: encryptSecret(result.botToken),
       wechatBaseUrl: result.baseUrl || ILINK_DEFAULT_BASE_URL,
-      // The scanning user becomes the allowed user, mirroring Feishu registration's auto-bind.
+      // The scanning user becomes the allowed user.
       ...(result.userId ? { wechatAllowedUserId: result.userId } : {}),
       wechatEnabled: true, wechatStatus: 'connecting', wechatLastError: null, wechatSyncBuf: '',
     });
@@ -495,12 +495,6 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
           else await this.db.update(chatSubmissions).set({ error: reason }).where(eq(chatSubmissions.id, event.id));
           await this.db.update(wechatEvents).set({ status: 'failed', error: reason }).where(eq(wechatEvents.id, event.id));
         }
-      }
-      // Associate model-dispatched tasks with their originating external conversation.
-      const children = await this.db.select().from(chatSubmissions).where(and(isNull(chatSubmissions.chatId), sql`${chatSubmissions.executionId} is not null`));
-      for (const submission of children) {
-        const [origin] = await this.db.select({ chatId: chatSubmissions.chatId }).from(chatSubmissions).where(and(eq(chatSubmissions.executionId, submission.executionId!), sql`${chatSubmissions.chatId} is not null`)).orderBy(asc(chatSubmissions.createdAt)).limit(1);
-        if (origin?.chatId) await this.db.update(chatSubmissions).set({ chatId: origin.chatId }).where(eq(chatSubmissions.id, submission.id));
       }
       const submissions = await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, 'workspace_personal'), eq(chatSubmissions.settled, false))).orderBy(asc(chatSubmissions.createdAt));
       for (const submission of submissions) {

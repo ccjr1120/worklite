@@ -22,7 +22,7 @@ type UpgradeJob = {
   pausedTeams: string[]; pausedWorkflows: string[]; runnerPid?: number;
   confirmedAt?: string; confirmedBy?: string; error?: string; updatedAt: string;
   interruptionPolicy?: 'cancel_active_work_without_resume';
-  interruptedWork?: { agentExecutions: string[]; teamRuns: string[]; workflowRuns: string[]; commands: string[]; feishuRegistration: boolean };
+  interruptedWork?: { agentExecutions: string[]; teamRuns: string[]; workflowRuns: string[]; commands: string[] };
   interruptionFailures?: string[];
   authorization?: { userMessageId: string; userRequest: string; toolCallId: string };
 };
@@ -168,7 +168,6 @@ export class UpgradesService implements OnModuleInit {
       teamRuns: [...new Set([...(job.interruptedWork?.teamRuns ?? []), ...activeTeams.map(({ id: runId }) => runId)])],
       workflowRuns: [...new Set([...(job.interruptedWork?.workflowRuns ?? []), ...activeWorkflows.map(({ id: runId }) => runId)])],
       commands: [...new Set([...(job.interruptedWork?.commands ?? []), ...activeCommands.map(({ id: commandId }) => commandId)])],
-      feishuRegistration: false,
     };
     job.interruptionPolicy = 'cancel_active_work_without_resume';
     job.interruptedWork = interruptedWork;

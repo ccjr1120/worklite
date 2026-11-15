@@ -7,7 +7,7 @@ import type { ChatProjectTasksService } from './chat-project-tasks.service';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
 // Exercises the gap where a background report (project task settlement, periodic active-work
-// progress) appended its reply only to the execution's own message history: the WeChat/Feishu
+// progress) appended its reply only to the execution's own message history: the WeChat
 // delivery sweep only redelivers chatSubmissions rows with settled=false, and nothing reopened
 // that window for a 'conversation'-kind submission outside of a brand-new user message. These
 // tests assert that reportProjectTaskSettled (private, invoked through its public entry points)
@@ -21,7 +21,7 @@ async function setup() {
   const db = createDb(':memory:');
   dbs.push(db);
   await initializeDatabase(db);
-  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected', feishuEnabled: true, feishuStatus: 'connected' }).run();
+  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected' }).run();
   // Minimal stand-ins: the code paths under test never call these collaborators.
   const unused = {} as never;
   const projectTasks = { subscriptionsFor: () => [], list: () => [] } as unknown as ChatProjectTasksService;

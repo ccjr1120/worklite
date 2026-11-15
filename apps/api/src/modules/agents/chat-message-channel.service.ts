@@ -1,8 +1,9 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { CHAT_AGENT_ID, SEND_CHAT_MESSAGE_TOOL, chatProgressText, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
-import { agentExecutionColumns, agentExecutionEvents, agentExecutions, agents, artifacts, auditLogs, chatChannels, chatSubmissions, externalChats, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
+import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, SEND_CHAT_MESSAGE_TOOL, chatProgressText, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
+import { agentExecutionColumns, agentExecutionEvents, agentExecutions, agents, artifacts, auditLogs, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
+import { openConversationReportWindow } from '../connections/chat-channel-routing';
 import { DATABASE } from '../../infrastructure/database.module';
 import { LocalFileArtifactsService } from '../artifacts/local-file-artifacts.service';
 import { platformInputIssues } from './platform-failure';
@@ -15,20 +16,6 @@ function contentHash(value: unknown): string {
 }
 type Receipt = { status: 'accepted' | 'rejected'; seq: number; reason?: string; messageId?: string; merged?: boolean };
 export type ChatMessageSource = { workspaceId: string; executionId: string; agentName?: string; seq?: number };
-export function openConversationReportWindow(tx: Transaction, workspaceId: string, executionId: string, beforeMessages: StoredAgentDisplayMessage[], agentMessageId?: string, deliverAfter?: string, agentMessageSeq?: number): void {
-  const chats = tx.select().from(externalChats).where(and(eq(externalChats.workspaceId, workspaceId), eq(externalChats.executionId, executionId))).all();
-  for (const chat of chats) {
-    const pending = agentMessageId ? tx.select().from(chatSubmissions).where(and(eq(chatSubmissions.chatId, chat.id), eq(chatSubmissions.executionId, executionId), eq(chatSubmissions.settled, false), sql`json_extract(${chatSubmissions.reference}, '$.agentMessageId') = ${agentMessageId}`)).get() : undefined;
-    if (pending?.reference?.kind === 'conversation') {
-      tx.update(chatSubmissions).set({ reference: { ...pending.reference, agentMessageSeq, deliverAfter }, updatedAt: new Date() }).where(eq(chatSubmissions.id, pending.id)).run();
-      continue;
-    }
-    tx.insert(chatSubmissions).values({ id: `report_${randomUUID()}`, workspaceId, chatId: chat.id, executionId, message: '', target: { kind: 'conversation' },
-      reference: { kind: 'conversation', executionId, afterMessageId: beforeMessages.at(-1)?.id ?? null, afterSequence: 0, ...(agentMessageId ? { agentMessageId, deliverAfter, agentMessageSeq } : {}) },
-    }).run();
-  }
-}
-
 /** A server-bound port. Caller input can never select a workspace, execution or conversation. */
 @Injectable()
 export class ChatMessageChannelService {
@@ -57,7 +44,7 @@ export class ChatMessageChannelService {
     if (platformInputIssues(raw, SEND_CHAT_MESSAGE_TOOL.inputSchema).length) return rejected('invalid_schema');
     let input = raw as ChatMessageInput;
     const strings = (value: unknown): string[] => typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
-    if (strings(input).some((value) => Buffer.byteLength(value, 'utf8') > 3500)) return rejected('message_too_large');
+    if (strings(input).some((value) => Buffer.byteLength(value, 'utf8') > CHAT_MESSAGE_MAX_BYTES)) return rejected('message_too_large');
     const key = input.dedupeKey ?? contentHash({ format: input.format, payload: input.payload });
     const receiptId = `chat_message:${createHash('sha256').update(`${source.workspaceId}:${source.executionId}:${key}`).digest('hex')}`;
     const prior = this.db.select().from(auditLogs).where(eq(auditLogs.id, receiptId)).get();
@@ -90,13 +77,6 @@ export class ChatMessageChannelService {
       if (typeof conversationId !== 'string') return rejected('channel_unbound');
       const conversation = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
       if (!conversation) return rejected('conversation_unavailable');
-      const chats = tx.select().from(externalChats).where(and(eq(externalChats.workspaceId, source.workspaceId), eq(externalChats.executionId, conversationId))).all();
-      if (chats.some((chat) => chat.channel === 'wechat' && !chat.contextToken)) return rejected('channel_expired');
-      const configuration = tx.select().from(chatChannels).where(eq(chatChannels.workspaceId, source.workspaceId)).get();
-      for (const chat of chats) {
-        if (configuration && !(chat.channel === 'wechat' ? configuration.wechatEnabled : configuration.feishuEnabled)) return rejected('channel_unbound');
-        if (configuration && (chat.channel === 'wechat' ? configuration.wechatStatus : configuration.feishuStatus) === 'error') return rejected('channel_expired');
-      }
       const late = ['completed', 'failed', 'cancelled'].includes(execution.status);
       if (late && (input.format === 'result' || input.format === 'question')) return rejected('execution_terminal');
       if (input.format === 'question' && execution.id !== conversation.id && conversation.status === 'running') return rejected('conversation_busy');
@@ -125,7 +105,7 @@ export class ChatMessageChannelService {
         content += `\n\n${artifact.format === 'image' ? '!' : ''}[${name}](/api/artifacts/${artifact.id}/content?download=true)`;
       }
       if (input.format === 'artifact' && input.payload.caption) content = `${input.payload.caption}\n${content.trim()}`;
-      if (input.format === 'question' && Buffer.byteLength(content) > 3500) return rejected('message_too_large');
+      if (input.format === 'question' && Buffer.byteLength(content) > CHAT_MESSAGE_MAX_BYTES) return rejected('message_too_large');
       const agentName = source.agentName ?? tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
       const previousId = merged ? lastProgress!.metadata.messageId as string : undefined;
       const messageId = previousId ?? `msg_${randomUUID()}`;

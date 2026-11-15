@@ -19,11 +19,11 @@ describe('retiring executable plugins', () => {
     await initializeDatabase(db);
     expect(db.select().from(schema.chatChannels).where(eq(schema.chatChannels.id, 'wechat')).get()).toMatchObject({ wechatBotToken: 'encrypted-token', wechatAllowedUserId: 'user', wechatSyncBuf: 'cursor', wechatEnabled: true });
     const chat = db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_system_helper_chat')).get()!;
-    expect(chat.systemPrompt).toBe('You are Chat, the WorkLite conversation Agent for Web, Feishu and WeChat.');
+    expect(chat.systemPrompt).toBe('You are Chat, the WorkLite conversation Agent for Web and WeChat.');
     expect(chat.systemPrompt).not.toContain('/plugins');
   });
 
-  it('migrates encrypted credentials and registrations while keeping account sessions and execution history', () => {
+  it('migrates encrypted credentials while keeping account sessions and execution history', () => {
     db = createDb(':memory:');
     const journal = JSON.parse(readFileSync(resolve(migrationRoot, 'meta/_journal.json'), 'utf8')) as { entries: Array<{ tag: string }> };
     for (const entry of journal.entries) {
@@ -34,10 +34,7 @@ describe('retiring executable plugins', () => {
     db.$client.exec(`
       INSERT INTO plugins (id, workspace_id, name, description, command, wechat_bot_id, wechat_bot_token, wechat_base_url, wechat_allowed_user_id, wechat_enabled, wechat_status, wechat_sync_buf)
         VALUES ('wechat-bot', 'workspace_personal', 'WeChat', '', '', 'bot', 'encrypted-token', 'https://example.com', 'user', 1, 'connected', 'cursor');
-      INSERT INTO plugins (id, workspace_id, name, description, command, feishu_app_id, feishu_app_secret)
-        VALUES ('feishu-bot', 'workspace_personal', 'Feishu', '', '', 'app', 'encrypted-secret');
       INSERT INTO plugins (id, workspace_id, name, description, command) VALUES ('codex-cli-chat', 'workspace_personal', 'Codex', '', 'custom-launch');
-      INSERT INTO feishu_registrations (plugin_id, id, status, device_code) VALUES ('feishu-bot', 'registration', 'pending', 'encrypted-device-code');
     `);
     db.insert(schema.wechatOfficialAccounts).values({ id: 'wechat_official_account_personal', workspaceId: 'workspace_personal', displayName: 'Publisher', status: 'connected', encryptedStorageState: 'encrypted-session' }).run();
     // Seed the historical schema explicitly; current ORM inserts include columns from later migrations.
@@ -46,8 +43,6 @@ describe('retiring executable plugins', () => {
     db.$client.exec(readFileSync(resolve(migrationRoot, '0081_remove_plugins.sql'), 'utf8'));
 
     expect(db.select().from(schema.chatChannels).where(eq(schema.chatChannels.id, 'wechat')).get()).toMatchObject({ wechatBotId: 'bot', wechatBotToken: 'encrypted-token', wechatBaseUrl: 'https://example.com', wechatAllowedUserId: 'user', wechatEnabled: true, wechatStatus: 'connected', wechatSyncBuf: 'cursor' });
-    expect(db.select().from(schema.chatChannels).where(eq(schema.chatChannels.id, 'feishu')).get()).toMatchObject({ feishuAppId: 'app', feishuAppSecret: 'encrypted-secret' });
-    expect(db.select().from(schema.feishuRegistrations).get()).toMatchObject({ channelId: 'feishu', id: 'registration', deviceCode: 'encrypted-device-code' });
     expect(db.select().from(schema.wechatOfficialAccounts).get()).toMatchObject({ status: 'connected', encryptedStorageState: 'encrypted-session' });
     expect(db.select({ status: schema.agentExecutions.status, displayMessages: schema.agentExecutions.displayMessages }).from(schema.agentExecutions).get()).toMatchObject({ status: 'failed', displayMessages: [expect.objectContaining({ content: 'Keep this history' })] });
     expect(db.$client.pragma('foreign_key_check')).toEqual([]);

@@ -53,7 +53,7 @@ function teamRun(overrides: Partial<AgentTeamRunView> = {}): AgentTeamRunView {
 
 const submission: ChatSubmissionView = {
   id: 'sub_team', origin: 'chat', executionId: 'aex_1', message: '实现登录页并补测试', reference: { kind: 'coder', runId: 'atr_1' } as ChatSubmissionView['reference'],
-  outputMessageId: null, renderedCard: null, settled: false, error: null, createdAt: '2026-10-23T00:00:00.000Z', updatedAt: '2026-10-23T00:00:00.000Z',
+  outputMessageId: null, settled: false, error: null, createdAt: '2026-10-23T00:00:00.000Z', updatedAt: '2026-10-23T00:00:00.000Z',
 };
 
 function mockRun(run: AgentTeamRunView) {

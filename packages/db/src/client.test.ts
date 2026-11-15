@@ -66,12 +66,10 @@ describe('initializeDatabase restart recovery', () => {
       expect(text).toContain('Use each returned markdown verbatim');
       expect(text).toContain('10 MB each and 40 MB total');
       expect(text).toContain('never invent URLs');
-      expect(text).toContain('WeChat output: WorkLite uses Tencent iLink private chat');
-      expect(text).toContain('platform immediately queues one short plain-text launch notice');
-      expect(text).toContain('Do not generate another launch acknowledgement');
-      expect(text).toContain('3500 UTF-8 bytes');
-      expect(text).toContain('not an officially confirmed server limit');
-      expect(text).toContain('Apply these restrictions to WeChat only');
+      expect(text).toContain('Reply format: produce one channel-independent reply');
+      expect(text).toContain('Channel bindings, formatting, transport byte limits');
+      expect(text).toContain('do not generate another launch acknowledgement');
+      expect(text).not.toContain('When the current delivery channel is wechat');
     }
   });
 
@@ -85,7 +83,7 @@ describe('initializeDatabase restart recovery', () => {
       expect(text).toContain('upload_local_files');
       expect(text).toContain('20 MB each and 40 MB total');
       expect(text).toContain('/content?download=true');
-      expect(text).toContain('Voice and native video sending remain unimplemented');
+      expect(text).toContain('native playback depends on the adapter');
     }
   });
 

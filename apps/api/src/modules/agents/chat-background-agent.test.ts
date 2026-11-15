@@ -35,7 +35,7 @@ async function setup() {
 }
 
 describe('background Agent dispatch from Chat', () => {
-  function bindChannel(channel: 'wechat' | 'feishu', workspaceId = 'workspace_personal') {
+  function bindChannel(channel: 'wechat', workspaceId = 'workspace_personal') {
     db.insert(externalChats).values({ id: 'bound-chat', workspaceId, channel, externalId: 'user', userId: 'user', executionId: 'chat' }).run();
   }
 
@@ -72,7 +72,7 @@ describe('background Agent dispatch from Chat', () => {
     bindChannel('wechat');
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     const [notice] = db.select().from(chatSubmissions).all();
-    expect(notice).toMatchObject({ id: 'dispatch_dispatch', chatId: 'bound-chat', settled: false, reference: { kind: 'conversation', completionStatus: 'completed', dispatchNotice: '已派 @qcoder：Investigate，正在执行' } });
+    expect(notice).toMatchObject({ id: 'dispatch_dispatch:bound-chat', chatId: 'bound-chat', settled: false, reference: { kind: 'conversation', completionStatus: 'completed', dispatchNotice: '已派 @qcoder：Investigate，正在执行' } });
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!).toMatchObject({ status: 'completed', displayMessages: [] });
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
 
@@ -85,13 +85,13 @@ describe('background Agent dispatch from Chat', () => {
     expect(db.select().from(chatSubmissions).all()).toEqual([{ ...notice, settled: true }]);
   });
 
-  it.each(['web', 'feishu', 'foreign-workspace'] as const)('does not enqueue a WeChat notice for %s', async (channel) => {
+  it.each(['web', 'foreign-workspace'] as const)('does not enqueue a WeChat notice for %s', async (channel) => {
     const { internal } = await setup();
     vi.spyOn(service, 'schedule').mockImplementation(() => {});
     if (channel === 'foreign-workspace') {
       db.insert(workspaces).values({ id: 'foreign', slug: 'foreign', name: 'Foreign' }).run();
       bindChannel('wechat', 'foreign');
-    } else if (channel === 'feishu') bindChannel(channel);
+    }
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     expect(db.select().from(chatSubmissions).all()).toEqual([]);
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.status).toBe('completed');
@@ -198,7 +198,7 @@ describe('background Agent dispatch from Chat', () => {
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'saved')).run();
     db.insert(agentToolCalls).values({ ...call, id: 'dispatch-next', toolCallId: 'model-next', status: 'running', resultAppended: false }).run();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch-next');
-    expect(db.select().from(chatSubmissions).all().map((row) => row.id)).toEqual(['dispatch_dispatch', 'dispatch_dispatch-next']);
+    expect(db.select().from(chatSubmissions).all().map((row) => row.id)).toEqual(['dispatch_dispatch:bound-chat', 'dispatch_dispatch-next:bound-chat']);
     expect(db.select(agentExecutionColumns).from(agentExecutions).all()).toHaveLength(2);
   });
 

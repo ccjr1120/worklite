@@ -16,6 +16,29 @@ beforeEach(async () => {
 afterEach(() => db.$client.close());
 
 describe('conversation record pages', () => {
+  it('merges independent recipient receipts and paginates tied times without dropping rows', async () => {
+    db.insert(externalChats).values([
+      { id: 'wx', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'wx', userId: 'user', executionId: 'chat' },
+      { id: 'fs', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'fs', userId: 'user', executionId: 'chat' },
+    ]).run();
+    for (let i = 0; i < 53; i++) {
+      const row = { id: `receipt_${i}`, payload: { text: String(i) }, createdAt: new Date(1000) };
+      db.insert(wechatEvents).values({ ...row, chatId: 'wx' }).run();
+      db.insert(wechatEvents).values({ ...row, id: `other_receipt_${i}`, chatId: 'fs' }).run();
+    }
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await service.recordPage(request, 'chat', 'receipts', cursor);
+      ids.push(...page.items.map((row) => (row as { id: string }).id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(ids).toHaveLength(106);
+    expect(new Set(ids).size).toBe(106);
+    expect(ids).toContain('wechat:receipt_52');
+    expect(ids).toContain('wechat:other_receipt_52');
+  });
+
   it('reads 50 events per page in sequence order without repeats and retains only the latest snapshot', async () => {
     for (let sequence = 1; sequence <= 137; sequence++) db.insert(agentExecutionEvents).values({ executionId: 'chat', sequence, kind: sequence % 10 === 0 ? 'snapshot' : 'native_activity', data: { kind: 'native_activity', phase: 'model_start' } }).run();
     const all: number[] = [];

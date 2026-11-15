@@ -262,10 +262,9 @@ const WORKLITE_PLATFORM_TOOL_SPECS: Array<[path: string, description: string, in
     model: toolString('Model id offered by the selected Provider.'),
     skillIds: toolStrings('Full replacement list of Skill ids for Chat; every id must exist in this workspace and be valid. Omit to keep the current list.'),
   }, ['expectedConfigurationRevision'])],
-  ['scripts/inspect-chat-conversations.mjs', 'List persisted Chat conversations from Web and Feishu, newest first.', toolInput({
+  ['scripts/inspect-chat-conversations.mjs', 'List persisted Chat conversations, newest first.', toolInput({
     cursor: toolString('nextCursor from a previous page.'),
     search: toolString('Text to match in conversation content.'),
-    channel: toolString('Channel id, such as web or feishu.'),
   })],
   ['scripts/inspect-chat-conversation.mjs', 'Read one Chat conversation. records: true adds status events and channel receipt diagnostics (the newest 500 channel events, with receiptsTotal counting all of them); successful snapshot outputs are replaced by references, and toolCallId returns one full retained tool call. fullRecordsRoute names the complete raw records.', toolInput({
     conversationId: toolString('Conversation (execution) id.'),
@@ -851,9 +850,9 @@ print({ worklite: { type: 'snapshot' }, data });
 `],
   ['scripts/inspect-chat-conversations.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print } from './lib.mjs';
-const raw = input(); exactKeys(raw, ['cursor', 'search', 'channel']);
+const raw = input(); exactKeys(raw, ['cursor', 'search']);
 const query = new URLSearchParams();
-for (const key of ['cursor', 'search', 'channel']) if (typeof raw[key] === 'string' && raw[key]) query.set(key, raw[key]);
+for (const key of ['cursor', 'search']) if (typeof raw[key] === 'string' && raw[key]) query.set(key, raw[key]);
 const data = await call('/chat/conversations' + (query.size ? '?' + query.toString() : ''));
 print({ worklite: { type: 'snapshot' }, data });
 `],
@@ -949,14 +948,14 @@ if (raw.toolCallId !== undefined) {
   data = {
     conversation: records.conversation, execution,
     pendingReceipts: records.pendingReceipts,
-    submissions: records.submissions.map(({ renderedCard, renderedTaskCards, ...item }) => item),
+    submissions: records.submissions,
     ...(raw.records === true ? {
       events: records.events.filter((item) => item.data.kind === 'status'),
       receipts: records.receipts.map(({ payload, ...item }) => ({ ...item, text: payload.text, action: payload.action, direction: payload.direction })),
       receiptsTotal: records.receiptsTotal,
       deliveries: records.deliveries,
     } : {}),
-    recordSelection: { events: 'status only; current messages and tool calls are above', submissions: 'without rendered cards', receipts: 'metadata, text and action only', snapshotToolOutputs: 'references; select toolCallId for full output', fullRecordsRoute: route + '/records' },
+    recordSelection: { events: 'status only; current messages and tool calls are above', submissions: 'saved requests and task bindings', receipts: 'metadata, text and action only', snapshotToolOutputs: 'references; select toolCallId for full output', fullRecordsRoute: route + '/records' },
   };
 }
 print({ worklite: { type: 'snapshot' }, data });
@@ -1064,7 +1063,7 @@ print({ worklite: { type: 'snapshot' }, data });
   ['scripts/inspect-workspace.mjs', `#!/usr/bin/env node
 import { call, noInput, print } from './lib.mjs';
 noInput();
-// Snapshot includes credential-safe Feishu setup capabilities; application registration belongs to its Web configuration page.
+// Snapshot includes credential-safe channel setup capabilities.
 const data = await call('/platform/snapshot');
 print({ worklite: { type: 'snapshot' }, data });
 `],
@@ -2123,9 +2122,6 @@ export async function initializeDatabase(db: Database): Promise<void> {
       SELECT 'gateway-provider', workspaces.id, 'WorkLite Gateway Provider', 'openai/chat', 'connected', '', '[]'
       FROM workspaces WHERE workspaces.slug = 'personal'
       ON CONFLICT (id) DO UPDATE SET name = excluded.name, protocol = excluded.protocol;
-    INSERT INTO chat_channels (id, workspace_id)
-      SELECT 'feishu', id FROM workspaces WHERE slug = 'personal'
-      ON CONFLICT (id) DO NOTHING;
     INSERT INTO chat_channels (id, workspace_id)
       SELECT 'wechat', id FROM workspaces WHERE slug = 'personal'
       ON CONFLICT (id) DO NOTHING;

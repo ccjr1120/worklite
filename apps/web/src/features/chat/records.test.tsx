@@ -8,7 +8,7 @@ import { ConversationRecords } from './records';
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
 vi.mock('@/features/coders/coder-run-detail', () => ({ CoderRunDialog: () => null }));
 vi.mock('@/api/queries', () => ({
-  useChatConversationRecordsQuery: () => ({ data: { conversation: { id: 'chat', channel: 'web' } }, isLoading: false, isError: false }),
+  useChatConversationRecordsQuery: () => ({ data: { conversation: { id: 'chat' } }, isLoading: false, isError: false }),
   usePortkeyGatewayStatsQuery: () => ({ data: { attribution: { groups: [] } } }),
 }));
 function mount(id = 'chat') {
@@ -63,7 +63,7 @@ describe('conversation record loading', () => {
     expect(tries).toBe(2);
   });
   it('downloads all pages only on demand', async () => {
-    vi.spyOn(api, 'chatConversation').mockResolvedValue({ conversation: { id: 'chat', channel: 'web' }, execution: null } as never);
+    vi.spyOn(api, 'chatConversation').mockResolvedValue({ conversation: { id: 'chat' }, execution: null } as never);
     vi.mocked(api.chatConversationRecordPage).mockImplementation(async (_id, section, cursor) => section === 'events'
       ? { items: [{ sequence: cursor ? 1 : 2 }], nextCursor: cursor ? null : 'older' } as never
       : { items: [], nextCursor: null });

@@ -1,13 +1,14 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { and, eq } from 'drizzle-orm';
-import { agentPendingActions, auditLogs, chatSubmissions, externalChats, type Database } from '@worklite/db';
+import { agentPendingActions, type Database } from '@worklite/db';
 import type { ChatAttachmentView } from '@worklite/contracts';
 import type { PendingNodeExecutionResult } from '@worklite/workflow-engine';
 import { DATABASE } from '../../infrastructure/database.module';
+import { queueAuthorizationNotice } from '../connections/chat-channel-routing';
 import { inspectQrPng } from '../connections/qr-png';
 import { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
 import { ChatAttachmentsService } from './chat-attachments.service';
@@ -42,7 +43,7 @@ export class AgentActionsService implements OnModuleDestroy {
     const fields = { type: pending.type, title: pending.title, description: pending.description, qrCode: pending.qrCode, expiresAt: pending.expiresAt, externalOperationId: pending.externalOperationId ?? null };
     this.db.insert(agentPendingActions).values({ id: pending.id, workspaceId, runId, nodeRunId, ...fields }).onConflictDoUpdate({ target: agentPendingActions.id, set: { ...fields, status: 'pending', updatedAt: new Date() } }).run();
     const delivery = await this.share(workspaceId, pending.id);
-    return { ...delivery, channelDelivery: this.queueWechat(workspaceId, runId, delivery) ? 'queued' : null };
+    return { ...delivery, channelDelivery: queueAuthorizationNotice(this.db, workspaceId, runId, delivery) ? 'queued' : null };
   }
 
   async share(workspaceId: string, actionId: string) {
@@ -84,21 +85,7 @@ export class AgentActionsService implements OnModuleDestroy {
     try { await work; } finally { if (this.refreshes.get(actionId) === work) this.refreshes.delete(actionId); }
     const delivery = await this.share(workspaceId, actionId);
     const action = this.require(workspaceId, actionId);
-    return { ...delivery, channelDelivery: this.queueWechat(workspaceId, action.runId, delivery) ? 'queued' : null };
-  }
-
-  private queueWechat(workspaceId: string, runId: string, delivery: Awaited<ReturnType<AgentActionsService['share']>>): boolean {
-    // Freeze the origin of this background task, never the most recent chat.
-    const binding = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, runId))).get();
-    const conversationId = typeof binding?.metadata.conversationId === 'string' ? binding.metadata.conversationId : runId;
-    const chat = this.db.select().from(externalChats).where(and(eq(externalChats.workspaceId, workspaceId), eq(externalChats.executionId, conversationId), eq(externalChats.channel, 'wechat'))).get();
-    if (!chat) return false;
-    const revision = createHash('sha256').update(`${delivery.qrCode}:${delivery.expiresAt}:${delivery.scanUrl}`).digest('hex').slice(0, 24);
-    this.db.insert(chatSubmissions).values({ id: `authorization_${delivery.id}_${revision}`, workspaceId, chatId: chat.id, executionId: conversationId, message: '', target: { kind: 'conversation' }, reference: {
-      kind: 'conversation', executionId: conversationId, afterMessageId: null, afterSequence: 0, completionStatus: 'completed',
-      authorizationNotice: { actionId: delivery.id, markdown: delivery.markdown, scanUrl: delivery.scanUrl, expiresAt: delivery.expiresAt },
-    } }).onConflictDoNothing().run();
-    return true;
+    return { ...delivery, channelDelivery: queueAuthorizationNotice(this.db, workspaceId, action.runId, delivery) ? 'queued' : null };
   }
 
   async page(token: string, refresh = false): Promise<string> {

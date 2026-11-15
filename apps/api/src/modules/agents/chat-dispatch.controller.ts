@@ -54,11 +54,8 @@ export class ChatDispatchController {
     return this.executions.steerProjectTask(request, 'personal', id, text);
   }
 
-  @Get('channels')
-  channels() { return this.conversations.channels(); }
-
   @Get('conversations')
-  list(@Req() request: Request, @Query() query: { cursor?: string; search?: string; channel?: string }) {
+  list(@Req() request: Request, @Query() query: { cursor?: string; search?: string }) {
     return this.conversations.list(request, query);
   }
 

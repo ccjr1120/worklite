@@ -429,8 +429,8 @@ function ChatWorkspace() {
     if (result.type === 'navigation') {
       const snapshot = await api.chatConversation(executionId);
       if (generation !== mainRequestGenerationRef.current) return;
-      const turn = snapshot.submissions.filter((submission) => submission.reference?.kind === 'conversation' && submission.executionId === executionId).at(-1);
-      if ((turn?.origin ?? snapshot.conversation.channel) === 'web') void navigate({ to: result.route as never });
+      const turn = snapshot.submissions.filter((submission) => submission.reference?.kind === 'conversation' && submission.executionId === executionId && submission.origin !== 'agent').at(-1);
+      if (turn?.origin === 'web') void navigate({ to: result.route as never });
     }
   }, [applyAppearancePreference, navigate]);
 
@@ -984,7 +984,7 @@ function ChatWorkspace() {
         </aside>
         <section ref={chatSurfaceRef} className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={t('assistant:title')}>
             <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3 md:px-5">
-              <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold" title={selected?.title || undefined}>{selected?.title || t(selectedConversationId ? 'assistant:history.loading' : 'assistant:history.new')}</p><p className="truncate text-xs text-muted-foreground">{selected?.channel === 'feishu' || selected?.channel === 'wechat' ? t(currentView?.channelDelivery === 'unbound' ? `assistant:channels.${selected.channel}Unbound` : currentView?.channelDelivery === 'disconnected' ? `assistant:channels.${selected.channel}Disconnected` : `assistant:channels.${selected.channel}Bound`) : 'Web'}</p></div>
+              <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold" title={selected?.title || undefined}>{selected?.title || t(selectedConversationId ? 'assistant:history.loading' : 'assistant:history.new')}</p></div>
               {selectedConversationId ? <Button type="button" variant="ghost" size="compact" aria-expanded={recordsOpen} onClick={() => setRecordsOpen((value) => !value)}><ScrollText className="size-4" />{t('assistant:records.title')}</Button> : null}
             </header>
             <div ref={transcriptHostRef} className="relative min-h-0 flex-1">
@@ -1027,7 +1027,7 @@ function ChatWorkspace() {
               </PinTrackingContext.Provider>
               {recordsOpen && selectedConversationId ? <div className="absolute inset-0 z-10 flex flex-col bg-background"><ConversationRecords conversationId={selectedConversationId} /></div> : null}
             </div>
-            {!recordsOpen && selectedWithoutExecution && !loadingConversation ? <p className="border-t border-border px-4 py-3 text-[13px] text-muted-foreground">{t(selected?.channel === 'feishu' || selected?.channel === 'wechat' ? 'assistant:channels.waiting' : 'assistant:history.taskRecord')}</p> : null}
+            {!recordsOpen && selectedWithoutExecution && !loadingConversation ? <p className="border-t border-border px-4 py-3 text-[13px] text-muted-foreground">{t('assistant:history.taskRecord')}</p> : null}
             {recordsOpen ? null : loadingConversation || composerLoading ? <p className="px-4 py-3 text-[13px] text-muted-foreground" role="status">{t('assistant:composer.loading')}</p> : (
               <Composer draft={draft} suggestion={suggestion?.text} onDraftChange={(value) => { setDraft(value); setSlashDismissed(false); setMentionDismissed(false); setActiveValue(''); }} onSubmit={submit} onKeyDown={handleComposerKeyDown} onFocus={() => {}}
                 switcherOpen={switcherOpen} onSwitcherOpenChange={setSwitcherOpen} switcher={<ConversationList selectedId={selectedConversationId} onSelect={selectConversation} />}

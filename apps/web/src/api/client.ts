@@ -201,7 +201,7 @@ export const api = {
   updateChatChannel: (channelId: string, input: UpdateChatChannelRequest) => apiPatch<ChatChannelConfigurationView>(`/api/chat/channels/${encodeURIComponent(channelId)}`, input),
   dispatchChat: (input: DispatchChatRequest) => apiPost<DispatchChatResponse>('/api/chat/dispatch', input),
   chatChannels: () => apiGet<ChatChannelView[]>('/api/chat/channels'),
-  chatConversations: (query: { cursor?: string; search?: string; channel?: string } = {}) => {
+  chatConversations: (query: { cursor?: string; search?: string } = {}) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value) search.set(key, value);
     return apiGet<ChatConversationList>(`/api/chat/conversations${search.size ? `?${search}` : ''}`);

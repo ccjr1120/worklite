@@ -1,4 +1,5 @@
-import { splitWechatText } from '../connections/wechat/wechat-reply-format';
+import { queueAgentDispatch, queueToolStart } from '../connections/chat-channel-routing';
+import { splitChatMessageText } from '@worklite/contracts';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { chatDeliveryPolicy } from './chat-delivery-policy';
 import { SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
@@ -6,7 +7,7 @@ import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
 import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, DISCOVER_CHAT_TOOLS, capturedChatRuleContents, CHAT_TOOL_DISCOVERY_PROMPT, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
-import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, externalChats, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
+import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
 
@@ -75,11 +76,6 @@ const MAX_TOOL_CALLS_PER_STEP = 16;
 // Sent for this one request only, never stored: the turn's history keeps its real messages.
 const TOOL_BUDGET_EXHAUSTED_MESSAGE = 'The tool budget for this turn is exhausted, so no tools are available now. Reply to the user with what you found so far, say plainly what is still unverified, and explain the likely blocking cause supported by the evidence. Distinguish facts from hypotheses; do not keep repeating searches, retry automatically or claim success.';
 const DEFERRED_TOOL_CALL_OUTPUT = 'This tool call was not executed: the model response contained more tool calls than one step allows. Reissue this call in a later step.';
-// WeChat shows no tool-call UI (unlike Web's task panel), so a running tool is otherwise
-// invisible there until the whole turn finishes. Every admitted tool call gets one short start
-// notice; a call still running past this interval gets a repeating "still running" notice so a
-// long host command or sub-Agent dispatch doesn't look stalled.
-
 export type ToolCallAdmission = {
   index: number;
   total: number;
@@ -976,14 +972,10 @@ export class AgentExecutionsService implements OnModuleInit {
       ? chatSkillsPrompt(assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)))
       : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = availableSkillScripts.filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
-    const [deliveryChat] = agent.id === CHAT_AGENT_ID
-      ? await this.db.select({ channel: externalChats.channel }).from(externalChats).where(and(eq(externalChats.workspaceId, workspace.id), eq(externalChats.executionId, executionId))).limit(1)
-      : [];
     const systemPrompt = [
       chatDeliveryPolicy(assignedSkills),
       agent.id === CHAT_AGENT_ID ? buildChatMemoriesPrompt() : '',
       agent.id === CHAT_AGENT_ID ? nativeChatInstructions(agent.systemPrompt.trim()) : agent.systemPrompt.trim(),
-      agent.id === CHAT_AGENT_ID ? `Current conversation delivery channel: ${deliveryChat?.channel ?? 'web'}.` : '',
       agent.id === CHAT_AGENT_ID ? CHAT_TOOL_DISCOVERY_PROMPT : '',
       agent.id === CHAT_AGENT_ID ? chatAgentSkillsPrompt(catalog) : '',
       skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
@@ -1199,11 +1191,9 @@ export class AgentExecutionsService implements OnModuleInit {
             const current = await this.loadExecution(workspace.id, execution.agentId, executionId);
             if (current.status !== 'running') { controller.abort(); controller.signal.throwIfAborted(); }
             await this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_start', toolCallId: job.id });
-            // run_agent already sends its own richer WeChat dispatch notice (queueWechatAgentDispatch);
-            // skip the generic one here to avoid two notices for the same call.
-            if (execution.agentId === CHAT_AGENT_ID && deliveryChat?.channel === 'wechat') {
+            if (execution.agentId === CHAT_AGENT_ID) {
               const call = this.db.select({ toolName: agentToolCalls.toolName, scriptPath: agentToolCalls.scriptPath, mcpToolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(eq(agentToolCalls.id, job.id)).get();
-              if (call && call.mcpToolName !== 'run_agent') this.startWechatToolProgress(workspace.id, executionId, job.id, wechatToolProgressLabel(call));
+              if (call) queueToolStart(this.db, workspace.id, executionId, job.id, call);
             }
           },
           onProgress: (job, text) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_progress', toolCallId: job.id, text }),
@@ -1455,7 +1445,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const metadata = { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId };
         if (binding) tx.update(auditLogs).set({ metadata }).where(eq(auditLogs.id, binding.id)).run();
         else tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: targetExecutionId, metadata }).run();
-        this.queueWechatAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
+        queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
       });
       return JSON.stringify({ status: 'running', executionId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, continued: true, message: '原 Agent 实例已继续执行，结果会自动汇报。' });
     }
@@ -1468,42 +1458,9 @@ export class AgentExecutionsService implements OnModuleInit {
       invocationId ||= executionId;
       tx.update(agentToolCalls).set({ input: { ...input, __backgroundExecutionId: executionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();
       tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId } }).run();
-      this.queueWechatAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
+      queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
     });
     return JSON.stringify({ status: 'running', executionId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，完成或失败后会自动汇报；不要等待或轮询，不要将启动成功当作任务完成。' });
-  }
-
-  private queueWechatAgentDispatch(transaction: AcceptanceTransaction, workspaceId: string, conversationId: string, callId: string, agentName: string, task: unknown): void {
-    const chat = transaction.select({ id: externalChats.id }).from(externalChats).where(and(eq(externalChats.workspaceId, workspaceId), eq(externalChats.executionId, conversationId), eq(externalChats.channel, 'wechat'))).get();
-    if (!chat || typeof task !== 'string') return;
-    // Freeze a short plain-text snapshot, never a model reply or a media reference. Missing
-    // usable content stays silent instead of inventing a task or exposing serialized input.
-    const name = shortDispatchText(agentName, 40);
-    const summary = shortDispatchText(task, 120);
-    if (!name || !summary) return;
-    transaction.insert(chatSubmissions).values({
-      id: `dispatch_${callId}`, workspaceId, chatId: chat.id, executionId: conversationId, message: '', target: { kind: 'conversation' },
-      reference: { kind: 'conversation', executionId: conversationId, afterMessageId: null, afterSequence: 0, completionStatus: 'completed', dispatchNotice: `已派 @${name}：${summary}，正在执行` },
-    }).onConflictDoNothing().run();
-  }
-
-  // Fire-and-forget text notice, independent of the conversation's own turn state: reuses the
-  // same closed dispatchNotice window as queueWechatAgentDispatch, so WeChat sends it as one
-  // plain-text message and settles it immediately regardless of what the model does next.
-  private queueWechatToolNotice(workspaceId: string, executionId: string, noticeId: string, text: string): void {
-    const chat = this.db.select({ id: externalChats.id }).from(externalChats).where(and(eq(externalChats.workspaceId, workspaceId), eq(externalChats.executionId, executionId), eq(externalChats.channel, 'wechat'))).get();
-    if (!chat) return;
-    this.db.insert(chatSubmissions).values({
-      id: noticeId, workspaceId, chatId: chat.id, executionId, message: '', target: { kind: 'conversation' },
-      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0, completionStatus: 'completed', dispatchNotice: text },
-    }).onConflictDoNothing().run();
-  }
-
-  // WeChat has no task panel, so a tool call is otherwise invisible there until the whole model
-  // turn finishes. run_agent already sends its own richer dispatch notice (agent name and task
-  // summary), so it is excluded here to avoid sending two notices for the same call.
-  private startWechatToolProgress(workspaceId: string, executionId: string, callId: string, label: string): void {
-    this.queueWechatToolNotice(workspaceId, executionId, `toolstart_${callId}`, `正在执行：${label}`);
   }
 
   private readonly backgroundAgentReportTimers = new Map<string, NodeJS.Timeout>();
@@ -1534,7 +1491,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const since = task.displayMessages.filter((message) => message.role === 'user').at(-1)?.createdAt ?? task.createdAt.toISOString();
     if (!task.pendingQuestion?.chatMessageExecutionId && !(task.status === 'completed' && delivered.some((row) => row.createdAt.toISOString() >= since))) {
       const text = task.status === 'waiting_for_input' ? task.pendingQuestion?.question ?? '等待输入' : chatTerminalSummary(task.status, task.errorCode);
-      for (const [index, part] of splitWechatText(text).entries()) {
+      for (const [index, part] of splitChatMessageText(text).entries()) {
         const result = await this.chatMessages.send({ workspaceId: binding.workspaceId, executionId: task.id }, { format: 'note', payload: { text: part }, dedupeKey: `platform:${reportKey}:${since}:${index}` });
         if (result.status !== 'accepted') return;
       }
@@ -1779,7 +1736,7 @@ export class AgentExecutionsService implements OnModuleInit {
   async reportTeamRunSettled(workspaceId: string, executionId: string, submissionId: string, note: string): Promise<'reported' | 'busy'> {
     const submission = this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspaceId), eq(chatSubmissions.id, submissionId))).get();
     if (!submission) return 'reported';
-    for (const [index, text] of splitWechatText(note).entries()) {
+    for (const [index, text] of splitChatMessageText(note).entries()) {
       const result = await this.chatMessages.send({ workspaceId, executionId, agentName: 'Coder' }, { format: 'note', payload: { text }, dedupeKey: `team:${submissionId}:${index}:${createHash('sha256').update(note).digest('hex')}` });
       if (result.status !== 'accepted') return 'busy';
     }
@@ -1795,7 +1752,7 @@ export class AgentExecutionsService implements OnModuleInit {
     });
     if (progress.status !== 'accepted') return false;
     const output = task.status === 'waiting_for_input' ? task.pendingQuestion?.question : task.status === 'failed' ? `失败：${task.error || 'internal'}` : task.result || '完成（无结果输出）';
-    for (const [index, text] of splitWechatText(output || '').entries()) {
+    for (const [index, text] of splitChatMessageText(output || '').entries()) {
       const result = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, { format: 'note', payload: { text }, dedupeKey: `${key}:output:${index}` });
       if (result.status !== 'accepted') return false;
     }
@@ -2313,21 +2270,6 @@ export class AgentExecutionsService implements OnModuleInit {
       if (this.eventQueues.get(executionId) === next) this.eventQueues.delete(executionId);
     }
   }
-}
-
-// A short label for the WeChat start/progress notice. Prefers the Skill script's own file name
-// (the most specific, user-recognizable name for a platform skill_script call) over the generic
-// mcpToolName/toolName WorkLite uses internally for built-in and MCP tools.
-function wechatToolProgressLabel(call: { toolName: string; scriptPath: string | null; mcpToolName: string | null }): string {
-  return call.scriptPath?.split('/').pop() || call.mcpToolName || call.toolName;
-}
-
-function shortDispatchText(value: string, limit: number): string {
-  const plain = value.replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
-    .replace(/[*`#~|]/g, '').replace(/[<>]/g, (char) => char === '<' ? '＜' : '＞')
-    .replace(/[\p{Cc}\p{Z}\s]+/gu, ' ').trim();
-  const characters = Array.from(plain);
-  return characters.length > limit ? `${characters.slice(0, limit).join('')}…` : plain;
 }
 
 function normalizeUserMessage(input: unknown): string {

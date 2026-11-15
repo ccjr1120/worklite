@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHAT_AGENT_ID, chatProgressText, type AgentExecutionView } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type AgentExecutionView, type AgentExecutionEvent } from '@worklite/contracts';
 import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, chatChannels, chatSubmissions, externalChats, type Database } from '@worklite/db';
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
+import { ChatConversationsService } from './chat-conversations.service';
 import { WechatService } from '../connections/wechat/wechat.service';
-import { FeishuService } from '../connections/feishu/feishu.service';
-import type { SavedCard } from '../connections/feishu/feishu-cards';
 
 let db: Database;
 const workspaceId = 'workspace_personal';
@@ -17,7 +16,7 @@ const get = async () => {
 };
 beforeEach(async () => {
   db = createDb(':memory:'); await initializeDatabase(db);
-  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected', feishuEnabled: true, feishuStatus: 'connected' }).run();
+  db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected' }).run();
   db.insert(agentExecutions).values({ id: executionId, workspaceId, agentId: CHAT_AGENT_ID, status: 'running' }).run();
   db.insert(externalChats).values({ id: 'wx', workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId }).run();
 });
@@ -34,6 +33,77 @@ function wechat() {
 }
 
 describe('structured delivery windows', () => {
+  it.each(['wechat'] as const)('does not backfill a Web submission from %s conversation history', async () => {
+    db.insert(chatSubmissions).values([
+      { id: 'prior', workspaceId, chatId: 'wx', executionId, message: 'Earlier input', target: { kind: 'conversation' }, settled: true },
+      { id: 'web-current', workspaceId, executionId, message: 'Web input', target: { kind: 'conversation' } },
+    ]).run();
+    const service = new WechatService(db, {} as never, {} as never, { get } as never, {} as never, {} as never, {} as never);
+    const deliver = vi.fn();
+    Object.assign(service, { token: 'fake', stopped: false, allowedUserId: 'u', client: {}, socket: { getConnectionStatus: () => ({ state: 'connected' }) }, deliver });
+    await (service as unknown as { work(): Promise<void> }).work();
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'web-current')).get()!.chatId).toBeNull();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('saves, pushes and delivers one canonical reply without any conversation channel fields', async () => {
+    const channel = new ChatMessageChannelService(db);
+    const pushed: AgentExecutionEvent[] = [];
+    channel.subscribe((event) => pushed.push(event));
+    const input = { format: 'note', payload: { text: '统一回复，所有渲染端共享。' } };
+    const receipt = await channel.send({ workspaceId, executionId }, input);
+    expect(receipt.status).toBe('accepted');
+    const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get } as never, {} as never);
+    const view = await views.get({} as never, executionId);
+    expect(Object.keys(view).sort()).toEqual(['conversation', 'execution', 'pendingReceipts', 'submissions']);
+    expect(Object.keys(view.conversation).sort()).toEqual(['createdAt', 'executionId', 'id', 'status', 'title', 'updatedAt']);
+    expect(view.execution!.messages).toHaveLength(1);
+    expect(view.execution!.messages[0].content).toBe(input.payload.text);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].data).toMatchObject({ kind: 'agent_message', messageId: receipt.messageId, content: input.payload.text });
+    const windows = db.select().from(chatSubmissions).all();
+    expect(windows.map((row) => row.chatId).sort()).toEqual(['wx']);
+    const failed = wechat();
+    Object.assign(failed.service, { fetchImpl: async () => { throw new Error('network offline'); } });
+    await expect(failed.service.deliver(windows.find((row) => row.chatId === 'wx')!)).rejects.toThrow();
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.chatId, 'wx')).get()!.settled).toBe(false);
+    expect((await views.get({} as never, executionId)).execution!.messages).toEqual(view.execution!.messages);
+    const restored = wechat();
+    await restored.service.deliver(db.select().from(chatSubmissions).where(eq(chatSubmissions.chatId, 'wx')).get()!);
+    expect(restored.texts.join('\n')).toContain(input.payload.text);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.chatId, 'wx')).get()!.settled).toBe(true);
+    expect(await channel.send({ workspaceId, executionId }, input)).toEqual(receipt);
+    expect(pushed).toHaveLength(1);
+    expect((await get()).messages).toHaveLength(1);
+  });
+
+  it('stores one long reply and lets only the WeChat renderer split its transport messages', async () => {
+    const text = '渠道无关正文。'.repeat(400) + '\n结尾必须保留';
+    const channel = new ChatMessageChannelService(db);
+    expect(await channel.send({ workspaceId, executionId }, { format: 'note', payload: { text } })).toMatchObject({ status: 'accepted' });
+    const messages = (await get()).messages;
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toBe(text);
+    const { service, texts } = wechat();
+    await service.deliver(db.select().from(chatSubmissions).get()!);
+    expect(texts.length).toBeGreaterThan(1);
+    expect(texts.every((part) => Buffer.byteLength(part) <= 3500)).toBe(true);
+    expect(texts.join('')).toContain('结尾必须保留');
+    expect((await get()).messages).toEqual(messages);
+  });
+
+  it('renders every structured progress item instead of folding to a channel budget', async () => {
+    const items = Array.from({ length: 30 }, (_, i) => ({ ...report.items[0], id: String(i), title: `Agent-${i}`, progress: '完整进展'.repeat(25) }));
+    const channel = new ChatMessageChannelService(db);
+    await channel.send({ workspaceId, executionId }, { format: 'progress', payload: { items } });
+    expect((await get()).messages[0].progressReport?.items).toHaveLength(30);
+    const { service, texts } = wechat();
+    await service.deliver(db.select().from(chatSubmissions).get()!);
+    expect(texts.length).toBeGreaterThan(1);
+    expect(texts.join('\n')).toContain('@Agent-29');
+    expect(texts.join('\n')).not.toContain('…另有');
+  });
+
   it('sends items as WeChat text, ignores model prose and deduplicates a retried window', async () => {
     const channel = new ChatMessageChannelService(db);
     await channel.send({ workspaceId, executionId }, { format: 'progress', payload: { ...report, text: '一切顺利的模型自述' }, dedupeKey: 'p' });
@@ -82,20 +152,5 @@ describe('structured delivery windows', () => {
     await service.deliver(db.select().from(chatSubmissions).get()!);
     expect(texts.join('\n')).toContain(expected);
     expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
-  });
-  it('renders Feishu progress from the same fields and preserves pending-question buttons', async () => {
-    const channel = new ChatMessageChannelService(db);
-    await channel.send({ workspaceId, executionId }, { format: 'progress', payload: { ...report, text: '不应出现在卡片' } });
-    const delivered: SavedCard[] = [];
-    const service = new FeishuService(db, {} as never, {} as never, { get } as never, {} as never, {} as never, {} as never, {} as never);
-    Object.assign(service, { deliverCard: async (_submission: unknown, _slot: unknown, saved: SavedCard) => { delivered.push(saved); } });
-    const deliver = (value: typeof chatSubmissions.$inferSelect) => (service as unknown as { deliver: (value: typeof chatSubmissions.$inferSelect) => Promise<void> }).deliver(value);
-    await deliver(db.select().from(chatSubmissions).get()!);
-    expect(delivered[0].content).toBe(chatProgressText(report, (await get()).messages[0].createdAt));
-    expect(delivered[0].content).not.toContain('不应出现在卡片');
-    await channel.send({ workspaceId, executionId }, { format: 'question', payload: { question: '选择？', options: ['A', 'B'] } });
-    const windows = db.select().from(chatSubmissions).all();
-    await deliver(windows[1]);
-    expect(Object.values(delivered[1].actions)).toContainEqual({ kind: 'agent_answer', executionId, questionId: (await get()).pendingQuestion!.id, answer: 'A' });
   });
 });

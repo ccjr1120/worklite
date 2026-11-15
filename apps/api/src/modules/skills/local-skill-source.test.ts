@@ -53,14 +53,14 @@ name: doc
 metadata:
   requires:
     bins:
-      - lark-cli
-    skills: ["lark-shared", "lark-doc"]
+      - example-cli
+    skills: ["example-shared", "example-doc"]
 ---
 Body
 `);
     expect(parsed).toEqual({
       name: 'doc',
-      metadata: { requires: { bins: ['lark-cli'], skills: ['lark-shared', 'lark-doc'] } },
+      metadata: { requires: { bins: ['example-cli'], skills: ['example-shared', 'example-doc'] } },
     });
   });
 
@@ -69,19 +69,19 @@ Body
 name: meegle
 version: 1.0.0
 description: |
-  飞书项目（Meego/Meegle）操作工具。
+  项目管理操作工具。
   支持查询、创建和更新工作项。
 metadata:
   bins:
-    - lark-cli
+    - example-cli
 ---
 Body
 `);
     expect(literal).toEqual({
       name: 'meegle',
       version: '1.0.0',
-      description: '飞书项目（Meego/Meegle）操作工具。\n支持查询、创建和更新工作项。',
-      metadata: { bins: ['lark-cli'] },
+      description: '项目管理操作工具。\n支持查询、创建和更新工作项。',
+      metadata: { bins: ['example-cli'] },
     });
 
     const folded = parseSkillFrontmatter(`---

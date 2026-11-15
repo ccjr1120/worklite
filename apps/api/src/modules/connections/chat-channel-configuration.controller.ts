@@ -1,11 +1,19 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
-import type { UpdateChatChannelRequest } from '@worklite/contracts';
+import type { ChatChannelView, UpdateChatChannelRequest } from '@worklite/contracts';
 import { ChatChannelConfigurationService } from './chat-channel-configuration.service';
 import { WechatService } from './wechat/wechat.service';
 
 @Controller('chat/channels')
 export class ChatChannelConfigurationController {
   constructor(private readonly configuration: ChatChannelConfigurationService, private readonly wechat: WechatService) {}
+
+  @Get()
+  list(): ChatChannelView[] {
+    return [
+      { id: 'web', name: 'Web', builtIn: true, presentation: ['streaming', 'markdown', 'questions', 'execution records'] },
+      { id: 'wechat', name: '微信', builtIn: false, presentation: ['text messages', 'QR images'] },
+    ];
+  }
 
   @Get(':channelId')
   get(@Param('channelId') channelId: string) {
@@ -15,7 +23,6 @@ export class ChatChannelConfigurationController {
 
   @Patch(':channelId')
   async update(@Param('channelId') channelId: string, @Body() body: UpdateChatChannelRequest) {
-    // Feishu is retained as stored history, but is not an enabled Chat transport.
     this.requireWechat(channelId);
     await this.configuration.update(channelId, body);
     await this.wechat.connect();

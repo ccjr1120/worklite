@@ -113,7 +113,6 @@
     "empty": "暂无会话，直接发送消息开始。",
     "untitled": "未命名对话",
     "new": "新对话",
-    "channel": "渠道",
     "loading": "正在加载会话",
     "loadFailed": "无法加载会话记录。",
     "retry": "重试",
@@ -245,14 +244,7 @@
     "openRunHistory": "请打开该Agent的运行记录扫码确认。"
   },
   "channels": {
-    "feishuBound": "飞书会话 · 网页回复也会同步到飞书",
-    "waiting": "消息已接收，等待渠道开始处理。",
     "loadFailed": "无法加载渠道配置。",
-    "feishuUnbound": "飞书历史 · 当前渠道未绑定，回复仅在网页显示",
-    "feishuDisconnected": "飞书会话 · 渠道未连接，投递等待连接恢复",
-    "wechatBound": "微信会话 · 网页回复也会同步到微信",
-    "wechatUnbound": "微信历史 · 当前渠道未绑定，回复仅在网页显示",
-    "wechatDisconnected": "微信会话 · 渠道未连接，投递等待连接恢复",
     "loading": "正在加载渠道配置"
   },
   "records": {
@@ -264,7 +256,6 @@
     "copyFailed": "复制失败，请直接选择正文复制。",
     "loadFailed": "无法加载完整记录。",
     "conversationId": "会话 ID",
-    "channelConversationId": "渠道会话 ID",
     "submissions": "请求与任务绑定",
     "channelEvents": "渠道收发事件",
     "channelEventsTruncated": "仅显示最近 {{shown}} 条，共 {{total}} 条。",
@@ -278,7 +269,7 @@
     "openTask": "打开任务详情",
     "taskLoadFailed": "无法加载关联任务。",
     "taskLoading": "正在读取任务状态…",
-    "retainedFields": "记录展示完整已保存字段。历史飞书原始回调中未保存的字段无法补回。",
+    "retainedFields": "记录展示完整已保存字段。",
     "status": {
       "queued": "待处理",
       "done": "已处理",

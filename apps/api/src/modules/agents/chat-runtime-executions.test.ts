@@ -42,7 +42,7 @@ async function settled(id: string) {
 }
 
 describe('native-only Chat', () => {
-  it('captures only the main prompt and adds the delivery channel at inference', async () => {
+  it('captures the main prompt without injecting transport identity', async () => {
     await setup();
     db.update(agents).set({ systemPrompt: 'Single configured prompt.' }).where(eq(agents.id, chat)).run();
     db.update(chatConfigurations).set({ extensionPrompt: 'Legacy extension must not load.' }).run();
@@ -52,7 +52,7 @@ describe('native-only Chat', () => {
     await settled(first.id);
     const snapshot = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.capabilitySnapshot!;
     expect(snapshot.agent.systemPrompt).toBe('Single configured prompt.');
-    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('Single configured prompt.\n\nCurrent conversation delivery channel: web.');
+    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('Single configured prompt.');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('search_memories');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).not.toContain('Memory must not be injected.');
   });
