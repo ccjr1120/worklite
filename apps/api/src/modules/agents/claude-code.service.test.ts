@@ -291,6 +291,12 @@ describe('ClaudeCodeService', () => {
     await expect(service().execute(request, prepared)).rejects.toThrow(/empty task result/);
   });
 
+  it('accepts an empty successful result with explicit result delivery evidence', async () => {
+    fakeQuery.impl = () => new FakeQuery([systemInit(), resultSuccess('')]);
+    const { request, prepared } = buildRequest({ owner: 'agent', hasDeliveredResult: () => true });
+    await expect(service().execute(request, prepared)).resolves.toBe('');
+  });
+
   it('interrupts and closes the session when the signal aborts mid-stream', async () => {
     let fake!: FakeQuery;
     fakeQuery.impl = () => { fake = new FakeQuery([systemInit(), assistantText('working')], { interactive: true }); return fake; };

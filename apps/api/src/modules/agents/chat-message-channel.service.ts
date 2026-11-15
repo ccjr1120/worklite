@@ -135,6 +135,23 @@ export class ChatMessageChannelService {
     return receipt;
   }
 
+  /** Track only result receipts accepted through this invocation's bound port. */
+  forTurn(source: ChatMessageSource, signal: AbortSignal) {
+    const baseline = this.db.select({ seq: sql<number>`coalesce(max(json_extract(${auditLogs.metadata}, '$.seq')), 0)` }).from(auditLogs)
+      .where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, 'chat_message.sent'))).get()!.seq;
+    let delivered = false;
+    return {
+      hasDeliveredResult: () => delivered,
+      execute: async (input: unknown): Promise<string> => {
+        const output = await this.execute(source, input, signal);
+        const receipt = JSON.parse(output) as Receipt;
+        // A deduplicated receipt from a previous turn is not a new delivery.
+        if ((input as ChatMessageInput)?.format === 'result' && receipt.status === 'accepted' && receipt.seq > baseline) delivered = true;
+        return output;
+      },
+    };
+  }
+
   async execute(source: ChatMessageSource, input: unknown, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const asking = (input as ChatMessageInput)?.format === 'question';

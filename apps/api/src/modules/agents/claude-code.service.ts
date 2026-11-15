@@ -337,7 +337,7 @@ class ClaudeCodeSession {
     let text: string;
     try { text = await this.finished; }
     finally { await this.eventQueue; }
-    if (!text.trim() && !(this.request.owner === 'chat' && this.request.runtimeSession)) throw new Error('Claude Code returned an empty task result.');
+    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new Error('Claude Code returned an empty task result.');
     return text.trim();
   }
 

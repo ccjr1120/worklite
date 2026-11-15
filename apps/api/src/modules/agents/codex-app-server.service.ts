@@ -234,7 +234,7 @@ class CodexAppServerSession {
     await Promise.race([this.requestQueue, this.failure]);
     await Promise.race([this.eventQueue, this.failure]);
     if (this.failed) throw this.failed;
-    if (!text.trim() && !(this.request.owner === 'chat' && this.request.runtimeSession)) throw new Error('Codex App Server returned an empty task result.');
+    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new Error('Codex App Server returned an empty task result.');
     return text.trim();
   }
 
@@ -304,7 +304,10 @@ class CodexAppServerSession {
     }
     if (message.method === 'item/started' || message.method === 'item/completed') {
       if (typeof params.item?.id === 'string') this.items.set(params.item.id, params.item);
-      if (message.method === 'item/completed' && params.item?.type === 'agentMessage' && typeof params.item.text === 'string') this.text = params.item.text;
+      // Commentary is an activity, not a task result. Empty closing items must
+      // not erase an answer already emitted by this turn (including legacy items without phase).
+      if (message.method === 'item/completed' && params.item?.type === 'agentMessage'
+        && params.item.phase !== 'commentary' && typeof params.item.text === 'string' && params.item.text.trim()) this.text = params.item.text;
       const activityType = `codex.${message.method.replace('/', '_')}`;
       this.eventQueue = this.eventQueue.then(() => this.activity(activityType, params.item)).catch((error) => this.fail(error));
     }

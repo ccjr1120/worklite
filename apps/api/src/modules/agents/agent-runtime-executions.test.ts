@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { CodexAppServerService } from './codex-app-server.service';
+import type { CommandsService } from '../commands/commands.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
 import { AgentRuntimeService } from './agent-runtime.service';
@@ -38,7 +42,7 @@ async function setup(execute: (request: ProjectExecutorRequest) => Promise<strin
   const workspaces = new WorkspaceService(db);
   const resources = { reconcileWorkspaceSkills: async () => {}, agentMcpRuntimes: async () => [], workflowMcpRuntimes: async () => [], resolveSkillIds: async (_workspace: string, ids: string[]) => ids };
   const agents = new AgentsService(db, workspaces, resources as never);
-  const adapter = { requireModel: async () => {}, captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: [] }), execute: vi.fn(execute) };
+  const adapter = { requireModel: async () => {}, captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: ['codex'] }), execute: vi.fn(execute) };
   runtime = new AgentRuntimeService(db, adapter as never);
   const unused = {} as never;
   const collaboration = assignedTools ? new AgentCollaborationService(db, resources as never, unused, unused, adapter as never) : undefined;
@@ -360,4 +364,99 @@ it('captures a runtime model candidate and its own parameters from collaboration
   const execution = await executions.create(request, 'personal', agent.id, { message: 'Work' });
   expect((await settled(execution.id)).status).toBe('completed');
   expect(adapter.execute.mock.calls[0]?.[0]).toMatchObject({ model: 'provider/model', modelParameters: parameters });
+});
+
+
+// Exercise the real Codex adapter and bound MCP tools without launching a model or shell.
+async function codexTurn(turn: ProjectExecutorRequest, work: (client: Client) => Promise<void>, answer = ''): Promise<string> {
+  let receive!: (event: { type: string; data: string }) => void;
+  let complete!: (value: { status: string }) => void;
+  const completion = new Promise<{ status: string }>((resolve) => { complete = resolve; });
+  const emit = (message: unknown) => receive({ type: 'stdout', data: `${JSON.stringify(message)}\n` });
+  const commands = {
+    openStdioProcess: async (_args: unknown, _cwd: unknown, _env: unknown, listener: typeof receive) => {
+      receive = listener;
+      return { executionId: 'codex-test-command', completion,
+        write: async (line: string) => {
+          const rpc = JSON.parse(line);
+          if (rpc.method === 'initialize') emit({ id: rpc.id, result: { userAgent: 'codex/0.163.0' } });
+          if (rpc.method === 'thread/start' || rpc.method === 'thread/resume') emit({ id: rpc.id, result: { thread: { id: 'test-thread' } } });
+          if (rpc.method === 'turn/start') {
+            emit({ id: rpc.id, result: { turn: { id: 'test-turn' } } });
+            const server = turn.mcpServers.find((server) => server.allowedTools.includes('send_chat_message'))!;
+            const client = new Client({ name: 'codex-result-test', version: '1' });
+            try {
+              await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } } }));
+              // Earlier commentary must not satisfy a missing answer.
+              emit({ method: 'item/completed', params: { threadId: 'test-thread', item: { id: 'progress', type: 'agentMessage', phase: 'commentary', text: 'Investigating' } } });
+              await work(client);
+              if (answer) emit({ method: 'item/completed', params: { threadId: 'test-thread', item: { id: 'answer', type: 'agentMessage', phase: 'final_answer', text: answer } } });
+              emit({ method: 'item/completed', params: { threadId: 'test-thread', item: { id: 'closing', type: 'agentMessage', phase: 'final_answer', text: '' } } });
+              emit({ method: 'turn/completed', params: { threadId: 'test-thread', turn: { id: 'test-turn', status: 'completed', error: null } } });
+            } finally { await client.close(); }
+          }
+        },
+        close: async () => { complete({ status: 'succeeded' }); },
+      };
+    },
+    cancel: async () => { complete({ status: 'cancelled' }); },
+  };
+  return new CodexAppServerService(commands as unknown as CommandsService).execute(turn, { directory: turn.projectDirectory, systemPrompt: turn.systemPrompt, mcpServers: [] });
+}
+
+function enableAssignedTools(agentId: string) {
+  db.insert(agentDefinitions).values({ id: 'unused-child', workspaceId: 'workspace_personal', name: 'Unused child', responsibility: 'Assist', systemPrompt: 'Assist', kind: 'custom', model: 'provider/model' }).run();
+  db.update(agentDefinitions).set({ collaboration: { subAgentIds: ['unused-child'], capabilities: [], publicModels: [] } }).where(eq(agentDefinitions.id, agentId)).run();
+}
+
+describe('Codex empty closing messages through Agent settlement', () => {
+  it.each([false, true])('completes a delivered result with no final text (assigned tools=%s)', async (assignedTools) => {
+    const { agent } = await setup((turn) => codexTurn(turn, async (client) => {
+      if (assignedTools) expect((await client.callTool({ name: 'store_result', arguments: { value: { report: 'Verified report' } } })).isError).not.toBe(true);
+      const receipt = await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Verified report' }, dedupeKey: 'first-result' } });
+      expect(receipt.content).toEqual([expect.objectContaining({ text: expect.stringContaining('accepted') })]);
+    }), 'codex', assignedTools);
+    if (assignedTools) enableAssignedTools(agent.id);
+    vi.unstubAllGlobals();
+    const conversation = await executions.createConversation(request, 'personal');
+    const execution = await executions.create(request, 'personal', agent.id, { message: 'Investigate' }, (tx, id) => {
+      tx.update(agentExecutions).set({ conversationId: conversation.id }).where(eq(agentExecutions.id, id)).run();
+      tx.insert(auditLogs).values({ id: 'delivery-binding', workspaceId: 'workspace_personal', resource: id, action: 'chat_agent.dispatched', metadata: { conversationId: conversation.id } }).run();
+    });
+    const result = await settled(execution.id);
+    expect(result).toMatchObject({ status: 'completed', error: null, errorCode: null });
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.displayMessages.map((message) => message.content)).toEqual(['Verified report']);
+    if (assignedTools) {
+      expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).get()!.metadata).toMatchObject({ status: 'completed', output: '', error: null });
+    } else expect(db.select().from(agentRuntimeRuns).all()).toEqual([expect.objectContaining({ status: 'completed', error: null })]);
+    // A subsequent turn cannot inherit that result, even when it repeats its dedupe key.
+    await executions.continue(request, 'personal', agent.id, execution.id, { message: 'Another investigation' });
+    expect((await settled(execution.id)).status).toBe('failed');
+  });
+
+  it.each(['note', 'store_result', 'rejected-result', 'contract-result', 'answer'] as const)('handles %s followed by an empty closing message', async (scenario) => {
+    const { agent } = await setup((turn) => codexTurn(turn, async (client) => {
+      if (scenario === 'contract-result') await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Delivered without required JSON' } } });
+      if (scenario === 'note') await client.callTool({ name: 'send_chat_message', arguments: { format: 'note', payload: { text: 'Still working' } } });
+      if (scenario === 'store_result') await client.callTool({ name: 'store_result', arguments: { value: { report: 'Saved only' } } });
+      if (scenario === 'rejected-result') {
+        const receipt = await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Unbound report' } } });
+        expect(receipt.content).toEqual([expect.objectContaining({ text: expect.stringContaining('rejected') })]);
+      }
+    }, scenario === 'answer' ? 'Verified answer' : ''), 'codex', true);
+    enableAssignedTools(agent.id);
+    if (scenario === 'contract-result') db.update(agentDefinitions).set({ collaboration: { subAgentIds: ['unused-child'], capabilities: [], publicModels: [], outputFormat: 'json', outputContract: ['report'] } }).where(eq(agentDefinitions.id, agent.id)).run();
+    vi.unstubAllGlobals();
+    const conversation = await executions.createConversation(request, 'personal');
+    const execution = await executions.create(request, 'personal', agent.id, { message: 'Investigate' }, (tx, id) => {
+      if (scenario !== 'rejected-result') {
+        tx.update(agentExecutions).set({ conversationId: conversation.id }).where(eq(agentExecutions.id, id)).run();
+        tx.insert(auditLogs).values({ id: 'delivery-binding', workspaceId: 'workspace_personal', resource: id, action: 'chat_agent.dispatched', metadata: { conversationId: conversation.id } }).run();
+      }
+    });
+    expect((await settled(execution.id)).status).toBe(scenario === 'answer' ? 'completed' : 'failed');
+    expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).get()!.metadata).toMatchObject(scenario === 'answer'
+      ? { status: 'completed', output: 'Verified answer' }
+      : { status: 'failed', error: 'Codex App Server returned an empty task result.' });
+  });
 });

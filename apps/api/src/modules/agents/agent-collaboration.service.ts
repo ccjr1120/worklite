@@ -415,9 +415,10 @@ export class AgentCollaborationService {
       const evidence = () => [...toolActivities, ... this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all().filter((call) => object(call.input).__agentRunId === runId).map((call) => ({ callId: call.id, toolName: call.mcpToolName, status: call.status, output: call.output, commandExecutionId: call.commandExecutionId }))];
       let lastOutputAt = 0;
       const thinking = () => report({ phase: 'model' });
+      const delivery = this.chatMessages.forTurn({ workspaceId, executionId, agentName: agent.name }, signal);
       const executeManagedTool = async (call: { toolName: string; input: unknown }): Promise<string> => {
           signal.throwIfAborted();
-          if (call.toolName === 'send_chat_message') return this.chatMessages.execute({ workspaceId, executionId, agentName: agent.name }, call.input, signal);
+          if (call.toolName === 'send_chat_message') return delivery.execute(call.input);
           report({ phase: 'tool', toolName: call.toolName });
           const privateTool = privateTools.find((item) => item.name === call.toolName);
           const privateHandler = privateTool?.handler;
@@ -568,7 +569,7 @@ export class AgentCollaborationService {
         } }, async () => { throw new BadRequestException('Return missing information to the owning Chat conversation.'); }) : undefined;
         try {
         signal.throwIfAborted();
-        const result = await this.executors.execute({ owner: 'agent', workspaceId, model, modelParameters: config.modelParameters?.[model ?? ''] ?? agent.modelParameters ?? undefined, launch,
+        const result = await this.executors.execute({ owner: 'agent', workspaceId, hasDeliveredResult: ancestors.length === 0 && config.outputFormat !== 'json' ? delivery.hasDeliveredResult : undefined, model, modelParameters: config.modelParameters?.[model ?? ''] ?? agent.modelParameters ?? undefined, launch,
           runtimeSession: { resumeId: instance?.resumeId ?? state.resumeId, onSession: async (sessionId: string) => { state.resumeId = sessionId; saveState(); if (instance) instance.resumeId = sessionId; } }, projectDirectory: workingDirectory, systemPrompt: `${systemPrompt}\n\nUse the worklite_agent_tools MCP server for assigned sub-Agents and capabilities. Native sub-Agent tools do not grant access to other WorkLite Agents.`, input: instance?.resumeId ? 'Continue the interrupted task from the saved session. Inspect the current files and tool evidence before retrying any interrupted action; do not repeat uncertain external effects.' : JSON.stringify(resolve(context)), skills: invocationSkills, mcpServers: [...await runtimes(snapshot, serverIds), ...(bridge ? [{ ...bridge.runtime, id: 'agent_tools', name: 'Assigned Agent tools' }] : [])], signal, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId }, approvalPolicy: agent.runtime.approvalPolicy ?? 'auto', onTextDelta: ancestors.length === 0 ? onTextDelta : undefined,
           // Bind the command as soon as Codex starts, including failures before any
           // usage arrives. Later cumulative snapshots replace this invocation's usage.

@@ -2144,15 +2144,17 @@ export class AgentExecutionsService implements OnModuleInit {
     this.activeModelRequests.set(execution.id, controller);
     const messageId = `msg_${randomUUID()}`;
     let partialText = '';
+    const delivery = this.chatMessages.forTurn({ workspaceId, executionId: execution.id }, controller.signal);
     const bridge = await openChatRuntimeMcp({ definitions: [SEND_CHAT_MESSAGE_TOOL], execute: (name, input) => {
       if (name !== 'send_chat_message') throw new BadRequestException('Unavailable delivery tool.');
-      return this.chatMessages.execute({ workspaceId, executionId: execution.id }, input, controller.signal);
+      return delivery.execute(input);
     } }, async () => { throw new BadRequestException('Use send_chat_message question.'); });
     try {
       // Recheck after async setup: cancellation may already have settled the conversation.
       const ready = await this.loadExecution(workspaceId, execution.agentId, execution.id);
       if (ready.status !== 'running') return this.toView(ready);
       const output = await this.agentRuntime.executeTurn({
+        hasDeliveredResult: delivery.hasDeliveredResult,
         sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters: snapshot.agent.modelParameters,
         projectDirectory: configuration.projectDirectory, systemPrompt: `${snapshot.agent.systemPrompt}\n\n${chatDeliveryPolicy(snapshot.skills)}`,
         input: !existing?.externalSessionId && execution.modelMessages.length > 1 ? `Conversation history (context only; do not replay past operations):\n${JSON.stringify(execution.modelMessages.slice(0, -1))}\n\nCurrent user message:\n${input.content}` : runtimeInput, skills: snapshot.skills,
@@ -2185,7 +2187,7 @@ export class AgentExecutionsService implements OnModuleInit {
           await this.publishSnapshotForExecution(workspaceId, execution.id);
         },
       });
-      if (!output.trim() && !this.db.select({ id: auditLogs.id }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, execution.id), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.format') = 'result'`, sql`${auditLogs.createdAt} >= ${execution.updatedAt.getTime()}`)).get()) throw new Error('The Agent runtime returned no reply.');
+      if (!output.trim() && !delivery.hasDeliveredResult()) throw new Error('The Agent runtime returned no reply.');
       this.db.transaction((transaction) => {
         transaction.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', pendingQuestion: null, error: null, errorCode: null,
           modelMessages: appendExecutionMessages(execution.id, 'model', [{ role: 'assistant', content: [{ type: 'text', text: output }] }]),

@@ -10,7 +10,7 @@ describe('CodexAppServerService.captureLaunch', () => {
 });
 
 // A JSON-RPC peer exercises the real adapter without launching a model-backed process.
-function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean } = {}) {
+function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean; closingText?: string } = {}) {
   const sent: Array<{ id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown }> = [];
   let receive!: (event: { type: string; data: string }) => void;
   let complete!: (value: { status: string }) => void;
@@ -19,7 +19,7 @@ function rpcPeer(control?: { method: string; params: Record<string, unknown> }, 
   let interruptId: number | undefined;
   let cancelled = false;
   const finish = () => {
-    emit({ method: 'item/completed', params: { threadId: 'thread-1', item: { id: 'answer', type: 'agentMessage', text: 'Done' } } });
+    emit({ method: 'item/completed', params: { threadId: 'thread-1', item: { id: 'answer', type: 'agentMessage', text: options.closingText ?? 'Done', phase: 'final_answer' } } });
     emit({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: turnStatus } } });
   };
   const commands = {
@@ -174,4 +174,29 @@ it('passes use-site effort and fast into new and resumed Codex turns', async () 
     await peer.service.execute({ ...runtimeRequest(), model: 'provider/model', modelParameters: { reasoningEffort: 'high', serviceTier: 'fast' }, runtimeSession: { resumeId, onSession: async () => {} } }, prepared);
     expect(peer.sent.find((message) => message.method === 'turn/start')?.params).toMatchObject({ effort: 'high', serviceTier: 'priority' });
   }
+});
+
+
+describe('Codex task result semantics', () => {
+  const message = (text: string, phase?: string) => ({ method: 'item/completed', params: { threadId: 'thread-1', item: { id: `message-${text}`, type: 'agentMessage', text, ...(phase ? { phase } : {}) } } });
+
+  it.each(['final_answer', undefined])('preserves an existing %s answer when the closing assistant item is empty', async (phase) => {
+    const peer = rpcPeer(undefined, [message('Verified answer', phase)], 'completed', { closingText: '  ' });
+    await expect(peer.service.execute(runtimeRequest(), prepared)).resolves.toBe('Verified answer');
+  });
+
+  it.each(['chat', 'agent'] as const)('requires result evidence for an empty %s session, even with commentary', async (owner) => {
+    const peer = rpcPeer(undefined, [message('Still investigating', 'commentary')], 'completed', { closingText: '' });
+    await expect(peer.service.execute({ ...runtimeRequest(), owner, runtimeSession: { onSession: async () => {} } }, prepared)).rejects.toThrow('empty task result');
+  });
+
+  it('accepts an empty completed turn only when the caller confirms result delivery', async () => {
+    const peer = rpcPeer(undefined, [], 'completed', { closingText: '' });
+    await expect(peer.service.execute({ ...runtimeRequest(), hasDeliveredResult: () => true }, prepared)).resolves.toBe('');
+  });
+
+  it.each(['failed', 'interrupted'])('does not mask a %s turn after result delivery', async (status) => {
+    const peer = rpcPeer(undefined, [], status, { closingText: '' });
+    await expect(peer.service.execute({ ...runtimeRequest(), hasDeliveredResult: () => true }, prepared)).rejects.toThrow(status === 'failed' ? 'turn failed' : 'interrupted');
+  });
 });

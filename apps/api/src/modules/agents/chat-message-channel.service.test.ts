@@ -189,3 +189,30 @@ describe('question retry lifecycle', () => {
     expect(row().displayMessages.filter((message) => message.agentMessage?.format === 'question')).toHaveLength(1);
   });
 });
+
+
+describe('invocation-scoped result delivery', () => {
+  it('counts an accepted result, but neither a note nor an old deduplicated receipt', async () => {
+    const controller = new AbortController();
+    const result = { format: 'result', payload: { text: 'Completed report' }, dedupeKey: 'old-result' };
+    await service.send(source, result);
+    const turn = service.forTurn(source, controller.signal);
+    expect(turn.hasDeliveredResult()).toBe(false);
+    await turn.execute(note);
+    expect(turn.hasDeliveredResult()).toBe(false);
+    await turn.execute(result);
+    expect(turn.hasDeliveredResult()).toBe(false);
+    // Another port (e.g. a child invocation) cannot satisfy this invocation.
+    await service.forTurn(source, controller.signal).execute({ ...result, dedupeKey: 'child-result' });
+    expect(turn.hasDeliveredResult()).toBe(false);
+    await turn.execute({ ...result, dedupeKey: 'current-result' });
+    expect(turn.hasDeliveredResult()).toBe(true);
+    expect(service.forTurn(source, controller.signal).hasDeliveredResult()).toBe(false);
+  });
+
+  it('does not count a rejected result as delivery', async () => {
+    const turn = service.forTurn({ ...source, executionId: 'missing' }, new AbortController().signal);
+    expect(JSON.parse(await turn.execute({ format: 'result', payload: { text: 'Report' } }))).toMatchObject({ status: 'rejected' });
+    expect(turn.hasDeliveredResult()).toBe(false);
+  });
+});
