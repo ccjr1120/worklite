@@ -92,7 +92,7 @@ describe('ChatConversationsService.list paging', () => {
   it('returns only channel-free conversations and never exposes routes as conversations', async () => {
     seed();
     const items = (await walk({})).flatMap((page) => page.items);
-    for (const item of items) expect(Object.keys(item).sort()).toEqual(['createdAt', 'executionId', 'id', 'status', 'title', 'updatedAt']);
+    for (const item of items) expect(Object.keys(item).sort()).toEqual(['createdAt', 'executionId', 'id', ...(item.executionId ? ['state'] : []), 'status', 'title', 'updatedAt']);
     expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['aex_004', 'AEX-005']));
     expect(items.map((item) => item.id)).not.toEqual(expect.arrayContaining(['oc_waiting', 'wechat:waiting']));
     await expect(service.get(request, 'oc_bound')).rejects.toThrow('not found');

@@ -231,7 +231,7 @@ describe('Agent-selected collaboration', () => {
     db.update(agentExecutions).set({ modelMessages: [...saved.modelMessages, { role: 'user', content: 'Change the title' }] }).where(eq(agentExecutions.id, 'execution')).run();
     db.update(agents).set({ collaboration: { subAgentIds: [], capabilities: [], publicModels: ['provider/new-model'] } }).where(eq(agents.id, 'lead')).run();
     execute.mockImplementationOnce(async (request) => {
-      expect(request.publicModelId).toEqual(['provider/new-model']);
+      expect(request.publicModelId).toEqual(['provider/model']);
       expect(request.initialMessages).toEqual([...saved.modelMessages, { role: 'user', content: 'Change the title' }]);
       return 'Revised version';
     });
@@ -239,6 +239,12 @@ describe('Agent-selected collaboration', () => {
     const runs = db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).all();
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ id: 'air_original', resource: 'execution', metadata: { task: 'Original', status: 'completed', output: 'Revised version' } });
+    db.insert(agentExecutions).values({ id: 'fresh-execution', workspaceId: 'workspace_personal', agentId: 'lead' }).run();
+    execute.mockImplementationOnce(async (request) => {
+      expect(request.publicModelId).toEqual(['provider/new-model']);
+      return 'Fresh version';
+    });
+    await service.run('workspace_personal', 'fresh-execution', 'lead', 'Fresh task', new AbortController().signal);
   });
 
   it('persists live activity and partial output while a run is in progress', async () => {

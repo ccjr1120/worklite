@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, BadRequestException } from '@nestjs/common';
 import type { Request } from 'express';
-import type { ChatConversationRecordSection, AnswerAgentQuestionRequest, DispatchChatRequest, SaveChatMemoryRequest, SteerProjectTaskRequest, UpdateChatMemoryRequest } from '@worklite/contracts';
+import type { ChatInboundEnvelope, ChatConversationRecordSection, AnswerAgentQuestionRequest, DispatchChatRequest, SaveChatMemoryRequest, SteerProjectTaskRequest, UpdateChatMemoryRequest } from '@worklite/contracts';
 import { ChatDispatchService } from './chat-dispatch.service';
 import { ChatConversationsService } from './chat-conversations.service';
 import { ChatMemoriesService } from './chat-memories.service';
@@ -54,6 +54,9 @@ export class ChatDispatchController {
     return this.executions.steerProjectTask(request, 'personal', id, text);
   }
 
+  @Post('conversations')
+  createConversation(@Req() request: Request) { return this.executions.createConversation(request, 'personal'); }
+
   @Get('conversations')
   list(@Req() request: Request, @Query() query: { cursor?: string; search?: string }) {
     return this.conversations.list(request, query);
@@ -67,6 +70,14 @@ export class ChatDispatchController {
 
   @Get('conversations/:id/records/entries')
   recordPage(@Req() request: Request, @Param('id') id: string, @Query('section') section: ChatConversationRecordSection, @Query('cursor') cursor?: string) { return this.conversations.recordPage(request, id, section, cursor); }
+
+  @Post('conversations/:id/input')
+  receive(@Req() request: Request, @Param('id') id: string, @Body() input: ChatInboundEnvelope) { return this.dispatches.receive(request, id, input); }
+
+  @Post('conversations/:id/terminate')
+  terminate(@Req() request: Request, @Param('id') id: string) {
+    return this.executions.terminateConversation(request, 'personal', id);
+  }
 
   @Post('conversations/:id/summarize')
   summarize(@Req() request: Request, @Param('id') id: string) { return this.conversations.summarize(request, id); }

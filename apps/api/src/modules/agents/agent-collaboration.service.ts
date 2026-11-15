@@ -1,9 +1,10 @@
+import { decryptSecret } from '../connections/connection-secrets';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { chatDeliveryPolicy } from './chat-delivery-policy';
 import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { platformInputIssues } from './platform-failure';
-import { encodeMessageState, patchExecutionMessages, executionUpdates, agentExecutionColumns, normalizeAgentModelMessages, agentCapabilityResults, artifacts, auditLogs, agentExecutions, agentMcpServers, agentPendingActions, agents, agentSkills, agentToolCalls, skillFiles, skills, type Database } from '@worklite/db';
+import { encodeMessageState, patchExecutionMessages, executionUpdates, agentExecutionColumns, normalizeAgentModelMessages, agentCapabilityResults, artifacts, auditLogs, agentExecutions, mcpServers, agentMcpServers, agentPendingActions, agents, agentSkills, agentToolCalls, skillFiles, skills, type Database, type StoredAgentDefinitionSnapshot } from '@worklite/db';
 
 import { AgentActionsService } from './agent-actions.service';
 import { agentFiles } from './agent-file-store';
@@ -16,7 +17,7 @@ import { isAbsolute } from 'node:path';
 import { ProjectExecutorService } from './project-executor.service';
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { AgentRunView } from '@worklite/contracts';
 import type { Request } from 'express';
 
@@ -63,7 +64,7 @@ const CAPABILITY_TOOL: GatewayToolDefinition = { name: 'use_capability', descrip
 
 type InvocationState = { messages?: GatewayAgentMessage[]; resumeId?: string };
 
-type AgentSnapshot = { agent: typeof agents.$inferSelect; skills: Array<{ id: string; name: string; instructions: string; files: Array<{ path: string; content: string }> }>; serverIds: string[] };
+type AgentSnapshot = StoredAgentDefinitionSnapshot;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 function required(value: unknown, name: string): string { if (typeof value !== 'string' || !value.trim()) throw new BadRequestException(`${name} is required.`); return value; }
 
@@ -147,6 +148,31 @@ export class AgentCollaborationService {
     return rows.filter((agent) => catalog ? catalog.get(agent.id)?.parentId === null : !privateIds.has(agent.id)).map((agent) => ({ id: agent.id, name: agent.name, responsibility: agent.responsibility }));
   }
 
+  captureDefinitions(workspaceId: string, agentId: string): StoredAgentDefinitionSnapshot[] {
+    const catalog = agentFiles(this.db);
+    catalog?.refresh(workspaceId);
+    // Freeze the complete reachable directory before invoking any model or tool.
+    const directory = new Map<string, AgentSnapshot>();
+    const capture = (id: string, ancestors: string[]) => {
+      if (ancestors.includes(id)) throw new BadRequestException('Sub-Agent assignments contain a cycle.');
+      if (directory.has(id)) return;
+      const agent = this.db.select().from(agents).where(and(eq(agents.id, id), eq(agents.workspaceId, workspaceId), eq(agents.kind, 'custom'))).get();
+      if (!agent || (catalog && !catalog.get(id))) throw new BadRequestException('The selected Agent must be available in this workspace.');
+      const assigned = this.db.select({ id: skills.id, name: skills.name, instructions: skills.instructions, validation: skills.validation }).from(agentSkills).innerJoin(skills, eq(skills.id, agentSkills.skillId)).where(and(eq(agentSkills.agentId, id), eq(skills.workspaceId, workspaceId))).all();
+      if (!catalog && assigned.some((skill) => skill.validation !== 'valid')) throw new BadRequestException('An assigned Skill is invalid.');
+      const fileEntry = catalog?.get(id);
+      directory.set(id, fileEntry ? { agent, skills: fileEntry.skills, serverIds: fileEntry.serverIds } : { agent, skills: assigned.map((skill) => ({ ...skill, files: this.db.select({ path: skillFiles.path, content: skillFiles.content }).from(skillFiles).where(eq(skillFiles.skillId, skill.id)).all() })), serverIds: this.db.select({ id: agentMcpServers.mcpServerId }).from(agentMcpServers).where(eq(agentMcpServers.agentId, id)).all().map((row) => row.id) });
+      const snapshot = directory.get(id)!;
+      snapshot.mcpServers = snapshot.serverIds.length ? this.db.select({ id: mcpServers.id, name: mcpServers.name, endpoint: mcpServers.endpoint, authSecret: mcpServers.authSecret, allowedTools: mcpServers.allowedToolNames }).from(mcpServers).where(and(eq(mcpServers.workspaceId, workspaceId), inArray(mcpServers.id, snapshot.serverIds))).all() : [];
+      for (const child of agent.collaboration?.subAgentIds ?? []) capture(child, [...ancestors, id]);
+    };
+    this.db.transaction(() => {
+      capture(agentId, []);
+      if (!this.list(workspaceId).some((agent) => agent.id === agentId)) throw new BadRequestException('Select a top-level Agent. Sub-Agents are private to their owning Agent.');
+    });
+    return [...directory.values()];
+  }
+
   async run(workspaceId: string, executionId: string, agentId: string, task: unknown, signal: AbortSignal, onTextDelta?: (delta: string) => void | Promise<void>, projectDirectory?: string, rootToolCallId?: string, preferredRootRunId?: string): Promise<string> {
     const owner = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).get();
     if (!owner) throw new NotFoundException('Agent execution not found.');
@@ -163,24 +189,13 @@ export class AgentCollaborationService {
     }
     let persistedOwnerState = encodeMessageState(owner.modelMessages);
     const catalog = agentFiles(this.db);
-    catalog?.refresh(workspaceId);
-    // Freeze the complete reachable directory before invoking any model or tool.
-    const directory = new Map<string, AgentSnapshot>();
-    const capture = (id: string, ancestors: string[]) => {
-      if (ancestors.includes(id)) throw new BadRequestException('Sub-Agent assignments contain a cycle.');
-      if (directory.has(id)) return;
-      const agent = this.db.select().from(agents).where(and(eq(agents.id, id), eq(agents.workspaceId, workspaceId), eq(agents.kind, 'custom'))).get();
-      if (!agent || (catalog && !catalog.get(id))) throw new BadRequestException('The selected Agent must be available in this workspace.');
-      const assigned = this.db.select({ id: skills.id, name: skills.name, instructions: skills.instructions, validation: skills.validation }).from(agentSkills).innerJoin(skills, eq(skills.id, agentSkills.skillId)).where(and(eq(agentSkills.agentId, id), eq(skills.workspaceId, workspaceId))).all();
-      if (!catalog && assigned.some((skill) => skill.validation !== 'valid')) throw new BadRequestException('An assigned Skill is invalid.');
-      const fileEntry = catalog?.get(id);
-      directory.set(id, fileEntry ? { agent, skills: fileEntry.skills, serverIds: fileEntry.serverIds } : { agent, skills: assigned.map((skill) => ({ ...skill, files: this.db.select({ path: skillFiles.path, content: skillFiles.content }).from(skillFiles).where(eq(skillFiles.skillId, skill.id)).all() })), serverIds: this.db.select({ id: agentMcpServers.mcpServerId }).from(agentMcpServers).where(eq(agentMcpServers.agentId, id)).all().map((row) => row.id) });
-      for (const child of agent.collaboration?.subAgentIds ?? []) capture(child, [...ancestors, id]);
-    };
-    this.db.transaction(() => {
-      capture(agentId, []);
-      if (!this.list(workspaceId).some((agent) => agent.id === agentId)) throw new BadRequestException('Select a top-level Agent. Sub-Agents are private to their owning Agent.');
-    });
+    const captured = owner.definitionSnapshot ?? this.captureDefinitions(workspaceId, agentId);
+    if (!owner.definitionSnapshot) this.db.update(agentExecutions).set({ definitionSnapshot: captured }).where(eq(agentExecutions.id, executionId)).run();
+    const directory = new Map(captured.map((snapshot) => [snapshot.agent.id, snapshot]));
+    if (!directory.has(agentId)) throw new BadRequestException('The selected Agent is not available in this execution snapshot.');
+    const runtimes = (snapshot: AgentSnapshot, ids: string[]) => snapshot.mcpServers
+      ? snapshot.mcpServers.filter((server) => ids.includes(server.id) && server.endpoint.trim()).map((server) => ({ id: server.id, name: server.name, endpoint: server.endpoint, ...(server.authSecret ? { authToken: decryptSecret(server.authSecret) } : {}), allowedTools: server.allowedTools }))
+      : this.resources.workflowMcpRuntimes(workspaceId, ids);
     const inbox = { workspaceId, agentId, messages: [] as string[], changed: new AbortController() };
     const takeMessages = () => {
       const messages = inbox.messages.splice(0);
@@ -436,7 +451,7 @@ export class AgentCollaborationService {
               if (input.arguments !== undefined && (!Array.isArray(input.arguments) || !input.arguments.every((value) => typeof value === 'string'))) throw new BadRequestException('arguments must be a string array.');
               output = await this.invocations.executeAssignedTool({
                 workspaceId, publicModelId: [], systemPrompt: '', context: null, skills: child.skills,
-                mcpRuntimes: await this.resources.workflowMcpRuntimes(workspaceId, child.serverIds),
+                mcpRuntimes: await runtimes(child, child.serverIds),
                 builtinToolNames: childTools, projectDirectory: childDirectory, signal,
                 onSkillScript: (activity) => {
                   skillCalls.push(activity);
@@ -554,7 +569,7 @@ export class AgentCollaborationService {
         try {
         signal.throwIfAborted();
         const result = await this.executors.execute({ owner: 'agent', workspaceId, model, modelParameters: config.modelParameters?.[model ?? ''] ?? agent.modelParameters ?? undefined, launch,
-          runtimeSession: { resumeId: instance?.resumeId ?? state.resumeId, onSession: async (sessionId: string) => { state.resumeId = sessionId; saveState(); if (instance) instance.resumeId = sessionId; } }, projectDirectory: workingDirectory, systemPrompt: `${systemPrompt}\n\nUse the worklite_agent_tools MCP server for assigned sub-Agents and capabilities. Native sub-Agent tools do not grant access to other WorkLite Agents.`, input: instance?.resumeId ? 'Continue the interrupted task from the saved session. Inspect the current files and tool evidence before retrying any interrupted action; do not repeat uncertain external effects.' : JSON.stringify(resolve(context)), skills: invocationSkills, mcpServers: [...await this.resources.workflowMcpRuntimes(workspaceId, serverIds), ...(bridge ? [{ ...bridge.runtime, id: 'agent_tools', name: 'Assigned Agent tools' }] : [])], signal, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId }, approvalPolicy: agent.runtime.approvalPolicy ?? 'auto', onTextDelta: ancestors.length === 0 ? onTextDelta : undefined,
+          runtimeSession: { resumeId: instance?.resumeId ?? state.resumeId, onSession: async (sessionId: string) => { state.resumeId = sessionId; saveState(); if (instance) instance.resumeId = sessionId; } }, projectDirectory: workingDirectory, systemPrompt: `${systemPrompt}\n\nUse the worklite_agent_tools MCP server for assigned sub-Agents and capabilities. Native sub-Agent tools do not grant access to other WorkLite Agents.`, input: instance?.resumeId ? 'Continue the interrupted task from the saved session. Inspect the current files and tool evidence before retrying any interrupted action; do not repeat uncertain external effects.' : JSON.stringify(resolve(context)), skills: invocationSkills, mcpServers: [...await runtimes(snapshot, serverIds), ...(bridge ? [{ ...bridge.runtime, id: 'agent_tools', name: 'Assigned Agent tools' }] : [])], signal, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId }, approvalPolicy: agent.runtime.approvalPolicy ?? 'auto', onTextDelta: ancestors.length === 0 ? onTextDelta : undefined,
           // Bind the command as soon as Codex starts, including failures before any
           // usage arrives. Later cumulative snapshots replace this invocation's usage.
           onEvent: (event) => {
@@ -596,7 +611,7 @@ export class AgentCollaborationService {
           return undefined;
         },
         workspaceId, publicModelId: models, modelParameters: agent.modelParameters ?? undefined, modelParametersByModel: config.modelParameters, context: workingDirectory ? { task: resolve(context), projectDirectory: workingDirectory } : resolve(context), skills: invocationSkills,
-        mcpRuntimes: await this.resources.workflowMcpRuntimes(workspaceId, serverIds), builtinToolNames, projectDirectory: workingDirectory, signal,
+        mcpRuntimes: await runtimes(snapshot, serverIds), builtinToolNames, projectDirectory: workingDirectory, signal,
         systemPrompt,
         managedTools: tools, jsonOutput: config?.outputFormat === 'json', limits: { maxToolRounds: ancestors.length ? 20 : 40, maxToolCalls: ancestors.length ? 32 : 64, ...config.limits, budgetReminderAtRound: Math.max(1, Math.floor((config.limits.maxToolRounds ?? (ancestors.length ? 20 : 40)) * 0.7)) }, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId },
         onTextDelta: async (delta) => {

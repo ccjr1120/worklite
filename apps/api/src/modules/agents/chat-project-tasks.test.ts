@@ -114,7 +114,7 @@ describe('ChatProjectTasksService.capture workspace behavior', () => {
   const DDL = [
     'CREATE TABLE workspaces (id text PRIMARY KEY NOT NULL)',
     'CREATE TABLE agents (id text PRIMARY KEY NOT NULL)',
-    `CREATE TABLE agent_executions (
+    `CREATE TABLE agent_executions (definition_snapshot TEXT, conversation_id TEXT,
       queued_messages text NOT NULL DEFAULT '[]',
       usage text NOT NULL DEFAULT '{}',
       execution_authorization text, capability_snapshot text, project_directory text,

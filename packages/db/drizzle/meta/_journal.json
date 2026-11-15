@@ -610,6 +610,13 @@
       "when": 1795800000003,
       "tag": "0087_remove_retired_channel",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1795800000004,
+      "tag": "0088_chat_conversation_lifecycle",
+      "breakpoints": true
     }
   ]
 }

@@ -56,6 +56,14 @@ collaboration:
 
 迁移状态记录在数据库中。移动目录时需要同时调整 `WORKLITE_AGENTS_DIR` 和迁移记录中的根路径；只修改环境变量会拒绝启动，避免误导入另一套配置。
 
+## Chat 会话生命周期
+
+会话与当前模型轮次分别保存：`chat_conversation_sessions` 保存 `active / terminating / terminated`，执行通过 `conversationId` 绑定母会话。`POST /api/chat/conversations` 创建空会话，不调用模型、不影响已有会话；`POST /api/chat/conversations/:id/terminate` 接收会话 ID，先统一封锁全部执行与出站，再停止并等待各运行时清理，收回待答，最后标记已终止。清理失败会保留整会话封锁，重试同一接口或重启后继续清理，不返回部分成功。历史保留只读，已完成执行的状态和结果不被取消覆盖。
+
+渠道通过 `ChatDispatchService.registerChannel(instanceId)` 获取自己的 Chat 端口，提供创建、入站、派发、终止与统一输出订阅。Web 默认使用 `web`；微信使用 `wechat`，开新对话前先终止旧会话，关闭提示由微信自己发送。`POST /api/chat/conversations/:id/input` 接受 Chat 定义的入站信封：`message`（文本和附件引用）、`answer`、`authorization_result`、`reconnect_result`。回答和恢复结果必须绑定原 `questionId`。原 `/api/chat/dispatch` 继续兼容；渠道负责渲染、传输与重试，订阅异常不会阻断其他订阅者。
+
+Agent 的完整定义、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获；继续原执行保留快照，新执行使用最新定义。Chat 自身每轮重新装配共享配置。Agent 提问时执行和母会话同步挂起，用户从会话回答后原执行继续；取消单执行只撤回它所属的问题，终止整会话则撤回所有问题并停止后续投递。
+
 ## Agent → Chat 投递
 
 Agent 使用 `send_chat_message` 向所属 Chat 投递 `note`、结构化 `progress`、`question`、`result` 或 `artifact`。工具由执行上下文绑定目标会话，不接受会话或执行 ID；投递仅追加 Agent 侧事件，不唤醒 Chat 模型，不伪造用户消息。`question` 与待回答记录、等待状态在同一事务中提交，回答继续原执行。

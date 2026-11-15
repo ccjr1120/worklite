@@ -417,6 +417,7 @@ export type StoredAgentPlanStep = {
 
 export type StoredAgentPendingQuestion = {
   chatMessageExecutionId?: string;
+  ownerExecutionId?: string;
   runtimeInteractionId?: string;
   action?: 'new_conversation' | 'confirm_execution';
   id: string;
@@ -500,14 +501,33 @@ export type StoredAgentExecutionUsage = {
   model?: string;
 };
 
+/** Persistent conversation lifecycle, independent of the status of its current model turn. */
+export const chatConversationSessions = sqliteTable('chat_conversation_sessions', {
+  instanceId: text('instance_id').notNull().default('web'),
+  id: text('id').primaryKey(),
+  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  state: text('state').$type<'active' | 'terminating' | 'terminated'>().notNull().default('active'),
+  createdAt: timestamp('created_at'),
+  terminatedAt: integer('terminated_at', { mode: 'timestamp_ms' }),
+});
+
+export type StoredAgentDefinitionSnapshot = {
+  mcpServers?: StoredChatCapabilities['mcpServers'];
+  agent: typeof agents.$inferSelect;
+  skills: Array<{ id: string; name: string; instructions: string; files: Array<{ path: string; content: string }> }>;
+  serverIds: string[];
+};
+
 export const agentExecutions = sqliteTable('agent_executions', {
+  definitionSnapshot: packedJson<StoredAgentDefinitionSnapshot[] | null>('definition_snapshot'),
+  conversationId: text('conversation_id').references(() => chatConversationSessions.id),
   usage: text('usage', { mode: 'json' }).$type<StoredAgentExecutionUsage>().notNull().default({}),
   queuedMessages: text('queued_messages', { mode: 'json' }).$type<Array<{ id: string; message: string; mode: 'steering' | 'follow_up'; createdAt: string }>>().notNull().default([]),
   projectDirectory: text('project_directory'),
   executionAuthorization: text('execution_authorization', { mode: 'json' }).$type<StoredChatExecutionAuthorization | null>(),
   capabilitySnapshot: packedJson<StoredChatCapabilities | null>('capability_snapshot'),
   id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), status: text('status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>().notNull().default('running'), phase: text('phase').$type<'model' | 'skill' | 'recovery'>().notNull().default('model'), errorCode: text('error_code').$type<'provider' | 'provider_request' | 'invalid_request' | 'invalid_tool_request' | 'incomplete_tool_request' | 'missing_tool_results' | 'too_many_tool_calls' | 'skill' | 'mcp' | 'restarted' | 'internal'>(), modelMessages: text('model_messages', { mode: 'json' }).$type<StoredAgentModelMessage[]>().notNull().default([]), displayMessages: text('display_messages', { mode: 'json' }).$type<StoredAgentDisplayMessage[]>().notNull().default([]), plan: text('plan', { mode: 'json' }).$type<StoredAgentPlanStep[]>().notNull().default([]), pendingQuestion: text('pending_question', { mode: 'json' }).$type<StoredAgentPendingQuestion | null>(), contextDropped: integer('context_dropped').notNull().default(0), error: text('error'), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
-}, (table) => [index('agent_executions_workspace_agent_updated_idx').on(table.workspaceId, table.agentId, table.updatedAt)]);
+}, (table) => [index('agent_executions_conversation_idx').on(table.conversationId), index('agent_executions_workspace_agent_updated_idx').on(table.workspaceId, table.agentId, table.updatedAt)]);
 
 export const agentExecutionEvents = sqliteTable('agent_execution_events', {
   executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),

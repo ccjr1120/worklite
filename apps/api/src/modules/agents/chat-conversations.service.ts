@@ -1,3 +1,4 @@
+import { conversationState } from './chat-conversation-lifecycle';
 import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
 
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -51,7 +52,7 @@ export class ChatConversationsService {
     });
     const activeBackground = await activeChatBackgroundExecutionIds(this.db, workspace.id, rows.map((row) => row.id));
     const items: ChatConversation[] = rows.map((row) => ({
-      id: row.id, executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id)),
+      id: row.id, state: conversationState(this.db, workspace.id, row.id), executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id)),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     }));
     const tasks = await pageWindow(window, chatSubmissions.updatedAt, !search, (bound, limit) => {
@@ -99,7 +100,7 @@ export class ChatConversationsService {
     const pendingReceipts = !recordsOverview && row ? channelReceipts(this.db, workspace.id, row.id, { pending: true }).reverse()
       .map((receipt) => ({ id: receipt.id, text: receipt.payload.text as string, status: receipt.status as 'queued' | 'failed', error: receipt.error, createdAt: receipt.createdAt })) : [];
     const conversation: ChatConversation = {
-      id, executionId: execution?.id ?? null,
+      id, ...(execution ? { state: conversationState(this.db, workspace.id, id) } : {}), executionId: execution?.id ?? null,
       title: execution?.messages.find((message) => message.role === 'user')?.content ?? standalone?.message ?? '',
       status: execution?.conversationStatus ?? execution?.status ?? (standalone!.error ? 'failed' : 'task'),
       createdAt: execution?.createdAt ?? standalone!.createdAt.toISOString(), updatedAt: execution?.updatedAt ?? standalone!.updatedAt.toISOString(),

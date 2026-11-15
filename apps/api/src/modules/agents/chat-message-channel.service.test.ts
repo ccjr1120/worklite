@@ -28,6 +28,23 @@ beforeEach(async () => {
 afterEach(() => db.$client.close());
 
 describe('bound Agent → Chat delivery', () => {
+  it('isolates channel subscriber failures and preserves canonical output for other channels', async () => {
+    service.subscribe(() => { throw new Error('transport failed'); });
+    const received: unknown[] = [];
+    service.subscribe((event) => received.push(event));
+    expect(await service.send(source, note)).toMatchObject({ status: 'accepted' });
+    expect(received).toHaveLength(1);
+    expect(row().displayMessages.at(-1)!.content).toBe('实质发现');
+  });
+  it('accepts an answer arriving during publication without losing the execution waiter', async () => {
+    service.subscribe((event) => {
+      if (event.data.kind === 'agent_message' && event.data.format === 'question') service.answer(source.workspaceId, 'chat', event.data.messageId, 'Immediate answer');
+    });
+    const result = await service.execute(source, { format: 'question', payload: { question: 'Ready?' } }, new AbortController().signal);
+    expect(JSON.parse(result)).toMatchObject({ answer: 'Immediate answer' });
+    expect(row().pendingQuestion).toBeNull();
+    expect(row('worker').status).toBe('running');
+  });
   it('appends assistant provenance without changing turn state, model context or queued input', async () => {
     db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
     const before = row(); const receipt = await service.send(source, note);

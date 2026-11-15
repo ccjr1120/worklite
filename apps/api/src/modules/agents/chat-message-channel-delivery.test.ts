@@ -56,7 +56,7 @@ describe('structured delivery windows', () => {
     const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get } as never, {} as never);
     const view = await views.get({} as never, executionId);
     expect(Object.keys(view).sort()).toEqual(['conversation', 'execution', 'pendingReceipts', 'submissions']);
-    expect(Object.keys(view.conversation).sort()).toEqual(['createdAt', 'executionId', 'id', 'status', 'title', 'updatedAt']);
+    expect(Object.keys(view.conversation).sort()).toEqual(['createdAt', 'executionId', 'id', 'state', 'status', 'title', 'updatedAt']);
     expect(view.execution!.messages).toHaveLength(1);
     expect(view.execution!.messages[0].content).toBe(input.payload.text);
     expect(pushed).toHaveLength(1);

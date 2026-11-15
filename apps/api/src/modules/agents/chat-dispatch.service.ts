@@ -1,8 +1,9 @@
+import { assertConversationActive } from './chat-conversation-lifecycle';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Request } from 'express';
-import type { ChatTaskReference, DispatchChatRequest, DispatchChatResponse } from '@worklite/contracts';
-import { agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
+import type { ChatInboundEnvelope, ChatTaskReference, DispatchChatRequest, DispatchChatResponse } from '@worklite/contracts';
+import { auditLogs, agentExecutionEvents, agentExecutions, chatConversationSessions, chatSubmissions, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { AgentExecutionsService } from './agent-executions.service';
@@ -21,15 +22,41 @@ export class ChatDispatchService {
     private readonly executions: AgentExecutionsService,
   ) {}
 
-  dispatch(request: Request, input: DispatchChatRequest): Promise<DispatchChatResponse> {
-    const current = this.pending.get(input?.submissionId);
+  /** One registered Chat port per channel; output subscriptions all observe canonical events. */
+  registerChannel(instanceId: string) {
+    if (!/^[a-z][a-z0-9_-]{0,79}$/.test(instanceId)) throw new BadRequestException('Invalid Chat instance id.');
+    return {
+      dispatch: (request: Request, input: DispatchChatRequest) => this.dispatch(request, input, instanceId),
+      receive: (request: Request, conversationId: string, input: ChatInboundEnvelope) => this.receive(request, conversationId, input, instanceId),
+      create: (request: Request) => this.executions.createConversation(request, 'personal', instanceId),
+      terminate: (request: Request, conversationId: string) => this.executions.terminateConversation(request, 'personal', conversationId),
+      subscribe: (listener: Parameters<AgentExecutionsService['subscribe']>[0]) => this.executions.subscribe(listener),
+    };
+  }
+
+  async receive(request: Request, conversationId: string, envelope: ChatInboundEnvelope, instanceId = 'web'): Promise<DispatchChatResponse> {
+    if (!envelope || typeof envelope.id !== 'string' || !envelope.id.trim() || typeof envelope.text !== 'string' || !['message', 'answer', 'authorization_result', 'reconnect_result'].includes(envelope.kind)) throw new BadRequestException('Invalid Chat input envelope.');
+    if (envelope.kind !== 'message' && (typeof envelope.questionId !== 'string' || !envelope.questionId.trim())) throw new BadRequestException('A questionId is required for an answer or recovery result.');
+    let message = envelope.text;
+    if (envelope.kind === 'message' && envelope.attachments) {
+      if (!Array.isArray(envelope.attachments) || envelope.attachments.some((item) => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || typeof item.url !== 'string' || !['image', 'file'].includes(item.kind) || !/^\/api\/(?:chat\/attachments|artifacts)\//.test(item.url))) throw new BadRequestException('Invalid Chat attachment reference.');
+      for (const item of envelope.attachments) message += `\n\n${item.kind === 'image' ? '!' : ''}[${item.name.replace(/[[\]\\\r\n]/g, '_')}](${item.url})`;
+    }
+    const response = await this.dispatch(request, { submissionId: envelope.id, executionId: conversationId, message, target: { kind: 'conversation' }, ...(envelope.kind === 'message' ? {} : { questionId: envelope.questionId }), ...('recoveryDecision' in envelope ? { recoveryDecision: envelope.recoveryDecision } : {}) }, instanceId);
+    const workspace = await this.workspaces.getWorkspace(request, 'personal');
+    this.db.insert(auditLogs).values({ id: `chat_input:${instanceId}:${envelope.id}`, workspaceId: workspace.id, action: 'chat.input', resource: conversationId, metadata: { instanceId, envelope } }).onConflictDoNothing().run();
+    return response;
+  }
+
+  dispatch(request: Request, input: DispatchChatRequest, instanceId = 'web'): Promise<DispatchChatResponse> {
+    const current = this.pending.get(`${instanceId}:${input?.submissionId}`);
     if (current) return current;
-    const task = this.accept(request, input).finally(() => this.pending.delete(input.submissionId));
-    this.pending.set(input.submissionId, task);
+    const task = this.accept(request, input, instanceId).finally(() => this.pending.delete(`${instanceId}:${input.submissionId}`));
+    this.pending.set(`${instanceId}:${input.submissionId}`, task);
     return task;
   }
 
-  private async accept(request: Request, input: DispatchChatRequest): Promise<DispatchChatResponse> {
+  private async accept(request: Request, input: DispatchChatRequest, instanceId: string): Promise<DispatchChatResponse> {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     if (!input?.submissionId?.trim() || typeof input.message !== 'string' || !input.target) throw new BadRequestException('A stable submission id, message and target are required.');
     if (input.target.kind === 'workflow' || input.target.kind === 'coder') throw new BadRequestException('Workflow and Coding Team tasks have moved to Agents. Use inspect_agents and run_agent.');
@@ -38,10 +65,18 @@ export class ChatDispatchService {
       const [execution] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions)
         .where(and(eq(agentExecutions.id, input.executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
       if (!execution) throw new NotFoundException('Chat conversation not found.');
+      assertConversationActive(this.db, workspace.id, input.executionId);
+      const session = this.db.select().from(chatConversationSessions).where(and(eq(chatConversationSessions.id, input.executionId), eq(chatConversationSessions.workspaceId, workspace.id))).get();
+      if (session && session.instanceId !== instanceId) throw new ConflictException('This conversation belongs to another Chat instance.');
     }
     await this.db.insert(chatSubmissions).values({ id: input.submissionId, workspaceId: workspace.id, executionId: input.executionId, message: input.message, target: input.target }).onConflictDoNothing();
     const [submission] = await this.db.select().from(chatSubmissions).where(eq(chatSubmissions.id, input.submissionId)).limit(1);
     if (submission.workspaceId !== workspace.id || submission.message !== input.message || JSON.stringify(submission.target) !== JSON.stringify(input.target)) throw new ConflictException('The submission id already belongs to another request.');
+    if (input.executionId && submission.executionId && submission.executionId !== input.executionId) throw new ConflictException('The submission id already belongs to another conversation.');
+    if (submission.reference?.kind === 'conversation') {
+      const owner = this.db.select().from(chatConversationSessions).where(eq(chatConversationSessions.id, submission.reference.executionId)).get();
+      if (owner && owner.instanceId !== instanceId) throw new ConflictException('The submission id already belongs to another Chat instance.');
+    }
     if (submission.reference) return { submissionId: submission.id, reference: submission.reference };
     const bind = (transaction: Transaction, reference: ChatTaskReference) => {
       transaction.update(chatSubmissions).set({ reference, error: null, updatedAt: new Date() }).where(eq(chatSubmissions.id, submission.id)).run();
@@ -60,6 +95,7 @@ export class ChatDispatchService {
               transaction.update(chatSubmissions).set({ reference: { ...row.reference, untilMessageId: previous?.messages.at(-1)?.id ?? null, completionStatus: previous?.status === 'waiting_for_input' ? 'completed' : previous?.status ?? current.status, completionError: previous?.error ?? null }, settled: false, deliveryFingerprint: null }).where(eq(chatSubmissions.id, row.id)).run();
             }
           }
+          transaction.update(chatConversationSessions).set({ instanceId }).where(eq(chatConversationSessions.id, executionId)).run();
           transaction.update(chatSubmissions).set({ executionId }).where(eq(chatSubmissions.id, submission.id)).run();
           const boundary = transaction.select({ sequence: sql<number>`coalesce(max(${agentExecutionEvents.sequence}), 0)` }).from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, executionId)).get();
           bind(transaction, { kind: 'conversation', executionId, afterMessageId, afterSequence: boundary?.sequence ?? 0 });

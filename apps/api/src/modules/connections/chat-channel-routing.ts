@@ -1,3 +1,4 @@
+import { conversationState } from '../agents/chat-conversation-lifecycle';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import type { ChatChannelBinding } from '@worklite/contracts';
@@ -8,6 +9,7 @@ type Reader = Pick<Database, 'select'>;
 
 /** Channels own their routes; a conversation and its messages have no transport identity. */
 export function conversationChannelBindings(db: Reader, workspaceId: string, conversationId: string): ChatChannelBinding[] {
+  if (conversationState(db, workspaceId, conversationId) !== 'active') return [];
   return db.select({ id: externalChats.id, workspaceId: externalChats.workspaceId, channel: externalChats.channel,
     conversationId: externalChats.executionId, externalId: externalChats.externalId }).from(externalChats)
     .where(and(eq(externalChats.workspaceId, workspaceId), eq(externalChats.executionId, conversationId))).all()

@@ -27,6 +27,8 @@ beforeEach(() => {
     execution_id TEXT NOT NULL, sequence INTEGER NOT NULL, kind TEXT NOT NULL,
     data TEXT NOT NULL, created_at INTEGER, PRIMARY KEY (execution_id, sequence)
   ); CREATE TABLE maintenance_writes (value INTEGER);`);
+  db.$client.exec(`CREATE TABLE agent_executions (id TEXT PRIMARY KEY, workspace_id TEXT, conversation_id TEXT);
+    CREATE TABLE chat_conversation_sessions (id TEXT PRIMARY KEY, workspace_id TEXT, state TEXT);`);
   maintenance = createDb(path);
   maintenance.$client.pragma('busy_timeout = 1');
   logger.error.mockClear();

@@ -53,6 +53,22 @@ async function settled(id: string) {
 }
 
 describe('runtime-backed Agent execution API', () => {
+  it('binds an engine question and its parent session together, then resumes the original engine from the session answer', async () => {
+    const { agent, adapter } = await setup(async (turn) => `Selected: ${await turn.onQuestion!('Which branch?')}`);
+    const conversation = await executions.createConversation(request, 'personal');
+    const execution = await executions.create(request, 'personal', agent.id, { message: 'Work' }, (tx, id) => {
+      tx.update(agentExecutions).set({ conversationId: conversation.id }).where(eq(agentExecutions.id, id)).run();
+    });
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.status).toBe('waiting_for_input'));
+    const parent = await executions.get(request, 'personal', 'agt_system_helper_chat', conversation.id);
+    expect(parent.pendingQuestion!.ownerExecutionId).toBe(execution.id);
+    expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion!.id).toBe(parent.pendingQuestion!.id);
+    await executions.answer(request, 'personal', 'agt_system_helper_chat', conversation.id, { questionId: parent.pendingQuestion!.id, answer: 'main' });
+    expect((await settled(execution.id)).displayMessages.at(-1)!.content).toBe('Selected: main');
+    expect((await executions.get(request, 'personal', 'agt_system_helper_chat', conversation.id)).pendingQuestion).toBeNull();
+    expect(adapter.execute).toHaveBeenCalledOnce();
+  });
+
   it.each(['codex', 'claude'] as const)('continues a migrated %s lead with assigned tools in its original root engine session', async (kind) => {
     let ready = false;
     let turns = 0;

@@ -69,7 +69,7 @@ export function monitorFailureState(failures: number, failingForMs: number): { s
 // trimming) rather than semantic: a message is either the command or an ordinary request, so
 // the adapter can start a new conversation without ever handing the command to the model.
 const NEW_CONVERSATION_COMMANDS = new Set(['新对话', '/新对话', '／新对话']);
-export const WECHAT_NEW_CONVERSATION_REPLY = '已开启新对话。';
+export const WECHAT_NEW_CONVERSATION_REPLY = '旧会话已关闭，已开启新对话。';
 export function isWechatNewConversationCommand(text: string): boolean {
   return NEW_CONVERSATION_COMMANDS.has(text.trim());
 }
@@ -82,6 +82,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   private readonly fetchImpl: FetchLike = ((input, init) => fetch(input, init)) as FetchLike;
   private timer?: ReturnType<typeof setInterval>;
   private monitorAbort?: AbortController;
+  private chatInstance?: ReturnType<ChatDispatchService['registerChannel']>;
   private busy = false;
   private stopped = false;
   private generation = 0;
@@ -107,6 +108,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     if (process.env.WORKLITE_PREFLIGHT === '1') return;
+    this.chatInstance = this.dispatches.registerChannel('wechat');
     await this.connect();
   }
 
@@ -414,14 +416,11 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     ));
   }
 
-  // "新对话" mirrors Web's New Conversation navigation: it only moves this channel off its
-  // current execution, so the next real message creates the new conversation lazily. The old
-  // execution keeps running (or stays inspectable) with its history and task evidence intact.
-  // The receipt is single-use, so a redelivered platform message cannot unbind a conversation
-  // the user started afterwards, and it is marked done so the delivery worker never forwards
-  // the command text to the Agent.
+  // WeChat has one session slot: stop the entire old session before releasing its route.
   private async startNewConversationFromCommand(chat: typeof externalChats.$inferSelect, message: ILinkInboundMessage): Promise<void> {
     const eventId = `message:${message.messageId}`;
+    if (this.db.select({ id: wechatEvents.id }).from(wechatEvents).where(eq(wechatEvents.id, eventId)).get()) return;
+    if (chat.executionId) await this.executions.terminateConversation(request, 'personal', chat.executionId);
     let accepted = false;
     this.db.transaction((transaction) => {
       const boundary = transaction.select({ value: sql<number>`coalesce(max(chat_submissions.rowid), 0)` }).from(chatSubmissions).where(eq(chatSubmissions.chatId, chat.id)).get()!.value;
@@ -533,7 +532,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     const [chat] = await this.db.select().from(externalChats).where(eq(externalChats.id, chatId)).limit(1);
     await this.db.insert(chatSubmissions).values({ id: input.submissionId, workspaceId: chat.workspaceId, chatId, executionId: input.executionId, message: input.message, target: input.target }).onConflictDoNothing();
     if (!await this.deliveryOpen(input.submissionId)) return;
-    const result = await this.dispatches.dispatch(request, input);
+    const result = await (this.chatInstance ??= this.dispatches.registerChannel('wechat')).dispatch(request, input);
     if (result.reference.kind === 'conversation') {
       const executionId = result.reference.executionId;
       this.db.transaction((transaction) => {
@@ -785,6 +784,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
 
   private async deliveryOpen(submissionId: string): Promise<boolean> {
     const [submission] = await this.db.select({ settled: chatSubmissions.settled }).from(chatSubmissions).where(and(eq(chatSubmissions.id, submissionId),
+      sql`not exists (select 1 from chat_conversation_sessions session where session.id = ${chatSubmissions.executionId} and session.state <> 'active')`,
       sql`(${chatSubmissions.executionId} is null or exists (select 1 from external_chats route where route.id = ${chatSubmissions.chatId} and route.execution_id = ${chatSubmissions.executionId}))`,
     )).limit(1);
     return submission?.settled === false;

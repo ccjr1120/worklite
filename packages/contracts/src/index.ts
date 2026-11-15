@@ -153,6 +153,16 @@ export type ChatTaskReference =
   | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
 
+/** Canonical input is owned by Chat. Channels translate native events without inferring intent. */
+export type ChatInboundEnvelope = {
+  id: string;
+  metadata?: { externalMessageId?: string; receivedAt?: string };
+} & (
+  | { kind: 'message'; text: string; attachments?: Array<{ id: string; name: string; url: string; kind: 'image' | 'file' }> }
+  | { kind: 'answer'; questionId: string; text: string }
+  | { kind: 'authorization_result' | 'reconnect_result'; questionId: string; text: string; recoveryDecision?: 'adopt_command' | 'mark_failed' }
+);
+
 export type DispatchChatRequest = {
   submissionId: string;
   message: string;
@@ -197,7 +207,11 @@ export type ChatChannelBinding = {
   externalId: string;
 };
 
+export type ChatConversationState = 'active' | 'terminating' | 'terminated';
+export type TerminateChatConversationResponse = { conversationId: string; state: 'terminated' };
+
 export type ChatConversation = {
+  state?: ChatConversationState;
   id: string;
   executionId: string | null;
   title: string;
@@ -426,6 +440,7 @@ export type AgentPlanStep = {
 
 export type AgentPendingQuestion = {
   chatMessageExecutionId?: string;
+  ownerExecutionId?: string;
   runtimeInteractionId?: string;
   action?: 'new_conversation' | 'confirm_execution';
   projectTaskId?: string;

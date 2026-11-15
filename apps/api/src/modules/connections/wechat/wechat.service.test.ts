@@ -343,7 +343,9 @@ describe('WechatService "新对话" command', () => {
 
   function service(options: { execution?: Partial<AgentExecutionView> | null; dispatch?: () => Promise<unknown>; transport?: boolean; onSend?: (text: string) => Promise<void> } = {}) {
     const getCalls: string[] = [];
+    const terminations: string[] = [];
     const executions = {
+      terminateConversation: async (_request: unknown, _workspace: string, id: string) => { terminations.push(id); return { conversationId: id, state: 'terminated' }; },
       get: async (_request: unknown, _workspace: string, _agentId: string, id: string) => {
         getCalls.push(id);
         return (options.execution === null || options.execution === undefined
@@ -353,6 +355,7 @@ describe('WechatService "新对话" command', () => {
     };
     const dispatched: unknown[] = [];
     const dispatches = {
+      registerChannel: (_id: string) => ({ dispatch: dispatches.dispatch }),
       dispatch: async (_request: unknown, input: unknown) => {
         dispatched.push(input);
         return options.dispatch ? await options.dispatch() : { submissionId: (input as { submissionId: string }).submissionId, reference: { kind: 'conversation', executionId: 'aex_new', afterMessageId: null, afterSequence: 0 } };
@@ -379,7 +382,7 @@ describe('WechatService "新对话" command', () => {
       (instance as unknown as { baseUrl: string }).baseUrl = 'https://ilink.example';
       (instance as unknown as { token: string }).token = 'tok';
     }
-    return { instance, dispatched, getCalls, sends };
+    return { instance, dispatched, getCalls, sends, terminations };
   }
 
   const receive = (instance: WechatService, raw: unknown) => (instance as unknown as { receiveMessage: (raw: unknown) => Promise<void> }).receiveMessage(raw);
@@ -395,16 +398,17 @@ describe('WechatService "新对话" command', () => {
 
   it('starts a new conversation in the adapter without a submission, execution or Agent dispatch', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
-    const { instance, dispatched, getCalls, sends } = service({ execution: { status: 'completed', pendingQuestion: null }, transport: true });
+    const { instance, dispatched, getCalls, sends, terminations } = service({ execution: { status: 'completed', pendingQuestion: null }, transport: true });
 
     await receive(instance, rawMessage('msg-1', '新对话'));
 
     const rows = db.select().from(externalChats).all() as Array<{ executionId: string | null }>;
     expect(rows[0].executionId).toBeNull();
-    // The command is fully adapter-owned: no submission is written and the Chat runtime is never
-    // asked to look up, create or answer an execution.
+    // The adapter calls session termination before unbinding; the command itself does not
+    // become a model turn, a user answer or a new execution.
     expect(db.select().from(chatSubmissions).all()).toHaveLength(0);
     expect(db.select().from(agentExecutions).all()).toHaveLength(0);
+    expect(terminations).toEqual(['aex_1']);
     expect(getCalls).toHaveLength(0);
     expect(dispatched).toHaveLength(0);
     expect(sends).toEqual([WECHAT_NEW_CONVERSATION_REPLY]);
@@ -547,7 +551,7 @@ describe('WechatService "新对话" command', () => {
     expect(rows[0].executionId).toBeNull();
   });
 
-  it('unbinds a running conversation without disturbing its own in-flight turn', async () => {
+  it('terminates the old running conversation before releasing the route', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
     const { instance } = service({ execution: { status: 'running', pendingQuestion: null } });
 
