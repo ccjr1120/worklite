@@ -828,6 +828,9 @@ function modelFailure(error: unknown, streamCause: unknown): Error {
     failure.statusCode = status;
     return failure;
   }
+  if (isTransportFailure(providerError) || isTransportFailure(providerStreamCause)) {
+    return new ModelGatewayError('PROVIDER_REQUEST_FAILED', '模型服务响应流中断或超时，请稍后重试。');
+  }
   if (NoOutputGeneratedError.isInstance(error)) {
     return new ModelGatewayError('PROVIDER_REQUEST_FAILED', '模型服务未返回可用内容，请检查连接和模型能力后重试。');
   }
@@ -999,6 +1002,7 @@ async function generateAgentWithRetry(
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
     let emitted = false;
+    let replayUnsafe = false;
     let streamError: unknown;
     try {
       const result = streamText({
@@ -1008,21 +1012,22 @@ async function generateAgentWithRetry(
           request.onError?.({ error });
         },
       });
-      // Any visible output (text, reasoning or a streamed tool call) makes a retry unsafe:
-      // the caller has already shown or persisted part of this attempt.
+      // Reasoning and partial tool inputs are observations; no tool executes until this
+      // method returns. Retry a transport failure there, but never replay answer text
+      // or a completed tool call already exposed to a listener.
       for await (const part of result.fullStream) {
-        if (part.type === 'text-delta') { emitted = true; await listeners.onTextDelta?.(part.text); }
+        if (part.type === 'text-delta') { emitted = true; replayUnsafe = true; await listeners.onTextDelta?.(part.text); }
         else if (part.type === 'reasoning-delta') { emitted = true; await listeners.onReasoningDelta?.(part.text); }
         else if (part.type === 'tool-input-start') { emitted = true; await listeners.onToolInputStart?.({ toolCallId: part.id, toolName: part.toolName }); }
         else if (part.type === 'tool-input-delta') { emitted = true; await listeners.onToolInputDelta?.({ toolCallId: part.id, delta: part.delta }); }
-        else if (part.type === 'tool-call') emitted = true;
+        else if (part.type === 'tool-call') { emitted = true; replayUnsafe = true; }
       }
       const [text, toolCalls, responseMessages, finishReason, usage, reasoningText] = await Promise.all([result.text, result.toolCalls, result.responseMessages, result.finishReason, result.totalUsage, result.reasoningText]);
-      if (!emitted && streamError !== undefined) throw streamError;
+      if (streamError !== undefined && (!emitted || isTransportFailure(streamError))) throw streamError;
       return { text, toolCalls, responseMessages, finishReason, usage, reasoningText } as Awaited<ReturnType<typeof generateText>>;
     } catch (error) {
       const failure = streamError !== undefined && NoOutputGeneratedError.isInstance(error) ? streamError : error;
-      if (attempt + 1 >= attempts || emitted || signal?.aborted || !isRetryableGatewayError(failure)) throw failure;
+      if (attempt + 1 >= attempts || replayUnsafe || signal?.aborted || !isRetryableGatewayError(failure) || (emitted && !isTransportFailure(failure))) throw failure;
       await abortableDelay(Math.min(250 * 2 ** attempt, 2_000), signal);
     }
   }
@@ -1185,6 +1190,17 @@ function trimAgentMessages(systemPrompt: string, messages: readonly GatewayAgent
     dropped += 1;
   }
   return { messages: result, dropped };
+}
+
+function isTransportFailure(error: unknown): boolean {
+  let cause = error;
+  for (let depth = 0; depth < 6 && cause && typeof cause === 'object'; depth += 1) {
+    const record = cause as { code?: unknown; cause?: unknown };
+    if (typeof record.code === 'string' && /^(UND_ERR_(BODY_TIMEOUT|HEADERS_TIMEOUT|CONNECT_TIMEOUT|SOCKET)|ECONNRESET|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN)$/.test(record.code)) return true;
+    if (cause instanceof TypeError && /^(terminated|fetch failed)$/i.test(cause.message)) return true;
+    cause = record.cause;
+  }
+  return false;
 }
 
 function isRetryableGatewayError(error: unknown): boolean {
