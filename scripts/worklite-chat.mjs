@@ -77,7 +77,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const warn = (error) => terminal.print(`错误：${readableError(error).message}`);
   conversation.onWarning = (text) => terminal.print(text);
   const setBusy = (value) => { busy = value; terminal.setBusy(value); };
-  const makeTranscript = () => new Transcript({ onText: (text) => terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
+  const makeTranscript = () => new Transcript({ onText: (text, message) => terminal.updateMessage ? terminal.updateMessage(message) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
   const stopWatch = () => { generation++; watchController?.abort(); watchController = undefined; };
   const showQuestion = () => {
     const q = conversation.view?.pendingQuestion;

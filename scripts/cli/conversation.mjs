@@ -14,10 +14,11 @@ export class Transcript {
   constructor({ onText = () => {}, onBoundary = () => {}, onUser = () => {} } = {}) {
     this.messages = new Map(); this.rendered = new Map(); this.hidden = new Set(); this.persisted = new Set(); this.onText = onText; this.onBoundary = onBoundary; this.onUser = onUser; this.lastId = null;
   }
-  append(id, text) {
+  append(id, text, message) {
     if (!text) return;
     if (this.lastId !== id) { if (this.lastId) this.onBoundary(); this.lastId = id; }
-    this.onText(text);
+    // Rich renderers use the canonical message to replace revised text in place.
+    this.onText(text, message);
   }
   render(message, final = false) {
     const previous = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id)).at(-1);
@@ -33,7 +34,7 @@ export class Transcript {
     const content = message.content || '';
     const suffix = content.startsWith(shown) ? content.slice(shown.length) : `\n${content}`;
     this.rendered.set(message.id, content);
-    this.append(message.id, suffix);
+    this.append(message.id, suffix, message);
   }
   snapshot(view, { showUsers = false, silent = false } = {}) {
     this.executionId = view.id;

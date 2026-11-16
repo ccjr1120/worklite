@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createTestRenderer } from '@opentui/core/testing';
+import { Transcript } from '../../../scripts/cli/conversation.mjs';
 import { OpenTuiTerminal } from './terminal.mjs';
 
 async function screen(check, dimensions = {}) {
@@ -16,7 +17,9 @@ test('native frame keeps a fixed composer below scrollable messages', () => scre
   await flush(); const frame = captureCharFrame();
   expect(frame).toContain('你好，WorkLite'); expect(frame).toContain('流式回复'); expect(frame).toContain('Markdown');
   expect(frame).not.toContain('**Markdown**'); expect(frame).not.toContain('## 流式回复');
-  const rows = frame.trimEnd().split('\n'); expect(rows.at(-2)).toContain('╰'); expect(rows.at(-1)).toContain('Enter 发送');
+  const rows = frame.trimEnd().split('\n'); expect(rows.at(-1)).toContain('╰');
+  expect(frame).not.toContain('Enter 发送');
+  expect(frame.split('WorkLite').length - 1).toBe(2); // App header and the user's own text, no assistant heading.
 }));
 
 test('native textarea preserves Unicode and multiline paste as one submission', () => screen(async ({ mockInput, ui, lines, flush }) => {
@@ -74,7 +77,7 @@ test('scrolling away from the bottom holds position as more tokens arrive', () =
 test('short narrow terminals retain composer, menu and editable CJK text after resize', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
   ui.chunk('长消息\n'.repeat(40)); ui.finish(); resize(38, 12); await flush();
   await mockInput.typeText('/res'); await flush(); const frame = captureCharFrame();
-  expect(frame).toContain('/resume'); expect(frame).toContain('╭'); expect(frame).toContain('Enter 发送');
+  expect(frame).toContain('/resume'); expect(frame).toContain('╭'); expect(frame).not.toContain('Enter 发送');
   expect(ui.header.height).toBe(1); expect(ui.editor.width).toBeGreaterThan(0);
 }));
 
@@ -105,4 +108,78 @@ test('completion and picker filtering work when keys arrive in one terminal pack
 test('cancelling a pending question removes stale choices', () => screen(async ({ ui, mockInput, lines }) => {
   ui.showQuestion({ question: '继续？', options: ['确认'] }); ui.clearQuestion();
   expect(ui.mode).toBeNull(); mockInput.pressEnter(); expect(lines).toEqual([]);
+}));
+
+function transcriptFor(ui) {
+  return new Transcript({ onText: (text, message) => ui.updateMessage ? ui.updateMessage(message) : ui.chunk(text), onBoundary: () => ui.finish() });
+}
+
+test('final snapshots replace revised stream text in the original message', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = transcriptFor(ui);
+  transcript.apply({ executionId: 'chat', data: { kind: 'message_delta', messageId: 'reply', delta: '过时的草稿' } });
+  await flush();
+  expect(captureCharFrame()).toContain('过时的草稿');
+  const final = { id: 'chat', messages: [{ id: 'reply', role: 'assistant', content: '最终答复' }] };
+  transcript.snapshot(final); transcript.finish(); transcript.snapshot(final); transcript.finish(); await flush();
+  const frame = captureCharFrame();
+  expect(frame).not.toContain('过时的草稿');
+  expect(frame.split('最终答复').length - 1).toBe(1);
+  expect(ui.messages.length).toBe(1);
+}));
+
+test('interleaved Agent updates retain message identity and do not echo canonical results', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = transcriptFor(ui);
+  const message = (id, content) => ({ id, role: 'assistant', content });
+  transcript.snapshot({ id: 'chat', messages: [message('one', '首条草稿'), message('two', '第二条回复')] });
+  const result = { ...message('one', '第一条定稿'), agentMessage: { format: 'result', executionId: 'chat', seq: 1 } };
+  transcript.snapshot({ id: 'chat', messages: [result, message('two', '第二条回复')] });
+  const other = { ...message('three', '结果已交付'), agentMessage: { format: 'result', executionId: 'chat', seq: 2 } };
+  transcript.snapshot({ id: 'chat', messages: [result, message('two', '第二条回复'), other, message('echo', '结果已交付')] });
+  transcript.finish(); await flush();
+  const frame = captureCharFrame();
+  expect(frame).not.toContain('首条草稿');
+  expect(frame.indexOf('第一条定稿')).toBeLessThan(frame.indexOf('第二条回复'));
+  expect(frame.split('结果已交付').length - 1).toBe(1);
+  expect(ui.messages.length).toBe(3);
+}));
+
+test('empty drafts use one row and multiline input grows, shrinks and reflows on resize', () => screen(async ({ ui, mockInput, resize, flush }) => {
+  ui.setText('单行草稿'); await flush(); expect(ui.editor.height).toBe(1);
+  ui.clearDraft(); await flush(); expect(ui.editor.height).toBe(1); expect(ui.composer.height).toBe(3);
+  await mockInput.pasteBracketedText('第一行\n第二行\n第三行'); await flush();
+  expect(ui.editor.height).toBe(3);
+  ui.clearDraft(); await flush(); expect(ui.editor.height).toBe(1);
+  ui.setText('中文输入'.repeat(14)); await flush(); expect(ui.editor.height).toBeGreaterThan(1);
+  resize(38, 24); await flush(); const narrowHeight = ui.editor.height;
+  resize(120, 24); await flush(); expect(ui.editor.height).toBeLessThan(narrowHeight);
+  ui.clearDraft(); resize(38, 12); await flush(); expect(ui.editor.height).toBe(1);
+}));
+
+test('thinking stays below the messages and never occupies the header or footer', () => screen(async ({ ui, flush, captureCharFrame, mockInput }) => {
+  ui.print('> 你好'); ui.setBusy(true); await flush();
+  let frame = captureCharFrame();
+  expect(frame).toContain('思考中');
+  expect(frame.indexOf('思考中')).toBeGreaterThan(frame.indexOf('你好'));
+  expect(ui.status.y).toBeGreaterThan(ui.header.y + ui.header.height - 1);
+  expect(ui.status.y).toBeLessThan(ui.composer.y);
+  expect(frame.split('\n')[0]).not.toContain('思考中');
+  await mockInput.typeText('保留草稿'); mockInput.pressEnter(); await flush();
+  expect(ui.editor.plainText).toBe('保留草稿');
+  expect(ui.status.y).toBeLessThan(ui.composer.y);
+  ui.chunk('正在输出'); await flush();
+  frame = captureCharFrame(); expect(frame.indexOf('回复中')).toBeGreaterThan(frame.indexOf('正在输出'));
+  ui.finish(); ui.setBusy(false); await flush(); frame = captureCharFrame();
+  expect(frame).not.toContain('思考中'); expect(frame).not.toContain('回复中');
+  ui.clear(); ui.setBusy(true); await flush(); expect(captureCharFrame()).toContain('思考中');
+}));
+
+test('whitespace deltas do not create an empty assistant row', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = transcriptFor(ui);
+  const event = (delta) => ({ executionId: 'chat', data: { kind: 'message_delta', messageId: 'reply', delta } });
+  transcript.apply(event('\n')); await flush();
+  expect(ui.messages.length).toBe(0);
+  expect(captureCharFrame().split('WorkLite').length - 1).toBe(1);
+  transcript.apply(event('实际回复')); transcript.finish(); await flush();
+  expect(ui.messages.length).toBe(1);
+  expect(captureCharFrame().split('实际回复').length - 1).toBe(1);
 }));
