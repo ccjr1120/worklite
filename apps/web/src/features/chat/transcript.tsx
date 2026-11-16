@@ -109,6 +109,8 @@ function buildTimeline(sources: {
   const push = (at: string, entry: TimedEntry['entry']) => timed.push({ at, order: timed.length, entry });
   const execution = sources.execution;
   for (const item of execution?.messages ?? []) {
+    // The pending question card owns the active question; retain its message as history after answering.
+    if (item.agentMessage?.format === 'question' && item.id === sources.question?.id) continue;
     // A summary divider is a marker between turns, never a spoken message in a turn.
     if (item.kind === 'summary_divider') { push(item.createdAt, { kind: 'summaryDivider', item }); continue; }
     push(item.createdAt, { kind: 'segment', segment: { kind: 'message', item } });

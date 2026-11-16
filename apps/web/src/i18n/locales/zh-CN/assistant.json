@@ -1,5 +1,12 @@
 {
   "title": "Chat",
+  "stream": {
+    "reconnecting": "正在重连（{{attempt}}/{{max}}）",
+    "failed": "自动重连已达上限",
+    "cancelled": "已停止重连",
+    "cancel": "停止重连",
+    "retry": "重新连接"
+  },
   "agentTask": {
     "running": "进行中",
     "unknown": "状态未知",

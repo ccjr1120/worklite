@@ -4,6 +4,7 @@ import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, c
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { ChatConversationsService } from './chat-conversations.service';
+import { openConversationReportWindow } from '../connections/chat-channel-routing';
 import { WechatService } from '../connections/wechat/wechat.service';
 
 let db: Database;
@@ -152,5 +153,71 @@ describe('structured delivery windows', () => {
     await service.deliver(db.select().from(chatSubmissions).get()!);
     expect(texts.join('\n')).toContain(expected);
     expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
+  });
+});
+
+describe('Agent question delivery ownership', () => {
+  it('persists one question and sends it once across original, duplicate reports and restarts', async () => {
+    db.insert(chatSubmissions).values({ id: 'original', workspaceId, chatId: 'wx', executionId, message: 'question task', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
+    const channel = new ChatMessageChannelService(db);
+    const input = { format: 'question', payload: { question: '继续实现吗？', options: ['继续', '停止'] }, dedupeKey: 'question-one' };
+    const receipt = await channel.send({ workspaceId, executionId }, input);
+    const restartedChannel = new ChatMessageChannelService(db);
+    expect(await restartedChannel.send({ workspaceId, executionId }, input)).toEqual(receipt);
+    expect((await get()).messages).toHaveLength(1);
+    const original = db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'original')).get()!;
+    const reportWindow = db.select().from(chatSubmissions).all().find((row) => row.id !== 'original')!;
+    const { service, texts } = wechat();
+    await service.deliver(original);
+    expect(texts).toHaveLength(0);
+    const legacy = { ...reportWindow, id: 'legacy-duplicate' };
+    db.insert(chatSubmissions).values(legacy).run();
+    await Promise.all([service.deliver(reportWindow), service.deliver(legacy)]);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain('继续实现吗？');
+    // A new service shares persisted question receipts, even for another old report window.
+    const retryWindow = { ...reportWindow, id: 'legacy-after-restart', settled: false };
+    db.insert(chatSubmissions).values(retryWindow).run();
+    const restarted = wechat();
+    await restarted.service.deliver(retryWindow);
+    expect(restarted.texts).toHaveLength(0);
+    // Answering does not turn the original window into an extra empty completion message.
+    db.update(agentExecutions).set({ status: 'completed', pendingQuestion: null }).where(eq(agentExecutions.id, executionId)).run();
+    await service.deliver(original);
+    expect(texts).toHaveLength(1);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'original')).get()!.settled).toBe(true);
+  });
+
+  it('keeps native questions deliverable and permits an identical question in a later instance', async () => {
+    db.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: { id: 'native', question: '继续吗？', options: [], createdAt: new Date().toISOString() } }).run();
+    db.insert(chatSubmissions).values({ id: 'native-window', workspaceId, chatId: 'wx', executionId, message: 'native', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
+    const { service, texts } = wechat();
+    await service.deliver(db.select().from(chatSubmissions).get()!);
+    expect(texts).toHaveLength(1);
+    db.update(agentExecutions).set({ pendingQuestion: { id: 'native-next', question: '继续吗？', options: [], createdAt: new Date().toISOString() } }).run();
+    db.insert(chatSubmissions).values({ id: 'native-window-next', workspaceId, chatId: 'wx', executionId, message: 'next', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
+    await service.deliver(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'native-window-next')).get()!);
+    expect(texts).toHaveLength(2);
+  });
+});
+
+
+describe('durable report window idempotency', () => {
+  it('does not reopen a merged revision after it has been settled', () => {
+    const open = (seq: number) => db.transaction((tx) => openConversationReportWindow(tx, workspaceId, executionId, [], 'message', undefined, seq));
+    open(1); open(2);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+    db.update(chatSubmissions).set({ settled: true }).run();
+    open(2); open(1);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+  });
+  it('reuses the same committed revision after settlement, but admits a new progress revision', () => {
+    const open = (seq: number) => db.transaction((tx) => openConversationReportWindow(tx, workspaceId, executionId, [], 'message', undefined, seq));
+    open(1);
+    db.update(chatSubmissions).set({ settled: true }).run();
+    open(1);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+    open(2);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(2);
   });
 });

@@ -89,7 +89,9 @@ export class AgentsController {
     @Headers('last-event-id') lastEventId: string | undefined,
     @Res() response: Response,
   ): Promise<void> {
-    const afterSequence = parseLastEventId(lastEventId);
+    // Explicit reconnects create a new EventSource, whose Last-Event-ID is otherwise lost.
+    const cursor = request.query?.afterSequence;
+    const afterSequence = Math.max(parseLastEventId(lastEventId), parseLastEventId(typeof cursor === 'string' ? cursor : undefined));
     const execution = await this.executions.get(request, 'personal', agentId, executionId);
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream');
@@ -110,38 +112,44 @@ export class AgentsController {
       if (replaying) pending.push(event);
       else send(event);
     });
-    const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
+    const heartbeat = setInterval(() => response.write('event: ping\ndata: {}\n\n'), 15_000);
     const cleanup = () => {
       if (closed) return;
       closed = true;
       clearInterval(heartbeat);
       unsubscribe();
+      request.off('close', cleanup);
     };
     request.once('close', cleanup);
-    const events = await this.executions.events(request, 'personal', agentId, executionId, afterSequence);
-    // A new observer needs current state and the uncommitted deltas after it,
-    // rather than every status transition from previous conversation turns.
-    let latestSnapshotIndex = -1;
-    if (afterSequence === 0) {
-      for (let index = events.length - 1; index >= 0; index--) {
-        if (events[index].data.kind === 'snapshot') { latestSnapshotIndex = index; break; }
+    try {
+      const events = await this.executions.events(request, 'personal', agentId, executionId, afterSequence);
+      // A new observer needs current state and the uncommitted deltas after it,
+      // rather than every status transition from previous conversation turns.
+      let latestSnapshotIndex = -1;
+      if (afterSequence === 0) {
+        for (let index = events.length - 1; index >= 0; index--) {
+          if (events[index].data.kind === 'snapshot') { latestSnapshotIndex = index; break; }
+        }
       }
-    }
-    const replay = latestSnapshotIndex >= 0 ? events.slice(latestSnapshotIndex) : events;
-    replay.forEach(send);
-    replaying = false;
-    pending.sort((left, right) => left.sequence - right.sequence).forEach(send);
-    const hasSnapshot = [...replay, ...pending].some((event) => event.data.kind === 'snapshot');
-    if (!hasSnapshot && afterSequence === 0) {
-      send({ sequence: 0, executionId, data: { kind: 'snapshot', execution }, createdAt: new Date().toISOString() });
-    }
-    const latest = await this.executions.get(request, 'personal', agentId, executionId);
-    // Background project tasks outlive the turn; keep delivering their progress and the
-    // automatic report turn, matching the browser's observation rule.
-    const activeProjectTasks = latest.toolCalls.some((call) => call.projectTask && (call.projectTask.status === 'running' || call.projectTask.status === 'waiting_for_input'));
-    if ((latest.status === 'completed' || latest.status === 'failed' || latest.status === 'cancelled') && !activeProjectTasks) {
+      const replay = latestSnapshotIndex >= 0 ? events.slice(latestSnapshotIndex) : events;
+      replay.forEach(send);
+      replaying = false;
+      pending.sort((left, right) => left.sequence - right.sequence).forEach(send);
+      const hasSnapshot = [...replay, ...pending].some((event) => event.data.kind === 'snapshot');
+      if (!hasSnapshot && afterSequence === 0) {
+        send({ sequence: 0, executionId, data: { kind: 'snapshot', execution }, createdAt: new Date().toISOString() });
+      }
+      const latest = await this.executions.get(request, 'personal', agentId, executionId);
+      // Background project tasks outlive the turn; keep delivering their progress and the
+      // automatic report turn, matching the browser's observation rule.
+      const activeProjectTasks = latest.toolCalls.some((call) => call.projectTask && (call.projectTask.status === 'running' || call.projectTask.status === 'waiting_for_input'));
+      if ((latest.status === 'completed' || latest.status === 'failed' || latest.status === 'cancelled') && !activeProjectTasks && latest.conversationStatus !== 'running' && latest.conversationStatus !== 'waiting_for_input') {
+        cleanup();
+        response.end();
+      }
+    } catch (error) {
       cleanup();
-      response.end();
+      response.destroy(error instanceof Error ? error : undefined);
     }
   }
 

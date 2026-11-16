@@ -598,7 +598,17 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   // WeChat delivers whole text messages; there is no editable card or typewriter channel.
   // The fingerprint therefore covers only deliverable states — acceptance, a pending question,
   // a task status change, or the terminal reply — so ordinary model deltas never send.
-  private async deliver(submission: Submission): Promise<void> {
+  private readonly deliveries = new Map<string, Promise<void>>();
+  private deliver(submission: Submission): Promise<void> {
+    const key = submission.chatId ?? submission.id;
+    const previous = this.deliveries.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => this.deliverNow(submission));
+    this.deliveries.set(key, next);
+    void next.finally(() => { if (this.deliveries.get(key) === next) this.deliveries.delete(key); }).catch(() => undefined);
+    return next;
+  }
+
+  private async deliverNow(submission: Submission): Promise<void> {
     if (!await this.deliveryOpen(submission.id)) return;
     const chatId = submission.chatId!;
     const reference = submission.reference;
@@ -606,6 +616,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     let text: string | null = null;
     let terminal = false;
     let deliveredAgentSeq: number | undefined;
+    let questionId: string | undefined;
     if (submission.error) {
       text = `请求失败：${submission.error}`;
       terminal = true;
@@ -619,6 +630,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       const message = execution.messages.find((item) => item.id === reference.agentMessageId);
       if (!message) throw new Error('Agent message is unavailable.');
       deliveredAgentSeq = message.agentMessage?.seq;
+      if (message.agentMessage?.format === 'question') questionId = message.id;
       text = message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : `${message.agentMessage ? `@${message.agentMessage.agentName}\n` : ''}${message.content}`;
       terminal = true;
     } else if (reference?.kind === 'conversation' && reference.dispatchNotice !== undefined) {
@@ -649,7 +661,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       if (terminal) {
         const end = reference.untilMessageId ? execution.messages.findIndex((message) => message.id === reference.untilMessageId) + 1 : undefined;
-        if (executionStatus === 'completed' && execution.messages.slice(start, end).some((message) => message.agentMessage?.format === 'result' || message.agentMessage?.dedupeKey?.startsWith('platform:'))) {
+        if (executionStatus === 'completed' && execution.messages.slice(start, end).some((message) => message.agentMessage?.format === 'result' || message.agentMessage?.format === 'question' || message.agentMessage?.dedupeKey?.startsWith('platform:'))) {
           await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
           return;
         }
@@ -663,6 +675,10 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
         }
       } else if (execution.status === 'waiting_for_input' && execution.pendingQuestion) {
         const question = execution.pendingQuestion;
+        // Agent questions already have a durable message report. Keep this turn window
+        // open for settlement, but never send the same question through a second route.
+        if (execution.messages.some((message) => message.id === question.id && message.agentMessage?.format === 'question')) return;
+        questionId = question.id;
         if (question.action === 'new_conversation') {
           text = '请回复「新对话」开始新对话。';
         } else {
@@ -706,7 +722,8 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     // The client id derives from the submission and content, so a retry after an uncertain
     // send replays the same platform idempotency key instead of producing a duplicate.
     const clientId = digest(`wechat:${submission.id}:${fingerprint}`).slice(0, 32);
-    const key = `${submission.id}:${fingerprint.slice(0, 16)}`;
+    // Legacy/retried report windows share the immutable question identity too.
+    const key = questionId ? `question:${chatId}:${questionId}` : `${submission.id}:${fingerprint.slice(0, 16)}`;
     try {
       let lastMessageId = '';
       for (const [index, part] of parts.entries()) {

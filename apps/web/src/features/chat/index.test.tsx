@@ -416,3 +416,25 @@ describe('Chat conversation sidebar', () => {
     expect(within(sidebar).queryByText('已完成')).not.toBeInTheDocument();
   });
 });
+
+describe('Chat stream recovery controls', () => {
+  it('stops and manually resumes reconnecting without submitting another Agent turn', async () => {
+    const { dispatch } = await mountSuggestedChat();
+    const previous = SuggestionEvents.latest;
+    act(() => previous.onerror?.());
+    fireEvent.click(await screen.findByRole('button', { name: '停止重连' }));
+    expect(screen.getAllByText('已停止重连').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
+    await waitFor(() => expect(SuggestionEvents.latest).not.toBe(previous));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it('renders a full snapshot reply once when an older text delta is replayed after it', async () => {
+    const { execution, snapshot } = await mountSuggestedChat();
+    const message = { id: 'persisted-reply', role: 'assistant' as const, content: '已保存的完整回复', createdAt: '2026-11-10T00:00:01Z' };
+    snapshot({ ...execution, messages: [message] });
+    act(() => SuggestionEvents.latest.onmessage?.({ data: JSON.stringify({ executionId: execution.id, sequence: 2, createdAt: '2026-11-10T00:00:01Z', data: { kind: 'message_delta', messageId: message.id, delta: message.content } }) }));
+    expect(await screen.findByText(message.content)).toBeInTheDocument();
+    expect(screen.getAllByText(message.content)).toHaveLength(1);
+    expect(screen.queryByText(message.content + message.content)).toBeNull();
+  });
+});

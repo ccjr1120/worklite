@@ -4,7 +4,7 @@ import { Brain, ChevronRight, Radio, ScrollText, Settings, ShieldAlert, SlidersH
 import { useCallback, useEffect, useMemo, useRef, useState, type CompositionEvent as ReactCompositionEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentExecutionView, AgentToolCallView, ChatAttachmentView, ChatConversationView, ChatSubmissionView, DispatchChatRequest, AgentView } from '@worklite/contracts';
-import { ApiError, api, parseAgentExecutionEvent } from '@/api/client';
+import { ApiError, api } from '@/api/client';
 import { chatConversationsQueryKey, useAgentQuery, useModelProvidersQuery, useSkillsQuery, useAgentsQuery } from '@/api/queries';
 import { Conversation, ConversationContent } from '@/components/ai-elements/conversation';
 import { useLocale } from '@/components/locale-provider';
@@ -28,6 +28,7 @@ import { PinnedExecutionBar, PinTrackingContext, usePinTracking, type PinCandida
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CHAT_AGENT_ID, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND } from '@worklite/contracts';
+import { applyChatStreamEvent, mergeChatSnapshot, useChatStream } from './use-chat-stream';
 import { AgentInvocationMessage, AssistantTurn, buildTimeline, CancelledNote, FailureNote, ProgressReportExpansionContext, QuestionNote, QueueRows, SummaryDivider, TranscriptSkeleton, UserMessage } from './transcript';
 
 const INCOMPLETE_SKILL_REQUEST = 'The model returned an incomplete Skill request. Its JSON ended before the request was complete.';
@@ -73,13 +74,6 @@ function readSelectedConversation() {
 
 function apiErrorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError && error.message ? error.message : fallback;
-}
-
-function mergeExecutionSnapshot(current: AgentExecutionView | null, next: AgentExecutionView | null) {
-  if (!current || !next || current.id !== next.id) return next;
-  if (next.updatedAt < current.updatedAt) return current;
-  const ids = new Set(next.messages.map((entry) => entry.id));
-  return { ...next, messages: [...next.messages, ...current.messages.filter((entry) => entry.role === 'assistant' && !ids.has(entry.id))] };
 }
 
 function ChatWorkspace() {
@@ -156,7 +150,7 @@ function ChatWorkspace() {
   const chatSurfaceRef = useRef<HTMLDivElement>(null);
   const appliedResultIdsRef = useRef(new Set<string>());
   const mainRequestGenerationRef = useRef(0);
-  const observedEventRef = useRef({ executionId: '', sequence: 0 });
+  const persistedMessagesRef = useRef({ executionId: '', ids: new Set<string>() });
   const imeCompositionRef = useRef({ active: false, endedAt: -Infinity });
   const isConfigured = Boolean(agentQuery.data?.providerId && agentQuery.data.model);
 
@@ -228,7 +222,7 @@ function ChatWorkspace() {
       return;
     }
     ++mainRequestGenerationRef.current;
-    observedEventRef.current = { executionId: '', sequence: 0 };
+    persistedMessagesRef.current = { executionId: '', ids: new Set<string>() };
     if (options?.discardDraft) {
       // A slash command is not composer content: retire the text instead of carrying it
       // into the conversation being left, where it would come back as a restored draft.
@@ -349,15 +343,18 @@ function ChatWorkspace() {
     if (currentView.execution && currentView.execution.id !== activeId) {
       appliedResultIdsRef.current = new Set(currentView.execution.toolCalls.filter((call) => call.status === 'completed').map((call) => call.id));
     }
+    if (currentView.execution) {
+      if (persistedMessagesRef.current.executionId !== currentView.execution.id) persistedMessagesRef.current = { executionId: currentView.execution.id, ids: new Set() };
+      for (const message of currentView.execution.messages) persistedMessagesRef.current.ids.add(message.id);
+    }
     setActiveId(currentView.conversation.executionId);
-    setExecution((current) => mergeExecutionSnapshot(current, currentView.execution));
+    setExecution((current) => mergeChatSnapshot(current, currentView.execution, persistedMessagesRef.current.ids));
     setLoadingExecution(false);
     // activeId only guards the completed-tool result seed when the execution binding changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentView]);
 
   const visibleExecution = execution;
-  const connectionState = mainConnectionState;
   const running = visibleExecution?.status === 'running';
   const waitingForInput = visibleExecution?.status === 'waiting_for_input';
   const conversationStatus = visibleExecution?.conversationStatus ?? visibleExecution?.status;
@@ -442,51 +439,13 @@ function ChatWorkspace() {
     }
   }, [applyCompletedResult]);
 
-  useEffect(() => {
-    if (!activeId || !observingExecution) return;
-    if (observedEventRef.current.executionId !== activeId) observedEventRef.current = { executionId: activeId, sequence: 0 };
-    let closed = false;
-    const source = new EventSource(api.agentExecutionEventsUrl(CHAT_AGENT_ID, activeId), { withCredentials: true });
-    source.onopen = () => setMainConnectionState('connected');
-    source.onerror = () => setMainConnectionState('reconnecting');
-    source.onmessage = (message) => {
-      if (closed) return;
-      try {
-        const event = parseAgentExecutionEvent(message.data);
-        if (event.executionId !== activeId || (event.sequence > 0 && event.sequence <= observedEventRef.current.sequence)) return;
-        if (event.sequence > 0) observedEventRef.current.sequence = event.sequence;
-        const data = event.data;
-        if (data.kind === 'snapshot') {
-          setExecution((current) => mergeExecutionSnapshot(current, data.execution));
-          void applyCompletedResults(data.execution);
-        } else if (data.kind === 'context_compaction') {
-          setExecution((current) => current && data.progress.userMessageId === current.messages.filter((item) => item.role === 'user').at(-1)?.id ? { ...current, contextCompaction: data.progress } : current);
-        } else if (data.kind === 'agent_message') {
-          setExecution((current) => {
-            if (!current) return current;
-            const message = { id: data.messageId, role: 'assistant' as const, content: data.content, createdAt: event.createdAt, agentMessage: data, ...(data.format === 'progress' ? { progressReport: data.payload } : {}) };
-            const existing = current.messages.find((item) => item.id === message.id);
-            if (existing?.agentMessage && existing.agentMessage.seq >= data.seq) return current;
-            return { ...current, messages: existing ? current.messages.map((item) => item.id === message.id ? message : item) : [...current.messages, message] };
-          });
-        } else if (data.kind === 'message_delta') {
-          setExecution((current) => {
-            if (!current) return current;
-            const existing = current.messages.find((item) => item.id === data.messageId);
-            const messagePresentation = data.progressReport ? { progressReport: data.progressReport } : {};
-            const messages = existing
-              ? current.messages.map((item) => item.id === data.messageId ? { ...item, content: item.content + data.delta, ...messagePresentation } : item)
-              : [...current.messages, { id: data.messageId, role: 'assistant' as const, content: data.delta, createdAt: event.createdAt, ...messagePresentation }];
-            return { ...current, messages };
-          });
-        }
-      } catch {
-        setMainConnectionState('reconnecting');
-      }
-    };
-    // A deliberately closed stream is not a lost connection; don't leave the header reconnecting.
-    return () => { closed = true; source.close(); setMainConnectionState('connected'); };
-  }, [activeId, applyCompletedResults, observingExecution]);
+  const stream = useChatStream(activeId, observingExecution, (event) => {
+    if (persistedMessagesRef.current.executionId !== event.executionId) persistedMessagesRef.current = { executionId: event.executionId, ids: new Set() };
+    const persistedIds = persistedMessagesRef.current.ids;
+    setExecution((current) => applyChatStreamEvent(current, event, persistedIds));
+    if (event.data.kind === 'snapshot') void applyCompletedResults(event.data.execution);
+  });
+  const connectionState = stream.state === 'connected' ? mainConnectionState : stream.state;
 
 
 
@@ -951,6 +910,8 @@ function ChatWorkspace() {
   // The header badge reports server aggregate conversation state. A submission the server has
   // not accepted yet is reported by the Send control, not as a running execution.
   const headerStatus: { key: StatusKey; label: string } | null = connectionState === 'reconnecting' ? { key: 'pending', label: t('assistant:status.reconnecting') }
+    : connectionState === 'failed' ? { key: 'failed', label: t('assistant:stream.failed') }
+      : connectionState === 'cancelled' ? { key: 'cancelled', label: t('assistant:stream.cancelled') }
     : conversationStatus === 'failed' ? { key: 'failed', label: t('assistant:status.failed') }
       : conversationStatus === 'cancelled' ? { key: 'cancelled', label: t('assistant:status.cancelled') }
         : conversationStatus === 'completed' ? { key: 'completed', label: t('assistant:status.completed') }
@@ -995,6 +956,11 @@ function ChatWorkspace() {
               <Conversation scrollToBottomKey={scrollToBottomKey} className="min-h-0 flex-1 px-4 md:px-8" scrollToEndLabel={t('assistant:transcript.scrollToEnd')}>
                 <ConversationContent className="mx-auto w-full max-w-3xl">
                   {loadingConversation ? <TranscriptSkeleton /> : null}
+                  {observingExecution && stream.state !== 'connected' ? <div className="flex items-center gap-2 text-sm" role="status">
+                    <span>{stream.state === 'reconnecting' ? t('assistant:stream.reconnecting', { attempt: stream.attempt, max: stream.maxAttempts }) : t(`assistant:stream.${stream.state}`)}</span>
+                    {stream.state === 'reconnecting' ? <Button variant="secondary" size="compact" onClick={stream.cancel}>{t('assistant:stream.cancel')}</Button> : null}
+                    <Button variant="secondary" size="compact" onClick={stream.retry}>{t('assistant:stream.retry')}</Button>
+                  </div> : null}
                   {conversationFailed ? <div className="space-y-2"><p role="alert" className="text-sm text-danger">{t('assistant:history.loadFailed')}</p><Button variant="secondary" size="compact" onClick={() => { setConversationFailed(false); setLoadingExecution(true); setConversationReloadKey((key) => key + 1); }}>{t('assistant:history.retry')}</Button></div> : null}
                   {hiddenTimelineCount > 0 ? <div className="flex justify-center"><Button type="button" variant="secondary" size="compact" onClick={() => setShowAllTimeline(true)}>{t('assistant:transcript.showEarlier', { count: hiddenTimelineCount })}</Button></div> : null}
                   {visibleTimeline.map((entry, index) => {
