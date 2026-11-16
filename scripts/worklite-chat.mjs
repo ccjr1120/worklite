@@ -4,6 +4,7 @@ import { addAbortSignal } from 'node:stream';
 import { ApiClient, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
+import { launchChat } from './cli/launch.mjs';
 import { CliError, HELP, parseArgs } from './cli/options.mjs';
 
 const stateLabel = (view) => ({ running: '正在回复', waiting_for_input: '等待回答', completed: '已完成', failed: '失败', cancelled: '已停止' })[view?.status] || '新会话';
@@ -71,8 +72,9 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
   return 0;
 }
 
-async function interactive(conversation, options, prompt, { input, output, env, signal }) {
-  const terminal = new ChatTerminal({ input, output, env, plain: options.plain, noColor: options.noColor });
+async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
+  const terminal = await terminalFactory({ input, output, env, plain: options.plain, noColor: options.noColor });
+  if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let page, search = '';
   let finish;
@@ -85,9 +87,11 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const showQuestion = () => {
     const q = conversation.view?.pendingQuestion;
     const signature = q ? JSON.stringify(q) : '';
-    if (!q || signature === questionSignature) return;
+    if (!q) { terminal.clearQuestion?.(); return; }
+    if (signature === questionSignature) return;
     questionSignature = signature;
     const shown = [...transcript.messages.values()].find((message) => message.content?.includes(q.question));
+    if (terminal.showQuestion) { terminal.showQuestion(q, { questionShown: Boolean(shown) }); return; }
     if (!shown) terminal.print(q.question);
     if (q.options?.length) {
       const optionsShown = q.options.every((option, i) => shown?.content.includes(`${i + 1}. ${option}`));
@@ -123,7 +127,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     try { reference = await conversation.send(text, signal, extra); }
     finally { sending = false; }
     if (cancelRequested) {
-      await conversation.cancel(signal); stopWatch(); transcript.finish(); setBusy(false); terminal.print('已停止。'); return;
+      await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); terminal.print('已停止。'); return;
     }
     watch(reference.afterSequence || 0);
   };
@@ -131,6 +135,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     page = await listSessions(conversation.client, { search, cursor, signal });
     // Numbered selection and rendered rows use the same filtered list.
     page = { ...page, items: page.items.filter((item) => item.executionId) };
+    if (terminal.showSessions) { terminal.showSessions(page, { onSelect: (id) => terminal.onLine(`/resume ${id}`), onMore: page.nextCursor ? () => terminal.onLine('/more') : undefined }); return; }
     terminal.print(formatSessions(page));
     terminal.print(`用 /resume <序号或ID> 恢复；其他渠道会话可查看，发送时受渠道限制。${page.nextCursor ? ' /more 下一页。' : ''}`);
   };
@@ -159,11 +164,11 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           if (!id) throw new CliError('无效的会话序号。请先输入 /sessions。');
           if (busy) throw new CliError('当前执行尚未结束。可先 /cancel，或 /new 保留任务并切换。');
           stopWatch();
-          await conversation.load(id, signal); transcript = makeTranscript(); questionSignature = '';
+          await conversation.load(id, signal); terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
           terminal.print('已恢复会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); watch();
         }
       } else if (command === '/new') {
-        stopWatch(); transcript.finish(); conversation.fresh(); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
+        stopWatch(); transcript.finish(); conversation.fresh(); terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
       } else if (command === '/retry') {
         if (busy) throw new CliError('当前仍在执行，请先等待或 /cancel。');
         if (conversation.failedSubmission) { const ref = await conversation.submit(conversation.failedSubmission, signal); watch(ref.afterSequence || 0); }
@@ -191,7 +196,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (busy || isBusy(conversation.view) || conversation.view?.status === 'waiting_for_input') {
       terminal.print('正在停止…（再次 Ctrl+C 退出）');
       if (sending) { cancelRequested = true; return; }
-      try { await conversation.cancel(signal); stopWatch(); transcript.finish(); setBusy(false); terminal.print('已停止。'); }
+      try { await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); terminal.print('已停止。'); }
       catch (error) { if (!exiting) warn(error); }
     } else if (explicit) terminal.print('没有正在执行的任务。');
     else exit();
@@ -199,19 +204,19 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   terminal.onClose = exit;
   const abort = () => exit();
   signal.addEventListener('abort', abort, { once: true });
-  terminal.print('WorkLite · /help 查看命令 · /exit 退出');
-  transcript = makeTranscript();
-  if (conversation.view) { terminal.print('已恢复上次会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
-  terminal.start();
   try {
+    terminal.print('WorkLite · /help 查看命令 · /exit 退出');
+    transcript = makeTranscript();
+    if (conversation.view) { terminal.print('已恢复上次会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
+    terminal.start();
     if (conversation.id) watch();
     if (prompt) { if (isBusy(conversation.view)) throw new CliError('恢复的会话仍在执行。请等待或 /cancel 后发送消息。'); terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }
     await done;
-  } finally { signal.removeEventListener('abort', abort); exit(); await watching; }
+  } finally { signal.removeEventListener('abort', abort); exit(); await watching; await terminal.whenClosed; }
   return 0;
 }
 
-export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env } = {}) {
+export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env, terminalFactory = (settings) => new ChatTerminal(settings) } = {}) {
   const baseUrl = apiBaseUrl(options.apiUrl, env);
   const client = new ApiClient(baseUrl);
   const store = new SessionStore(baseUrl, env.WORKLITE_CLI_HOME, !options.apiUrl && !env.WORKLITE_API_URL);
@@ -230,7 +235,7 @@ export async function run(options = {}, { input = process.stdin, output = proces
     await client.request('/health', { signal: controller.signal });
     await restore(conversation, options, controller.signal, (text) => errorOutput.write(`${text}\n`), !single);
     const code = single ? await batch(conversation, options, prompt, { output, errorOutput, signal: controller.signal })
-      : await interactive(conversation, options, prompt, { input, output, env, signal: controller.signal });
+      : await interactive(conversation, options, prompt, { input, output, env, signal: controller.signal, terminalFactory });
     if (controller.signal.aborted) throw controller.signal.reason;
     return code;
   } catch (error) {
@@ -248,6 +253,6 @@ export async function run(options = {}, { input = process.stdin, output = proces
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { const options = parseArgs(['chat', ...process.argv.slice(2)]); if (options.help) console.log(HELP); else process.exitCode = await run(options); }
+  try { const options = parseArgs(['chat', ...process.argv.slice(2)]); if (options.help) console.log(HELP); else process.exitCode = await launchChat(options, run); }
   catch (error) { console.error(terminalText(readableError(error).message)); process.exitCode = error.exitCode || 1; }
 }

@@ -20,7 +20,7 @@
     "lint": "eslint . --max-warnings=0",
     "knip": "knip",
     "test": "vitest run",
-    "test:cli": "node --test scripts/cli/*.test.mjs"
+    "test:cli": "node --test scripts/cli/*.test.mjs && pnpm --filter @worklite/cli test"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",

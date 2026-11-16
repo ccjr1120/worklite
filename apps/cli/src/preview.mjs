@@ -1,0 +1,17 @@
+import { writeFileSync } from 'node:fs';
+import { createTestRenderer } from '@opentui/core/testing';
+import { OpenTuiTerminal } from './terminal.mjs';
+const setup = await createTestRenderer({ width: Number(process.argv[2]) || 88, height: Number(process.argv[3]) || 28 });
+const ui = new OpenTuiTerminal(setup.renderer, { env: {} });
+ui.start();
+ui.print('> 使用 OpenTUI 重新设计 CLI');
+ui.chunk('## 已接入 OpenTUI\n\n这是 **流式 Markdown**，支持中文和 `inline code`。\n\n- 多行输入与粘贴\n- 消息滚动与会话恢复\n\n```ts\nconst message = "你好，WorkLite";\nconsole.log(message);\n```');
+ui.finish();
+ui.setText('继续完善交互');
+await setup.flush();
+const highlights = [];
+const collect = (node) => { if ('highlightingDone' in node) highlights.push(node.highlightingDone); for (const child of node.getChildren()) collect(child); };
+collect(ui.root); await Promise.all(highlights); await setup.flush();
+console.log(setup.captureCharFrame());
+if (process.env.WORKLITE_FRAME_PATH) writeFileSync(process.env.WORKLITE_FRAME_PATH, JSON.stringify(setup.captureSpans()));
+ui.close(); await ui.whenClosed;

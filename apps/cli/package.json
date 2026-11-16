@@ -1,0 +1,13 @@
+{
+  "name": "@worklite/cli",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test src/*.test.mjs",
+    "preview": "bun src/preview.mjs"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.0",
+    "bun": "1.4.4"
+  }
+}
