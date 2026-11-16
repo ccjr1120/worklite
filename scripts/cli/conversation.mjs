@@ -21,12 +21,15 @@ export class Transcript {
     this.onText(text, message);
   }
   render(message, final = false) {
-    const previous = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id)).at(-1);
+    const before = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id));
+    const previous = before.at(-1);
     const ownResult = (entry) => entry?.agentMessage?.format === 'result' && entry.agentMessage.executionId === this.executionId;
-    const mirrored = previous?.role === 'assistant' && (ownResult(previous) && !message.agentMessage || ownResult(message) && !previous.agentMessage);
-    // Chat can deliver a canonical result and then echo it as the runtime's final text.
-    // Suppress only this same-conversation mirror, never identical messages from other agents or turns.
-    if (mirrored && (final ? previous.content === message.content : !message.agentMessage && previous.content.startsWith(message.content))) {
+    // Old servers saved both a delivered result and independently generated final text.
+    // Provenance and the user-turn boundary, rather than text equality, choose the reply.
+    const turn = before.slice(before.map((entry) => entry.role).lastIndexOf('user') + 1);
+    if (!message.agentMessage && turn.some(ownResult)) { this.hidden.add(message.id); return; }
+    const mirrored = previous?.role === 'assistant' && ownResult(message) && !previous.agentMessage;
+    if (mirrored && final && previous.content === message.content) {
       if (final) this.hidden.add(message.id);
       return;
     }

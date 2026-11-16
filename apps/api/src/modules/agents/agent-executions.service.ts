@@ -1131,8 +1131,8 @@ export class AgentExecutionsService implements OnModuleInit {
             if (updated.changes) persistedModelState = patch.encoded;
           }
         }, abortSignal: abortController.signal,
-        onTextDelta: (delta) => this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta }),
-        onReasoningDelta: (delta) => this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
+        onTextDelta: (delta) => hasTurnChatResult(readyExecution) ? Promise.resolve() : this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta }),
+        onReasoningDelta: (delta) => hasTurnChatResult(readyExecution) ? Promise.resolve() : this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
       });
       const result = await this.nativeLoop.modelStep(generate, {
@@ -1141,15 +1141,17 @@ export class AgentExecutionsService implements OnModuleInit {
         finishStep: async (error) => { if (error) await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: abortController.signal.aborted ? 'cancelled' : 'failed' }); },
       });
       const responseText = normalizeAssistantMessage(result.text);
-      if (!responseText && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       if (toolBudgetExhausted && result.toolCalls.length > 0) throw new Error('The Agent reached its maximum tool rounds for this turn.');
       const currentExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
       if (currentExecution.status !== 'running') return this.toView(currentExecution);
+      const deliveredResult = hasTurnChatResult(currentExecution);
+      if (!responseText && !deliveredResult && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       const finalMessages = patchExecutionMessages(persistedModelState, [...modelMessagesBeforeInference, ...result.responseMessages]);
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
       const nextUsage = agent.id === CHAT_AGENT_ID ? accumulateExecutionUsage(currentExecution.usage ?? {}, stepUsage, runtime.model) : currentExecution.usage;
       const reasoningText = result.reasoningText?.trim();
-      const displayMessages = responseText ? [...execution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : execution.displayMessages;
+      // Keep the model's text in modelMessages, but a delivered result already owns this turn's visible reply.
+      const displayMessages = responseText && !deliveredResult ? [...currentExecution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : currentExecution.displayMessages;
       let status: 'running' | 'waiting_for_input' | 'completed' = result.toolCalls.length > 0 ? 'running' : 'completed';
       let phase: AgentExecutionPhase = result.toolCalls.length > 0 ? 'skill' : 'model';
       let pendingQuestion: AgentPendingQuestion | null = null;
@@ -2450,6 +2452,15 @@ export function projectTaskSteerOutput(task: Pick<ChatProjectTaskView, 'id' | 'e
   return instruction?.status === 'delivered'
     ? `${label}已送达正在运行的 Codex 当前轮次（taskId: ${task.id}，状态: delivered）。任务继续运行，结束时会自动汇报。`
     : `${label}已排队（taskId: ${task.id}，状态: queued）：${task.executor === 'claude' ? 'Claude Code 无法在执行中途接收输入，' : '当前轮次暂时无法接收，'}将在当前轮次结束后由后续轮次作为 userCorrections 应用。任务继续运行，结束时会自动汇报。`;
+}
+
+function hasTurnChatResult(execution: { id: string; displayMessages: StoredAgentDisplayMessage[] }): boolean {
+  for (let index = execution.displayMessages.length - 1; index >= 0; index--) {
+    const message = execution.displayMessages[index]!;
+    if (message.role === 'user') break;
+    if (message.agentMessage?.format === 'result' && message.agentMessage.executionId === execution.id) return true;
+  }
+  return false;
 }
 
 function normalizeAssistantMessage(input: string): string {

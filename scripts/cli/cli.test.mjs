@@ -266,14 +266,15 @@ test('canonical Chat results and echoed final text render once without hiding ot
   assert.equal(output, 'CLI_OKCLI_OKCLI_OKCLI_OK');
 });
 
-test('a final response sharing a prefix with the canonical result is released if it differs', () => {
+test('a delivered result owns the reply even when the model final text differs', () => {
   let output = '';
   const transcript = new Transcript({ onText: (text) => { output += text; } });
   transcript.snapshot(view('running', [{ ...message('canonical', 'Hello world'), agentMessage: { format: 'result', executionId: 'chat-1', seq: 1 } }]));
   transcript.apply(event(1, { kind: 'message_delta', messageId: 'new', delta: 'Hello' }));
   assert.equal(output, 'Hello world');
   transcript.apply(event(2, { kind: 'message_delta', messageId: 'new', delta: ' again' }));
-  assert.equal(output, 'Hello worldHello again');
+  assert.equal(output, 'Hello world');
+  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['canonical']);
 });
 
 test('piped UTF-8 remains intact across byte boundaries', async () => {
@@ -375,4 +376,33 @@ test('interactive questions accept numbered choices; unknown commands never disp
   await waitFor(() => ui.text().split('输入序号或直接回答。').length === 3);
   ui.line('/cancel'); await waitFor(() => f.calls.some((call) => call.path.endsWith('/cancel')));
   ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+
+test('legacy two-message turns prefer own delivered results independent of text, preserving updates and next-turn fallbacks', () => {
+  let output = '';
+  const transcript = new Transcript({ onText: (text) => { output += text; } });
+  const result = (id, text) => ({ ...message(id, text), agentMessage: { format: 'result', executionId: 'chat-1' } });
+  transcript.snapshot(view('completed', [
+    message('u1', '你好', 'user'), result('r1', '你好！我是 Chat，可以帮你做这些事…'), message('f1', '你好！有什么可以帮你的吗？'),
+    message('u2', '第二轮', 'user'), result('r2', '已投递的第二轮结果'),
+    { ...message('update', '阶段更新'), agentMessage: { format: 'note', executionId: 'chat-1' } }, message('f2', '另一份模型最终文本'),
+    message('u3', '第三轮', 'user'), message('f3', '无投递时的最终文本'),
+    { ...message('worker', '后台 Agent 结果'), agentMessage: { format: 'result', executionId: 'worker' } }, message('f4', 'Chat 后续回复'),
+  ]));
+  assert.equal(output, '你好！我是 Chat，可以帮你做这些事…已投递的第二轮结果阶段更新无投递时的最终文本后台 Agent 结果Chat 后续回复');
+  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['r1', 'r2', 'update', 'f3', 'worker', 'f4']);
+});
+
+test('live result events suppress different final-text deltas and their REST replay', () => {
+  let output = '';
+  const transcript = new Transcript({ onText: (text) => { output += text; } });
+  transcript.apply(event(1, { kind: 'agent_message', format: 'result', executionId: 'chat-1', messageId: 'result', seq: 1, content: '投递结果' }));
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'final', delta: '另一种' }));
+  transcript.apply(event(3, { kind: 'message_delta', messageId: 'final', delta: '最终说法' }));
+  transcript.snapshot(view('completed', [
+    { ...message('result', '投递结果'), agentMessage: { format: 'result', executionId: 'chat-1' } }, message('final', '另一种最终说法'),
+  ]));
+  assert.equal(output, '投递结果');
+  assert.deepEqual(transcript.assistantMessages().map((message) => message.content), ['投递结果']);
 });

@@ -183,3 +183,22 @@ test('whitespace deltas do not create an empty assistant row', () => screen(asyn
   expect(ui.messages.length).toBe(1);
   expect(captureCharFrame().split('实际回复').length - 1).toBe(1);
 }));
+
+
+test('two delivered results do not gain separate final reply rows when wording differs', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = transcriptFor(ui);
+  const result = (id, content) => ({ id, role: 'assistant', content, agentMessage: { format: 'result', executionId: 'chat' } });
+  const first = result('result-one', '你好！我是 Chat，可以帮你做这些事…');
+  transcript.snapshot({ id: 'chat', messages: [first, { id: 'final-one', role: 'assistant', content: '你好！有什么可以帮你的吗？' }] });
+  transcript.finish();
+  transcript.snapshot({ id: 'chat', messages: [first, { id: 'final-one', role: 'assistant', content: '你好！有什么可以帮你的吗？' },
+    { id: 'user-two', role: 'user', content: '第二轮' }, result('result-two', '第二轮投递结果'), { id: 'final-two', role: 'assistant', content: '第二轮普通最终文本' },
+  ] });
+  transcript.finish(); await flush();
+  const frame = captureCharFrame();
+  expect(ui.messages).toHaveLength(2);
+  expect(frame.split('你好！我是 Chat').length - 1).toBe(1);
+  expect(frame).toContain('第二轮投递结果');
+  expect(frame).not.toContain('有什么可以帮你的吗');
+  expect(frame).not.toContain('第二轮普通最终文本');
+}));

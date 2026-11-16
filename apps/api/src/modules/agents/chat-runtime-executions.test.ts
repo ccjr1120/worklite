@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
-import { agents, chatConfigurations, chatMemories, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -103,5 +103,42 @@ describe('native-only Chat', () => {
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.modelMessages).toEqual(before);
     expect(gateway.streamText).not.toHaveBeenCalled();
     expect(runtime.executeTurn).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Chat delivered result authority', () => {
+  const toolReply = (input: unknown) => ({ ...reply(''), toolCalls: [{ toolCallId: 'delivery', toolName: 'send_chat_message', input }],
+    responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'delivery', toolName: 'send_chat_message', input }] }] });
+
+  it.each(['你好！有什么可以帮你的吗？', ''])('keeps only the delivered result when final model text is %j', async (final) => {
+    await setup();
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply({ format: 'result', payload: { text: '你好！我是 Chat，可以帮你做这些事…' } }))
+      .mockImplementationOnce(async (step) => { await step.onTextDelta?.(final); return reply(final); });
+    const first = await executions.create(request, 'personal', chat, { message: '你好' });
+    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, first.id)).status).toBe('completed'));
+    const result = await settled(first.id);
+    expect(result.messages.filter((message) => message.role === 'assistant')).toEqual([
+      expect.objectContaining({ content: '你好！我是 Chat，可以帮你做这些事…', agentMessage: expect.objectContaining({ format: 'result', executionId: first.id }) }),
+    ]);
+    const stored = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!;
+    expect(stored.displayMessages.filter((message) => message.role === 'assistant')).toHaveLength(1);
+    expect(db.select().from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, first.id)).all().filter((event) => event.kind === 'message_delta')).toEqual([]);
+    if (final) expect(JSON.stringify(stored.modelMessages)).toContain(final);
+    // A result in the preceding user turn must not consume the next turn's fallback reply.
+    gateway.generateAgentStep.mockResolvedValueOnce(reply('这是下一轮回复'));
+    await executions.continue(request, 'personal', chat, first.id, { message: '再问一个问题' });
+    expect((await settled(first.id)).messages.at(-1)?.content).toBe('这是下一轮回复');
+  });
+
+  it.each(['note', 'progress'] as const)('keeps final text when the only delivery is %s', async (format) => {
+    await setup();
+    const payload = format === 'note' ? { text: '正在准备' } : { items: [{ kind: 'task', id: 'task', title: '准备', status: 'running' }] };
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply({ format, payload })).mockResolvedValueOnce(reply('最终答复'));
+    const first = await executions.create(request, 'personal', chat, { message: '你好' });
+    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, first.id)).status).toBe('completed'));
+    const result = await settled(first.id);
+    expect(result.messages.at(-1)).toMatchObject({ role: 'assistant', content: '最终答复' });
+    expect(result.messages.some((message) => message.agentMessage?.format === format)).toBe(true);
   });
 });
