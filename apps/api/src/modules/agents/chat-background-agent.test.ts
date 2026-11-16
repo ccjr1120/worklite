@@ -1,4 +1,4 @@
-import { agentExecutionColumns, agentCapabilityResults, agentExecutions, agents, agentToolCalls, auditLogs, chatSubmissions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, agentCapabilityResults, agentExecutions, agents, agentToolCalls, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
@@ -71,6 +71,7 @@ describe('background Agent dispatch from Chat', () => {
     vi.spyOn(service, 'schedule').mockImplementation(() => {});
     bindChannel('wechat');
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    expect(db.select().from(chatConversationSessions).where(eq(chatConversationSessions.id, 'chat')).get()?.instanceId).toBe('wechat');
     const [notice] = db.select().from(chatSubmissions).all();
     expect(notice).toMatchObject({ id: 'dispatch_dispatch:bound-chat', chatId: 'bound-chat', settled: false, reference: { kind: 'conversation', completionStatus: 'completed', dispatchNotice: '已派 @qcoder：Investigate，正在执行' } });
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!).toMatchObject({ status: 'completed', displayMessages: [] });

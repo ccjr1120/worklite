@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDb, initializeDatabase, auditLogs, chatConversationSessions, type Database } from '@worklite/db';
+import { createDb, initializeDatabase, auditLogs, chatConversationSessions, agentExecutions, externalChats, type Database } from '@worklite/db';
+import { CHAT_AGENT_ID, type AgentExecutionEvent } from '@worklite/contracts';
 import { ChatDispatchService } from './chat-dispatch.service';
 import { AgentExecutionsService } from './agent-executions.service';
 
@@ -26,6 +27,34 @@ describe('Chat-owned input and channel instance ports', () => {
     expect(first.id).not.toBe(second.id);
     expect(db.select().from(chatConversationSessions).all()).toMatchObject([{ instanceId: 'web', state: 'active' }, { instanceId: 'wechat', state: 'active' }]);
     await expect(web.dispatch(request, { executionId: second.id, submissionId: 'cross-instance', target: { kind: 'conversation' }, message: 'Hello' })).rejects.toThrow('another Chat instance');
+  });
+
+  it('streams WeChat conversations to Web but never streams Web conversations to WeChat', async () => {
+    const web = dispatch.registerChannel('web');
+    const wechat = dispatch.registerChannel('wechat');
+    const webConversation = await web.create(request);
+    const wechatConversation = await wechat.create(request);
+    const webEvents: AgentExecutionEvent[] = [];
+    const wechatEvents: AgentExecutionEvent[] = [];
+    const stopWeb = web.subscribe((event) => webEvents.push(event));
+    const stopWechat = wechat.subscribe((event) => wechatEvents.push(event));
+    await executions.publishSnapshotForExecution('workspace_personal', webConversation.id);
+    await executions.publishSnapshotForExecution('workspace_personal', wechatConversation.id);
+    expect([...new Set(webEvents.map((event) => event.executionId))]).toEqual([webConversation.id, wechatConversation.id]);
+    expect([...new Set(wechatEvents.map((event) => event.executionId))]).toEqual([wechatConversation.id]);
+    const webCount = webEvents.length;
+    const wechatCount = wechatEvents.length;
+    stopWeb(); stopWechat();
+    await executions.publishSnapshotForExecution('workspace_personal', wechatConversation.id);
+    expect(webEvents).toHaveLength(webCount);
+    expect(wechatEvents).toHaveLength(wechatCount);
+  });
+
+  it('rejects unregistered channels and cross-channel input to legacy conversations', async () => {
+    expect(() => dispatch.registerChannel('unknown')).toThrow('Unknown Chat channel');
+    db.insert(agentExecutions).values({ id: 'legacy', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID }).run();
+    db.insert(externalChats).values({ id: 'legacy-route', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'legacy' }).run();
+    await expect(dispatch.dispatch(request, { executionId: 'legacy', submissionId: 'web-to-wechat', message: 'Web only', target: { kind: 'conversation' } })).rejects.toThrow('another Chat instance');
   });
 
   it('normalizes attachment references in Chat and persists the original envelope', async () => {

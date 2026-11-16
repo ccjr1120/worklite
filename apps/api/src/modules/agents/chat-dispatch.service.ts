@@ -1,3 +1,4 @@
+import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive } from './chat-conversation-lifecycle';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -22,15 +23,17 @@ export class ChatDispatchService {
     private readonly executions: AgentExecutionsService,
   ) {}
 
-  /** One registered Chat port per channel; output subscriptions all observe canonical events. */
+  /** Channel ports share canonical messages; the manager limits each output subscription. */
   registerChannel(instanceId: string) {
-    if (!/^[a-z][a-z0-9_-]{0,79}$/.test(instanceId)) throw new BadRequestException('Invalid Chat instance id.');
+    chatChannelManager.require(instanceId);
     return {
       dispatch: (request: Request, input: DispatchChatRequest) => this.dispatch(request, input, instanceId),
       receive: (request: Request, conversationId: string, input: ChatInboundEnvelope) => this.receive(request, conversationId, input, instanceId),
       create: (request: Request) => this.executions.createConversation(request, 'personal', instanceId),
       terminate: (request: Request, conversationId: string) => this.executions.terminateConversation(request, 'personal', conversationId),
-      subscribe: (listener: Parameters<AgentExecutionsService['subscribe']>[0]) => this.executions.subscribe(listener),
+      subscribe: (listener: Parameters<AgentExecutionsService['subscribe']>[0]) => this.executions.subscribe((event) => {
+        if (chatChannelManager.observesExecution(this.db, instanceId, event.executionId)) listener(event);
+      }),
     };
   }
 
@@ -49,6 +52,7 @@ export class ChatDispatchService {
   }
 
   dispatch(request: Request, input: DispatchChatRequest, instanceId = 'web'): Promise<DispatchChatResponse> {
+    chatChannelManager.require(instanceId);
     const current = this.pending.get(`${instanceId}:${input?.submissionId}`);
     if (current) return current;
     const task = this.accept(request, input, instanceId).finally(() => this.pending.delete(`${instanceId}:${input.submissionId}`));
@@ -66,16 +70,14 @@ export class ChatDispatchService {
         .where(and(eq(agentExecutions.id, input.executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
       if (!execution) throw new NotFoundException('Chat conversation not found.');
       assertConversationActive(this.db, workspace.id, input.executionId);
-      const session = this.db.select().from(chatConversationSessions).where(and(eq(chatConversationSessions.id, input.executionId), eq(chatConversationSessions.workspaceId, workspace.id))).get();
-      if (session && session.instanceId !== instanceId) throw new ConflictException('This conversation belongs to another Chat instance.');
+      chatChannelManager.assertInput(this.db, workspace.id, input.executionId, instanceId);
     }
     await this.db.insert(chatSubmissions).values({ id: input.submissionId, workspaceId: workspace.id, executionId: input.executionId, message: input.message, target: input.target }).onConflictDoNothing();
     const [submission] = await this.db.select().from(chatSubmissions).where(eq(chatSubmissions.id, input.submissionId)).limit(1);
     if (submission.workspaceId !== workspace.id || submission.message !== input.message || JSON.stringify(submission.target) !== JSON.stringify(input.target)) throw new ConflictException('The submission id already belongs to another request.');
     if (input.executionId && submission.executionId && submission.executionId !== input.executionId) throw new ConflictException('The submission id already belongs to another conversation.');
     if (submission.reference?.kind === 'conversation') {
-      const owner = this.db.select().from(chatConversationSessions).where(eq(chatConversationSessions.id, submission.reference.executionId)).get();
-      if (owner && owner.instanceId !== instanceId) throw new ConflictException('The submission id already belongs to another Chat instance.');
+      chatChannelManager.assertInput(this.db, workspace.id, submission.reference.executionId, instanceId);
     }
     if (submission.reference) return { submissionId: submission.id, reference: submission.reference };
     const bind = (transaction: Transaction, reference: ChatTaskReference) => {
