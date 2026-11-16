@@ -186,7 +186,7 @@ describe('WeChat Agent dispatch notice delivery', () => {
 function selectFrom(rows: unknown[]): unknown {
   return () => ({
     from: (table: unknown) => {
-      const query = { where: () => query, orderBy: () => query, limit: () => query, then: (onFulfilled?: (value: unknown[]) => unknown) => Promise.resolve(table === externalChats ? rows : table === chatSubmissions ? [{ settled: false }] : []).then(onFulfilled) };
+      const query = { where: () => query, orderBy: () => query, limit: () => query, then: (onFulfilled?: (value: unknown[]) => unknown) => Promise.resolve(table === externalChats ? rows : table === chatSubmissions ? [{ settled: false, chatId: 'wechat:user-a', executionId: null, workspaceId: 'workspace_personal' }] : []).then(onFulfilled) };
       return query;
     },
   });

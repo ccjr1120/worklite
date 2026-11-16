@@ -1,3 +1,4 @@
+import { chatChannelManager } from './chat-channel-manager';
 import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import type { ChatChannelView, UpdateChatChannelRequest } from '@worklite/contracts';
 import { ChatChannelConfigurationService } from './chat-channel-configuration.service';
@@ -9,10 +10,7 @@ export class ChatChannelConfigurationController {
 
   @Get()
   list(): ChatChannelView[] {
-    return [
-      { id: 'web', name: 'Web', builtIn: true, presentation: ['streaming', 'markdown', 'questions', 'execution records'] },
-      { id: 'wechat', name: '微信', builtIn: false, presentation: ['text messages', 'QR images'] },
-    ];
+    return chatChannelManager.list();
   }
 
   @Get(':channelId')

@@ -1,3 +1,4 @@
+import { chatChannelManager } from '../chat-channel-manager';
 import { chatProgressText, chatTerminalSummary } from '@worklite/contracts';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -800,11 +801,13 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async deliveryOpen(submissionId: string): Promise<boolean> {
-    const [submission] = await this.db.select({ settled: chatSubmissions.settled }).from(chatSubmissions).where(and(eq(chatSubmissions.id, submissionId),
+    const [submission] = await this.db.select({ settled: chatSubmissions.settled, workspaceId: chatSubmissions.workspaceId, executionId: chatSubmissions.executionId, chatId: chatSubmissions.chatId }).from(chatSubmissions).where(and(eq(chatSubmissions.id, submissionId),
       sql`not exists (select 1 from chat_conversation_sessions session where session.id = ${chatSubmissions.executionId} and session.state <> 'active')`,
       sql`(${chatSubmissions.executionId} is null or exists (select 1 from external_chats route where route.id = ${chatSubmissions.chatId} and route.execution_id = ${chatSubmissions.executionId}))`,
     )).limit(1);
-    return submission?.settled === false;
+    if (!submission || submission.settled || !submission.chatId) return false;
+    if (!submission.executionId) return true;
+    return chatChannelManager.bindings(this.db, submission.workspaceId, submission.executionId).some((route) => route.id === submission.chatId && route.channel === 'wechat');
   }
 
   /** Successful text, image and fallback receipts survive a partial-delivery retry. */

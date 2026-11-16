@@ -55,7 +55,7 @@ export class ChatDispatchController {
   }
 
   @Post('conversations')
-  createConversation(@Req() request: Request) { return this.executions.createConversation(request, 'personal'); }
+  createConversation(@Req() request: Request) { return this.dispatches.registerChannel('web').create(request); }
 
   @Get('conversations')
   list(@Req() request: Request, @Query() query: { cursor?: string; search?: string }) {

@@ -1,3 +1,4 @@
+import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
 import { queueAgentDispatch } from '../connections/chat-channel-routing';
 import { splitChatMessageText } from '@worklite/contracts';
@@ -294,7 +295,7 @@ export class AgentExecutionsService implements OnModuleInit {
   private async terminateConversationTree(request: Request, workspaceSlug: string, workspaceId: string, conversationId: string): Promise<{ conversationId: string; state: 'terminated' }> {
     if (conversationState(this.db, workspaceId, conversationId) === 'terminated') return { conversationId, state: 'terminated' };
     const children = this.db.transaction((tx) => {
-      tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId }).onConflictDoNothing().run();
+      tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
       tx.update(chatConversationSessions).set({ state: 'terminating' }).where(eq(chatConversationSessions.id, conversationId)).run();
       // Adopt legacy bindings as part of the same reservation. Ownership never moves sessions.
       const bindings = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${conversationId}`)).all();
@@ -1543,7 +1544,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const message = typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? '');
       const background = await this.continue(request, workspaceSlug, agentId, targetExecutionId, { message }, (tx) => {
         assertConversationActive(tx, workspaceId, conversationId);
-        tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId }).onConflictDoNothing().run();
+        tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
         const owner = tx.select({ conversationId: agentExecutions.conversationId }).from(agentExecutions).where(eq(agentExecutions.id, targetExecutionId)).get();
         if (owner?.conversationId && owner.conversationId !== conversationId) throw new ConflictException('An execution belongs to its original conversation.');
         tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, targetExecutionId)).run();
@@ -1562,7 +1563,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const message = typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? '');
     const background = await this.create(request, workspaceSlug, agentId, { message, projectDirectory: typeof input?.projectDirectory === 'string' ? input.projectDirectory : undefined }, (tx, executionId) => {
       assertConversationActive(tx, workspaceId, conversationId);
-      tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId }).onConflictDoNothing().run();
+      tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
       tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, executionId)).run();
       invocationId ||= executionId;
       tx.update(agentToolCalls).set({ input: { ...input, __backgroundExecutionId: executionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();

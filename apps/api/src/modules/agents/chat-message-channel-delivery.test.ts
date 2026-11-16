@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_AGENT_ID, type AgentExecutionView, type AgentExecutionEvent } from '@worklite/contracts';
-import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, chatChannels, chatSubmissions, externalChats, type Database } from '@worklite/db';
+import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, chatChannels, chatConversationSessions, chatSubmissions, externalChats, type Database } from '@worklite/db';
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -76,6 +76,36 @@ describe('structured delivery windows', () => {
     expect(await channel.send({ workspaceId, executionId }, input)).toEqual(receipt);
     expect(pushed).toHaveLength(1);
     expect((await get()).messages).toHaveLength(1);
+  });
+
+  it('keeps Web output in Web even with a stale WeChat route and durable delivery window', async () => {
+    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'web' }).run();
+    const channel = new ChatMessageChannelService(db);
+    const receipt = await channel.send({ workspaceId, executionId }, { format: 'note', payload: { text: 'Web only' } });
+    expect(receipt.status).toBe('accepted');
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
+    db.insert(chatSubmissions).values({ id: 'stale-window', workspaceId, chatId: 'wx', executionId, message: '', target: { kind: 'conversation' },
+      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0, dispatchNotice: 'Web only' } }).run();
+    const { service, texts } = wechat();
+    await service.deliver(db.select().from(chatSubmissions).get()!);
+    expect(texts).toEqual([]);
+    const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get } as never, {} as never);
+    expect((await views.get({} as never, executionId)).execution!.messages.map((message) => message.content)).toEqual(['Web only']);
+  });
+
+  it('exposes WeChat input, replies and attachment references in Web without copying messages or routes', async () => {
+    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).run();
+    db.update(agentExecutions).set({ displayMessages: [{ id: 'wechat-input', role: 'user', content: '微信问题', createdAt: new Date().toISOString() }] }).run();
+    const channel = new ChatMessageChannelService(db);
+    await channel.send({ workspaceId, executionId }, { format: 'note', payload: { text: '微信回复\n![图片](/api/chat/attachments/image/content)' } });
+    const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get } as never, {} as never);
+    expect((await views.list({} as never, {})).items.map((item) => item.id)).toContain(executionId);
+    const first = await views.get({} as never, executionId);
+    const second = await views.get({} as never, executionId);
+    expect(second.execution!.messages).toEqual(first.execution!.messages);
+    expect(first.execution!.messages.map((message) => message.content)).toEqual(['微信问题', '微信回复\n![图片](/api/chat/attachments/image/content)']);
+    expect(db.select().from(externalChats).all()).toHaveLength(1);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
   });
 
   it('stores one long reply and lets only the WeChat renderer split its transport messages', async () => {
