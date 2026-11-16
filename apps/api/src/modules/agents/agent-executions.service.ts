@@ -1095,6 +1095,11 @@ export class AgentExecutionsService implements OnModuleInit {
       const runtime = await this.resources.providerRuntime(request, workspaceSlug, agent.providerId!, agent.model);
       const streamedMessageId = `msg_${randomUUID()}`;
       const streamedMessageCreatedAt = new Date().toISOString();
+      const deliveries = turnChatDeliveries(readyExecution);
+      const deliveredResultBeforeStep = deliveries.some((message) => message.agentMessage?.format === 'result');
+      const deliveredTexts = deliveries.map((message) => message.content.trim());
+      let pendingText = '';
+      let textReleased = false;
       const diagnosticCalls = agent.id === CHAT_AGENT_ID ? await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.skillId, protectedPlatformSkillIds(workspace.id)), eq(agentToolCalls.scriptPath, 'scripts/inspect-chat-conversation.mjs'), eq(agentToolCalls.status, 'completed'))) : [];
       let modelMessagesBeforeInference = normalizeAgentModelMessages(execution.modelMessages);
       if (JSON.stringify(modelMessagesBeforeInference) !== JSON.stringify(execution.modelMessages)) {
@@ -1131,8 +1136,16 @@ export class AgentExecutionsService implements OnModuleInit {
             if (updated.changes) persistedModelState = patch.encoded;
           }
         }, abortSignal: abortController.signal,
-        onTextDelta: (delta) => hasTurnChatResult(readyExecution) ? Promise.resolve() : this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta }),
-        onReasoningDelta: (delta) => hasTurnChatResult(readyExecution) ? Promise.resolve() : this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
+        onTextDelta: async (delta) => {
+          if (deliveredResultBeforeStep) return;
+          if (textReleased) return this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta });
+          pendingText += delta;
+          // Hold a possible echo until it differs, so a delivered update never flashes twice.
+          if (deliveredTexts.some((text) => text.startsWith(pendingText.trim()))) return;
+          const released = pendingText; pendingText = ''; textReleased = true;
+          await this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta: released });
+        },
+        onReasoningDelta: (delta) => deliveredResultBeforeStep ? Promise.resolve() : this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
       });
       const result = await this.nativeLoop.modelStep(generate, {
@@ -1144,14 +1157,17 @@ export class AgentExecutionsService implements OnModuleInit {
       if (toolBudgetExhausted && result.toolCalls.length > 0) throw new Error('The Agent reached its maximum tool rounds for this turn.');
       const currentExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
       if (currentExecution.status !== 'running') return this.toView(currentExecution);
-      const deliveredResult = hasTurnChatResult(currentExecution);
+      const currentDeliveries = turnChatDeliveries(currentExecution);
+      const deliveredResult = currentDeliveries.some((message) => message.agentMessage?.format === 'result');
+      const duplicateReply = deliveredResult || currentDeliveries.some((message) => message.content.trim() === responseText.trim());
+      if (pendingText && !duplicateReply) await this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta: pendingText });
       if (!responseText && !deliveredResult && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       const finalMessages = patchExecutionMessages(persistedModelState, [...modelMessagesBeforeInference, ...result.responseMessages]);
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
       const nextUsage = agent.id === CHAT_AGENT_ID ? accumulateExecutionUsage(currentExecution.usage ?? {}, stepUsage, runtime.model) : currentExecution.usage;
       const reasoningText = result.reasoningText?.trim();
-      // Keep the model's text in modelMessages, but a delivered result already owns this turn's visible reply.
-      const displayMessages = responseText && !deliveredResult ? [...currentExecution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : currentExecution.displayMessages;
+      // Keep model context intact; do not publish a second reply or echo an already delivered update.
+      const displayMessages = responseText && !duplicateReply ? [...currentExecution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : currentExecution.displayMessages;
       let status: 'running' | 'waiting_for_input' | 'completed' = result.toolCalls.length > 0 ? 'running' : 'completed';
       let phase: AgentExecutionPhase = result.toolCalls.length > 0 ? 'skill' : 'model';
       let pendingQuestion: AgentPendingQuestion | null = null;
@@ -2454,13 +2470,10 @@ export function projectTaskSteerOutput(task: Pick<ChatProjectTaskView, 'id' | 'e
     : `${label}已排队（taskId: ${task.id}，状态: queued）：${task.executor === 'claude' ? 'Claude Code 无法在执行中途接收输入，' : '当前轮次暂时无法接收，'}将在当前轮次结束后由后续轮次作为 userCorrections 应用。任务继续运行，结束时会自动汇报。`;
 }
 
-function hasTurnChatResult(execution: { id: string; displayMessages: StoredAgentDisplayMessage[] }): boolean {
-  for (let index = execution.displayMessages.length - 1; index >= 0; index--) {
-    const message = execution.displayMessages[index]!;
-    if (message.role === 'user') break;
-    if (message.agentMessage?.format === 'result' && message.agentMessage.executionId === execution.id) return true;
-  }
-  return false;
+function turnChatDeliveries(execution: { id: string; displayMessages: StoredAgentDisplayMessage[] }): StoredAgentDisplayMessage[] {
+  const turnStart = execution.displayMessages.map((message) => message.role).lastIndexOf('user') + 1;
+  return execution.displayMessages.slice(turnStart).filter((message) => message.agentMessage?.executionId === execution.id
+    && ['result', 'note', 'progress'].includes(message.agentMessage.format));
 }
 
 function normalizeAssistantMessage(input: string): string {

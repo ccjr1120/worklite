@@ -406,3 +406,24 @@ test('live result events suppress different final-text deltas and their REST rep
   assert.equal(output, '投递结果');
   assert.deepEqual(transcript.assistantMessages().map((message) => message.content), ['投递结果']);
 });
+
+
+for (const format of ['note', 'progress']) test(`${format} delivery echoes render once while a different final reply still appears`, () => {
+  let output = '';
+  const transcript = new Transcript({ onText: (text) => { output += text; } });
+  const delivered = { ...message('delivered', '已准备完成'), agentMessage: { executionId: 'chat-1', format } };
+  transcript.snapshot(view('running', [delivered]));
+  transcript.apply(event(1, { kind: 'message_delta', messageId: 'echo', delta: '已准备' }));
+  assert.equal(output, '已准备完成');
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'echo', delta: '完成' }));
+  transcript.snapshot(view('completed', [delivered, message('echo', '已准备完成')]));
+  assert.equal(output, '已准备完成');
+  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['delivered']);
+  transcript.apply(event(3, { kind: 'message_delta', messageId: 'different', delta: '已准备' }));
+  transcript.apply(event(4, { kind: 'message_delta', messageId: 'different', delta: '好其他内容' }));
+  assert.equal(output, '已准备完成已准备好其他内容');
+  // A shorter, complete reply must be released even while it is a prefix of the update.
+  transcript.apply(event(5, { kind: 'message_delta', messageId: 'short', delta: '已准' }));
+  transcript.snapshot(view('completed', [delivered, message('short', '已准')]));
+  assert.equal(output, '已准备完成已准备好其他内容已准');
+});

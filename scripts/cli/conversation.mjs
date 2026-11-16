@@ -27,7 +27,14 @@ export class Transcript {
     // Old servers saved both a delivered result and independently generated final text.
     // Provenance and the user-turn boundary, rather than text equality, choose the reply.
     const turn = before.slice(before.map((entry) => entry.role).lastIndexOf('user') + 1);
-    if (!message.agentMessage && turn.some(ownResult)) { this.hidden.add(message.id); return; }
+    const hasResult = turn.some(ownResult);
+    const echoedUpdate = turn.some((entry) => entry.agentMessage?.executionId === this.executionId
+      && ['note', 'progress'].includes(entry.agentMessage.format)
+      && (final ? entry.content.trim() === message.content.trim() : entry.content.trim().startsWith(message.content.trim())));
+    if (!message.agentMessage && (hasResult || echoedUpdate)) {
+      if (final || hasResult) this.hidden.add(message.id);
+      return;
+    }
     const mirrored = previous?.role === 'assistant' && ownResult(message) && !previous.agentMessage;
     if (mirrored && final && previous.content === message.content) {
       if (final) this.hidden.add(message.id);

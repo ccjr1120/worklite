@@ -202,3 +202,16 @@ test('two delivered results do not gain separate final reply rows when wording d
   expect(frame).not.toContain('有什么可以帮你的吗');
   expect(frame).not.toContain('第二轮普通最终文本');
 }));
+
+
+for (const format of ['note', 'progress']) test(`${format} and its echoed final text occupy a single native message`, () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = transcriptFor(ui);
+  const delivered = { id: 'update', role: 'assistant', content: '阶段已完成', agentMessage: { executionId: 'chat', format } };
+  transcript.snapshot({ id: 'chat', messages: [delivered] });
+  transcript.apply({ executionId: 'chat', data: { kind: 'message_delta', messageId: 'echo', delta: '阶段已' } });
+  await flush(); expect(ui.messages).toHaveLength(1);
+  transcript.snapshot({ id: 'chat', messages: [delivered, { id: 'echo', role: 'assistant', content: '阶段已完成' }] });
+  transcript.finish(); await flush();
+  expect(ui.messages).toHaveLength(1);
+  expect(captureCharFrame().split('阶段已完成').length - 1).toBe(1);
+}));

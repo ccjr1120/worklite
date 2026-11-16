@@ -131,6 +131,60 @@ describe('Chat delivered result authority', () => {
     expect((await settled(first.id)).messages.at(-1)?.content).toBe('这是下一轮回复');
   });
 
+  it.each(['note', 'progress'] as const)('does not persist or stream a final-text echo of %s', async (format) => {
+    await setup();
+    const payload = format === 'note' ? { text: '已准备完成' } : { items: [{ kind: 'task', id: 'task', title: '准备', status: 'completed' }] };
+    let deliveredText = '';
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply({ format, payload })).mockImplementationOnce(async (step) => {
+      const stored = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, step.correlation.conversationId)).get()!;
+      deliveredText = stored.displayMessages.at(-1)!.content;
+      await step.onTextDelta?.(deliveredText.slice(0, 2));
+      await step.onTextDelta?.(deliveredText.slice(2));
+      return reply(deliveredText);
+    });
+    const first = await executions.create(request, 'personal', chat, { message: '你好' });
+    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, first.id)).status).toBe('completed'));
+    const result = await settled(first.id);
+    expect(result.messages.filter((message) => message.role === 'assistant')).toEqual([
+      expect.objectContaining({ content: deliveredText, agentMessage: expect.objectContaining({ format }) }),
+    ]);
+    expect(db.select().from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, first.id)).all().filter((event) => event.kind === 'message_delta')).toEqual([]);
+  });
+
+  it.each(['note', 'progress'] as const)('releases buffered %s prefixes when the final reply differs or ends early', async (format) => {
+    await setup();
+    const payload = format === 'note' ? { text: '已准备完成' } : { items: [{ kind: 'task', id: 'task', title: '准备', status: 'completed' }] };
+    let deliveredText = '';
+    let final = '';
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply({ format, payload })).mockImplementationOnce(async (step) => {
+      const stored = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, step.correlation.conversationId)).get()!;
+      deliveredText = stored.displayMessages.at(-1)!.content;
+      final = `${deliveredText}，另有结果`;
+      await step.onTextDelta?.(deliveredText);
+      await step.onTextDelta?.('，另有结果');
+      return reply(final);
+    });
+    const first = await executions.create(request, 'personal', chat, { message: '你好' });
+    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, first.id)).status).toBe('completed'));
+    expect((await settled(first.id)).messages.at(-1)?.content).toBe(final);
+    const deltas = db.select().from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, first.id)).all()
+      .flatMap((event) => event.kind === 'message_delta' ? [(event.data as { delta: string }).delta] : []);
+    expect(deltas.join('')).toBe(final);
+    // A complete fallback can be shorter than the prior update; release that held prefix at settlement.
+    let shortText = '';
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply({ format, payload })).mockImplementationOnce(async (step) => {
+      const stored = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, step.correlation.conversationId)).get()!;
+      shortText = stored.displayMessages.at(-1)!.content.slice(0, 2);
+      await step.onTextDelta?.(shortText); return reply(shortText);
+    });
+    const second = await executions.create(request, 'personal', chat, { message: '再问一次' });
+    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, second.id)).status).toBe('completed'));
+    expect((await settled(second.id)).messages.at(-1)?.content).toBe(shortText);
+    const shortDeltas = db.select().from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, second.id)).all()
+      .flatMap((event) => event.kind === 'message_delta' ? [(event.data as { delta: string }).delta] : []);
+    expect(shortDeltas.join('')).toBe(shortText);
+  });
+
   it.each(['note', 'progress'] as const)('keeps final text when the only delivery is %s', async (format) => {
     await setup();
     const payload = format === 'note' ? { text: '正在准备' } : { items: [{ kind: 'task', id: 'task', title: '准备', status: 'running' }] };
