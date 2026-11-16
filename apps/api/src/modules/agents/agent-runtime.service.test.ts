@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { agents, agentExecutions, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeInteractions, agentRuntimeEvents, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentRuntimeService } from './agent-runtime.service';
-import type { ProjectExecutorRequest } from './project-executor.types';
+import { EmptyExecutorResultError, type ProjectExecutorRequest } from './project-executor.types';
 
 let db: Database;
 let root: string;
@@ -196,6 +196,42 @@ describe('AgentRuntimeService', () => {
     await expect(running).resolves.toBe('Only investigate');
     await expect(runtime.steer(workspaceId, sessionId, 'Too late')).resolves.toBe(false);
     expect(deliver).toHaveBeenCalledOnce();
+  });
+
+  it('nudges a resumable session once after an empty result, then delivers from the nudge turn', async () => {
+    let turns = 0;
+    const executor = await setup(async (request) => {
+      turns += 1;
+      if (turns === 1) {
+        await request.runtimeSession!.onSession('native-thread');
+        throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
+      }
+      expect(request.input).toContain('send_chat_message');
+      expect(request.runtimeSession?.resumeId).toBe('native-thread');
+      return 'Delivered after nudge.';
+    });
+    await expect(runtime.executeTurn(request())).resolves.toBe('Delivered after nudge.');
+    expect(executor.execute).toHaveBeenCalledTimes(2);
+    expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('completed');
+    const events = db.select().from(agentRuntimeEvents).all();
+    expect(events.some((event) => event.data.kind === 'activity' && event.data.phase === 'runtime.delivery_nudge')).toBe(true);
+  });
+
+  it('fails immediately on an empty result when no session was ever captured', async () => {
+    const executor = await setup(async () => { throw new EmptyExecutorResultError('Codex App Server returned an empty task result.'); });
+    await expect(runtime.executeTurn(request())).rejects.toThrow('empty task result');
+    expect(executor.execute).toHaveBeenCalledOnce();
+    expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('failed');
+  });
+
+  it('fails after a nudge that is also empty, without a third attempt', async () => {
+    const executor = await setup(async (request) => {
+      await request.runtimeSession!.onSession('native-thread');
+      throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
+    });
+    await expect(runtime.executeTurn(request())).rejects.toThrow('empty task result');
+    expect(executor.execute).toHaveBeenCalledTimes(2);
+    expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('failed');
   });
 
   it('does not restart or switch backends after a failed execution', async () => {

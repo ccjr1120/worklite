@@ -8,7 +8,15 @@ import { agentExecutions, agentRuntimeEvents, agentRuntimeInteractions, agentRun
 import { DATABASE } from '../../infrastructure/database.module';
 import { ProjectExecutorService } from './project-executor.service';
 import type { ChatRuntimeQuestion } from './chat-runtime-mcp';
-import type { ProjectExecutorRequest, ProjectExecutorSteerPort } from './project-executor.types';
+import { EmptyExecutorResultError, type ProjectExecutorRequest, type ProjectExecutorSteerPort } from './project-executor.types';
+
+// Sent once per run when a turn ends with no text and no delivered send_chat_message result,
+// but the session can be resumed (an external session id exists). Gives the model a chance to
+// deliver what it actually did instead of the turn failing or reporting a false empty result.
+const DELIVERY_NUDGE_MESSAGE = 'Your last turn ended without any text output and without calling send_chat_message to deliver a result. '
+  + 'If the task is already done, call send_chat_message now (format: result) summarizing exactly what you did. '
+  + 'If it is not done, continue the work and call send_chat_message with the result once it is. '
+  + 'Do not end this turn again without delivering a result.';
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type RuntimeTurnRequest = Omit<ProjectExecutorRequest, 'launch' | 'runtimeSession' | 'resourceDirectory' | 'onQuestion' | 'onApproval' | 'owner'> & {
@@ -168,7 +176,18 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
           return ['approve', 'yes', '同意', '确认', '允许'].includes(answer.trim().toLowerCase());
         },
       });
-      let output = await execute(request.input);
+      let output: string;
+      try {
+        output = await execute(request.input);
+      } catch (error) {
+        // A resumable session that ended with nothing delivered gets one nudge to actually
+        // deliver before this is treated as a real failure. An unresumable session (no
+        // external id captured yet) cannot be nudged and fails immediately as before.
+        if (!(error instanceof EmptyExecutorResultError) || !externalSessionId) throw error;
+        request.signal.throwIfAborted();
+        event({ kind: 'activity', phase: 'runtime.delivery_nudge' });
+        output = await execute(DELIVERY_NUDGE_MESSAGE);
+      }
       // Some engines end the native turn while an asynchronous MCP question is still open.
       // Keep WorkLite's waiter alive, then send only the answer into the same native history.
       // Settling here would cancel the interaction and leave the owning execution unanswerable.

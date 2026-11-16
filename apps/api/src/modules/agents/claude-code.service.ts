@@ -8,7 +8,7 @@ import type { StoredProjectExecutorLaunch } from '@worklite/db';
 import { gatewayAttributionHeaders } from '@worklite/model-gateway';
 import { McpClientService } from '../mcp-servers/mcp-client.service';
 import { settleRuntimeInterruption } from './runtime-interruption';
-import { requireGatewayUrl, isGatewayPublicModel, localGatewayBaseUrl, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
+import { requireGatewayUrl, isGatewayPublicModel, localGatewayBaseUrl, EmptyExecutorResultError, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
 
 type ClaudeLaunch = Extract<StoredProjectExecutorLaunch, { executor: 'claude' }>;
 
@@ -337,7 +337,7 @@ class ClaudeCodeSession {
     let text: string;
     try { text = await this.finished; }
     finally { await this.eventQueue; }
-    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new Error('Claude Code returned an empty task result.');
+    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new EmptyExecutorResultError('Claude Code returned an empty task result.');
     return text.trim();
   }
 
