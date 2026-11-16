@@ -339,7 +339,7 @@ function extractText(html: string): string {
 }
 
 function normalizeInline(value: string): string {
-  return value.replace(/[\t  ]+/g, ' ').trim();
+  return value.replace(/[\t\u00a0 ]+/g, ' ').trim();
 }
 
 function decodeEntities(value: string): string {

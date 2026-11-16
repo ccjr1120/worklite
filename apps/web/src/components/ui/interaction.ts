@@ -10,7 +10,4 @@ const controlInteraction =
 const surfaceInteraction =
   'transition-[background-color,color,border-color,box-shadow,opacity] duration-[140ms] ease-[var(--ease-out)]';
 
-// Single-line controls keep one line and truncate rather than wrap.
-const singleLine = 'min-w-0 whitespace-nowrap';
-
-export { controlInteraction, focusRing, focusRingInset, singleLine, surfaceInteraction };
+export { controlInteraction, focusRing, focusRingInset, surfaceInteraction };

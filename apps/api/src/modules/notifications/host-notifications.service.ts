@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { MacosNotificationHelper, notificationPresentation, runNotificationCommand } from './macos-notification-helper';
 
-export type HostNotification = { title: string; subtitle?: string; body: string; sound?: string };
-export type HostNotificationOutcome = 'presented' | 'submitted' | 'blocked' | 'skipped' | 'failed';
+type HostNotification = { title: string; subtitle?: string; body: string; sound?: string };
+type HostNotificationOutcome = 'presented' | 'submitted' | 'blocked' | 'skipped' | 'failed';
 // eslint-disable-next-line no-control-regex -- Strip control characters from native notification text.
 const clean = (text: string, length: number) => text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, length);
 

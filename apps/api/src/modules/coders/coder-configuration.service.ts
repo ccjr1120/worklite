@@ -19,7 +19,7 @@ import { PROJECT_EXECUTOR_PROTOCOLS } from '../agents/project-executor.types';
 import {
   CODER_ROLE_TOOL_NAMES,
   DIRECT_PLANNER_INSTRUCTIONS,
-  DEFAULT_DIRECT_GIT_POLICY,
+  DEFAULT_PROJECT_GIT_POLICY,
   CODER_PROCESS_ID,
   CODER_PROCESS_VERSION,
   CODER_ROLE_INSTRUCTIONS,
@@ -74,7 +74,7 @@ export class AgentTeamConfigurationService {
       { role: 'implementer', displayName: 'Implementer', publicModelId: '', instructions: CODER_ROLE_INSTRUCTIONS.implementer!, entryPoints: [], skills: [], mcpServers: [], toolNames: [...CODER_ROLE_TOOL_NAMES.implementer!], executor: 'claude' as const },
     ]);
     try {
-      const [created] = await this.db.insert(coders).values({ id, workspaceId, name, description: input.description?.trim() ?? template?.description ?? '', processId: template?.processId ?? CODER_PROCESS_ID, processVersion: template?.processVersion ?? CODER_PROCESS_VERSION, roles, workingPractice: template?.workingPractice ?? '', projectGitPolicy: template?.projectGitPolicy ?? DEFAULT_DIRECT_GIT_POLICY, maxConcurrentRuns: template?.maxConcurrentRuns ?? 3 }).returning();
+      const [created] = await this.db.insert(coders).values({ id, workspaceId, name, description: input.description?.trim() ?? template?.description ?? '', processId: template?.processId ?? CODER_PROCESS_ID, processVersion: template?.processVersion ?? CODER_PROCESS_VERSION, roles, workingPractice: template?.workingPractice ?? '', projectGitPolicy: template?.projectGitPolicy ?? DEFAULT_PROJECT_GIT_POLICY, maxConcurrentRuns: template?.maxConcurrentRuns ?? 3 }).returning();
       return created!;
     } catch (error) {
       if (isUniqueConstraintError(error)) throw coderNameConflict(name);

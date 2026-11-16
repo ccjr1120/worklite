@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { ChatWorkspace } from '@/features/chat';
 
-export type ChatSearch = { view?: 'conversation' | 'channels' | 'configuration' | 'memories'; conversation?: string; agentId?: string; agentRunId?: string; agentExecutionId?: string };
+type ChatSearch = { view?: 'conversation' | 'channels' | 'configuration' | 'memories'; conversation?: string; agentId?: string; agentRunId?: string; agentExecutionId?: string };
 
 export const Route = createFileRoute('/chat')({
   validateSearch: (search: Record<string, unknown>): ChatSearch => ({

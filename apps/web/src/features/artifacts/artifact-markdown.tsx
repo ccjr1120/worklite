@@ -46,7 +46,7 @@ function ArtifactMarkdownImage({ node: _node, src, alt, ...props }: ArtifactMark
 const artifactComponents: Components = { img: ArtifactMarkdownImage };
 
 /** Swap placeholders that the run resolved to a real URL; unresolved ones stay for the image component. */
-export function applyResolvedArtifactImages(content: string, images: ArtifactInlineImageView[]): string {
+function applyResolvedArtifactImages(content: string, images: ArtifactInlineImageView[]): string {
   const urls = new Map(images.flatMap((image) => (image.url ? [[image.key, image.url] as const] : [])));
   if (urls.size === 0) return content;
   return content.replace(IMAGE_PLACEHOLDER, (raw, alt: string, key: string) => {

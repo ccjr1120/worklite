@@ -8,10 +8,10 @@ import { createCipheriv, createHash, randomBytes, randomInt } from 'node:crypto'
 export const ILINK_DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com';
 // Media uploads are independent of the regional bot API host: getuploadurl returns a full URL,
 // and this base only serves as the documented fallback when it does not.
-export const ILINK_CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c';
-export const ILINK_BOT_TYPE = '3';
+const ILINK_CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c';
+const ILINK_BOT_TYPE = '3';
 export const ILINK_STALE_TOKEN_ERRCODE = -14;
-export const ILINK_APP_ID = 'bot';
+const ILINK_APP_ID = 'bot';
 // Client version is informational protocol metadata; WorkLite reports its own adapter version.
 const CLIENT_VERSION = (1 << 16) | (0 << 8) | 0;
 const CHANNEL_VERSION = '1.0.0';
@@ -30,9 +30,9 @@ export class ILinkApiError extends Error {
   }
 }
 
-export type ILinkQrCode = { qrcode: string; qrCodeUrl: string };
+type ILinkQrCode = { qrcode: string; qrCodeUrl: string };
 
-export type ILinkQrStatus =
+type ILinkQrStatus =
   | { status: 'wait' }
   | { status: 'scaned' }
   | { status: 'confirmed'; botToken: string; botId: string; baseUrl: string; userId: string }
@@ -55,7 +55,7 @@ export type ILinkInboundMessage = {
   createTimeMs: number;
 };
 
-export type ILinkUpdates = {
+type ILinkUpdates = {
   msgs: ILinkRawMessage[];
   getUpdatesBuf: string;
   longpollingTimeoutMs: number | null;
@@ -64,9 +64,9 @@ export type ILinkUpdates = {
 export const MESSAGE_TYPE_USER = 1;
 export const MESSAGE_TYPE_BOT = 2;
 export const MESSAGE_STATE_FINISH = 2;
-export const MESSAGE_ITEM_TEXT = 1;
+const MESSAGE_ITEM_TEXT = 1;
 export const MESSAGE_ITEM_IMAGE = 2;
-export const MESSAGE_ITEM_FILE = 4;
+const MESSAGE_ITEM_FILE = 4;
 // proto: UploadMediaType
 const UPLOAD_MEDIA_IMAGE = 1;
 const UPLOAD_MEDIA_FILE = 3;
@@ -173,7 +173,7 @@ export async function sendTextMessage(fetchImpl: FetchLike, options: { baseUrl: 
 // pre-signed CDN target, POST the AES-128-ECB ciphertext there, then reference the returned
 // download parameter in an image_item. The AES key travels hex-encoded to getuploadurl and as a
 // base64 string (of that hex text, mirroring the reference client) on the sent image item.
-export type ILinkUploadedMedia = {
+type ILinkUploadedMedia = {
   filekey: string;
   downloadEncryptedQueryParam: string;
   /** Hex-encoded AES-128 key, as accepted by getuploadurl. */
@@ -184,24 +184,24 @@ export type ILinkUploadedMedia = {
   fileSizeCiphertext: number;
 };
 
-export type ILinkUploadedImage = ILinkUploadedMedia;
+type ILinkUploadedImage = ILinkUploadedMedia;
 
 /** PKCS7 padding always adds a block, so the ciphertext size rounds up from size + 1. */
 export function aesEcbPaddedSize(plaintextSize: number): number {
   return Math.ceil((plaintextSize + 1) / 16) * 16;
 }
 
-export function encryptAesEcb(plaintext: Buffer, key: Buffer): Buffer {
+function encryptAesEcb(plaintext: Buffer, key: Buffer): Buffer {
   const cipher = createCipheriv('aes-128-ecb', key, null);
   return Buffer.concat([cipher.update(plaintext), cipher.final()]);
 }
 
 // The fallback URL shape used when getuploadurl omits upload_full_url.
-export function buildCdnUploadUrl(cdnBaseUrl: string, uploadParam: string, filekey: string): string {
+function buildCdnUploadUrl(cdnBaseUrl: string, uploadParam: string, filekey: string): string {
   return `${cdnBaseUrl}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(filekey)}`;
 }
 
-export function imageItem(uploaded: ILinkUploadedImage): Record<string, unknown> {
+function imageItem(uploaded: ILinkUploadedImage): Record<string, unknown> {
   return {
     media: {
       encrypt_query_param: uploaded.downloadEncryptedQueryParam,

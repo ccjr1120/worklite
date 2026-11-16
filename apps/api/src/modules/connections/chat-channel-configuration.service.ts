@@ -7,7 +7,7 @@ import { DATABASE } from '../../infrastructure/database.module';
 import { decryptSecret } from './connection-secrets';
 import type { WechatService } from './wechat/wechat.service';
 
-export const WECHAT_CHANNEL_ID = 'wechat' as const;
+const WECHAT_CHANNEL_ID = 'wechat' as const;
 
 @Injectable()
 export class ChatChannelConfigurationService {

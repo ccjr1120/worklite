@@ -14,11 +14,15 @@ type CodexLaunch = Extract<StoredProjectExecutorLaunch, { executor: 'codex' }>;
 
 export class CodexAppServerError extends Error {}
 
+// Codex app-server JSON-RPC payloads are not schema-typed; field access is guarded at each use.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type CodexJson = any;
+
 type RpcMessage = {
   id?: number | string;
   method?: string;
-  params?: Record<string, any>;
-  result?: any;
+  params?: Record<string, CodexJson>;
+  result?: CodexJson;
   error?: { code: number; message: string };
 };
 
@@ -153,7 +157,7 @@ class CodexAppServerSession {
   private questionOutput?: string;
   private readonly items = new Map<string, Record<string, unknown>>();
   private failed?: unknown;
-  private readonly pending = new Map<number | string, { method: string; resolve: (result: any) => void; reject: (error: unknown) => void }>();
+  private readonly pending = new Map<number | string, { method: string; resolve: (result: CodexJson) => void; reject: (error: unknown) => void }>();
   private requestQueue = Promise.resolve();
   private eventQueue = Promise.resolve();
   private lastUsage?: string;
@@ -176,7 +180,7 @@ class CodexAppServerSession {
 
   async waitForTurnEnd(): Promise<void> { await this.finished.catch(() => undefined); }
 
-  async call(method: string, params: unknown): Promise<any> {
+  async call(method: string, params: unknown): Promise<CodexJson> {
     if (this.failed) throw this.failed;
     const id = ++this.sequence;
     const result = new Promise((resolve, reject) => this.pending.set(id, { method, resolve, reject }));
@@ -238,7 +242,7 @@ class CodexAppServerSession {
     return text.trim();
   }
 
-  activity(phase: string, item?: Record<string, any>): Promise<void> {
+  activity(phase: string, item?: Record<string, CodexJson>): Promise<void> {
     const summary = item ? codexItemSummary(item) : undefined;
     const activity: ProjectExecutorActivity = {
       phase,
@@ -386,7 +390,7 @@ function codexTokenUsage(total: Record<string, unknown>): ProjectExecutorActivit
  * for local Gateway Providers. Direct-provider traffic is recorded only by the
  * runtime's token events, not by Gateway statistics.
  */
-export function attributionHeaders(request: ProjectExecutorRequest): Record<string, string> {
+function attributionHeaders(request: ProjectExecutorRequest): Record<string, string> {
   const correlation = request.correlation
     ?? { surface: request.owner === 'agent' ? 'agent' as const : request.owner === 'coder' ? 'coder_project_task' as const : 'chat_project_task' as const };
   return gatewayAttributionHeaders({ ...correlation, executor: 'codex' });
@@ -471,7 +475,7 @@ function tomlValue(value: unknown): string {
   return `{ ${Object.entries(value as Record<string, unknown>).map(([key, entry]) => `${JSON.stringify(key)} = ${tomlValue(entry)}`).join(', ')} }`;
 }
 
-function codexItemSummary(item: Record<string, any>): string | undefined {
+function codexItemSummary(item: Record<string, CodexJson>): string | undefined {
   if (item.type === 'commandExecution' && typeof item.command === 'string') {
     return [item.command, typeof item.exitCode === 'number' ? `exit ${item.exitCode}` : ''].filter(Boolean).join(' · ');
   }
@@ -492,8 +496,6 @@ function requireSupportedVersion(userAgent: unknown): void {
   }
 }
 
-export { LOGIN_SHELL };
-
 function codexApprovalDescription(method: string, params: Record<string, unknown>, item?: Record<string, unknown>): string {
   const description = method === 'item/commandExecution/requestApproval' ? 'execute a command' : 'change files';
   const command = typeof params.command === 'string' ? params.command : undefined;
@@ -504,7 +506,7 @@ function codexApprovalDescription(method: string, params: Record<string, unknown
 }
 
 // Codex's fast UI setting must use the Responses wire value; ChatGPT rejects literal "fast".
-export function codexServiceTier(value: string): string { return value === 'fast' ? 'priority' : value; }
+function codexServiceTier(value: string): string { return value === 'fast' ? 'priority' : value; }
 
 async function configuredFastTier(launch: CodexLaunch): Promise<boolean> {
   const directory = launch.configDirectory ?? process.env.CODEX_HOME ?? join(homedir(), '.codex');

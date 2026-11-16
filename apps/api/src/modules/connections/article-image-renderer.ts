@@ -8,7 +8,7 @@ export type ArticleImageIssue = {
   detail: string;
 };
 
-export type ArticleImageRender = {
+type ArticleImageRender = {
   png: Buffer;
   width: number;
   height: number;
@@ -34,10 +34,10 @@ export type LaidOutText = {
   coveredLines: number;
 };
 
-export const ARTICLE_IMAGE_MIN_WIDTH = 1080;
-export const ARTICLE_IMAGE_MIN_HEIGHT = 720;
-export const ARTICLE_IMAGE_MAX_EDGE = 2160;
-export const ARTICLE_IMAGE_MAX_HTML = 100_000;
+const ARTICLE_IMAGE_MIN_WIDTH = 1080;
+const ARTICLE_IMAGE_MIN_HEIGHT = 720;
+const ARTICLE_IMAGE_MAX_EDGE = 2160;
+const ARTICLE_IMAGE_MAX_HTML = 100_000;
 const MIN_FONT_PX_AT_1080 = 20;
 const RENDER_TIMEOUT_MS = 30_000;
 const TOLERANCE_PX = 2;
@@ -88,7 +88,7 @@ export async function renderArticleImage(input: { html: string; width: number; h
   }
 }
 
-export function articleImageDocument(html: string, width: number, height: number): string {
+function articleImageDocument(html: string, width: number, height: number): string {
   const size = `html,body{width:${width}px;height:${height}px;}`;
   if (/<html[\s>]/i.test(html)) {
     // A full document keeps its own head; the base reset still goes first so

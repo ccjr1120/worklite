@@ -8,9 +8,9 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
  * those explicit statements to absolute directories. It is the only file this feature writes.
  */
 
-export const LOCAL_PROJECT_ALIAS_MAX_LENGTH = 120;
-export const LOCAL_PROJECT_ALIAS_PATH_MAX_LENGTH = 1_024;
-export const LOCAL_PROJECT_ALIAS_NOTE_MAX_LENGTH = 500;
+const LOCAL_PROJECT_ALIAS_MAX_LENGTH = 120;
+const LOCAL_PROJECT_ALIAS_PATH_MAX_LENGTH = 1_024;
+const LOCAL_PROJECT_ALIAS_NOTE_MAX_LENGTH = 500;
 
 export type LocalProjectAliasRecord = {
   alias: string;
@@ -20,18 +20,18 @@ export type LocalProjectAliasRecord = {
   updatedAt: string;
 };
 
-export type LocalProjectAliasDocument = {
+type LocalProjectAliasDocument = {
   version: 1;
   aliases: LocalProjectAliasRecord[];
 };
 
-export type AliasFileReadResult = {
+type AliasFileReadResult = {
   aliases: LocalProjectAliasRecord[];
   /** Set when the file exists but could not be parsed; callers degrade to an empty dictionary. */
   error: string | null;
 };
 
-export type AliasValidationErrorCode = 'invalid_alias' | 'invalid_path' | 'outside_root' | 'missing_directory';
+type AliasValidationErrorCode = 'invalid_alias' | 'invalid_path' | 'outside_root' | 'missing_directory';
 
 export class LocalProjectAliasError extends Error {
   constructor(readonly code: AliasValidationErrorCode, message: string) {
@@ -40,7 +40,7 @@ export class LocalProjectAliasError extends Error {
   }
 }
 
-export type UpsertAliasInput = {
+type UpsertAliasInput = {
   alias: string;
   absolutePath: string;
   note?: string | null;
@@ -70,7 +70,7 @@ export function normalizeAlias(alias: string): string {
   return trimmed;
 }
 
-export function normalizeAliasNote(note: string | null | undefined): string | null {
+function normalizeAliasNote(note: string | null | undefined): string | null {
   if (note === undefined || note === null) return null;
   if (typeof note !== 'string') throw new LocalProjectAliasError('invalid_alias', 'note must be a string.');
   const trimmed = note.trim();

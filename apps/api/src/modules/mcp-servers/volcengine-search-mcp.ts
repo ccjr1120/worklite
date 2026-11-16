@@ -2,16 +2,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { WebFetchService } from '../web-search/web-fetch.service';
 
-// Stable server id so Claude Code exposes mcp__volcengine_search__<tool>.
-export const VOLCENGINE_SEARCH_MCP_SERVER_ID = 'volcengine_search';
-export const VOLCENGINE_SEARCH_MCP_TOOL_NAMES = ['web_fetch'] as const;
-
-export function volcengineSearchMcpEndpoint(): string {
-  const configured = process.env.WORKLITE_API_URL?.trim();
-  const base = configured || `http://127.0.0.1:${Number(process.env.API_PORT ?? 23391)}/api`;
-  return `${base.replace(/\/+$/, '')}/mcp/volcengine-search`;
-}
-
 /**
  * Stateless MCP server for one call.
  */

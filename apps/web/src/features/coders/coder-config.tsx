@@ -207,6 +207,7 @@ function CoderNameField({ team }: { team: AgentTeamView }) {
         aria-describedby={`executor-name-hint-${team.id}`}
         onChange={(event) => { setName(event.target.value); setError(''); }}
         disabled={saving}
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- inline rename field opened by an explicit click
         autoFocus
       />
       <p id={`executor-name-hint-${team.id}`} className="text-xs text-muted-foreground">{t('config.overview.nameHint')}</p>

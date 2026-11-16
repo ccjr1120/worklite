@@ -5,7 +5,7 @@ export type NativeToolJob = {
   policy: NativeToolPolicy;
   execute(signal: AbortSignal, progress: (text: string) => Promise<void>): Promise<void>;
 };
-export type NativeToolHooks = {
+type NativeToolHooks = {
   beforeTool?: (job: NativeToolJob) => Promise<void>;
   afterTool?: (job: NativeToolJob, error?: unknown) => Promise<void>;
   onProgress?: (job: NativeToolJob, text: string) => Promise<void>;

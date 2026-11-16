@@ -117,7 +117,7 @@ export class ClaudeCodeService implements AgentRuntimeAdapter {
 
 // WorkLite's own Claude Code configuration directory, kept apart from the operator's ~/.claude so
 // neither side's settings, plugins, MCP servers or login affect the other.
-export function claudeConfigDirectory(): string {
+function claudeConfigDirectory(): string {
   return join(homedir(), '.worklite', 'claude');
 }
 

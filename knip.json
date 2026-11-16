@@ -1,14 +1,82 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
-    "apps/*": {
-      "entry": ["src/main.ts", "src/main.tsx", "src/**/*.controller.ts", "src/**/*.module.ts"],
-      "project": ["src/**/*.{ts,tsx}"]
+    ".": {
+      "entry": [
+        "scripts/*.{mjs,cjs}",
+        "docs/qcoder-local-project-search/search-local-projects.mjs"
+      ]
+    },
+    "apps/api": {
+      "entry": [
+        "src/main.ts",
+        "src/**/*.controller.ts",
+        "src/**/*.module.ts",
+        "src/**/*.test.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ],
+      "ignoreDependencies": [
+        "@portkey-ai/gateway",
+        "ts-loader"
+      ]
+    },
+    "apps/web": {
+      "entry": [
+        "src/**/*.test.{ts,tsx}",
+        "test/setup.ts"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}",
+        "test/**/*.ts"
+      ],
+      "ignoreDependencies": [
+        "tailwindcss"
+      ]
+    },
+    "apps/codex-proxy": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "apps/portkey-gateway": {
+      "entry": [
+        "src/**/*.ts",
+        "!src/worklite/**"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ],
+      "ignoreDependencies": [
+        ".*"
+      ]
     },
     "packages/*": {
-      "entry": ["src/index.ts"],
-      "project": ["src/**/*.{ts,tsx}"]
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}"
+      ]
     }
   },
-  "ignore": ["apps/web/src/routeTree.gen.ts"]
+  "ignore": [
+    "apps/portkey-gateway/plugins/**",
+    "apps/portkey-gateway/tests/**"
+  ],
+  "ignoreUnresolved": [
+    "apps/web/test/setup.ts"
+  ],
+  "ignoreIssues": {
+    "apps/portkey-gateway/src/providers/**": [
+      "duplicates"
+    ],
+    "apps/portkey-gateway/src/services/**": [
+      "duplicates"
+    ]
+  }
 }

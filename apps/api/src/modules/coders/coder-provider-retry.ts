@@ -1,10 +1,10 @@
 import { ModelGatewayError } from '@worklite/model-gateway';
 
-export const TRANSIENT_PROVIDER_RETRY_DELAYS_MS: readonly number[] = [15_000, 45_000];
+const TRANSIENT_PROVIDER_RETRY_DELAYS_MS: readonly number[] = [15_000, 45_000];
 
 // Upstream outages and overload, not quota: an exhausted weekly quota (HTTP 429) does not
 // recover within a minute and is reported immediately.
-export function isTransientProviderFailure(error: unknown): boolean {
+function isTransientProviderFailure(error: unknown): boolean {
   return error instanceof ModelGatewayError
     && error.code === 'PROVIDER_REQUEST_FAILED'
     && typeof error.statusCode === 'number'

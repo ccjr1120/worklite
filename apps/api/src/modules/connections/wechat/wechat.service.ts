@@ -55,7 +55,7 @@ const LOGIN_TTL_MS = 5 * 60_000;
 const MAX_QR_REFRESHES = 2;
 // While a managed upgrade freezes runtime writes the monitor rechecks the phase on this
 // cadence instead of exiting, so the channel recovers by itself when the upgrade settles.
-export const WECHAT_MONITOR_FROZEN_RECHECK_MS = 1_000;
+const WECHAT_MONITOR_FROZEN_RECHECK_MS = 1_000;
 // A brief outage shows as a recovering "connecting"; only a sustained outage earns "error",
 // so the channel never sits in a false perpetual connecting state.
 export const WECHAT_CONNECT_FAILURE_ESCALATION_MS = 10 * 60_000;

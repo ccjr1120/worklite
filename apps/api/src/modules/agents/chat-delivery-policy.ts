@@ -1,4 +1,4 @@
-export const CHAT_DELIVERY_POLICY = `Agent → Chat delivery policy:
+const CHAT_DELIVERY_POLICY = `Agent → Chat delivery policy:
 Use send_chat_message to deliver to the bound conversation without waking Chat or writing a user message.
 Expression is yours; execution status and dispatch notices belong to the platform. Never claim a state transition by prose.
 Default timing: progress for meaningful progress or a direction change; question when a decision is required; result for final delivery; note for clarification; artifact for files/images.

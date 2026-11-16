@@ -989,7 +989,7 @@ async function setArticleBodyThroughEditorApi(page: Page, html: string, allowExi
   }, { content: html, allowExisting: allowExistingDraft });
 }
 
-export type DraftRevisionOutcome = {
+type DraftRevisionOutcome = {
   draftId: string;
   previousTitle: string;
   title: string;
@@ -1011,11 +1011,11 @@ export function articleBodyMarkdown(article: string): string {
 }
 
 /** Text compared between the record and the editor; layout whitespace is not article text. */
-export function comparableArticleText(value: string): string {
+function comparableArticleText(value: string): string {
   return value.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff]+/g, '');
 }
 
-export function describeTextDifference(expected: string, actual: string): string {
+function describeTextDifference(expected: string, actual: string): string {
   const limit = Math.min(expected.length, actual.length);
   let index = 0;
   while (index < limit && expected[index] === actual[index]) index += 1;

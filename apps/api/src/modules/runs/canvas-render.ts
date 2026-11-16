@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { Script } from 'node:vm';
 import { Worker } from 'node:worker_threads';
 
-export type CanvasRenderConfig = {
+type CanvasRenderConfig = {
   width: number;
   height: number;
   backgroundColor: string;
@@ -11,7 +11,7 @@ export type CanvasRenderConfig = {
   maxOutputBytes: number;
 };
 
-export type CanvasRenderResult = {
+type CanvasRenderResult = {
   png: Buffer;
   width: number;
   height: number;

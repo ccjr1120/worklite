@@ -16,7 +16,7 @@ function contentHash(value: unknown): string {
   return createHash('sha256').update(canonical ?? '').digest('hex');
 }
 type Receipt = { status: 'accepted' | 'rejected'; seq: number; reason?: string; messageId?: string; merged?: boolean };
-export type ChatMessageSource = { workspaceId: string; executionId: string; agentName?: string; seq?: number };
+type ChatMessageSource = { workspaceId: string; executionId: string; agentName?: string; seq?: number };
 /** A server-bound port. Caller input can never select a workspace, execution or conversation. */
 @Injectable()
 export class ChatMessageChannelService {

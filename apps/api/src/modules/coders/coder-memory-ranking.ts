@@ -2,18 +2,18 @@
 // tools. It intentionally stays deterministic and dependency-free: no embeddings,
 // no model calls, and the same input always ranks the same way.
 
-export type RankableTeamMemory = {
+type RankableTeamMemory = {
   id: string;
   repositoryId: string | null;
   content: string;
   updatedAt?: Date | string | null;
 };
 
-export type MemoryRepositoryName = { memoryRepositoryId: string; name: string };
+type MemoryRepositoryName = { memoryRepositoryId: string; name: string };
 
 export const TEAM_MEMORY_INDEX_ENTRIES = 15;
 export const TEAM_MEMORY_INDEX_CHARS = 1500;
-export const TEAM_MEMORY_TITLE_CHARS = 100;
+const TEAM_MEMORY_TITLE_CHARS = 100;
 
 const ASCII_TOKEN = /[a-z0-9]+/g;
 const CJK_RUN = /[㐀-鿿]+/g;
@@ -37,7 +37,7 @@ export function memoryTitle(content: string): string {
  * Basic lexical tokens. Latin words are used whole; CJK runs contribute the run
  * itself plus overlapping bigrams so a short goal still matches related memories.
  */
-export function memoryQueryTokens(text: string | undefined): string[] {
+function memoryQueryTokens(text: string | undefined): string[] {
   const lowered = (text ?? '').toLowerCase();
   if (!lowered.trim()) return [];
   const tokens = new Set<string>();
@@ -51,7 +51,7 @@ export function memoryQueryTokens(text: string | undefined): string[] {
   return [...tokens];
 }
 
-export type RankedTeamMemory<T extends RankableTeamMemory> = T & { score: number; title: string };
+type RankedTeamMemory<T extends RankableTeamMemory> = T & { score: number; title: string };
 
 /**
  * Ranks memories by lexical overlap with the Run goal and the scoped repository

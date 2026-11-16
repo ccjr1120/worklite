@@ -9,28 +9,25 @@
  * restates the same surface list, because the Gateway is a vendored fork with no
  * dependency on this workspace.
  */
-const SURFACES = [
+export type GatewaySurface =
   // Chat's own model loop, including its /summarize call.
-  'chat',
+  | 'chat'
   // A Chat-owned project task running in Claude Code or Codex.
-  'chat_project_task',
+  | 'chat_project_task'
   // A non-Chat Agent execution.
-  'agent',
+  | 'agent'
   // A Workflow node: Agent, System One and image nodes.
-  'workflow',
+  | 'workflow'
   // A Coder role's model loop.
-  'coder',
+  | 'coder'
   // A Coder developer role running in Claude Code or Codex.
-  'coder_project_task',
+  | 'coder_project_task'
   // A Provider connection test issued from WorkLite.
-  'provider_test',
+  | 'provider_test'
   // A client outside WorkLite calling the Gateway's public endpoints directly.
-  'external',
+  | 'external'
   // A request that reached the Gateway without any attribution header.
-  'unattributed',
-] as const;
-
-export type GatewaySurface = (typeof SURFACES)[number];
+  | 'unattributed';
 
 export type GatewayCorrelation = {
   surface: GatewaySurface;

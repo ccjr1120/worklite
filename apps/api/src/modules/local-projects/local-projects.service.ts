@@ -26,9 +26,9 @@ const DEFAULT_INDEX_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_SCAN_TIMEOUT_MS = 4_000;
 const MIN_BACKGROUND_REFRESH_INTERVAL_MS = 60 * 1000;
 
-export type LocalProjectAliasView = LocalProjectAliasRecord & { missing: boolean };
+type LocalProjectAliasView = LocalProjectAliasRecord & { missing: boolean };
 
-export type LocalProjectAliasList = {
+type LocalProjectAliasList = {
   path: string;
   total: number;
   count: number;

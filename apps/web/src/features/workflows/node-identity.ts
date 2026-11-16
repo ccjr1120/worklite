@@ -1,9 +1,5 @@
-// Mirrors the limits declared by @worklite/workflow-engine node configSchemas.
-// The web app does not depend on the engine package, so keep these in sync.
-export const WORKFLOW_NODE_LABEL_MAX_LENGTH = 40;
-export const WORKFLOW_NODE_DESCRIPTION_MAX_LENGTH = 200;
 
-export type WorkflowNodeIdentity = {
+type WorkflowNodeIdentity = {
   label: string;
   description?: string;
 };

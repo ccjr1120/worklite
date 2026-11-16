@@ -59,7 +59,7 @@ export function modelContextWindow(modelId: string): number {
   return modelCatalogEntry(modelId)?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 }
 
-export type TokenUsageForCost = {
+type TokenUsageForCost = {
   inputTokens: number | null;
   outputTokens: number | null;
   cacheReadTokens?: number | null;

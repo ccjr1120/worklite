@@ -133,9 +133,9 @@ export function capturedChatRuleContents(files: readonly { path: string; content
     .map((file) => [file.path.slice('references/chat-rules/'.length, -3), file.content]));
 }
 
-export type ChatSkill = { id: string; name: string; instructions: string };
+type ChatSkill = { id: string; name: string; instructions: string };
 
-export function chatSkillCatalog(skills: readonly ChatSkill[]) {
+function chatSkillCatalog(skills: readonly ChatSkill[]) {
   return skills.map(({ id, name, instructions }) => {
     let description = '';
     try { description = parseSkillFrontmatter(instructions).description?.trim() ?? ''; }

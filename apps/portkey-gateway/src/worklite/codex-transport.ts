@@ -3,8 +3,8 @@ import type { Context } from 'hono';
 import { acquireCodexAccount, acquireCodexAccountById, codexAuthStatus } from './codex-auth';
 
 type RateLimitWindow = { usedPercent: number; limitWindowSeconds: number; resetsAt: string };
-export type CodexRateLimitSnapshot = { planType: string | null; limits: Array<{ id: string; name: string | null; primary: RateLimitWindow | null; secondary: RateLimitWindow | null }> };
-export type CodexAccountUsageSnapshot = { accounts: Array<{ accountId: string; status: 'connected' | 'disabled' | 'expired' | 'error' | 'unavailable'; planType: string | null; primary: RateLimitWindow | null; secondary: RateLimitWindow | null; fetchedAt: string | null; error?: string }>; fetchedAt: string };
+type CodexRateLimitSnapshot = { planType: string | null; limits: Array<{ id: string; name: string | null; primary: RateLimitWindow | null; secondary: RateLimitWindow | null }> };
+type CodexAccountUsageSnapshot = { accounts: Array<{ accountId: string; status: 'connected' | 'disabled' | 'expired' | 'error' | 'unavailable'; planType: string | null; primary: RateLimitWindow | null; secondary: RateLimitWindow | null; fetchedAt: string | null; error?: string }>; fetchedAt: string };
 
 type CodexConfig = {
   upstreamBaseURL: string;

@@ -1,6 +1,6 @@
 import { inflateSync } from 'node:zlib';
 
-export type QrPngInspection = { dataUrl: string; width: number; height: number; darkRatio: number | null };
+type QrPngInspection = { dataUrl: string; width: number; height: number; darkRatio: number | null };
 
 type PngHeader = { bitDepth: number; colorType: number; compression: number; filter: number; interlace: number };
 

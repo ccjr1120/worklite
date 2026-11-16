@@ -12,7 +12,7 @@ type Attachment = typeof chatAttachments.$inferSelect;
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 // SVG is excluded because an inline SVG document can carry script.
-export const ATTACHMENT_MIME_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+const ATTACHMENT_MIME_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 const DEFAULT_RETENTION_HOURS = 12;
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 const ATTACHMENT_ROUTE = '/api/chat/attachments/';
@@ -22,10 +22,10 @@ export function attachmentImagesAsText(markdown: string): string {
   return markdown.replace(chatAttachmentImagePattern(), (_match, alt: string, id: string) => `[图片：${alt.trim() || id}，请在 Web 查看]`);
 }
 
-export type AttachmentImageReference = { alt: string; id: string };
+type AttachmentImageReference = { alt: string; id: string };
 
 /** Lists the Chat attachment images embedded in a reply, in the order they appear. */
-export function attachmentImageReferences(markdown: string): AttachmentImageReference[] {
+function attachmentImageReferences(markdown: string): AttachmentImageReference[] {
   return Array.from(markdown.matchAll(chatAttachmentImagePattern()), (match) => ({ alt: (match[1] ?? '').trim(), id: match[2]! }));
 }
 

@@ -58,9 +58,9 @@ const definitions: GatewayToolDefinition[] = [
   },
 ];
 
-export type RoleMemoryToolCall = { toolName: string; input: unknown };
+type RoleMemoryToolCall = { toolName: string; input: unknown };
 
-export type RoleMemoryToolContext = Omit<TeamMemoryActorContext, 'createdBy'> & {
+type RoleMemoryToolContext = Omit<TeamMemoryActorContext, 'createdBy'> & {
   // Group repository id shown in the task context -> canonical Coder repository id.
   repositoryIdAliases?: Readonly<Record<string, string>>;
 };

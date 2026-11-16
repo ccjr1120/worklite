@@ -11,7 +11,7 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
  */
 export type SkillRootKind = 'agents' | 'platform';
 
-export type LocalSkillRoot = {
+type LocalSkillRoot = {
   kind: SkillRootKind;
   path: string;
 };
@@ -29,14 +29,14 @@ export type LocalSkillPackage = {
   updatedAt: Date;
 };
 
-export type LocalSkillSkippedPackage = {
+type LocalSkillSkippedPackage = {
   root: SkillRootKind;
   rootPath: string;
   directory: string;
   reason: string;
 };
 
-export type LocalSkillScanResult = {
+type LocalSkillScanResult = {
   kind: SkillRootKind;
   root: string;
   available: boolean;
@@ -46,7 +46,7 @@ export type LocalSkillScanResult = {
   skipped: LocalSkillSkippedPackage[];
 };
 
-export type LocalSkillConflict = {
+type LocalSkillConflict = {
   name: string;
   winningDirectory: string;
   winningRoot: 'agents';
@@ -57,14 +57,14 @@ export type LocalSkillConflict = {
   reason: string;
 };
 
-export type LocalSkillRootsScanResult = {
+type LocalSkillRootsScanResult = {
   roots: LocalSkillScanResult[];
   packages: LocalSkillPackage[];
   skipped: LocalSkillSkippedPackage[];
   conflicts: LocalSkillConflict[];
 };
 
-export type SkillFrontmatter = {
+type SkillFrontmatter = {
   name?: string;
   description?: string;
   version?: string;
@@ -78,11 +78,11 @@ const MAX_SKILL_PATH_LENGTH = 240;
 const MAX_SKILL_DIRECTORY_DEPTH = 8;
 const ALLOWED_PACKAGE_ROOTS = new Set(['SKILL.md', 'scripts', 'references']);
 
-export function defaultLocalSkillRootDirectory(): string {
+function defaultLocalSkillRootDirectory(): string {
   return resolve(join(homedir(), '.agents', 'skills'));
 }
 
-export function defaultPlatformSkillRootDirectory(): string {
+function defaultPlatformSkillRootDirectory(): string {
   return resolve(join(homedir(), '.worklite', 'skills'));
 }
 
@@ -96,7 +96,7 @@ export function platformSkillRootDirectory(): string {
   return resolveConfiguredDirectory(configured || defaultPlatformSkillRootDirectory());
 }
 
-export function localSkillRoots(): LocalSkillRoot[] {
+function localSkillRoots(): LocalSkillRoot[] {
   return [
     { kind: 'agents', path: localSkillRootDirectory() },
     { kind: 'platform', path: platformSkillRootDirectory() },

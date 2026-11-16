@@ -14,9 +14,9 @@ export const SYSTEM_ONE_TEST_INPUT = {
   questions: { connection: { type: 'noul' as const, instructions: 'Does `message` contain text?' } },
 };
 
-export type SystemOneTestInput = typeof SYSTEM_ONE_TEST_INPUT;
+type SystemOneTestInput = typeof SYSTEM_ONE_TEST_INPUT;
 
-export type SystemOneTestOutput = {
+type SystemOneTestOutput = {
   answers: {
     connection: {
       type: 'noul';
@@ -188,7 +188,7 @@ export async function systemOnePassthrough(request: Request, provider: GatewayPr
  * contract. The fixed chat prompt used by other protocols has no representation
  * here.
  */
-export type SystemOneTestResult =
+type SystemOneTestResult =
   | { ok: true; status: number; input: SystemOneTestInput; output: SystemOneTestOutput }
   | { ok: false; status: number; input: SystemOneTestInput; message: string };
 

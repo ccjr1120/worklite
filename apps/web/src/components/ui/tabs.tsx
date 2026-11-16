@@ -75,47 +75,6 @@ function TabsContent({ className, ...props }: ComponentProps<typeof TabsPrimitiv
   return <TabsPrimitive.Content className={cn('wl-fade outline-none', className)} {...props} />;
 }
 
-// For routed tab bars that manage selection themselves (role="tab" buttons).
-function TabBar({ className, variant = 'underline', children, ...props }: ComponentProps<'div'> & { variant?: TabsVariant }) {
-  const { listRef, indicator } = useSlidingIndicator<HTMLDivElement>();
-  return (
-    <div ref={listRef} role="tablist" className={cn(listClasses[variant], className)} {...props}>
-      {children}
-      <TabsIndicator variant={variant} indicator={indicator} />
-    </div>
-  );
-}
-
-// Link-based section navigation that looks like tabs; the active link carries aria-current="page".
-function TabNav({ className, variant = 'underline', children, ...props }: ComponentProps<'nav'> & { variant?: TabsVariant }) {
-  const listRef = useRef<HTMLElement>(null);
-  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null);
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const measure = () => {
-      const active = list.querySelector<HTMLElement>('[aria-current="page"]');
-      setIndicator(active ? { left: active.offsetLeft, width: active.offsetWidth } : null);
-    };
-    measure();
-    const mutation = new MutationObserver(measure);
-    mutation.observe(list, { attributes: true, subtree: true, attributeFilter: ['aria-current'] });
-    const resize = new ResizeObserver(measure);
-    resize.observe(list);
-    return () => { mutation.disconnect(); resize.disconnect(); };
-  }, []);
-  return (
-    <nav ref={listRef} className={cn(listClasses[variant], className)} {...props}>
-      {children}
-      <TabsIndicator variant={variant} indicator={indicator} />
-    </nav>
-  );
-}
-
-function tabTriggerClassName(variant: TabsVariant = 'underline', className?: string) {
-  return cn(triggerClasses[variant], focusRingInset, className);
-}
-
 // A segmented radio group: role="radio" children with aria-checked; the selected pill slides.
 function SegmentedRadioGroup({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -142,4 +101,4 @@ function SegmentedRadioGroup({ label, className, children }: { label: string; cl
   );
 }
 
-export { SegmentedRadioGroup, TabBar, TabNav, Tabs, TabsContent, TabsList, TabsTrigger, tabTriggerClassName };
+export { SegmentedRadioGroup, Tabs, TabsContent, TabsList, TabsTrigger };

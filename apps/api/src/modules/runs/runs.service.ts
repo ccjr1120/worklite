@@ -1325,7 +1325,7 @@ function parseWorkflowAgentJson(value: string): unknown {
   }
 }
 
-export type SkillScriptCallRecord = { skillId: string; skillName: string; exitCode: number | null; status: 'succeeded' | 'failed'; failureReason?: string };
+type SkillScriptCallRecord = { skillId: string; skillName: string; exitCode: number | null; status: 'succeeded' | 'failed'; failureReason?: string };
 
 const MODEL_REPLY_EXCERPT_MAX_CHARS = 500;
 

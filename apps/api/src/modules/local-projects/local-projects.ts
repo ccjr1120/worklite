@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
  * gaining repository read access.
  */
 
-export const LOCAL_PROJECT_CATEGORIES = ['company', 'self', 'temp', 'forks', 'other'] as const;
+const LOCAL_PROJECT_CATEGORIES = ['company', 'self', 'temp', 'forks', 'other'] as const;
 export type LocalProjectCategory = (typeof LOCAL_PROJECT_CATEGORIES)[number];
 
 export const DEFAULT_SCAN_OPTIONS = {
@@ -76,7 +76,7 @@ export type AliasCandidate = {
   missing: boolean;
 };
 
-export type ProjectSearchOptions = {
+type ProjectSearchOptions = {
   aliases?: readonly AliasCandidate[];
   /** Root used to infer category and relativePath for aliases outside the indexed set. */
   root?: string;
@@ -91,7 +91,7 @@ export type LocalProjectSearchResult = {
   indexedProjects: number;
 };
 
-export type ScanOptions = {
+type ScanOptions = {
   root: string;
   maxDepth?: number;
   timeoutMs?: number;

@@ -89,8 +89,7 @@ import {
   COMPANY_CODER_ID,
   QUICK_CODER_ID,
   DEFAULT_MAX_CONCURRENT_RUNS,
-  DEFAULT_COMPANY_PROJECT_GIT_POLICY,
-  DEFAULT_DIRECT_GIT_POLICY,
+  DEFAULT_PROJECT_GIT_POLICY,
   DIRECT_IMPLEMENTER_DISPLAY_NAME,
   DIRECT_PLANNER_INSTRUCTIONS,
   agentTeamContractRole,
@@ -107,7 +106,7 @@ const MAX_TOOL_RESULT_CHARS = 100_000;
 // Every Planner round resends its whole history, so input cost grows with rounds times context.
 // These bounds keep each result small and ask the Planner to converge before the hard stop.
 // No context trimming: dropping early messages invalidates the provider's cached prefix.
-export const PLANNER_INVOCATION_LIMITS = {
+const PLANNER_INVOCATION_LIMITS = {
   maxToolRounds: 30,
   budgetReminderAtRound: 18,
   maxToolResultChars: 12_000,
@@ -993,7 +992,7 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
         processId: CODER_PROCESS_ID,
         processVersion: CODER_PROCESS_VERSION,
         roles,
-        projectGitPolicy: DEFAULT_COMPANY_PROJECT_GIT_POLICY,
+        projectGitPolicy: DEFAULT_PROJECT_GIT_POLICY,
       }).onConflictDoNothing().run();
     }
 
@@ -1027,7 +1026,7 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
         processVersion: CODER_PROCESS_VERSION,
         roles,
         workingPractice: 'Router coordinates the configured roles for each task. Follow the user and repository instructions.',
-        projectGitPolicy: DEFAULT_DIRECT_GIT_POLICY,
+        projectGitPolicy: DEFAULT_PROJECT_GIT_POLICY,
       }).onConflictDoNothing().run();
     }
   }
@@ -1331,7 +1330,6 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
     const [attemptState] = await this.db.select({ status: coderTaskAttempts.status }).from(coderTaskAttempts)
       .where(eq(coderTaskAttempts.id, attempt.id)).limit(1);
     if (attemptState?.status === 'stop_requested' || attemptState?.status === 'stopped') throw new AgentTeamTaskStoppedError('The Coder role task was stopped by Chat.');
-    const orchestrationVersion = CURRENT_GROUP_ORCHESTRATION_VERSION;
     if (role.executor && !request.projectDirectory.trim()) {
       return this.finishWaitingAttempt(request, workspaceId, attempt.id, {
         status: 'waiting_for_input',
@@ -2591,18 +2589,6 @@ export function agentTeamDocumentFileName(key: string, revision: number): string
     .replace(/^\.+/, '')
     .slice(0, 80) || 'document';
   return `${revision}-${createHash('sha256').update(key).digest('hex').slice(0, 8)}-${safeKey}.md`;
-}
-
-function nextDocumentRevision(
-  documents: readonly AgentTeamDocument[],
-  document: AgentTeamDocument,
-  throughIndex: number,
-): number {
-  let revision = 0;
-  for (let index = 0; index <= throughIndex; index += 1) {
-    if (documents[index]?.key === document.key) revision += 1;
-  }
-  return revision;
 }
 
 // Default persisted configuration for one predefined Coder role.

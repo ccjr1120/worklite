@@ -1,8 +1,8 @@
 import { createCanvas } from '@napi-rs/canvas';
 
-export type CanvasStickerShape = 'none' | 'roundedRect' | 'circle' | 'ribbon';
+type CanvasStickerShape = 'none' | 'roundedRect' | 'circle' | 'ribbon';
 
-export type CanvasStickerTextConfig = {
+type CanvasStickerTextConfig = {
   content?: string;
   color?: string;
   fontSize?: number;
@@ -10,7 +10,7 @@ export type CanvasStickerTextConfig = {
   align?: 'left' | 'center' | 'right';
 };
 
-export type CanvasStickerConfig = {
+type CanvasStickerConfig = {
   width: number;
   height: number;
   shape: CanvasStickerShape;

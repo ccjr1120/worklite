@@ -1,6 +1,6 @@
 export type InputTokenSemantics = 'fresh' | 'total';
 
-export type GatewayTokenUsage = {
+type GatewayTokenUsage = {
   promptTokens: number | null;
   completionTokens: number | null;
   inputTokenSemantics: InputTokenSemantics | null;

@@ -29,7 +29,7 @@ export type ChatHostCommandConfig = {
   streamChars: number;
 };
 
-export type ChatHostCommandInput = {
+type ChatHostCommandInput = {
   command: string;
   cwd: string;
   timeoutMs: number;

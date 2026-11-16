@@ -24,7 +24,7 @@ import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat
 import { AgentCollaborationService, CHAT_AGENT_TOOLS } from './agent-collaboration.service';
 import { assertRuntimeAdmission } from '../../infrastructure/runtime-upgrade-state';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, type OnModuleInit } from '@nestjs/common';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
@@ -1845,20 +1845,6 @@ export class AgentExecutionsService implements OnModuleInit {
     }
     if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input') return;
     if (await this.deliverTaskReport(workspaceId, executionId, task, subscriptionId)) this.projectTasks.consumeSubscription(subscriptionId);
-  }
-
-  // One automatic report turn per settled Coder Run dispatched from this conversation. The caller
-  // (ChatTeamRunReportsService) owns submission resolution, the note content and busy-deferral.
-  async reportTeamRunSettled(workspaceId: string, executionId: string, submissionId: string, note: string): Promise<'reported' | 'busy'> {
-    const submission = this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspaceId), eq(chatSubmissions.id, submissionId))).get();
-    if (!submission) return 'reported';
-    for (const [index, text] of splitChatMessageText(note).entries()) {
-      const result = await this.chatMessages.send({ workspaceId, executionId, agentName: 'Coder' }, { format: 'note', payload: { text }, dedupeKey: `team:${submissionId}:${index}:${createHash('sha256').update(note).digest('hex')}` });
-      if (result.status !== 'accepted') return 'busy';
-    }
-    this.db.update(chatSubmissions).set({ reportedAt: new Date() }).where(eq(chatSubmissions.id, submissionId)).run();
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    return 'reported';
   }
 
   private async deliverTaskReport(workspaceId: string, executionId: string, task: typeof chatProjectTasks.$inferSelect, subscriptionId = ''): Promise<boolean> {

@@ -153,7 +153,7 @@ export const NAVIGATION_TARGETS = ['home', 'chat', 'skills', 'mcp-servers', 'mod
 
 export const ABSOLUTE_INSTANT = 'Absolute ISO-8601 instant with timezone, such as 2026-10-09T08:00:00+08:00.';
 
-export const GATEWAY_SURFACES = ['chat', 'chat_project_task', 'agent', 'workflow', 'coder', 'coder_project_task', 'provider_test', 'external', 'unattributed'];
+const GATEWAY_SURFACES = ['chat', 'chat_project_task', 'agent', 'workflow', 'coder', 'coder_project_task', 'provider_test', 'external', 'unattributed'];
 
 export const GATEWAY_STATS_GROUP_BYS = ['surface', 'conversation', 'executor', 'coder', 'workflow', 'team_run', 'node_run', 'agent_run'];
 

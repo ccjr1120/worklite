@@ -115,7 +115,7 @@ export function activitiesByAttempt(rows: readonly ActivityRow[]): Map<string, A
   return grouped;
 }
 
-export function latestActivity(rows: readonly ActivityRow[] | undefined): string | null {
+function latestActivity(rows: readonly ActivityRow[] | undefined): string | null {
   if (!rows) return null;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const payload = payloadOf(rows[index]);
@@ -177,7 +177,7 @@ function stepDrafts(rows: readonly ActivityRow[]): StepDraft[] {
   return drafts;
 }
 
-export type NodeTokenSources = {
+type NodeTokenSources = {
   /** node_run statistics rows keyed by nodeRunId; null when Gateway statistics could not be read. */
   statsByNode: Map<string, GatewayAttributionGroup> | null;
   /** Run ids whose statistics include traffic with no node attribution. */
@@ -230,7 +230,7 @@ function stepTokens(drafts: readonly StepDraft[], node: TokenAttribution, attemp
   return totals.map((tokens) => ({ tokens, source: 'estimated' }));
 }
 
-export function nodeName(row: Pick<AttemptRow, 'assignmentTitle' | 'role' | 'taskKey'>, roleName: string | null): string {
+function nodeName(row: Pick<AttemptRow, 'assignmentTitle' | 'role' | 'taskKey'>, roleName: string | null): string {
   return row.assignmentTitle?.trim() || roleName || row.role;
 }
 

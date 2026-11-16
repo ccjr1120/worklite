@@ -26,7 +26,7 @@ export function runNotificationCommand(command: string, args: string[], timeout:
   });
 }
 
-export type NativeNotificationResult = {
+type NativeNotificationResult = {
   status: 'settings' | 'submitted' | 'blocked' | 'failed';
   id?: string; reason?: string; authorization?: number; alerts?: boolean; alertStyle?: number;
   timeSensitive?: boolean; inNotificationCenter?: boolean;

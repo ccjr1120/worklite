@@ -1,6 +1,6 @@
 import type { ArtifactInlineImageView } from '@worklite/contracts';
 
-export const ARTIFACT_IMAGE_PLACEHOLDER = /!\[([^\]]*)\]\(\s*worklite-image:([^)\s]+)\s*\)/g;
+const ARTIFACT_IMAGE_PLACEHOLDER = /!\[([^\]]*)\]\(\s*worklite-image:([^)\s]+)\s*\)/g;
 
 const MARKDOWN_IMAGE_URL = /!\[([^\]]*)\]\(\s*(https?:\/\/[^)\s]+)\s*\)/g;
 const URL_MAP_FIELDS = new Set(['inlineImageUrls', 'workliteImageUrls', 'imageUrls', 'artifactImageUrls']);

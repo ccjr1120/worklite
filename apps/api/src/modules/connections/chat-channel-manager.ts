@@ -6,7 +6,7 @@ import { agentExecutions, chatConversationSessions, externalChats, type Database
 type Reader = Pick<Database, 'select'>;
 
 /** Channel visibility is directional; observing a conversation never creates a delivery route. */
-export class ChatChannelManager {
+class ChatChannelManager {
   private readonly channels: ReadonlyArray<ChatChannelView & { observes: readonly string[] }> = [
     { id: 'web', name: 'Web', builtIn: true, presentation: ['streaming', 'markdown', 'questions', 'execution records'], observes: ['web', 'wechat'] },
     { id: 'wechat', name: '微信', builtIn: false, presentation: ['text messages', 'QR images'], observes: ['wechat'] },

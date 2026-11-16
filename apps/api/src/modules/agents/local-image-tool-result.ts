@@ -35,13 +35,14 @@ export function localImageToolOutput(stdout: string): string | null {
     if (!image || Object.keys(image).length !== IMAGE_FIELDS.length || !onlyKeys(image, IMAGE_FIELDS)) return null;
     if (typeof image.id !== 'string' || !/^art_[A-Za-z0-9-]+$/.test(image.id) || ids.has(image.id)) return null;
     ids.add(image.id);
-    if (typeof image.name !== 'string' || !image.name.trim() || image.name.length > 200 || /[\/\\\x00-\x1f\x7f\u2028\u2029]/.test(image.name)) return null;
+    // eslint-disable-next-line no-control-regex -- rejects control characters in user-supplied names
+    if (typeof image.name !== 'string' || !image.name.trim() || image.name.length > 200 || /[/\\\x00-\x1f\x7f\u2028\u2029]/.test(image.name)) return null;
     if (typeof image.mimeType !== 'string' || !MIME_TYPES.includes(image.mimeType) || !integer(image.sizeBytes, 10 * 1024 * 1024)) return null;
     if (!integer(image.width, 16384) || !integer(image.height, 16384) || image.width * image.height > 40_000_000) return null;
     bytes += image.sizeBytes;
     if (bytes > 40 * 1024 * 1024) return null;
     const url = `/api/artifacts/${image.id}/content`;
-    const alt = image.name.replace(/[\[\]\\()<>`*_!]/g, ' ').trim();
+    const alt = image.name.replace(/[[\]\\()<>`*_!]/g, ' ').trim();
     if (image.contentUrl !== url || image.markdown !== `![${alt}](${url})`) return null;
   }
   // This is the entire public result. Do not leak evidence or re-wrap it in worklite/data.

@@ -134,4 +134,4 @@ function StatusBadge({ status, label, className }: StatusBadgeProps) {
 }
 
 export { isLiveStatus, StatusBadge, StatusDot, toStatusKey };
-export type { StatusKey, StatusTone };
+export type { StatusKey };

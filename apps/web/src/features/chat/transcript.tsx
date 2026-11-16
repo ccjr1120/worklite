@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { Ban, Brain, Check, ChevronDown, ChevronRight, CircleX, FileCode2, Hourglass, LoaderCircle, MessageCircleQuestion, MessageSquareText, Pencil, Play, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { Ban, Brain, Check, ChevronDown, ChevronRight, CircleX, FileCode2, Hourglass, LoaderCircle, MessageCircleQuestion, MessageSquareText, Pencil, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { memo, createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { agentTaskDisplayText, splitChatAttachmentImages, type AgentExecutionView, type AgentToolCallView, type ChatConversationView, type ChatProjectTaskView, type ChatSubmissionView, type RunView, type WorkflowView } from '@worklite/contracts';
@@ -28,7 +28,6 @@ import { ExecutionChecklist, parseChecklistProgress } from './execution-checklis
 
 type TranscriptMessage = AgentExecutionView['messages'][number];
 type TurnSegment = { kind: 'message'; item: TranscriptMessage } | { kind: 'tool'; item: AgentToolCallView } | { kind: 'question'; item: AgentToolCallView; text: string };
-
 
 type CodexActivity = ChatProjectTaskView['activities'][number];
 type CodexOperation = ChatProjectTaskView['operations'][number];
@@ -471,42 +470,6 @@ function QueueRows({ queued, paused, sendingId, onRemove }: { queued: Array<{ id
       </ol>
       {paused ? <p className="mt-2 text-xs text-muted-foreground">{t('queue.paused')}</p> : null}
     </section>
-  );
-}
-
-function WorkflowRunRow({ run, workflow, input }: { run: RunView; workflow: WorkflowView; input: string }) {
-  const { t } = useTranslation('assistant');
-  const statusKey = toStatusKey(run.status);
-  const live = isLiveStatus(run.status);
-  const failure = run.nodeRuns?.find((nodeRun) => nodeRun.status === 'failed')?.error;
-  const pins = useContext(PinTrackingContext);
-  return (
-    <div ref={pins?.track(run.id)} tabIndex={-1} className={cn('wl-enter my-3 rounded-xl border bg-surface p-3.5 shadow-xs outline-none transition-[border-color,box-shadow] duration-[200ms]', live ? 'border-brand/40 wl-live-glow' : 'border-border')} role="status">
-      <div className="flex items-start gap-3">
-        <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-full', live ? 'bg-brand-subtle' : 'bg-surface-subtle')}>
-          <Play className={cn('size-4', live ? 'text-brand' : 'text-muted-foreground')} aria-hidden="true" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="min-w-0 truncate text-sm font-semibold">{workflow.name}</span>
-            <StatusBadge key={statusKey} status={statusKey} label={run.status === 'waiting_for_input' ? t('workflowRun.waitingForConfirmation') : t(`status.${run.status === 'succeeded' ? 'completed' : run.status === 'timed_out' ? 'failed' : run.status}`)} />
-          </div>
-          <TruncatedText as="p" text={input || t('workflowRun.emptyInput')} className="mt-1 text-[13px] text-muted-foreground" />
-          {run.currentStep ? <TruncatedText as="p" text={t('workflowRun.currentStep', { step: run.currentStep })} className="mt-1 text-xs text-muted-foreground" /> : null}
-          {run.status === 'waiting_for_input' ? <p className="mt-2 text-xs text-muted-foreground">{t('workflowRun.openRunHistory')}</p> : null}
-          {failure ? <TruncatedText as="p" text={toSingleLine(failure)} title={failure} className="mt-2 text-xs text-danger" /> : null}
-          {run.artifacts && run.artifacts.length > 0 ? (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {run.artifacts.map((artifact) => (
-                <Link key={artifact.id} to="/artifacts/$artifactId" params={{ artifactId: artifact.id }} className="text-xs font-medium text-brand-text underline-offset-2 hover:underline">
-                  {artifact.name}
-                </Link>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -1041,5 +1004,4 @@ function StandardToolCallPanel({ call }: { call: AgentToolCallView }) {
   );
 }
 
-export { AgentInvocationMessage, ToolCallPanel, AssistantTurn, buildTimeline, CancelledNote, CodexToolCallPanel, FailureNote, QuestionNote, QueueRows, SummaryDivider, TranscriptSkeleton, UserMessage, WorkflowRunRow };
-export type { ActiveWorkflowRun, TimelineEntry };
+export { AgentInvocationMessage, ToolCallPanel, AssistantTurn, buildTimeline, CancelledNote, CodexToolCallPanel, FailureNote, QuestionNote, QueueRows, SummaryDivider, TranscriptSkeleton, UserMessage };

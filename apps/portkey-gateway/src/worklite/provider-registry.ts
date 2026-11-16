@@ -22,13 +22,13 @@ export type GatewayProvider = {
   updatedAt: string;
 };
 
-export type GatewayProviderView = Omit<GatewayProvider, 'headers'> & {
+type GatewayProviderView = Omit<GatewayProvider, 'headers'> & {
   status: 'connected' | 'unconfigured' | 'invalid';
   maskedKey: string;
   headerNames: string[];
 };
 
-export type GatewayTimeRangeQuery = {
+type GatewayTimeRangeQuery = {
   from?: string;
   to?: string;
 };
@@ -38,7 +38,7 @@ export type GatewayTimeRangeQuery = {
  * retained statistics and request details, so the same question can be
  * asked of either store.
  */
-export type GatewayAttributionQuery = {
+type GatewayAttributionQuery = {
   surface?: string;
   conversationId?: string;
   agentRunId?: string;
@@ -54,7 +54,7 @@ export type GatewayAttributionQuery = {
   nodeRunId?: string;
 };
 
-export type GatewayUsageTotals = {
+type GatewayUsageTotals = {
   requests: number;
   successful: number;
   failed: number;
@@ -72,7 +72,7 @@ export type GatewayUsageTotals = {
  * actually groups on are populated; the rest stay null rather than carrying an
  * arbitrary member of the group.
  */
-export type GatewayAttributionGroup = GatewayUsageTotals & {
+type GatewayAttributionGroup = GatewayUsageTotals & {
   key: string;
   surface: GatewaySurface | null;
   conversationId: string | null;
@@ -86,7 +86,7 @@ export type GatewayAttributionGroup = GatewayUsageTotals & {
   nodeRunId: string | null;
 };
 
-export type GatewayStats = {
+type GatewayStats = {
   from: string;
   to: string;
   summary: {
@@ -671,11 +671,6 @@ export function providerView(provider: GatewayProvider): GatewayProviderView {
   return view(provider);
 }
 
-function nullableTotal(values: Array<number | null>): number | null {
-  const known = values.filter((value): value is number => value !== null);
-  return known.length ? known.reduce((total, value) => total + value, 0) : null;
-}
-
 const DEFAULT_RANGE_MS = 24 * 60 * 60 * 1000;
 
 function parseInstant(value: string | undefined): number | null {
@@ -690,7 +685,7 @@ function parseInstant(value: string | undefined): number | null {
  * range is rejected rather than silently swapped: a caller that sent the bounds
  * the wrong way round asked for something different from what swapping produces.
  */
-export function resolveTimeRange(query: GatewayTimeRangeQuery = {}): { fromMs: number; toMs: number } {
+function resolveTimeRange(query: GatewayTimeRangeQuery = {}): { fromMs: number; toMs: number } {
   const now = Date.now();
   const requestedTo = parseInstant(query.to);
   const requestedFrom = parseInstant(query.from);

@@ -5,10 +5,10 @@ import type { TeamMemoryActorContext } from './coder-memory.service';
 
 // The fixed MCP server id makes Claude Code expose these as
 // mcp__worklite_coder_memory__<tool> and keeps Codex's mcp_servers.<key> stable.
-export const TEAM_MEMORY_MCP_SERVER_ID = 'coder_memory';
+const TEAM_MEMORY_MCP_SERVER_ID = 'coder_memory';
 export const TEAM_MEMORY_MCP_TOOL_NAMES = ['coder_memory_search', 'coder_memory_read', 'coder_memory_write'] as const;
 
-export function teamMemoryMcpEndpoint(): string {
+function teamMemoryMcpEndpoint(): string {
   const configured = process.env.WORKLITE_API_URL?.trim();
   const base = configured || `http://127.0.0.1:${Number(process.env.API_PORT ?? 23391)}/api`;
   return `${base.replace(/\/+$/, '')}/internal/coder-memory-mcp`;

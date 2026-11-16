@@ -1,6 +1,6 @@
 import type { WorkliteFixedNavigationTarget, WorkliteNavigationTarget } from '@worklite/contracts';
 
-export const WORKLITE_NAVIGATION_ROUTES = {
+const WORKLITE_NAVIGATION_ROUTES = {
   home: '/agents',
   chat: '/chat',
   skills: '/skills',

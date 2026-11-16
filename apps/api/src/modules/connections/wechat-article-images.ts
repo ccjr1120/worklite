@@ -3,18 +3,18 @@ export type GeneratedInlineImage = {
   b64Json: string;
 };
 
-export type InlineImageReference = {
+type InlineImageReference = {
   key: string;
   alt: string;
   raw: string;
 };
 
-export type InlineImageUpload = {
+type InlineImageUpload = {
   uploadKey: string;
   b64Json: string;
 };
 
-export type InlineImagePlan = {
+type InlineImagePlan = {
   uploads: InlineImageUpload[];
   placeholderUploadKeys: Map<string, string>;
 };

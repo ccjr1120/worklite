@@ -12,8 +12,8 @@ import { migrateCodexConfiguration, codexProviderMigrationState, agents, agentSk
 
 export type AgentFileTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type AgentRow = typeof agents.$inferSelect;
-export type AgentFileSkill = { id: string; name: string; instructions: string; version: string; validation: 'valid'; files: Array<{ path: string; content: string }> };
-export type AgentFileEntry = { agent: AgentRow; directory: string; parentId: string | null; skills: AgentFileSkill[]; serverIds: string[] };
+type AgentFileSkill = { id: string; name: string; instructions: string; version: string; validation: 'valid'; files: Array<{ path: string; content: string }> };
+type AgentFileEntry = { agent: AgentRow; directory: string; parentId: string | null; skills: AgentFileSkill[]; serverIds: string[] };
 const stores = new WeakMap<Database, AgentFileStore>();
 export const agentFiles = (db: Database) => stores.get(db);
 export function initializeAgentFiles(db: Database, root = process.env.WORKLITE_AGENTS_DIR || join(homedir(), '.worklite', 'agents')) {
@@ -24,7 +24,7 @@ export function initializeAgentFiles(db: Database, root = process.env.WORKLITE_A
 }
 
 /** Files own configuration; database rows are a rebuildable index retaining historical foreign keys. */
-export class AgentFileStore {
+class AgentFileStore {
   readonly root: string;
   private entries = new Map<string, AgentFileEntry>();
   private readonly logger = new Logger(AgentFileStore.name);

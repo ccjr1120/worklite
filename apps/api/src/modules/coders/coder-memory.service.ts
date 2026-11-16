@@ -24,9 +24,9 @@ export type TeamMemoryActorContext = {
   createdBy: 'chat' | 'role';
 };
 
-export type TeamMemoryRow = typeof coderMemories.$inferSelect;
+type TeamMemoryRow = typeof coderMemories.$inferSelect;
 
-export type TeamMemorySearchResult = {
+type TeamMemorySearchResult = {
   id: string;
   repositoryId: string | null;
   repositoryName: string | null;
@@ -36,14 +36,14 @@ export type TeamMemorySearchResult = {
   updatedAt: string;
 };
 
-export type TeamMemoryWriteResult = {
+type TeamMemoryWriteResult = {
   memory: TeamMemoryRow;
   operation: 'created' | 'updated' | 'unchanged';
 };
 
 // Canonical text used for same-scope duplicate detection: whitespace and case are
 // ignored, so rewriting the same fact updates the existing entry.
-export function normalizeMemoryText(content: string): string {
+function normalizeMemoryText(content: string): string {
   return content.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 

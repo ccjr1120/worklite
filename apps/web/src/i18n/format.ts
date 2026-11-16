@@ -45,7 +45,7 @@ export function formatCurrency(value: number, locale: AppLocale, currency = 'USD
   }).format(value);
 }
 
-export function durationParts(totalSeconds: number): { minutes: string; seconds: string } {
+function durationParts(totalSeconds: number): { minutes: string; seconds: string } {
   const safe = Math.max(0, Math.round(totalSeconds));
   const minutes = Math.floor(safe / 60);
   const seconds = safe % 60;

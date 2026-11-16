@@ -164,4 +164,3 @@ function NodeRerunDialog({ run, nodeRun, definition, nodeLabel, nodeLabels, onCl
 }
 
 export { NodeRerunDialog };
-export type { NodeRerunDialogProps };

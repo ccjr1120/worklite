@@ -1,16 +1,14 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
 import { api } from './client';
-import type { ApiRequestLogQuery, ArtifactListQuery, AssignHomeBoardRequest, CreateHomeBoardCategoryRequest, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, UpdateChatMemoryRequest, UpdateHomeBoardCategoryRequest } from '@worklite/contracts';
+import type { ApiRequestLogQuery, ArtifactListQuery, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, UpdateChatMemoryRequest } from '@worklite/contracts';
 
-export const workflowScheduleQueryKey = (workflowId: string) => ['workflow-schedule', workflowId] as const;
 export const chatConversationsQueryKey = ['chat-conversations'] as const;
 
 export function useChatChannelsQuery() {
   return useQuery({ queryKey: ['chat-channels'], queryFn: api.chatChannels });
 }
 
-export const chatMemoriesQueryKey = ['chat-memories'] as const;
+const chatMemoriesQueryKey = ['chat-memories'] as const;
 
 export function useChatMemoriesQuery(enabled: boolean) {
   return useQuery({ queryKey: chatMemoriesQueryKey, queryFn: api.chatMemories, enabled });
@@ -75,17 +73,12 @@ export function useWorkliteUpgradeQuery(id: string) {
     refetchInterval: (query) => ['proposed', 'succeeded', 'rolled_back', 'failed'].includes(query.state.data?.phase ?? '') ? false : 5_000,
   });
 }
-export const workflowsQueryKey = () => ['workflows'] as const;
-export const runsQueryKey = () => ['runs'] as const;
-// Nested under ['runs'] so every invalidation of runsQueryKey() also refreshes these.
-export const latestSucceededRunsQueryKey = () => ['runs', 'latest-succeeded'] as const;
-export const workflowRunsPageQueryKey = (workflowId: string) => ['runs', 'workflow-pages', workflowId] as const;
+const workflowsQueryKey = () => ['workflows'] as const;
 export const mcpServersQueryKey = () => ['mcp-servers'] as const;
 export const artifactsQueryKey = () => ['artifacts'] as const;
 export const coderRunStatusCountsQueryKey = () => ['coder-run-status-counts'] as const;
 export const agentTeamGroupQueryKey = (groupId: string) => ['agent-team-group', groupId] as const;
 export const agentTeamRunQueryKey = (runId: string) => ['agent-team-run', runId] as const;
-const agentTeamDocumentQueryKey = (documentId: string) => ['agent-team-document', documentId] as const;
 
 export function useWorkflowsQuery(workspace?: string, options?: { refetchInterval?: number | false }) {
   return useQuery({ queryKey: workflowsQueryKey(), queryFn: () => api.workflows(workspace), refetchInterval: options?.refetchInterval });
@@ -95,80 +88,8 @@ export function useAgentQuery(workspace: string | undefined, agentId: string) {
   return useQuery({ queryKey: ['agent', agentId] as const, queryFn: () => api.agent(workspace, agentId), enabled: Boolean(agentId && agentId !== 'new') });
 }
 
-export function useWorkflowScheduleQuery(workspace: string | undefined, workflowId: string) {
-  return useQuery({
-    queryKey: workflowScheduleQueryKey(workflowId),
-    queryFn: () => api.workflowSchedule(workspace, workflowId),
-    enabled: Boolean(workflowId && workflowId !== 'new'),
-    refetchInterval: 5_000,
-  });
-}
-
 export function useChatChannelConfigurationQuery(channelId: string) {
   return useQuery({ queryKey: ['chat-channel-configuration', channelId] as const, queryFn: () => api.chatChannelConfiguration(channelId), refetchInterval: 2_000 });
-}
-
-const homeBoardPreferencesQueryKey = ['home-board-preferences'] as const;
-
-export function useHomeBoardPreferencesQuery(workspace?: string) {
-  return useQuery({ queryKey: homeBoardPreferencesQueryKey, queryFn: () => api.homeBoardPreferences(workspace) });
-}
-
-export function useCreateHomeBoardCategoryMutation(workspace?: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: CreateHomeBoardCategoryRequest) => api.createHomeBoardCategory(workspace, input),
-    onSuccess: (data) => queryClient.setQueryData(homeBoardPreferencesQueryKey, data),
-  });
-}
-
-export function useRenameHomeBoardCategoryMutation(workspace?: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ categoryId, name }: UpdateHomeBoardCategoryRequest & { categoryId: string }) => api.renameHomeBoardCategory(workspace, categoryId, { name }),
-    onSuccess: (data) => queryClient.setQueryData(homeBoardPreferencesQueryKey, data),
-  });
-}
-
-export function useDeleteHomeBoardCategoryMutation(workspace?: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (categoryId: string) => api.deleteHomeBoardCategory(workspace, categoryId),
-    onSuccess: (data) => queryClient.setQueryData(homeBoardPreferencesQueryKey, data),
-  });
-}
-
-export function useAssignHomeBoardMutation(workspace?: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: AssignHomeBoardRequest) => api.assignHomeBoard(workspace, input),
-    onSuccess: (data) => queryClient.setQueryData(homeBoardPreferencesQueryKey, data),
-  });
-}
-
-export function useWorkflowQuery(workspace: string | undefined, workflowId: string) {
-  return useQuery({ queryKey: ['workflow', workflowId] as const, queryFn: () => api.workflow(workspace, workflowId), enabled: Boolean(workflowId && workflowId !== 'new') });
-}
-
-export function useWorkflowVersionsQuery(workspace: string | undefined, workflowId: string) {
-  return useQuery({ queryKey: ['workflow-versions', workflowId] as const, queryFn: () => api.workflowVersions(workspace, workflowId), enabled: Boolean(workflowId && workflowId !== 'new') });
-}
-
-/** Per Workflow, the newest succeeded Run on its latest published version: what a Home board renders. */
-export function useLatestSucceededRunsQuery(workspace?: string) {
-  return useQuery({ queryKey: latestSucceededRunsQueryKey(), queryFn: () => api.latestSucceededRuns(workspace), refetchInterval: 5_000 });
-}
-
-/** One Workflow's Runs, newest first, 50 per page. */
-export function useWorkflowRunsQuery(workflowId: string) {
-  return useInfiniteQuery({
-    queryKey: workflowRunsPageQueryKey(workflowId),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => api.workflowRunsPage({ workflowId, cursor: pageParam, limit: 50 }),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-    enabled: Boolean(workflowId),
-    refetchInterval: 5_000,
-  });
 }
 
 export function useRunQuery(workspace: string | undefined, runId: string, enabled = true) {
@@ -206,14 +127,6 @@ export function useAgentTeamGroupQuery(groupId: string) {
   return useQuery({ queryKey: agentTeamGroupQueryKey(groupId), queryFn: () => api.agentTeamGroup(groupId), enabled: Boolean(groupId), refetchInterval: 5_000 });
 }
 
-export function useAgentTeamDocumentQuery(workspace: string | undefined, documentId: string | null) {
-  return useQuery({
-    queryKey: agentTeamDocumentQueryKey(documentId ?? ''),
-    queryFn: () => api.coderDocument(documentId as string),
-    enabled: Boolean(workspace && documentId),
-  });
-}
-
 export function useAgentTeamRunQuery(workspace: string | undefined, runId: string) {
   return useQuery({
     queryKey: agentTeamRunQueryKey(runId),
@@ -226,7 +139,7 @@ export function useAgentTeamRunQuery(workspace: string | undefined, runId: strin
   });
 }
 
-export function agentTeamRunListQueryKey(coderIds?: string[]) {
+function agentTeamRunListQueryKey(coderIds?: string[]) {
   const sorted = coderIds ? [...coderIds].sort() : [];
   return ['agent-team-run-list', ...sorted] as const;
 }
@@ -268,29 +181,6 @@ export function useAgentTeamRunNodesQuery(runIds: string[], refresh: boolean) {
       loading: results.some((result) => result.isPending || result.isPlaceholderData),
       isError: results.some((result) => result.isError && !result.data),
     }),
-  });
-}
-
-// One Run's node tree for its Chat card. It shares the node-tree cache key of a one-Run batch,
-// refreshes every 5 seconds while the Run is live, and is read once more when the Run settles,
-// after which it is not refetched.
-export function useAgentTeamRunUsageQuery(runId: string, live: boolean) {
-  const client = useQueryClient();
-  const wasLive = useRef(live);
-  useEffect(() => {
-    if (wasLive.current && !live) void client.invalidateQueries({ queryKey: ['agent-team-run-nodes', runId], exact: true });
-    wasLive.current = live;
-  }, [client, live, runId]);
-  return useQuery({
-    queryKey: ['agent-team-run-nodes', runId] as const,
-    queryFn: () => api.agentTeamRunNodes([runId]),
-    enabled: Boolean(runId),
-    refetchInterval: live ? 5_000 : false,
-    staleTime: live ? 0 : Number.POSITIVE_INFINITY,
-    select: (tree) => {
-      const run = tree.runs.find((item) => item.runId === runId);
-      return { nodes: run?.nodes ?? [], totalTokens: run?.totalTokens ?? null, retentionHours: tree.requestLogRetentionHours };
-    },
   });
 }
 

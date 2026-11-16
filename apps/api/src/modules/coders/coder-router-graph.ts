@@ -72,7 +72,7 @@ type GroupGraphState = {
 
 export type AgentTeamGroupGraphState = GroupGraphState;
 
-export type AgentTeamGroupGraphDelegate = {
+type AgentTeamGroupGraphDelegate = {
   executeTask(request: AgentTeamTaskRequest): Promise<AgentTeamTaskResult>;
   documentReferences?(runId: string, taskKey: string): Promise<Array<{ documentId: string; revision: number; title: string }>>;
   recoverTaskAttempt?(runId: string, taskKey: string): Promise<{
@@ -345,7 +345,6 @@ async function runRouterAssignments(
   nextStep: number,
 ): Promise<Partial<GroupGraphState>> {
   const round = state.routerRound - 1;
-  const assignmentById = new Map(state.routerAssignments.map((assignment) => [assignment.id, assignment]));
   const history = [...state.routerHistory];
   const current = () => history.filter((item) => item.round === round);
   const entry = (id: string) => current().find((item) => item.id === id);

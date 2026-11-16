@@ -5,10 +5,10 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { ProjectExecutorMcpServer } from './project-executor.types';
 
-export type ChatRuntimeTool = { name: string; description: string; inputSchema: Record<string, unknown> };
+type ChatRuntimeTool = { name: string; description: string; inputSchema: Record<string, unknown> };
 export type ChatRuntimeQuestion = { options?: string[]; action?: 'new_conversation' };
-export type AskChatRuntime = (question: string, details?: ChatRuntimeQuestion) => Promise<string>;
-export type ChatRuntimeTools = {
+type AskChatRuntime = (question: string, details?: ChatRuntimeQuestion) => Promise<string>;
+type ChatRuntimeTools = {
   definitions: ChatRuntimeTool[];
   execute: (name: string, input: Record<string, unknown>, ask: AskChatRuntime) => Promise<string>;
 };

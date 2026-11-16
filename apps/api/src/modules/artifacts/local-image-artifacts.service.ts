@@ -32,7 +32,7 @@ export class LocalImageArtifactsService {
         records.push({ id: image.id, workspaceId, name: image.name, format: 'image', placement: 'asset', content: '', objectKey,
           mimeType: image.mimeType, width: image.width, height: image.height, size: `${image.body.length} B`, sizeBytes: image.body.length });
         const contentUrl = `/api/artifacts/${image.id}/content`;
-        const alt = image.name.replace(/[\[\]\\()<>`*_!]/g, ' ').trim();
+        const alt = image.name.replace(/[[\]\\()<>`*_!]/g, ' ').trim();
         images.push({ id: image.id, name: image.name, mimeType: image.mimeType, sizeBytes: image.body.length,
           width: image.width, height: image.height, contentUrl, markdown: `![${alt}](${contentUrl})` });
       }
@@ -58,7 +58,8 @@ function parseInput(input: unknown): Array<{ path: string; description?: string 
     if (!file || typeof file !== 'object' || Array.isArray(file) || Object.keys(file).some((key) => !['path', 'description'].includes(key))) throw new BadRequestException('每张图片仅接受 path 和 description。');
     const { path, description } = file as Record<string, unknown>;
     if (typeof path !== 'string' || !path.length || path.length > 4096) throw new BadRequestException('path 必须是长度不超过 4096 的本地绝对路径。');
-    if (description !== undefined && (typeof description !== 'string' || !description.trim() || description.length > 200 || /[\/\\\x00-\x1f\x7f\u2028\u2029]/.test(description))) throw new BadRequestException('description 必须是 1 至 200 字的单行描述，不能包含路径分隔符。');
+    // eslint-disable-next-line no-control-regex -- rejects control characters in user-supplied names
+    if (description !== undefined && (typeof description !== 'string' || !description.trim() || description.length > 200 || /[/\\\x00-\x1f\x7f\u2028\u2029]/.test(description))) throw new BadRequestException('description 必须是 1 至 200 字的单行描述，不能包含路径分隔符。');
     return { path, ...(typeof description === 'string' ? { description: description.trim() } : {}) };
   });
 }

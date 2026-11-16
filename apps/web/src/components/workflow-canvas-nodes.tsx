@@ -2,7 +2,7 @@ import { Bot, Braces, FileCheck2, FileSearch, FileText, GitBranch, GitMerge, Ima
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import type { WorkflowDashboardLayout, WorkflowEdgeCondition } from '@worklite/contracts';
+import type { WorkflowDashboardLayout } from '@worklite/contracts';
 import { cn } from '@/lib/utils';
 
 export type WorkflowCanvasNodeType = 'input' | 'timer' | 'agent' | 'branch' | 'systemOne' | 'systemOneMap' | 'dashboard' | 'artifact' | 'artifactQuery' | 'wechatPublish' | 'image' | 'canvasSticker' | 'canvasRender' | 'map' | 'join' | 'compose';
@@ -81,33 +81,9 @@ export type WorkflowCanvasNode = {
   className?: string;
 };
 
-export type WorkflowCanvasEdgeData = {
-  condition?: WorkflowEdgeCondition;
-  maxTraversals?: number;
-};
-
-export type WorkflowCanvasEdge = {
-  id: string;
-  source: string;
-  sourceHandle?: string | null;
-  target: string;
-  targetHandle?: string | null;
-  data?: WorkflowCanvasEdgeData;
-  label?: string;
-  selected?: boolean;
-  className?: string;
-};
-
-export type WorkflowConnection = {
-  source: string;
-  sourceHandle?: string | null;
-  target: string;
-  targetHandle?: string | null;
-};
-
 type WorkflowNodeInput = { id: string; label: string };
 
-export function workflowNodeInputs(node: WorkflowCanvasNode, t: TFunction<'workflows'>): WorkflowNodeInput[] {
+function workflowNodeInputs(node: WorkflowCanvasNode, t: TFunction<'workflows'>): WorkflowNodeInput[] {
   const inputs: Record<WorkflowCanvasNodeType, WorkflowNodeInput[]> = {
     input: [],
     timer: [],
@@ -163,14 +139,6 @@ function workflowNodeKind(nodeType: WorkflowCanvasNodeType, t: TFunction<'workfl
     compose: t('editor.composeNode'),
   };
   return kinds[nodeType];
-}
-
-export function workflowNodeRowCount(node: WorkflowCanvasNode, t: TFunction<'workflows'>): number {
-  return Math.max(workflowNodeInputs(node, t).length, 1);
-}
-
-export function workflowNodePortOffset(rowCount: number, rowIndex: number): number {
-  return 80 + (rowIndex - (rowCount - 1) / 2) * 24;
 }
 
 const iconClass = 'size-4 shrink-0 text-muted-foreground';

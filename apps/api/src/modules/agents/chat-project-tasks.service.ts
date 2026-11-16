@@ -618,7 +618,7 @@ function required(value: unknown, field: string): string {
 // the first shape-valid result object found in the output, then in the executor's most recent
 // message activities; a cleanly finished executor with unparseable output degrades to a succeeded
 // task holding the raw output instead of failing, with the degradation recorded in `error`.
-export type ChatProjectTaskSettlement =
+type ChatProjectTaskSettlement =
   | { status: 'succeeded'; result: string; error: string | null }
   | { status: 'waiting_for_input'; question: string };
 

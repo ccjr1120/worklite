@@ -6,7 +6,21 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/.turbo/**', 'apps/web/src/routeTree.gen.ts'],
+    ignores: [
+      '**/dist/**',
+      '**/build/**',
+      '**/node_modules/**',
+      '**/.turbo/**',
+      '.wt/**',
+      '.data/**',
+      'src-tauri/target/**',
+      'apps/web/src/routeTree.gen.ts',
+      // Vendored upstream Portkey gateway; only the Worklite-owned code under src/worklite is linted here.
+      'apps/portkey-gateway/*',
+      '!apps/portkey-gateway/src',
+      'apps/portkey-gateway/src/*',
+      '!apps/portkey-gateway/src/worklite',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
