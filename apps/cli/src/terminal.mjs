@@ -3,6 +3,7 @@ import {
   SyntaxStyle, TextareaRenderable, TextRenderable, createCliRenderer,
 } from '@opentui/core';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { executionAgents } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
   bg: '#101318', panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -51,10 +52,14 @@ export class OpenTuiTerminal {
     this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, alignItems: 'center', flexDirection: 'row' });
     this.header.add(new TextRenderable(r, { content: 'WorkLite', fg: c.text, attributes: 1 }));
     this.root.add(this.header);
+    this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
+    this.root.add(this.body);
+    this.chat = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%' });
+    this.body.add(this.chat);
     this.scroll = new ScrollBoxRenderable(r, { id: 'messages', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
-    this.root.add(this.scroll);
+    this.chat.add(this.scroll);
     this.messageList = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, gap: 1 });
     this.scroll.add(this.messageList);
     this.welcome = new TextRenderable(r, { content: '输入消息开始对话', fg: c.muted, marginTop: 1 }); this.messageList.add(this.welcome);
@@ -66,7 +71,7 @@ export class OpenTuiTerminal {
       backgroundColor: c.panel, textColor: c.text, selectedBackgroundColor: c.selected, selectedTextColor: c.accent,
       descriptionColor: c.muted, selectedDescriptionColor: c.text, wrapSelection: true,
     });
-    this.overlay.add(this.select); this.root.add(this.overlay);
+    this.overlay.add(this.select); this.chat.add(this.overlay);
     this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'column', flexShrink: 0, border: true, borderStyle: 'rounded', borderColor: c.border,
       paddingLeft: 1, paddingRight: 1, marginTop: 1, backgroundColor: c.panel,
     });
@@ -75,7 +80,16 @@ export class OpenTuiTerminal {
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
       onContentChange: () => this.changed(),
     });
-    this.composer.add(this.editor); this.root.add(this.composer);
+    this.composer.add(this.editor); this.chat.add(this.composer);
+    this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
+      marginLeft: 2, paddingLeft: 2, border: ['left'], borderColor: c.border,
+    });
+    this.sidebar.add(new TextRenderable(r, { content: '当前 Agent', fg: c.text, height: 1, flexShrink: 0 }));
+    this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
+      contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
+    });
+    this.sidebar.add(this.agentScroll); this.body.add(this.sidebar);
+    this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
@@ -92,6 +106,7 @@ export class OpenTuiTerminal {
     if (this.closed) return;
     const padding = this.renderer.width < 50 ? 1 : 2;
     this.root.paddingLeft = this.root.paddingRight = padding;
+    this.sidebar.visible = this.renderer.width >= 100;
     this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
@@ -100,7 +115,7 @@ export class OpenTuiTerminal {
     const max = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
     // Before the first frame and during resize the editor still has its old width.
     // Account for root padding, then the composer's two borders and two padding cells.
-    const width = this.renderer.width - 2 * (this.renderer.width < 50 ? 1 : 2) - 4;
+    const width = this.renderer.width - 2 * (this.renderer.width < 50 ? 1 : 2) - (this.sidebar.visible ? 34 : 0) - 4;
     const lines = this.editor.plainText ? this.editor.editorView.measureForDimensions(Math.max(1, width), max)?.lineCount ?? this.editor.lineCount : 1;
     this.editor.height = Math.min(max, Math.max(1, lines));
   }
@@ -276,6 +291,35 @@ export class OpenTuiTerminal {
     this.editor.placeholder = '回答问题…';
   }
   clearQuestion() { if (this.mode === 'question') this.dismissMenu(); }
+  setExecution(view) {
+    if (this.closed) return;
+    const agents = executionAgents(view), c = this.colors;
+    const ids = new Set(agents.map((agent) => agent.id));
+    for (const [id, row] of this.agentRows) {
+      if (ids.has(id)) continue;
+      this.agentScroll.remove(row.box); row.box.destroyRecursively(); this.agentRows.delete(id);
+    }
+    this.agentEmpty ??= new TextRenderable(this.renderer, { content: '当前无执行中的 Agent', fg: c.muted, marginTop: 1 });
+    if (!this.agentEmpty.parent) this.agentScroll.add(this.agentEmpty);
+    this.agentEmpty.visible = !agents.length;
+    const statuses = { running: '执行中', waiting_for_input: '等待输入', waiting_for_recovery: '等待恢复', paused: '已暂停' };
+    const stages = { model: '思考中', skill: '调用工具', recovery: '恢复中', starting: '启动中', working: '工作中', responding: '回复中', waiting: '等待中' };
+    for (const agent of agents) {
+      let row = this.agentRows.get(agent.id);
+      if (!row) {
+        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%' });
+        const name = new TextRenderable(this.renderer, { fg: c.accent, wrapMode: 'word', maxHeight: 2 });
+        const state = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'word', maxHeight: 2 });
+        const progress = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'word', maxHeight: 3 });
+        box.add(name); box.add(state); box.add(progress); this.agentScroll.add(box);
+        row = { box, name, state, progress }; this.agentRows.set(agent.id, row);
+      }
+      row.name.content = terminalText(agent.name).replace(/\s+/g, ' ');
+      row.state.content = `${statuses[agent.status]}${agent.status === 'running' && agent.stage ? ` · ${terminalText(stages[agent.stage] || agent.stage).replace(/\s+/g, ' ')}` : ''}`;
+      row.progress.content = terminalText(agent.progress || '').replace(/\s+/g, ' ');
+      row.progress.visible = Boolean(agent.progress);
+    }
+  }
   showSessions(page, { onSelect, onMore }) {
     this.finish(); this.pickerDraft = this.editor.plainText; this.setText('');
     this.sessionItems = page.items; this.onSessionSelect = (id) => id === '__more__' ? onMore?.() : onSelect(id);
@@ -291,6 +335,7 @@ export class OpenTuiTerminal {
   }
   resetConversation() {
     this.finish(); this.dismissMenu();
+    this.setExecution(null);
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
     this.messages = []; this.messageById.clear();
     this.welcome = new TextRenderable(this.renderer, { content: '输入消息开始对话', fg: this.colors.muted, marginTop: 1 }); this.messageList.add(this.welcome);

@@ -121,28 +121,43 @@ export class Conversation {
     if (!this.id) return;
     this.view = await this.client.request(`${executionPath(this.id)}/cancel`, { method: 'POST', signal, timeout: 5000 });
   }
-  async observe(transcript, { signal, afterSequence = 0, onState = () => {}, onReconnect = () => {}, retryDelays, idleTimeout } = {}) {
+  async observe(transcript, { signal, afterSequence = 0, onState = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
     let cursor = afterSequence, eofFailures = 0;
+    // Interactive observers keep background Agents visible while the user answers a question.
+    // Batch callers still return the pending question immediately.
+    const observing = () => isBusy(this.view) || (observeWhileWaiting && this.view?.conversationStatus === 'running');
     const reconcile = async () => {
       await this.refresh(signal);
       if (!this.view) throw new CliError('会话已不存在。');
       transcript.snapshot(this.view); onState(this.view);
     };
     await reconcile();
-    while (isBusy(this.view)) {
+    while (observing()) {
       for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, retryDelays, idleTimeout })) {
         transcript.apply(event);
         if (event.sequence > 0) cursor = event.sequence;
         if (event.data.kind === 'snapshot') { this.view = event.data.execution; onState(this.view); }
         if (event.data.kind === 'status') { this.view = { ...this.view, ...event.data, conversationStatus: event.data.conversationStatus }; onState(this.view); }
+        if (event.data.kind === 'tool_call') {
+          const call = event.data.call, calls = this.view.toolCalls || [];
+          const old = calls.find((entry) => entry.id === call.id);
+          // Incremental calls may omit the invocation/task metadata enriched by snapshots.
+          const updated = { ...old, ...call };
+          this.view = { ...this.view, toolCalls: old ? calls.map((entry) => entry.id === call.id ? updated : entry) : [...calls, updated] };
+          onState(this.view);
+        }
+        if (event.data.kind === 'agent_message') {
+          this.view = { ...this.view, messages: [...transcript.messages.values()] };
+          onState(this.view);
+        }
         // Reconcile after settling so final messages and pending questions are never lost.
-        if ((event.data.kind === 'status' && event.data.status !== 'running') || (['snapshot', 'agent_message'].includes(event.data.kind) && !isBusy(this.view))) {
+        if ((event.data.kind === 'status' && event.data.status !== 'running') || (['snapshot', 'agent_message'].includes(event.data.kind) && !observing())) {
           await reconcile();
-          if (!isBusy(this.view)) { transcript.finish(); return this.view; }
+          if (!observing()) { transcript.finish(); return this.view; }
         }
       }
       await reconcile();
-      if (!isBusy(this.view)) break;
+      if (!observing()) break;
       if (++eofFailures > 5) throw new CliError('事件流反复中断。可用 /retry 重连，不会重新提交任务。');
       onReconnect(eofFailures, 1000);
       await delay(1000, undefined, { signal });

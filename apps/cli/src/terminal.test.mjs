@@ -338,3 +338,52 @@ test('monochrome messages keep their symbols without depending on color', async 
     expect(ui.colors.accent).toBe(ui.colors.text);
   } finally { ui.close(); await ui.whenClosed; }
 });
+
+const agentView = (count = 1) => ({ id: 'chat', status: 'completed', toolCalls: Array.from({ length: count }, (_, i) => ({
+  id: `call-${i}`, status: 'completed', agentInvocation: { agentName: `开发 Agent ${i}`, runId: `run-${i}`, status: 'running', phase: 'skill' },
+})) });
+
+test('wide sidebar uses real run state and progress without disturbing the draft, menus or message scroll', () => screen(async ({ ui, flush, mockInput, captureCharFrame }) => {
+  ui.chunk(Array.from({ length: 60 }, (_, i) => `消息 ${i}`).join('\n')); ui.finish(); await flush(); ui.scroll.scrollTo(0);
+  await mockInput.typeText('中文草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
+  const view = agentView(2); view.toolCalls[1].agentInvocation.status = 'waiting_for_input';
+  view.messages = [{ agentMessage: { format: 'progress', payload: { items: [{ id: 'progress', runId: 'run-0', stage: '验证', progress: '测试通过' }] } } }];
+  ui.setExecution(view); await flush();
+  let frame = captureCharFrame();
+  expect(frame).toContain('当前 Agent'); expect(frame).toContain('开发 Agent 0'); expect(frame).toContain('执行中 · 验证');
+  expect(frame).toContain('测试通过'); expect(frame).toContain('等待输入');
+  expect(ui.sidebar.x).toBeGreaterThanOrEqual(ui.chat.x + ui.chat.width);
+  expect(ui.composer.x + ui.composer.width).toBeLessThanOrEqual(ui.sidebar.x);
+  expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
+  expect(ui.scroll.scrollTop).toBe(0);
+  const row = ui.agentRows.get('run-0'); ui.setExecution(view); expect(ui.agentRows.get('run-0')).toBe(row);
+  ui.setText('/res'); await flush(); expect(captureCharFrame()).toContain('/resume'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
+  ui.setExecution({ ...view, toolCalls: [] }); await flush(); frame = captureCharFrame();
+  expect(frame).not.toContain('开发 Agent'); expect(frame).not.toContain('测试通过'); expect(frame).toContain('当前无执行中的 Agent');
+}, { width: 120, height: 24 }));
+
+test('sidebar hides below 100 columns and restores current state while drafts reflow and keep their cursor', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
+  ui.setExecution(agentView()); ui.setText('中文输入'.repeat(20)); await flush();
+  const draft = ui.editor.plainText, wideHeight = ui.editor.height, cursor = ui.editor.cursorOffset;
+  expect(ui.sidebar.visible).toBe(true); expect(ui.editor.height).toBeGreaterThan(1);
+  resize(99, 24); await flush();
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('当前 Agent'); expect(ui.editor.height).toBeLessThan(wideHeight);
+  expect(ui.chat.width).toBe(95);
+  resize(38, 12); await flush();
+  expect(ui.editor.width).toBeGreaterThan(0); expect(ui.editor.plainText).toBe(draft); expect(ui.editor.cursorOffset).toBe(cursor);
+  const updated = agentView(); updated.toolCalls[0].agentInvocation.agentName = '更新后的 Agent'; ui.setExecution(updated);
+  ui.setText('/res'); await flush(); expect(captureCharFrame()).toContain('/resume'); mockInput.pressTab();
+  resize(100, 24); await flush();
+  expect(ui.sidebar.visible).toBe(true); expect(captureCharFrame()).toContain('更新后的 Agent'); expect(ui.editor.plainText).toBe('/resume ');
+}, { width: 100, height: 24 }));
+
+test('overflowing agents scroll independently by wheel and clear with the conversation', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame }) => {
+  ui.setExecution(agentView(20)); await flush();
+  expect(captureCharFrame()).toContain('开发 Agent 0'); expect(captureCharFrame()).not.toContain('开发 Agent 19');
+  await mockMouse.scroll(ui.agentScroll.x + 2, ui.agentScroll.y + 2, 'down'); await flush();
+  expect(ui.agentScroll.scrollTop).toBeGreaterThan(0);
+  ui.agentScroll.scrollTo(Infinity); await flush(); expect(captureCharFrame()).toContain('开发 Agent 19');
+  expect(ui.scroll.scrollTop).toBe(0); expect(ui.editor.focused).toBe(true);
+  await mockInput.typeText('保留输入'); ui.resetConversation(); await flush();
+  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).toContain('当前无执行中的 Agent'); expect(ui.editor.plainText).toBe('保留输入');
+}, { width: 120, height: 16 }));

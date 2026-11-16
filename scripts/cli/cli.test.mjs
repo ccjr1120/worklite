@@ -454,3 +454,50 @@ test('plain pending questions without a saved assistant message use the reply ma
   ui.line('开始'); await waitFor(() => ui.text().includes('• 继续执行？'));
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
+
+test('observation forwards incremental calls and delivered progress, retaining snapshot invocation metadata', async (t) => {
+  const call = { id: 'agent-call', status: 'completed', agentInvocation: { runId: 'run-1', agentName: 'Coder', status: 'running' } };
+  const progress = { kind: 'agent_message', messageId: 'progress', content: '正在验证', format: 'progress', seq: 1,
+    payload: { items: [{ id: 'item', runId: 'run-1', progress: '正在验证' }] } };
+  const f = await fixture(t, { initial: view('completed', [], { conversationStatus: 'running', toolCalls: [call] }), final: view('completed'), events: [
+    event(11, { kind: 'tool_call', call: { id: 'agent-call', status: 'completed', output: '已派发' } }),
+    event(12, progress), event(13, { kind: 'snapshot', execution: view('completed') }),
+  ] });
+  const conversation = new Conversation(new ApiClient(f.baseUrl), { save() {} }); conversation.id = 'chat-1';
+  const states = [];
+  await conversation.observe(new Transcript(), { onState: (state) => states.push(state) });
+  assert.equal(states[1].toolCalls.length, 1); assert.deepEqual(states[1].toolCalls[0].agentInvocation, call.agentInvocation);
+  assert.equal(states[1].toolCalls[0].output, '已派发');
+  assert.equal(states[2].messages[0].agentMessage.payload.items[0].progress, '正在验证');
+  assert.deepEqual(states.at(-1).toolCalls, []);
+});
+
+test('interactive observation continues background updates while a question awaits an answer', async (t) => {
+  const pending = view('waiting_for_input', [], { pendingQuestion: { id: 'q', question: '继续？' }, conversationStatus: 'running' });
+  const final = { ...pending, conversationStatus: 'waiting_for_input' };
+  const f = await fixture(t, { initial: pending, final, events: [event(11, { kind: 'snapshot', execution: final })] });
+  const conversation = new Conversation(new ApiClient(f.baseUrl), { save() {} }); conversation.id = 'chat-1';
+  await conversation.observe(new Transcript()); assert.equal(f.eventRequests.length, 0); // Batch returns the question.
+  const states = [];
+  await conversation.observe(new Transcript(), { observeWhileWaiting: true, onState: (state) => states.push(state) });
+  assert.equal(f.eventRequests.length, 1); assert.equal(states.at(-1).conversationStatus, 'waiting_for_input');
+  assert.equal(isBusy(states[0]), false); // Input stays available during the observation.
+});
+
+test('interactive sidebar gets resumed state, retains it on clear, and clears on cancel and new', async (t) => {
+  const initial = view('completed', [], { conversationStatus: 'running', toolCalls: [{ id: 'call', agentInvocation: { runId: 'run', status: 'running' } }] });
+  const f = await fixture(t, { initial, disconnect: true });
+  const input = new PassThrough(), output = new PassThrough(); input.isTTY = output.isTTY = true;
+  let terminal; const states = [];
+  const result = run(parseArgs(['--resume', 'chat-1']), { input, output, env: { WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory }, terminalFactory: () => {
+    terminal = { start() {}, close() {}, finish() {}, setBusy() {}, print() {}, clear() {}, resetConversation() {}, setExecution: (view) => states.push(view) };
+    return terminal;
+  } });
+  t.after(() => terminal?.onLine('/exit'));
+  await waitFor(() => states.length > 0);
+  assert.equal(states.at(-1).toolCalls[0].agentInvocation.runId, 'run');
+  await terminal.onLine('/clear'); assert.equal(states.at(-1).toolCalls[0].agentInvocation.runId, 'run');
+  await terminal.onLine('/cancel'); await waitFor(() => states.at(-1)?.status === 'cancelled'); assert.deepEqual(states.at(-1).toolCalls, []);
+  await terminal.onLine('/new'); assert.equal(states.at(-1), null);
+  await terminal.onLine('/exit'); assert.equal(await result, 0);
+});
