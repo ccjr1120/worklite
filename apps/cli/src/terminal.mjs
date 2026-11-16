@@ -8,6 +8,7 @@ const palette = {
   bg: '#101318', panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
+const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 export async function createOpenTuiTerminal(settings = {}) {
   const renderer = await createCliRenderer({ stdin: settings.input, stdout: settings.output,
@@ -71,12 +72,12 @@ export class OpenTuiTerminal {
     });
     this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, width: '100%', textColor: c.text,
       backgroundColor: c.panel, focusedBackgroundColor: c.panel, focusedTextColor: c.text, cursorColor: c.accent,
-      placeholder: '发送消息 · / 命令', placeholderColor: c.muted, wrapMode: 'word',
+      placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
       onContentChange: () => this.changed(),
     });
     this.composer.add(this.editor); this.root.add(this.composer);
     this.keyListener = (key) => this.keypress(key);
-    this.destroyListener = () => { if (!this.closed) { this.closed = true; this.onClose(); } };
+    this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
     r.on('destroy', this.destroyListener); r.on('resize', this.resizeListener);
     this.resize();
@@ -127,7 +128,7 @@ export class OpenTuiTerminal {
     this.select.height = Math.min(Math.max(1, this.select.options.length), Math.max(1, Math.min(6, this.renderer.height - 12)));
   }
   dismissMenu() {
-    this.mode = null; this.overlay.visible = false; this.editor.placeholder = '发送消息 · / 命令';
+    this.mode = null; this.overlay.visible = false; this.editor.placeholder = 'Ask anything';
   }
   setText(text) {
     this.settingText = true;
@@ -177,7 +178,7 @@ export class OpenTuiTerminal {
   submit() {
     const text = this.editor.plainText;
     if (!text.trim()) return;
-    if (this.busy && !text.trimStart().startsWith('/')) { this.status.content = '回复中…'; return; }
+    if (this.busy && !text.trimStart().startsWith('/')) { this.setStatus('回复中…'); return; }
     this.history = [text, ...this.history.filter((entry) => entry !== text)].slice(0, 200); this.historyIndex = -1;
     this.dismissMenu(); this.setText('');
     if (!text.trimStart().startsWith('/')) this.print(`> ${text}`);
@@ -225,19 +226,35 @@ export class OpenTuiTerminal {
     }
     this.active = item;
     item.body.content = content;
-    if (this.busy) this.status.content = '回复中…';
+    if (this.busy) this.setStatus('回复中…');
   }
   chunk(text) {
     if (this.closed || !text) return;
     this.active ??= this.createMessage('assistant');
     this.active.body.content += terminalText(text);
-    if (this.busy) this.status.content = '回复中…';
+    if (this.busy) this.setStatus('回复中…');
   }
   finish() { if (this.active) { this.active.body.streaming = false; this.active = null; } }
+  setStatus(text) {
+    this.statusText = text;
+    this.status.content = `${spinnerFrames[this.spinnerFrame ?? 0]} ${text}`;
+  }
+  stopSpinner() {
+    clearInterval(this.spinnerTimer); this.spinnerTimer = undefined;
+  }
   setBusy(busy) {
     if (this.closed) return;
     this.busy = busy; this.status.visible = busy;
-    if (busy && !this.active) this.status.content = '思考中…';
+    if (busy) {
+      if (!this.spinnerTimer) this.spinnerFrame = 0;
+      this.setStatus(this.active ? '回复中…' : '思考中…');
+      // Mutate only the status node; OpenTUI diffs terminal cells and preserves input focus/cursor.
+      this.spinnerTimer ??= setInterval(() => {
+        this.spinnerFrame = (this.spinnerFrame + 1) % spinnerFrames.length;
+        this.setStatus(this.statusText);
+      }, 80);
+      this.spinnerTimer.unref?.();
+    } else this.stopSpinner();
     this.composer.borderColor = busy ? this.colors.border : this.colors.accent;
     if (busy && this.mode === 'question') this.dismissMenu();
   }
@@ -278,6 +295,7 @@ export class OpenTuiTerminal {
   clear() { this.resetConversation(); }
   close() {
     if (this.closed) return;
+    this.stopSpinner();
     this.finish(); this.closed = true;
     this.renderer.keyInput.off('keypress', this.keyListener);
     this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);

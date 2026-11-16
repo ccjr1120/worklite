@@ -52,6 +52,42 @@ test('busy Enter keeps a draft; empty Escape interrupts and Ctrl+D exits', () =>
   mockInput.pressKey('d', { ctrl: true }); expect(exits).toBe(1);
 }));
 
+test('normal composer shows Ask anything after menus, questions and session selection', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
+  await flush(); expect(captureCharFrame()).toContain('Ask anything');
+  await mockInput.typeText('/help'); mockInput.pressTab(); ui.clearDraft();
+  await flush(); expect(captureCharFrame()).toContain('Ask anything');
+  ui.showQuestion({ question: '继续？', options: ['确认'] }); ui.clearQuestion();
+  await flush(); expect(captureCharFrame()).toContain('Ask anything');
+  ui.showSessions({ items: [{ id: 'one', title: '会话' }] }, { onSelect() {} }); mockInput.pressEnter();
+  ui.clear(); await flush(); expect(captureCharFrame()).toContain('Ask anything');
+}));
+
+test('busy frames animate thinking and replies without moving the draft cursor and stop on idle or close', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
+  ui.setBusy(true); await flush();
+  const first = ui.status.plainText, timer = ui.spinnerTimer;
+  expect(captureCharFrame()).toContain(first);
+  await mockInput.typeText('中文草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
+  await delay(100); await flush();
+  expect(ui.status.plainText).not.toBe(first); expect(captureCharFrame()).toContain(ui.status.plainText);
+  expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor);
+  ui.setBusy(true); expect(ui.spinnerTimer).toBe(timer);
+  ui.chunk('正在输出'); const reply = ui.status.plainText;
+  await delay(100); await flush();
+  expect(ui.status.plainText).toContain('回复中'); expect(ui.status.plainText).not.toBe(reply);
+  expect(captureCharFrame()).toContain(ui.status.plainText);
+  expect(ui.editor.cursorOffset).toBe(cursor);
+  ui.finish(); ui.setBusy(false); const stopped = ui.status.plainText;
+  expect(ui.spinnerTimer).toBeUndefined(); await delay(100); await flush();
+  expect(ui.status.plainText).toBe(stopped); expect(captureCharFrame()).not.toContain('回复中');
+  ui.setBusy(true); expect(ui.status.plainText).toContain('思考中');
+  ui.close(); expect(ui.spinnerTimer).toBeUndefined(); await ui.whenClosed;
+}));
+
+test('native renderer destruction clears a running spinner', () => screen(async ({ ui, renderer }) => {
+  ui.setBusy(true); renderer.destroy(); await ui.whenClosed;
+  expect(ui.closed).toBe(true); expect(ui.spinnerTimer).toBeUndefined();
+}));
+
 test('question choices render once and selected answers use the existing channel protocol', () => screen(async ({ ui, mockInput, flush, captureCharFrame, lines }) => {
   ui.chunk('选哪个？\n1. 苹果\n2. 香蕉'); ui.finish();
   ui.showQuestion({ question: '选哪个？', options: ['苹果', '香蕉'] }, { questionShown: true }); await flush();
