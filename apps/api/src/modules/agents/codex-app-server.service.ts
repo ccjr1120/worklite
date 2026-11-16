@@ -8,7 +8,7 @@ import type { StoredProjectExecutorLaunch } from '@worklite/db';
 import { gatewayAttributionHeaders } from '@worklite/model-gateway';
 import { CommandsService, type CommandStdioProcess } from '../commands/commands.service';
 import { settleRuntimeInterruption } from './runtime-interruption';
-import { requireSafeCommandWord, isGatewayPublicModel, localGatewayBaseUrl, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
+import { requireSafeCommandWord, isGatewayPublicModel, localGatewayBaseUrl, EmptyExecutorResultError, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
 
 type CodexLaunch = Extract<StoredProjectExecutorLaunch, { executor: 'codex' }>;
 
@@ -238,7 +238,7 @@ class CodexAppServerSession {
     await Promise.race([this.requestQueue, this.failure]);
     await Promise.race([this.eventQueue, this.failure]);
     if (this.failed) throw this.failed;
-    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new Error('Codex App Server returned an empty task result.');
+    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
     return text.trim();
   }
 
