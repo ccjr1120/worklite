@@ -36,9 +36,6 @@
       ]
     },
     "apps/codex-proxy": {
-      "entry": [
-        "src/index.ts"
-      ],
       "project": [
         "src/**/*.ts"
       ]
@@ -56,9 +53,6 @@
       ]
     },
     "packages/*": {
-      "entry": [
-        "src/index.ts"
-      ],
       "project": [
         "src/**/*.{ts,tsx}"
       ]
@@ -66,7 +60,8 @@
   },
   "ignore": [
     "apps/portkey-gateway/plugins/**",
-    "apps/portkey-gateway/tests/**"
+    "apps/portkey-gateway/tests/**",
+    "src-tauri/target/**"
   ],
   "ignoreUnresolved": [
     "apps/web/test/setup.ts"
