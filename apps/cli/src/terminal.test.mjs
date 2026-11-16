@@ -45,9 +45,10 @@ test('slash menu filters commands and supports arrows, Tab and Enter', () => scr
   await mockInput.typeText('/'); mockInput.pressArrow('down'); mockInput.pressEnter(); expect(lines.at(-1)).toBe('/new');
 }));
 
-test('busy Enter keeps a draft; empty Escape interrupts and Ctrl+D exits', () => screen(async ({ mockInput, ui, lines }) => {
+test('busy Enter submits while draft Escape, empty Escape and Ctrl+D retain their behavior', () => screen(async ({ mockInput, ui, lines }) => {
   let interrupts = 0, exits = 0; ui.onInterrupt = () => interrupts++; ui.onClose = () => exits++;
-  ui.setBusy(true); await mockInput.typeText('稍后发送'); mockInput.pressEnter(); expect(lines).toEqual([]); expect(ui.editor.plainText).toBe('稍后发送');
+  ui.setBusy(true); await mockInput.typeText('稍后发送'); mockInput.pressEnter(); expect(lines).toEqual(['稍后发送']); expect(ui.editor.plainText).toBe('');
+  await mockInput.typeText('草稿');
   mockInput.pressEscape(); await delay(80); expect(interrupts).toBe(0); ui.clearDraft(); mockInput.pressEscape(); await delay(80); expect(interrupts).toBe(1);
   mockInput.pressKey('d', { ctrl: true }); expect(exits).toBe(1);
 }));
@@ -244,7 +245,7 @@ test('thinking stays below the messages and never occupies the header or footer'
   expect(ui.status.y).toBeGreaterThan(ui.header.y + ui.header.height - 1);
   expect(ui.status.y).toBeLessThan(ui.composer.y);
   expect(frame.split('\n')[0]).not.toContain('思考中');
-  await mockInput.typeText('保留草稿'); mockInput.pressEnter(); await flush();
+  await mockInput.typeText('保留草稿'); await flush();
   expect(ui.editor.plainText).toBe('保留草稿');
   expect(ui.status.y).toBeLessThan(ui.composer.y);
   ui.chunk('正在输出'); await flush();
@@ -387,3 +388,34 @@ test('overflowing agents scroll independently by wheel and clear with the conver
   await mockInput.typeText('保留输入'); ui.resetConversation(); await flush();
   expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).toContain('当前无执行中的 Agent'); expect(ui.editor.plainText).toBe('保留输入');
 }, { width: 120, height: 16 }));
+
+
+test('queue receipts update in place without changing draft, cursor, menus or the agent sidebar', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+  ui.setExecution(agentView()); ui.setBusy(true);
+  await mockInput.typeText('草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
+  const rows = [{ id: 'one', text: '第一条', status: 'queued' }, { id: 'two', text: '第二条', status: 'delivered' }];
+  ui.setQueue(rows); await flush();
+  expect(captureCharFrame()).toContain('排队中'); expect(captureCharFrame()).toContain('已投递');
+  const node = ui.queueRows.get('one');
+  ui.setQueue([{ ...rows[0], status: 'consumed' }, rows[1]]); await flush();
+  expect(ui.queueRows.get('one')).toBe(node); expect(captureCharFrame()).toContain('已被消费');
+  expect(ui.editor.plainText).toBe('草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
+  expect(captureCharFrame()).toContain('开发 Agent 0');
+  resize(38, 12); await flush();
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).toContain('已被消费'); expect(captureCharFrame()).toContain('╰');
+  expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.queuePanel.height).toBeLessThanOrEqual(3);
+  ui.setText('/res'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
+  ui.resetConversation(); await flush(); expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
+}, { width: 120, height: 24 }));
+
+test('overflowing queue scrolls independently while the composer keeps accepting multiline messages', () => screen(async ({ ui, mockInput, flush, captureCharFrame, mockMouse }) => {
+  ui.setBusy(true);
+  ui.setQueue(Array.from({ length: 20 }, (_, i) => ({ id: String(i), text: `queued-line-${i}`, status: 'delivered' })));
+  await flush(); expect(captureCharFrame()).toContain('queued-line-19');
+  await mockMouse.scroll(ui.queueScroll.x + 2, ui.queueScroll.y + 1, 'up'); await flush();
+  expect(ui.queueScroll.scrollTop).toBeLessThan(19);
+  ui.queueScroll.scrollTo(0); await flush(); expect(captureCharFrame()).toContain('queued-line-0');
+  await mockInput.pasteBracketedText('第一行👋\n第二行'); mockInput.pressEnter();
+  expect(ui.history[0]).toBe('第一行👋\n第二行'); expect(ui.editor.plainText).toBe('');
+  mockInput.pressArrow('up'); expect(ui.editor.plainText).toBe('第一行👋\n第二行');
+}, { width: 38, height: 12 }));

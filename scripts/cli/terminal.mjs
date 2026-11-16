@@ -1,3 +1,4 @@
+import { queueStatus } from './message-queue.mjs';
 import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
@@ -98,6 +99,15 @@ export class ChatTerminal {
     if (this.tail) this.output.write(`${this.tail}\n`);
     this.tail = ''; this.redraw();
   }
+  setQueue(entries) {
+    this.queueRows ??= new Map();
+    const ids = new Set(entries.map((entry) => entry.id));
+    for (const id of this.queueRows.keys()) if (!ids.has(id)) this.queueRows.delete(id);
+    for (const entry of entries) {
+      const row = `[${queueStatus[entry.status]}] ${entry.text}${entry.error ? ` · ${entry.error}（/retry 重试）` : ''}`;
+      if (this.queueRows.get(entry.id) !== row) { this.queueRows.set(entry.id, row); this.print(row); }
+    }
+  }
   setBusy(busy) { this.erase(); this.busy = busy; this.redraw(); }
   insert(text) {
     this.erase();
@@ -140,7 +150,6 @@ export class ChatTerminal {
       if (['return', 'enter'].includes(key.name)) {
         if (this.rl.line.endsWith('\\')) { this.erase(); this.rl.line = this.rl.line.slice(0, -1); this.rl.cursor = this.rl.line.length; this.insert('\n'); return; }
         const line = this.rl.line;
-        if (this.busy && line.trim() && !line.trim().startsWith('/')) { this.print('正在回复；可继续编辑，Esc 或 Ctrl+C 停止当前执行。'); return; }
         if (line.trim()) {
           this.rl.history = [line, ...this.rl.history.filter((entry) => entry !== line)].slice(0, 200);
           this.rl.historyIndex = -1;

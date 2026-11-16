@@ -3,6 +3,7 @@ import {
   SyntaxStyle, TextareaRenderable, TextRenderable, createCliRenderer,
 } from '@opentui/core';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { queueStatus } from '../../../scripts/cli/message-queue.mjs';
 import { executionAgents } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
@@ -72,6 +73,12 @@ export class OpenTuiTerminal {
       descriptionColor: c.muted, selectedDescriptionColor: c.text, wrapSelection: true,
     });
     this.overlay.add(this.select); this.chat.add(this.overlay);
+    this.queuePanel = new BoxRenderable(r, { id: 'message-queue', flexDirection: 'column', flexShrink: 0, visible: false });
+    this.queuePanel.add(new TextRenderable(r, { content: '消息队列', fg: c.muted, height: 1, flexShrink: 0 }));
+    this.queueScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
+      contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
+    });
+    this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
     this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'column', flexShrink: 0, border: true, borderStyle: 'rounded', borderColor: c.border,
       paddingLeft: 1, paddingRight: 1, marginTop: 1, backgroundColor: c.panel,
     });
@@ -107,7 +114,7 @@ export class OpenTuiTerminal {
     const padding = this.renderer.width < 50 ? 1 : 2;
     this.root.paddingLeft = this.root.paddingRight = padding;
     this.sidebar.visible = this.renderer.width >= 100;
-    this.resizeEditor();
+    this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
   resizeEditor() {
@@ -193,7 +200,6 @@ export class OpenTuiTerminal {
   submit() {
     const text = this.editor.plainText;
     if (!text.trim()) return;
-    if (this.busy && !text.trimStart().startsWith('/')) { this.setStatus('回复中…'); return; }
     this.history = [text, ...this.history.filter((entry) => entry !== text)].slice(0, 200); this.historyIndex = -1;
     this.dismissMenu(); this.setText('');
     if (!text.trimStart().startsWith('/')) this.print(`> ${text}`);
@@ -291,6 +297,26 @@ export class OpenTuiTerminal {
     this.editor.placeholder = '回答问题…';
   }
   clearQuestion() { if (this.mode === 'question') this.dismissMenu(); }
+  resizeQueue() {
+    this.queuePanel.height = Math.min(this.queueRows.size + 1, Math.max(2, Math.min(6, Math.floor(this.renderer.height / 4))));
+  }
+  setQueue(entries) {
+    if (this.closed) return;
+    const ids = new Set(entries.map((entry) => entry.id));
+    for (const [id, row] of this.queueRows) {
+      if (ids.has(id)) continue;
+      this.queueScroll.remove(row); row.destroyRecursively(); this.queueRows.delete(id);
+    }
+    for (const entry of entries) {
+      let row = this.queueRows.get(entry.id);
+      if (!row) {
+        row = new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, fg: this.colors.muted });
+        this.queueScroll.add(row); this.queueRows.set(entry.id, row);
+      }
+      row.content = terminalText(`[${queueStatus[entry.status]}] ${entry.text}${entry.error ? ` · ${entry.error}（/retry 重试）` : ''}`);
+    }
+    this.queuePanel.visible = entries.length > 0; this.resizeQueue();
+  }
   setExecution(view) {
     if (this.closed) return;
     const agents = executionAgents(view), c = this.colors;
@@ -335,7 +361,7 @@ export class OpenTuiTerminal {
   }
   resetConversation() {
     this.finish(); this.dismissMenu();
-    this.setExecution(null);
+    this.setExecution(null); this.setQueue([]);
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
     this.messages = []; this.messageById.clear();
     this.welcome = new TextRenderable(this.renderer, { content: '输入消息开始对话', fg: this.colors.muted, marginTop: 1 }); this.messageList.add(this.welcome);

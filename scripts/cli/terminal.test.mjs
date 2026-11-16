@@ -44,10 +44,10 @@ test('stream redraw preserves draft, cursor and wrapped CJK content', (t) => {
   f.terminal.finish(); assert.equal(f.terminal.rl.line, line); assert.equal(f.input.isRaw, true);
 });
 
-test('busy Enter preserves draft and local commands still work', (t) => {
+test('busy Enter submits messages and local commands still work', (t) => {
   const f = terminal(t); f.terminal.setBusy(true); f.key('draft', ''); f.key('\r', 'return');
-  assert.deepEqual(f.lines, []); assert.equal(f.terminal.rl.line, 'draft');
-  f.terminal.clearDraft(); f.key('/cancel', ''); f.key('\r', 'return'); assert.deepEqual(f.lines, ['/cancel']);
+  assert.deepEqual(f.lines, ['draft']); assert.equal(f.terminal.rl.line, '');
+  f.terminal.clearDraft(); f.key('/cancel', ''); f.key('\r', 'return'); assert.deepEqual(f.lines, ['draft', '/cancel']);
 });
 
 test('slash completion, history, EOF and interrupt use readline and restore raw mode', async (t) => {

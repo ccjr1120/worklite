@@ -702,6 +702,8 @@ export class AgentExecutionsService implements OnModuleInit {
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.agentId, agentId), eq(agentExecutions.workspaceId, workspace.id))).get();
       if (!execution) throw new NotFoundException('Agent execution not found');
       if (agentId !== CHAT_AGENT_ID) throw new BadRequestException('Message queues are available for native Chat only.');
+      const channel = request.headers?.['x-chat-channel'];
+      chatChannelManager.assertInput(tx, workspace.id, executionId, typeof channel === 'string' ? channel.trim() || 'web' : 'web');
       const duplicate = execution.queuedMessages.find((entry) => entry.id === id);
       if (duplicate) {
         if (duplicate.message !== message || duplicate.mode !== input.mode) throw new ConflictException('This messageId belongs to a different message.');

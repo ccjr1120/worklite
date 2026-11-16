@@ -20,9 +20,9 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0 } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
-  const calls = [], eventRequests = [];
+  const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
   const server = createServer(async (request, response) => {
     let body = '';
@@ -40,10 +40,11 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
       if (getError) return json(response, { message: 'missing' }, getError);
       return json(response, { conversation: { state: 'active' }, execution: streamed || !dispatched && final?.beforeSend ? final : initial });
     }
+    if (request.url.endsWith('/messages') && queueMessage) return queueMessage(JSON.parse(body), response);
     if (request.url.includes('/events?')) {
       eventRequests.push(request.url);
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      if (disconnect) { response.flushHeaders(); return; }
+      if (disconnect) { eventStreams.add(response); response.on('close', () => eventStreams.delete(response)); response.flushHeaders(); return; }
       streamed = true;
       for (const value of events || []) response.write(frame(value));
       response.end(); return;
@@ -63,7 +64,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     const watchdog = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`CLI hung: ${stderr}`)); }, 7000);
     child.on('close', (code, signal) => { clearTimeout(timer); clearTimeout(watchdog); resolve({ code, signal, stdout, stderr }); });
   });
-  return { baseUrl, directory, execute, calls, eventRequests };
+  return { baseUrl, directory, execute, calls, eventRequests, emit: (value) => { for (const stream of eventStreams) stream.write(frame(value)); } };
 }
 
 test('strict arguments, command-specific help, and mutually exclusive resume modes', () => {
@@ -500,4 +501,113 @@ test('interactive sidebar gets resumed state, retains it on clear, and clears on
   await terminal.onLine('/cancel'); await waitFor(() => states.at(-1)?.status === 'cancelled'); assert.deepEqual(states.at(-1).toolCalls, []);
   await terminal.onLine('/new'); assert.equal(states.at(-1), null);
   await terminal.onLine('/exit'); assert.equal(await result, 0);
+});
+
+
+test('interactive transport buffers during the first dispatch and queue delivery, preserving FIFO through consumption', async (t) => {
+  const initial = view('running', [], { queuedMessages: [] });
+  let release;
+  const f = await fixture(t, { initial, disconnect: true, dispatchDelay: 80, queueMessage: async (body, response) => {
+    if (!release) await new Promise((resolve) => { release = resolve; });
+    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message, mode: body.mode });
+    json(response, initial);
+  } });
+  const ui = await interactiveFixture(t, f);
+  ui.line('first'); ui.line('second'); ui.line('third');
+  await waitFor(() => typeof release === 'function');
+  ui.line('fourth'); release();
+  await waitFor(() => f.calls.filter((call) => call.path.endsWith('/messages')).length === 3);
+  await waitFor(() => ui.text().includes('[已投递] fourth'));
+  const queued = f.calls.filter((call) => call.path.endsWith('/messages'));
+  assert.deepEqual(queued.map((call) => call.body.message), ['second', 'third', 'fourth']);
+  assert.ok(queued.every((call) => call.body.mode === 'steering' && call.channel === 'cli'));
+  assert.equal(new Set(queued.map((call) => call.body.messageId)).size, 3);
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
+  const consumed = initial.queuedMessages.shift();
+  initial.messages.push(message(consumed.id, consumed.message, 'user'));
+  f.emit(event(11, { kind: 'snapshot', execution: initial }));
+  await waitFor(() => ui.text().includes('[已被消费] second'));
+  ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.endsWith('afterSequence=11')));
+  assert.doesNotMatch(ui.text(), /正在处理上一条命令|正在回复。可用/);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('failed queue transport holds later inputs and /retry reuses the same message id', async (t) => {
+  const initial = view('running', [], { queuedMessages: [] });
+  let fail = true;
+  const f = await fixture(t, { initial, disconnect: true, queueMessage: (body, response) => {
+    if (fail) return json(response, { message: 'temporary failure' }, 503);
+    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message }); json(response, initial);
+  } });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  ui.line('one'); await waitFor(() => ui.text().includes('temporary failure'));
+  ui.line('two'); await delay(25);
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
+  fail = false; ui.line('/retry');
+  await waitFor(() => ui.text().includes('[已投递] two'));
+  const requests = f.calls.filter((call) => call.path.endsWith('/messages'));
+  assert.deepEqual(requests.map((call) => call.body.message), ['one', 'one', 'two']);
+  assert.equal(requests[0].body.messageId, requests[1].body.messageId);
+  assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('an ambiguous queue response reconciles accepted state before allowing another delivery', async (t) => {
+  const initial = view('running', [], { queuedMessages: [] });
+  const f = await fixture(t, { initial, disconnect: true, queueMessage: (body, response) => {
+    initial.messages.push(message(`queued_${body.messageId}`, body.message, 'user'));
+    response.destroy();
+  } });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  ui.line('accepted despite disconnect');
+  await waitFor(() => ui.text().includes('[已被消费] accepted despite disconnect'));
+  ui.line('/retry'); await delay(25);
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('pending questions hold queued transport and a numbered answer still binds the question id', async (t) => {
+  const q = { id: 'q-queue', question: '选择？', options: ['A', 'B'] };
+  const initial = view('waiting_for_input', [], { pendingQuestion: q, queuedMessages: [] });
+  const f = await fixture(t, { initial, dispatchDelay: 60 });
+  const ui = await interactiveFixture(t, f);
+  ui.line('first'); ui.line('queued before question');
+  await waitFor(() => ui.text().includes('输入序号或直接回答。'));
+  assert.equal(f.calls.some((call) => call.path.endsWith('/messages')), false);
+  ui.line('2'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
+  const answer = f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body;
+  assert.equal(answer.questionId, q.id); assert.equal(answer.message, 'B');
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+
+test('cancelling during queue delivery stops unsent entries instead of dispatching another turn', async (t) => {
+  const initial = view('running', [], { queuedMessages: [] });
+  let release;
+  const f = await fixture(t, { initial, disconnect: true, queueMessage: async (body, response) => {
+    await new Promise((resolve) => { release = resolve; });
+    json(response, { message: 'turn cancelled' }, 409);
+  } });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  ui.line('one'); await waitFor(() => typeof release === 'function'); ui.line('two');
+  ui.line('/cancel'); await waitFor(() => ui.text().includes('已停止。'));
+  release(); await delay(25);
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
+  assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
+  assert.match(ui.text(), /\[已停止\] two/);
+  ui.line('/new'); await waitFor(() => ui.text().includes('已开始新会话'));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('completed-turn queue receipts render consumption even when the server consumed before returning HTTP', async (t) => {
+  const initial = view('completed', [], { queuedMessages: [] });
+  const f = await fixture(t, { initial, dispatchDelay: 40, queueMessage: (body, response) => {
+    initial.messages.push(message(`queued_${body.messageId}`, body.message, 'user'));
+    json(response, initial);
+  } });
+  const ui = await interactiveFixture(t, f);
+  ui.line('first'); ui.line('fast follow up');
+  await waitFor(() => ui.text().includes('[已被消费] fast follow up'));
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
 });

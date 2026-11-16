@@ -232,6 +232,20 @@ describe('native Chat message queues', () => {
     expect(saved.displayMessages.filter((entry) => entry.role === 'user').map((entry) => entry.content)).toEqual(['steer now', 'follow 1', 'follow 2']);
   });
 
+  it('consumes consecutive CLI steering messages FIFO without combining or replaying them', async () => {
+    const { db, service } = await setup(0);
+    let finish!: () => void;
+    gateway.generateAgentStep.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(done); })).mockResolvedValue(done);
+    const running = advance(service);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    for (const text of ['CLI one', 'CLI two', 'CLI three']) await enqueue(service, text, 'steering');
+    finish(); await running;
+    expect(gateway.generateAgentStep.mock.calls.slice(1).map(([input]) => input.messages.at(-1).content)).toEqual(['CLI one', 'CLI two', 'CLI three']);
+    const saved = db.select(agentExecutionColumns).from(agentExecutions).get()!;
+    expect(saved.queuedMessages).toEqual([]);
+    expect(saved.displayMessages.filter((entry) => entry.role === 'user').map((entry) => entry.id)).toEqual(['queued_CLI one', 'queued_CLI two', 'queued_CLI three']);
+  });
+
   it('waits for tool results before steering, and keeps follow-up pending during further tool work', async () => {
     const { db, service } = await setup(0);
     const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void>; resumeAfterToolCalls(...args: unknown[]): Promise<unknown> };
@@ -269,6 +283,18 @@ describe('native Chat message queues', () => {
     await enqueue(service, 'same', 'steering', 'stable');
     expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.queuedMessages).toEqual([]);
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps CLI queue input within its original Chat channel', async () => {
+    const { db, service } = await setup(0);
+    const cli = { headers: { 'x-chat-channel': 'cli' } } as never;
+    await expect(service.queueMessage(cli, 'personal', CHAT_AGENT_ID, 'aex_budget', { message: 'wrong channel', mode: 'steering' })).rejects.toThrow('another Chat instance');
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.queuedMessages).toEqual([]);
+    // A CLI-bound execution accepts the same native queue protocol as the Web channel.
+    const { chatConversationSessions } = await import('@worklite/db');
+    db.insert(chatConversationSessions).values({ id: 'aex_budget', workspaceId: WORKSPACE_ID, instanceId: 'cli' }).run();
+    await service.queueMessage(cli, 'personal', CHAT_AGENT_ID, 'aex_budget', { message: 'CLI input', mode: 'steering', messageId: 'cli_stable' });
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'aex_budget')).get()!.queuedMessages).toEqual([expect.objectContaining({ id: 'queued_cli_stable', message: 'CLI input' })]);
   });
 
   it('retains pending messages after failure without automatically replaying them', async () => {

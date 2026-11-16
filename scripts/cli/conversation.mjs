@@ -86,15 +86,15 @@ export class Transcript {
 }
 
 export class Conversation {
-  constructor(client, store, { onWarning = () => {} } = {}) { this.client = client; this.store = store; this.onWarning = onWarning; this.id = null; this.view = null; this.failedSubmission = null; }
+  constructor(client, store, { onWarning = () => {} } = {}) { this.client = client; this.store = store; this.onWarning = onWarning; this.id = null; this.view = null; this.failedSubmission = null; this.sequence = 0; }
   remember() { try { this.store.save(this.id); } catch { this.onWarning('会话已连接，但无法保存本地恢复记录。可用 /status 查看会话 ID。'); } }
   async load(id, signal) {
     const result = await this.client.request(conversationPath(id), { signal });
     if (!result.execution) throw new CliError('该记录不是 Chat 会话，请选择其他会话。');
     if (result.conversation?.state && result.conversation.state !== 'active') throw new CliError('该会话已结束。请用 --new 或 /new 新建会话。');
-    this.id = id; this.view = result.execution; this.remember(); return this.view;
+    this.sequence = 0; this.id = id; this.view = result.execution; this.remember(); return this.view;
   }
-  fresh() { this.id = null; this.view = null; this.failedSubmission = null; this.remember(); }
+  fresh() { this.sequence = 0; this.id = null; this.view = null; this.failedSubmission = null; this.remember(); }
   async refresh(signal) {
     if (!this.id) return null;
     const id = this.id;
@@ -114,18 +114,25 @@ export class Conversation {
   async submit(body, signal) {
     const result = await this.client.dispatch(body, signal);
     if (result.reference?.kind !== 'conversation' || !result.reference.executionId) throw new CliError('服务未返回有效会话。');
-    this.failedSubmission = null; this.id = result.reference.executionId; this.view = null; this.remember();
+    this.sequence = result.reference.afterSequence || 0; this.failedSubmission = null; this.id = result.reference.executionId; this.view = null; this.remember();
     return result.reference;
+  }
+  async queue(entry, signal) {
+    if (!this.id) throw new CliError('等待首条消息返回会话后再投递。');
+    // Native Chat steering is persisted and consumed FIFO at a safe model boundary.
+    // /messages also accepts completed turns, covering settlement during transport.
+    return this.client.request(`${executionPath(this.id)}/messages`, { method: 'POST', signal,
+      body: JSON.stringify({ message: entry.text, mode: 'steering', messageId: entry.id.slice('queued_'.length) }) });
   }
   async cancel(signal) {
     if (!this.id) return;
     this.view = await this.client.request(`${executionPath(this.id)}/cancel`, { method: 'POST', signal, timeout: 5000 });
   }
-  async observe(transcript, { signal, afterSequence = 0, onState = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
+  async observe(transcript, { signal, afterSequence = this.sequence, onState = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
     let cursor = afterSequence, eofFailures = 0;
     // Interactive observers keep background Agents visible while the user answers a question.
     // Batch callers still return the pending question immediately.
-    const observing = () => isBusy(this.view) || (observeWhileWaiting && this.view?.conversationStatus === 'running');
+    const observing = () => isBusy(this.view) || (observeWhileWaiting && (this.view?.conversationStatus === 'running' || this.view?.status === 'completed' && this.view?.queuedMessages?.length > 0));
     const reconcile = async () => {
       await this.refresh(signal);
       if (!this.view) throw new CliError('会话已不存在。');
@@ -135,7 +142,7 @@ export class Conversation {
     while (observing()) {
       for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, retryDelays, idleTimeout })) {
         transcript.apply(event);
-        if (event.sequence > 0) cursor = event.sequence;
+        if (event.sequence > 0) this.sequence = cursor = event.sequence;
         if (event.data.kind === 'snapshot') { this.view = event.data.execution; onState(this.view); }
         if (event.data.kind === 'status') { this.view = { ...this.view, ...event.data, conversationStatus: event.data.conversationStatus }; onState(this.view); }
         if (event.data.kind === 'tool_call') {

@@ -2,6 +2,7 @@
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
+import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
 import { launchChat } from './cli/launch.mjs';
@@ -71,13 +72,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const terminal = await terminalFactory({ input, output, env, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
-  let page, search = '';
+  let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
   let finish;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`错误：${readableError(error).message}`);
   conversation.onWarning = (text) => terminal.print(text);
   const setBusy = (value) => { busy = value; terminal.setBusy(value); };
-  const showExecution = (view) => terminal.setExecution?.(view);
+  const showQueue = () => terminal.setQueue?.(queue.rows());
+  const showExecution = (view) => { terminal.setExecution?.(view); queue.reconcile(view); showQueue(); };
   const makeTranscript = () => new Transcript({ onText: (text, message) => terminal.updateMessage ? terminal.updateMessage(message) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
   const stopWatch = () => { generation++; watchController?.abort(); watchController = undefined; };
   const showQuestion = () => {
@@ -96,14 +98,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (q.action === 'new_conversation') terminal.print('输入 /answer new 开始新会话。');
     if (q.recovery) terminal.print(`恢复操作：${q.recovery.commandExecutionId ? '/answer adopt（接管） 或 ' : ''}/answer fail（标记失败）。`);
   };
-  const watch = (afterSequence = 0) => {
+  const watch = (afterSequence = conversation.sequence) => {
     stopWatch();
     const current = generation;
     watchController = new AbortController();
     const watchSignal = AbortSignal.any([signal, watchController.signal]);
     setBusy(isBusy(conversation.view) || !conversation.view);
     watching = conversation.observe(transcript, { signal: watchSignal, afterSequence, observeWhileWaiting: true,
-      onState: (view) => { if (current === generation) { setBusy(isBusy(view)); showExecution(view); showQuestion(); } },
+      onState: (view) => { if (current === generation) { setBusy(isBusy(view)); showExecution(view); showQuestion(); void deliverQueue(); } },
       onReconnect: (attempt, ms) => { if (current === generation) terminal.print(`连接中断，${ms / 1000} 秒后重连（${attempt}/5）…`); },
     }).then((view) => {
       if (current !== generation || exiting) return;
@@ -117,7 +119,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   };
   const exit = () => { if (exiting) return; exiting = true; stopWatch(); terminal.close(); finish(); };
   const send = async (text, extra) => {
-    setBusy(true); questionSignature = '';
+    queuePaused = false; setBusy(true); questionSignature = '';
     sending = true; cancelRequested = false;
     let reference;
     try { reference = await conversation.send(text, signal, extra); }
@@ -126,6 +128,35 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('已停止。'); return;
     }
     watch(reference.afterSequence || 0);
+  };
+  // Serialize only transport, not user input. The server queue owns actual consumption.
+  const deliverQueue = async () => {
+    if (delivering || operation || sending || exiting || queuePaused || !conversation.id) return;
+    if (!['running', 'completed'].includes(conversation.view?.status) || conversation.view?.pendingQuestion) return;
+    delivering = true;
+    const currentQueue = queue, id = conversation.id;
+    try {
+      for (const entry of currentQueue.pending) {
+        if (exiting || queuePaused || queue !== currentQueue || conversation.id !== id) break;
+        try {
+          const view = await conversation.queue(entry, signal);
+          if (queue !== currentQueue || exiting || conversation.id !== id) break;
+          if (queuePaused) { queue.reconcile(await conversation.refresh(signal)); showQueue(); break; }
+          // A live snapshot may have already confirmed consumption before this HTTP receipt.
+          if (entry.status === 'queued') { entry.status = 'delivered'; entry.error = undefined; }
+          queue.reconcile(view); showQueue();
+          // Reconcile canonical state and reconnect even when the previous observer settled.
+          watch();
+        } catch (error) {
+          if (signal.aborted || exiting || queue !== currentQueue) break;
+          // Reconcile uncertain acceptance before offering an idempotent retry.
+          try { queue.reconcile(await conversation.refresh(signal)); } catch { /* Keep the receipt and its stable ID. */ }
+          if (queuePaused) { showQueue(); break; }
+          if (queue.entries.get(entry.id)?.status !== 'queued') { showQueue(); watch(); continue; }
+          entry.error = readableError(error).message; queuePaused = true; showQueue(); break;
+        }
+      }
+    } finally { delivering = false; if (queue.pending.length && !queuePaused) void deliverQueue(); }
   };
   const showSessions = async (cursor) => {
     page = await listSessions(conversation.client, { search, cursor, signal });
@@ -145,7 +176,18 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter 发送 · Ctrl+J / 反斜杠+Enter 换行 · Tab 补全 · ↑↓ 历史\nEsc / Ctrl+C 停止 · Ctrl+C 清空草稿；空闲时退出 · Ctrl+D 退出\n多行粘贴保持为一条消息；历史输入仅保存在当前进程内。'); return; }
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
-    if (operation) { terminal.print('正在处理上一条命令，请稍候。'); return; }
+    if (!command && (operation || sending || busy || isBusy(conversation.view) || queue.pending.length && !conversation.view?.pendingQuestion)) {
+      queue.enqueue(line); showQueue(); void deliverQueue(); return;
+    }
+    if (command === '/retry' && queue.pending.length && !conversation.failedSubmission) {
+      if (conversation.view?.pendingQuestion) { terminal.print('队列等待当前问题的回答。'); return; }
+      if (['failed', 'cancelled'].includes(conversation.view?.status)) { terminal.print('队列已暂停。可用 /cancel 清除排队消息，再输入消息继续会话。'); return; }
+      queuePaused = false; await deliverQueue(); return;
+    }
+    if (operation || delivering && command) { terminal.print('正在处理上一条命令，请稍候。'); return; }
+    if (['/new', '/resume'].includes(command) && queue.pending.length) {
+      terminal.print('仍有未投递消息，请先 /retry 重试，或 /cancel 清除队列后切换会话。'); return;
+    }
     operation = true;
     try {
       if (command === '/sessions') { search = arg; await showSessions(); }
@@ -164,11 +206,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           if (!id) throw new CliError('无效的会话序号。请先输入 /sessions。');
           if (busy) throw new CliError('当前执行尚未结束。可先 /cancel，或 /new 保留任务并切换。');
           stopWatch();
-          await conversation.load(id, signal); terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
+          await conversation.load(id, signal);
+          const pending = queue.pending; queue = new MessageQueue();
+          for (const entry of pending) queue.entries.set(entry.id, entry);
+          queuePaused = false; terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
           terminal.print('已恢复会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); watch();
         }
       } else if (command === '/new') {
-        stopWatch(); transcript.finish(); conversation.fresh(); terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
+        stopWatch(); transcript.finish(); conversation.fresh(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
       } else if (command === '/retry') {
         if (busy) throw new CliError('当前仍在执行，请先等待或 /cancel。');
         if (conversation.failedSubmission) { const ref = await conversation.submit(conversation.failedSubmission, signal); watch(ref.afterSequence || 0); }
@@ -183,22 +228,22 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         else throw new CliError('该问题不支持此操作。请按问题提示选择，或直接输入回答。');
       } else if (command) throw new CliError(`未知命令 ${command}。输入 /help 查看命令。`);
       else {
-        if (busy) throw new CliError('正在回复。可用 /cancel 或 Esc 停止当前执行。');
         await send(line);
       }
     } catch (error) { if (!signal.aborted && !exiting) { setBusy(isBusy(conversation.view)); warn(error); } }
-    finally { operation = false; }
+    finally { operation = false; void deliverQueue(); }
   };
   terminal.onInterrupt = async (explicit = false) => {
     if (!explicit && terminal.rl?.line) { terminal.clearDraft(); return; }
     if (!explicit && Date.now() - lastInterrupt < 1000) { exit(); return; }
     lastInterrupt = Date.now();
+    if (queue.pending.length) { queuePaused = true; queue.cancelPending(); showQueue(); }
     if (busy || isBusy(conversation.view) || conversation.view?.status === 'waiting_for_input') {
-      terminal.print('正在停止…（再次 Ctrl+C 退出）');
+      queuePaused = true; terminal.print('正在停止…（再次 Ctrl+C 退出）');
       if (sending) { cancelRequested = true; return; }
       try { await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('已停止。'); }
       catch (error) { if (!exiting) warn(error); }
-    } else if (explicit) terminal.print('没有正在执行的任务。');
+    } else if (explicit) terminal.print('没有正在执行的任务；未投递队列已清除。');
     else exit();
   };
   terminal.onClose = exit;
@@ -210,7 +255,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (conversation.view) { terminal.print('已恢复上次会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
     terminal.start();
     if (conversation.id) watch();
-    if (prompt) { if (isBusy(conversation.view)) throw new CliError('恢复的会话仍在执行。请等待或 /cancel 后发送消息。'); terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }
+    if (prompt) { terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }
     await done;
   } finally { signal.removeEventListener('abort', abort); exit(); await watching; await terminal.whenClosed; }
   return 0;

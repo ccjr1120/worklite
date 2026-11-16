@@ -1,0 +1,32 @@
+import { randomUUID } from 'node:crypto';
+
+export const queueStatus = { queued: '排队中', delivered: '已投递', consumed: '已被消费', cancelled: '已停止' };
+
+/** Transport receipts only: the platform owns persistence, scheduling and consumption. */
+export class MessageQueue {
+  constructor() { this.entries = new Map(); }
+  enqueue(text) {
+    const entry = { id: `queued_cli_${randomUUID()}`, text, status: 'queued' };
+    this.entries.set(entry.id, entry); return entry;
+  }
+  get pending() { return [...this.entries.values()].filter((entry) => entry.status === 'queued'); }
+  cancelPending() { for (const entry of this.pending) { entry.status = 'cancelled'; entry.error = undefined; } }
+  reconcile(view) {
+    if (!view) return;
+    for (const message of view.messages || []) {
+      if (message.role !== 'user' || !message.id.startsWith('queued_')) continue;
+      this.entries.set(message.id, { ...this.entries.get(message.id), id: message.id, text: message.content, status: 'consumed', error: undefined });
+    }
+    const queued = new Set();
+    for (const message of view.queuedMessages || []) {
+      queued.add(message.id);
+      if (this.entries.get(message.id)?.status === 'consumed') continue;
+      this.entries.set(message.id, { ...this.entries.get(message.id), id: message.id, text: message.message, status: 'delivered', error: undefined });
+    }
+    // Disappearance alone is never evidence of consumption (e.g. cancellation/removal).
+    if (view.status === 'cancelled') for (const entry of this.entries.values()) {
+      if (entry.status === 'delivered' && !queued.has(entry.id)) entry.status = 'cancelled';
+    }
+  }
+  rows() { return [...this.entries.values()].map((entry) => ({ ...entry })); }
+}
