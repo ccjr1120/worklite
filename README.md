@@ -17,6 +17,59 @@ worklite restart
 
 命令启动上次成功部署的版本，默认地址为 http://127.0.0.1:23390/，不会重新构建或修改部署版本。更新项目代码后仍需在项目目录运行 `pnpm deploy:local`；重启电脑后可运行 `worklite start`。数据保存在项目的 `.data/deployment` 中。
 
+## CLI Chat
+
+CLI 直接连接已运行的 WorkLite API，只需要 Node.js 22+，不需要额外安装终端框架或构建。已有 `worklite` 命令的安装会直接使用更新后的脚本；尚未安装时，在仓库根目录执行 `node scripts/install-command.mjs`。
+
+```sh
+worklite                              # 进入交互对话，恢复上次 CLI 会话
+worklite chat --new                    # 新会话
+worklite sessions                     # 查看会话 ID
+worklite chat --resume <ID>            # 恢复指定会话
+worklite status                       # 检查连接
+worklite --help
+```
+
+交互中 Enter 发送，Ctrl+J 或反斜杠+Enter 换行，Tab 补全命令，↑↓ 查找本次进程的输入历史。支持多行编辑和终端的 bracketed paste；粘贴多行后按 Enter 才会发送。回复逐步显示，并保留正在编辑的草稿。执行期间 Enter 保留草稿，待回复结束后再发送；输入为空时，Esc 或 Ctrl+C 停止当前执行。Ctrl+C 优先清空已有草稿，空闲时退出，再次快速按下可立即退出。
+
+常用命令：
+
+| 命令 | 行为 |
+| --- | --- |
+| `/help` | 查看全部命令和快捷键 |
+| `/new` | 切换到新会话，保留旧会话和服务端任务 |
+| `/sessions [关键词]`、`/more` | 搜索会话和翻页 |
+| `/resume <序号或ID>` | 恢复会话；省略参数时列出会话 |
+| `/history` | 查看当前对话 |
+| `/status` | 查看执行状态和恢复所需的会话 ID |
+| `/cancel` | 停止当前执行 |
+| `/retry` | 重连；提交未确认时使用原 submissionId 重试，避免重复执行 |
+| `/answer new\|adopt\|fail` | 按待回答问题的提示处理新会话或恢复操作 |
+| `/clear` | 清屏并保留会话 |
+| `/exit`、Ctrl+D | 退出 CLI，保留服务端任务 |
+
+追问会显示选项，可输入序号或直接回答。其他渠道的会话可以查看；服务端仍按原有渠道规则限制发送，CLI 不会绕过该限制。连接断开后会按事件游标重连并去重，重试耗尽时可用 `/retry`，不会自动重启模型任务。保留终端滚动历史，不使用全屏替换界面。
+
+脚本调用使用 `-p` / `--print`，回复后退出；stdin 或 stdout 不是终端时也自动进入单次模式。单次模式默认新建会话，显式加 `--continue` 恢复上次 CLI 会话，或加 `--resume <ID>` 指定会话。
+
+```sh
+worklite chat -p "总结今天的任务"
+cat notes.txt | worklite chat -p "提取待办"   # 参数中的消息与 stdin 一起提交
+worklite chat --continue -p "继续"
+worklite chat --new --json "你好" | jq .text
+worklite chat --api-url http://127.0.0.1:23391/api -p "你好"
+```
+
+文本模式将本轮回复流式写入 stdout；错误和继续回答的提示写入 stderr。`--json` 等待本轮结束，在 stdout 输出一个 JSON 对象，包含 `conversationId`、`status`、`text`、`messages`、`pendingQuestion` 和 `error`。它不是 JSONL 事件流。失败时也会返回 JSON 错误对象。退出码为：`0` 成功、`1` 失败、`2` 参数错误、`3` 等待回答、`124` 超时、`130` 中断。遇到 `3` 时，使用返回的会话 ID 继续回答。
+
+`--timeout <秒>` 控制单次调用的总等待时间（默认 300 秒）；超时退出会保留服务端任务，可用返回的会话 ID 恢复。单次执行时 Ctrl+C 会尝试停止服务端执行后退出；服务不可用时最多等待 5 秒。
+
+`WORKLITE_API_URL` 可代替 `--api-url`，默认从当前本地部署读取端口，worktree 共享主仓库的部署位置。CLI 恢复记录默认位于 `~/.worklite/cli/last-conversation.json`，按 API 地址隔离；`WORKLITE_CLI_HOME` 可指定独立目录。仅持久保存会话 ID，输入历史留在当前进程中。`--plain` 使用线性文本交互，`--no-color`、`NO_COLOR`、`TERM=dumb` 关闭颜色；重定向输出不含颜色和终端控制序列。`--no-input` 可显式禁用交互。
+
+交互设计参考 [Claude Code 的输入、快捷键和恢复方式](https://code.claude.com/docs/en/interactive-mode)、[GitHub CLI 的终端与无颜色配置](https://cli.github.com/manual/gh_help_environment) 和 [Command Line Interface Guidelines](https://clig.dev/) 的管道、错误和退出约定。实现采用 Node 原生 readline 与 fetch，沿用现有脚本安装方式。
+
+CLI 回归测试：`pnpm test:cli`，覆盖真实子进程、模拟 HTTP/SSE、断线游标、状态恢复、多行输入、补全、取消和退出。
+
 ## Agent 配置文件
 
 Agent 配置保存在 `~/.worklite/agents/`，可用 `WORKLITE_AGENTS_DIR` 指定其他绝对目录。配置目录独立于部署版本。首次启动会将已有 Agent、子 Agent、已分配的 Skills 和私有 Tools 迁移成文件，保留原 ID、执行记录和引擎会话。

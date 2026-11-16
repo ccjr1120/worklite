@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Readable, PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ApiClient, SessionStore, apiBaseUrl, deploymentPath, executionEvents, sseFrames } from './client.mjs';
+import { Conversation, Transcript, isBusy } from './conversation.mjs';
+import { parseArgs } from './options.mjs';
+import { terminalText } from './terminal.mjs';
+import { readPrompt, run } from '../worklite-chat.mjs';
+
+const entry = resolve(import.meta.dirname, '../worklite.mjs');
+const message = (id, content, role = 'assistant') => ({ id, content, role, createdAt: '2026-01-01T00:00:00Z' });
+const view = (status = 'running', messages = [], extra = {}) => ({ id: 'chat-1', status, messages, pendingQuestion: null, toolCalls: [], ...extra });
+const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt: '2026-01-01T00:00:00Z', data });
+const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
+const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
+
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0 } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
+  const calls = [], eventRequests = [];
+  let dispatched = false, streamed = false;
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    calls.push({ path: request.url, method: request.method, channel: request.headers['x-chat-channel'], body: body ? JSON.parse(body) : null });
+    if (request.url === '/api/health') return json(response, { status: 'ok' });
+    if (request.url.startsWith('/api/chat/conversations?') || request.url === '/api/chat/conversations') return json(response, { items: [{ id: 'chat-1', executionId: 'chat-1', title: '你好' }], nextCursor: null });
+    if (request.url === '/api/chat/dispatch') {
+      if (dispatchError) return json(response, { message: dispatchError }, 409);
+      dispatched = true;
+      if (dispatchDelay) await delay(dispatchDelay);
+      return json(response, { reference: { kind: 'conversation', executionId: 'chat-1', afterSequence: 10 } });
+    }
+    if (request.url === '/api/chat/conversations/chat-1') {
+      if (getError) return json(response, { message: 'missing' }, getError);
+      return json(response, { conversation: { state: 'active' }, execution: streamed || !dispatched && final?.beforeSend ? final : initial });
+    }
+    if (request.url.includes('/events?')) {
+      eventRequests.push(request.url);
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (disconnect) { response.flushHeaders(); return; }
+      streamed = true;
+      for (const value of events || []) response.write(frame(value));
+      response.end(); return;
+    }
+    if (request.url.endsWith('/cancel')) { streamed = true; return json(response, view('cancelled')); }
+    json(response, { message: 'unexpected route' }, 404);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+  const baseUrl = `http://127.0.0.1:${server.address().port}/api`;
+  const execute = (args, { stdin = '', signalAfter, keepInput = false } = {}) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [entry, ...args], { env: { ...process.env, WORKLITE_API_URL: baseUrl, WORKLITE_CLI_HOME: directory }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; }); child.stderr.on('data', (chunk) => { stderr += chunk; }); child.on('error', reject);
+    if (!keepInput) child.stdin.end(stdin);
+    const timer = signalAfter && setTimeout(() => child.kill('SIGINT'), signalAfter);
+    const watchdog = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`CLI hung: ${stderr}`)); }, 7000);
+    child.on('close', (code, signal) => { clearTimeout(timer); clearTimeout(watchdog); resolve({ code, signal, stdout, stderr }); });
+  });
+  return { baseUrl, directory, execute, calls, eventRequests };
+}
+
+test('strict arguments, command-specific help, and mutually exclusive resume modes', () => {
+  assert.deepEqual(parseArgs(['chat', '--resume=id', '-p', '--', '-question']).prompt, '-question');
+  for (const args of [['chat', '--wat'], ['chat', '--new', '--continue'], ['chat', '--timeout', '-1'], ['chat', '--timeout=0'], ['chat', '--timeout=Infinity'], ['sessions', '--resume=x'], ['start', '--json'], ['start', 'x'], ['chatt']]) assert.throws(() => parseArgs(args));
+  assert.equal(parseArgs(['start', '--help']).help, true);
+  assert.equal(parseArgs(['-p', 'hello']).prompt, 'hello');
+});
+
+test('API config validates protocols, ports, and credentials', () => {
+  assert.equal(apiBaseUrl('http://localhost:1234/', {}), 'http://localhost:1234/api');
+  assert.equal(apiBaseUrl(undefined, { WORKLITE_API_URL: 'https://example.org/custom/api/' }), 'https://example.org/custom/api');
+  for (const url of ['file:///tmp/test', 'http://user:pass@localhost', 'http://localhost/api?secret=x', 'invalid']) assert.throws(() => apiBaseUrl(url, {}));
+  assert.throws(() => apiBaseUrl(undefined, {}, '/nonexistent/current.json'), /worklite start/);
+  assert.equal(deploymentPath().endsWith('/work-lite/.data/deployment/runtime/current.json'), true);
+});
+
+test('session state is isolated by endpoint, atomic and private, and migrates legacy state', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'cli-state-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const a = new SessionStore('http://a/api', directory), b = new SessionStore('http://b/api', directory);
+  writeFileSync(a.path, '{broken'); assert.equal(a.load(), null);
+  writeFileSync(a.path, JSON.stringify({ conversationId: 'legacy' }));
+  assert.equal(a.load(), null); assert.equal(new SessionStore('http://a/api', directory, true).load(), 'legacy');
+  a.save('one'); b.save('two'); assert.equal(a.load(), 'one'); assert.equal(b.load(), 'two');
+  assert.equal(statSync(a.path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(a.path)).servers, { 'http://a/api': 'one', 'http://b/api': 'two' });
+  a.save(null); assert.equal(a.load(), null); assert.equal(b.load(), 'two');
+});
+
+test('SSE decodes split UTF-8, CRLF, comments, and multiline data', async () => {
+  const bytes = Buffer.from(':heartbeat\r\nevent: ping\r\ndata:{}\r\n\r\ndata: {"text":\r\ndata: "你好"}\r\n\r\n');
+  const body = new ReadableStream({ start(controller) { for (const byte of bytes) controller.enqueue(Uint8Array.of(byte)); controller.close(); } });
+  const frames = []; for await (const item of sseFrames(body)) frames.push(item);
+  assert.deepEqual(frames, [{ event: 'ping', data: '{}' }, { event: '', data: '{"text":\n"你好"}' }]);
+});
+
+test('stream reconnect advances cursor and ignores duplicated sequences', async () => {
+  const cursors = [], got = [];
+  let count = 0;
+  const client = { async response(path) {
+    cursors.push(path);
+    if (!count++) return new Response(new ReadableStream({ pull(controller) {
+      if (!this.sent) { this.sent = true; controller.enqueue(new TextEncoder().encode(frame(event(11, { kind: 'message_delta', messageId: 'm', delta: 'A' })))); }
+      else controller.error(new TypeError('network lost'));
+    } }), { headers: { 'Content-Type': 'text/event-stream' } });
+    return new Response(frame(event(11, { kind: 'message_delta' })) + frame(event(12, { kind: 'message_delta', messageId: 'm', delta: 'B' })), { headers: { 'Content-Type': 'text/event-stream' } });
+  } };
+  for await (const item of executionEvents(client, 'chat-1', { afterSequence: 10, retryDelays: [1] })) got.push(item.sequence);
+  assert.deepEqual(got, [11, 12]); assert.match(cursors[1], /afterSequence=11$/);
+});
+
+test('a stalled stream is aborted and retries are bounded', async () => {
+  let attempts = 0;
+  const client = { async response(_path, { signal }) {
+    attempts++;
+    return new Response(new ReadableStream({ start(controller) { signal.addEventListener('abort', () => controller.error(signal.reason)); } }), { headers: { 'Content-Type': 'text/event-stream' } });
+  } };
+  await assert.rejects(async () => { for await (const item of executionEvents(client, 'chat-1', { idleTimeout: 10, retryDelays: [1] })) { assert.fail(`Unexpected frame: ${item.sequence}`); } }, /断开/);
+  assert.equal(attempts, 2);
+});
+
+test('snapshots, deltas and canonical updates reconcile without duplicate output', () => {
+  let output = '';
+  const transcript = new Transcript({ onText: (text) => { output += text; } });
+  transcript.snapshot(view('running', [message('old', '已有回复')]));
+  transcript.apply(event(1, { kind: 'message_delta', messageId: 'old', delta: '已有回复' }));
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'new', delta: '你' }));
+  transcript.snapshot(view('running', [message('old', '已有回复'), message('new', '你好')]));
+  transcript.apply(event(3, { kind: 'agent_message', messageId: 'new', content: '你好', seq: 1 }));
+  transcript.apply(event(4, { kind: 'agent_message', messageId: 'new', content: '你好！', seq: 2 }));
+  transcript.apply(event(5, { kind: 'agent_message', messageId: 'new', content: '你好', seq: 1 }));
+  assert.equal(output, '已有回复你好！');
+});
+
+test('batch mode streams delta-only replies and uses CLI channel and dispatch boundary', async (t) => {
+  const f = await fixture(t, { events: [event(11, { kind: 'message_delta', messageId: 'm', delta: '你' }), event(12, { kind: 'message_delta', messageId: 'm', delta: '好' }), event(13, { kind: 'status', status: 'completed' })], final: view('completed', [message('m', '你好')]) });
+  const result = await f.execute(['chat', '-p', 'hello']);
+  assert.equal(result.code, 0, result.stderr); assert.equal(result.stdout, '你好\n'); assert.equal(result.stderr, '');
+  assert.equal(f.calls.every((call) => call.channel === 'cli'), true);
+  assert.match(f.eventRequests[0], /afterSequence=10$/);
+  assert.equal(f.calls.find((call) => call.path.endsWith('/dispatch')).body.executionId, null);
+});
+
+test('snapshot-only responses are visible, and JSON is a single parseable result', async (t) => {
+  const f = await fixture(t, { events: [event(11, { kind: 'snapshot', execution: view('completed', [message('m', '完整回复')]) })], final: view('completed', [message('m', '完整回复')]) });
+  const result = await f.execute(['chat', '--json', 'hello']);
+  assert.equal(result.code, 0, result.stderr);
+  const data = JSON.parse(result.stdout); assert.equal(data.text, '完整回复'); assert.equal(data.status, 'completed'); assert.equal(data.conversationId, 'chat-1');
+  assert.equal(result.stdout.includes('\x1b'), false);
+});
+
+test('piped input and argument prompt are a single submission', async (t) => {
+  const f = await fixture(t, { initial: view('completed', [message('m', 'OK')]) });
+  const result = await f.execute(['chat', '-p', '提取待办'], { stdin: '第一行\n第二行\n' });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(f.calls.find((call) => call.body?.message).body.message, '提取待办\n\n第一行\n第二行\n');
+});
+
+test('waiting questions return exit 3 and a resumable structured question', async (t) => {
+  const q = { id: 'q1', question: '选哪个？', options: ['A', 'B'] };
+  const current = view('waiting_for_input', [message('q1', '选哪个？')], { pendingQuestion: q, conversationStatus: 'running' });
+  assert.equal(isBusy(current), false);
+  const f = await fixture(t, { initial: current });
+  const result = await f.execute(['chat', '--json', 'hello']);
+  assert.equal(result.code, 3, result.stderr); assert.deepEqual(JSON.parse(result.stdout).pendingQuestion, q); assert.match(result.stderr, /--resume chat-1/);
+});
+
+test('answering a resumed question binds its id and maps numbered choices', async (t) => {
+  const q = { id: 'q1', question: '选哪个？', options: ['A', 'B'] };
+  const f = await fixture(t, { initial: view('waiting_for_input', [message('q1', '选哪个？')], { pendingQuestion: q }) });
+  const result = await f.execute(['chat', '--resume', 'chat-1', '--json', '2']);
+  assert.equal(result.code, 3, result.stderr);
+  const body = f.calls.find((call) => call.path.endsWith('/dispatch')).body;
+  assert.equal(body.questionId, 'q1'); assert.equal(body.message, 'B'); assert.equal(body.executionId, 'chat-1');
+  assert.equal(JSON.parse(result.stdout).text, ''); // Earlier history is not a new response.
+});
+
+test('settlement reconciles REST even with stale running background tool state', async (t) => {
+  const f = await fixture(t, { initial: view('running', [], { conversationStatus: 'running', toolCalls: [{ projectTask: { status: 'running' } }] }),
+    events: [event(11, { kind: 'status', status: 'completed' })], final: view('completed', [message('m', 'done')]) });
+  const result = await f.execute(['chat', '-p', 'hello']); assert.equal(result.code, 0, result.stderr); assert.equal(result.stdout, 'done\n');
+});
+
+test('EOF reconciles final messages instead of reconnecting completed work', async (t) => {
+  const f = await fixture(t, { events: [], final: view('completed', [message('m', 'from REST')]) });
+  const result = await f.execute(['chat', '-p', 'hello']); assert.equal(result.code, 0, result.stderr); assert.equal(result.stdout, 'from REST\n'); assert.equal(f.eventRequests.length, 1);
+});
+
+test('HTTP conflicts are actionable failures and never silently start a different conversation', async (t) => {
+  const f = await fixture(t, { dispatchError: 'This conversation belongs to another Chat instance.' });
+  const result = await f.execute(['chat', '--resume', 'chat-1', '-p', 'hello']);
+  assert.equal(result.code, 1); assert.match(result.stderr, /其他渠道/); assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
+});
+
+test('explicit missing session fails without dispatching', async (t) => {
+  const f = await fixture(t, { getError: 404 }); const result = await f.execute(['chat', '--resume', 'chat-1', '-p', 'hello']);
+  assert.equal(result.code, 1); assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
+});
+
+test('batch defaults to fresh conversations; --continue restores only the same endpoint', async (t) => {
+  const f = await fixture(t, { initial: view('completed', [message('m', 'OK')]) });
+  new SessionStore(f.baseUrl, f.directory).save('chat-1');
+  await f.execute(['chat', '-p', 'fresh']); await f.execute(['chat', '--continue', '-p', 'continue']);
+  const dispatches = f.calls.filter((call) => call.path.endsWith('/dispatch'));
+  assert.equal(dispatches[0].body.executionId, null); assert.equal(dispatches[1].body.executionId, 'chat-1');
+});
+
+test('ambiguous dispatch failures retry with the identical submission id', async () => {
+  const bodies = []; const client = new ApiClient('http://localhost/api', { fetchImpl: async (_url, init) => {
+    bodies.push(init.body); if (bodies.length === 1) throw new TypeError('fetch failed'); return new Response(JSON.stringify({ reference: { kind: 'conversation', executionId: 'chat-1' } }));
+  } });
+  const conversation = new Conversation(client, { save() {} }); await conversation.send('hello');
+  assert.equal(bodies.length, 2); assert.equal(bodies[0], bodies[1]);
+});
+
+test('timeouts detach from work, return 124 and emit exactly one JSON error', async (t) => {
+  const f = await fixture(t, { disconnect: true }); const result = await f.execute(['chat', '--json', '--timeout=.2', 'hello']);
+  assert.equal(result.code, 124, result.stderr); assert.equal(JSON.parse(result.stdout).status, 'error'); assert.match(result.stderr, /chat-1/);
+  assert.equal(f.calls.some((call) => call.path.endsWith('/cancel')), false);
+});
+
+test('SIGINT cancels server execution, cleans up the stream and returns 130', async (t) => {
+  const f = await fixture(t, { disconnect: true }); const result = await f.execute(['chat', '-p', 'hello'], { signalAfter: 300 });
+  assert.equal(result.code, 130, result.stderr); assert.equal(f.calls.some((call) => call.path.endsWith('/cancel')), true);
+});
+
+test('stdin waits are abortable and oversized input is rejected', async (t) => {
+  const f = await fixture(t); const result = await f.execute(['chat', '-p'], { signalAfter: 200, keepInput: true }); assert.equal(result.code, 130, result.stderr);
+  await assert.rejects(() => readPrompt({ prompt: '' }, Readable.from(['x'.repeat(1024 * 1024 + 1)])), /1 MiB/);
+});
+
+test('empty batch input fails quickly with usage guidance', async (t) => {
+  const f = await fixture(t); const result = await f.execute(['chat', '-p']); assert.equal(result.code, 2); assert.match(result.stderr, /请提供消息/); assert.equal(f.calls.length, 0);
+});
+
+test('help, status and sessions are usable without entering chat', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.execute(['chat', '--help'])).code, 0);
+  const status = await f.execute(['status', '--json']); assert.equal(JSON.parse(status.stdout).status, 'ok');
+  const sessions = await f.execute(['sessions', '--json', '--search', '你好']); assert.equal(JSON.parse(sessions.stdout).items[0].id, 'chat-1');
+  assert.equal(f.calls.some((call) => call.path.includes('search=%E4%BD%A0%E5%A5%BD')), true);
+});
+
+test('terminal output strips escape injection while preserving Unicode and newlines', () => {
+  assert.equal(terminalText('\x1b[2J你好\r\n👋\x07'), '你好\n👋');
+});
+
+test('canonical Chat results and echoed final text render once without hiding other agents or turns', () => {
+  let output = '';
+  const transcript = new Transcript({ onText: (text) => { output += text; } });
+  const result = { ...message('canonical', 'CLI_OK'), agentMessage: { format: 'result', executionId: 'chat-1', seq: 1 } };
+  transcript.snapshot(view('running', [result]));
+  transcript.apply(event(1, { kind: 'message_delta', messageId: 'echo', delta: 'CLI_' }));
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'echo', delta: 'OK' }));
+  transcript.snapshot(view('completed', [result, message('echo', 'CLI_OK')]));
+  assert.equal(output, 'CLI_OK'); assert.equal(transcript.assistantMessages().length, 1);
+  transcript.snapshot(view('completed', [result, message('echo', 'CLI_OK'), message('user-2', 'repeat', 'user'), message('next', 'CLI_OK')]));
+  assert.equal(output, 'CLI_OKCLI_OK');
+  transcript.snapshot(view('completed', [{ ...message('other', 'CLI_OK'), agentMessage: { format: 'result', executionId: 'other-agent' } }, message('other-echo', 'CLI_OK')]));
+  assert.equal(output, 'CLI_OKCLI_OKCLI_OKCLI_OK');
+});
+
+test('a final response sharing a prefix with the canonical result is released if it differs', () => {
+  let output = '';
+  const transcript = new Transcript({ onText: (text) => { output += text; } });
+  transcript.snapshot(view('running', [{ ...message('canonical', 'Hello world'), agentMessage: { format: 'result', executionId: 'chat-1', seq: 1 } }]));
+  transcript.apply(event(1, { kind: 'message_delta', messageId: 'new', delta: 'Hello' }));
+  assert.equal(output, 'Hello world');
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'new', delta: ' again' }));
+  assert.equal(output, 'Hello worldHello again');
+});
+
+test('piped UTF-8 remains intact across byte boundaries', async () => {
+  const bytes = Buffer.from('你好👋');
+  assert.equal(await readPrompt({ prompt: '' }, Readable.from([...bytes].map((byte) => Buffer.from([byte])))), '你好👋');
+});
+
+async function waitFor(predicate) {
+  const until = Date.now() + 2500;
+  while (!predicate()) { if (Date.now() > until) throw new Error('Timed out waiting for interactive state'); await delay(5); }
+}
+
+async function interactiveFixture(t, f) {
+  const previousTerm = process.env.TERM; process.env.TERM = 'xterm';
+  t.after(() => { if (previousTerm === undefined) delete process.env.TERM; else process.env.TERM = previousTerm; });
+  const input = new PassThrough(), output = new PassThrough(), errorOutput = new PassThrough();
+  input.isTTY = output.isTTY = true; output.columns = 60; input.setRawMode = (value) => { input.isRaw = value; };
+  let text = ''; output.on('data', (chunk) => { text += chunk; });
+  const key = (text, name = '', extra = {}) => input.emit('keypress', text, { name, sequence: text, ...extra });
+  const line = (text) => { key(text); key('\r', 'return'); };
+  const result = run(parseArgs(['chat', '--new']), { input, output, errorOutput, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
+  t.after(() => line('/exit'));
+  await waitFor(() => input.listenerCount('keypress') > 0);
+  return { input, key, line, result, text: () => text };
+}
+
+test('interactive Ctrl+C during dispatch stops the accepted execution after its id arrives', async (t) => {
+  const f = await fixture(t, { dispatchDelay: 100, disconnect: true });
+  const ui = await interactiveFixture(t, f); ui.line('hello');
+  await waitFor(() => f.calls.some((call) => call.path.endsWith('/dispatch')));
+  ui.key('\x03', 'c', { ctrl: true });
+  await waitFor(() => f.calls.some((call) => call.path.endsWith('/cancel')));
+  await waitFor(() => ui.text().includes('已停止。'));
+  ui.line('/exit'); assert.equal(await ui.result, 0); assert.equal(ui.input.isRaw, false);
+});
+
+test('interactive questions accept numbered choices; unknown commands never dispatch', async (t) => {
+  const q = { id: 'q1', question: '选哪个？', options: ['A', 'B'] };
+  const f = await fixture(t, { initial: view('waiting_for_input', [message('q1', '选哪个？')], { pendingQuestion: q }) });
+  const ui = await interactiveFixture(t, f);
+  ui.line('/missing'); await waitFor(() => ui.text().includes('未知命令'));
+  assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
+  ui.line('hello'); await waitFor(() => ui.text().includes('输入序号或直接回答。'));
+  ui.line('2'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body.message, 'B');
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body.questionId, 'q1');
+  await waitFor(() => ui.text().split('输入序号或直接回答。').length === 3);
+  ui.line('/cancel'); await waitFor(() => f.calls.some((call) => call.path.endsWith('/cancel')));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});

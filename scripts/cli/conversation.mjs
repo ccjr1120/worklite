@@ -1,0 +1,141 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { CliError } from './options.mjs';
+import { conversationPath, executionPath, executionEvents } from './client.mjs';
+
+export function isBusy(view) {
+  if (view?.pendingQuestion || view?.status === 'waiting_for_input') return false;
+  return view?.status === 'running' || view?.conversationStatus === 'running' ||
+    view?.toolCalls?.some((call) => call.projectTask && ['running', 'waiting_for_input'].includes(call.projectTask.status));
+}
+
+/** Track persisted messages separately from live deltas, including replay and updated canonical messages. */
+export class Transcript {
+  constructor({ onText = () => {}, onBoundary = () => {}, onUser = () => {} } = {}) {
+    this.messages = new Map(); this.rendered = new Map(); this.hidden = new Set(); this.persisted = new Set(); this.onText = onText; this.onBoundary = onBoundary; this.onUser = onUser; this.lastId = null;
+  }
+  append(id, text) {
+    if (!text) return;
+    if (this.lastId !== id) { if (this.lastId) this.onBoundary(); this.lastId = id; }
+    this.onText(text);
+  }
+  render(message, final = false) {
+    const previous = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id)).at(-1);
+    const ownResult = (entry) => entry?.agentMessage?.format === 'result' && entry.agentMessage.executionId === this.executionId;
+    const mirrored = previous?.role === 'assistant' && (ownResult(previous) && !message.agentMessage || ownResult(message) && !previous.agentMessage);
+    // Chat can deliver a canonical result and then echo it as the runtime's final text.
+    // Suppress only this same-conversation mirror, never identical messages from other agents or turns.
+    if (mirrored && (final ? previous.content === message.content : !message.agentMessage && previous.content.startsWith(message.content))) {
+      if (final) this.hidden.add(message.id);
+      return;
+    }
+    const shown = this.rendered.get(message.id) || '';
+    const content = message.content || '';
+    const suffix = content.startsWith(shown) ? content.slice(shown.length) : `\n${content}`;
+    this.rendered.set(message.id, content);
+    this.append(message.id, suffix);
+  }
+  snapshot(view, { showUsers = false, silent = false } = {}) {
+    this.executionId = view.id;
+    for (const message of view.messages || []) {
+      const old = this.messages.get(message.id);
+      if (message.role === 'user') {
+        if (!old && showUsers && !silent) { this.finish(); this.onUser(message.content); }
+        this.messages.set(message.id, message); this.persisted.add(message.id); continue;
+      }
+      this.complete(message, silent);
+    }
+  }
+  complete(message, silent = false) {
+    const old = this.messages.get(message.id);
+    const content = message.content || '';
+    // Ignore an older snapshot that would truncate a live message.
+    if (old && old.content.startsWith(content) && old.content !== content) return;
+    this.messages.set(message.id, message); this.persisted.add(message.id);
+    if (silent || message.kind === 'summary_divider') { this.rendered.set(message.id, content); return; }
+    this.render(message, true);
+  }
+  apply(event) {
+    const data = event.data;
+    this.executionId = event.executionId;
+    if (data.kind === 'snapshot') this.snapshot(data.execution);
+    if (data.kind === 'message_delta' && !this.persisted.has(data.messageId)) {
+      const old = this.messages.get(data.messageId);
+      this.messages.set(data.messageId, { id: data.messageId, role: 'assistant', content: (old?.content || '') + data.delta });
+      this.render(this.messages.get(data.messageId));
+    }
+    if (data.kind === 'agent_message') {
+      const old = this.messages.get(data.messageId);
+      if (old?.agentMessage?.seq >= data.seq) return;
+      this.complete({ id: data.messageId, role: 'assistant', content: data.content, agentMessage: data });
+    }
+  }
+  finish() { if (this.lastId) this.onBoundary(); this.lastId = null; }
+  assistantMessages() { return [...this.messages.values()].filter((message) => message.role === 'assistant' && message.kind !== 'summary_divider' && !this.hidden.has(message.id)); }
+}
+
+export class Conversation {
+  constructor(client, store, { onWarning = () => {} } = {}) { this.client = client; this.store = store; this.onWarning = onWarning; this.id = null; this.view = null; this.failedSubmission = null; }
+  remember() { try { this.store.save(this.id); } catch { this.onWarning('会话已连接，但无法保存本地恢复记录。可用 /status 查看会话 ID。'); } }
+  async load(id, signal) {
+    const result = await this.client.request(conversationPath(id), { signal });
+    if (!result.execution) throw new CliError('该记录不是 Chat 会话，请选择其他会话。');
+    if (result.conversation?.state && result.conversation.state !== 'active') throw new CliError('该会话已结束。请用 --new 或 /new 新建会话。');
+    this.id = id; this.view = result.execution; this.remember(); return this.view;
+  }
+  fresh() { this.id = null; this.view = null; this.failedSubmission = null; this.remember(); }
+  async refresh(signal) {
+    if (!this.id) return null;
+    const id = this.id;
+    const result = await this.client.request(conversationPath(id), { signal });
+    signal?.throwIfAborted();
+    if (this.id !== id) return this.view;
+    this.view = result.execution; return this.view;
+  }
+  async send(text, signal, extra = {}) {
+    const question = this.view?.pendingQuestion;
+    const answer = question?.options?.length && /^\d+$/.test(text.trim()) ? question.options[Number(text.trim()) - 1] ?? text : text;
+    const body = { submissionId: `cli_${randomUUID()}`, message: answer, target: { kind: 'conversation' }, executionId: this.id,
+      ...(question ? { questionId: question.id } : {}), ...extra };
+    this.failedSubmission = body;
+    return this.submit(body, signal);
+  }
+  async submit(body, signal) {
+    const result = await this.client.dispatch(body, signal);
+    if (result.reference?.kind !== 'conversation' || !result.reference.executionId) throw new CliError('服务未返回有效会话。');
+    this.failedSubmission = null; this.id = result.reference.executionId; this.view = null; this.remember();
+    return result.reference;
+  }
+  async cancel(signal) {
+    if (!this.id) return;
+    this.view = await this.client.request(`${executionPath(this.id)}/cancel`, { method: 'POST', signal, timeout: 5000 });
+  }
+  async observe(transcript, { signal, afterSequence = 0, onState = () => {}, onReconnect = () => {}, retryDelays, idleTimeout } = {}) {
+    let cursor = afterSequence, eofFailures = 0;
+    const reconcile = async () => {
+      await this.refresh(signal);
+      if (!this.view) throw new CliError('会话已不存在。');
+      transcript.snapshot(this.view); onState(this.view);
+    };
+    await reconcile();
+    while (isBusy(this.view)) {
+      for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, retryDelays, idleTimeout })) {
+        transcript.apply(event);
+        if (event.sequence > 0) cursor = event.sequence;
+        if (event.data.kind === 'snapshot') { this.view = event.data.execution; onState(this.view); }
+        if (event.data.kind === 'status') { this.view = { ...this.view, ...event.data, conversationStatus: event.data.conversationStatus }; onState(this.view); }
+        // Reconcile after settling so final messages and pending questions are never lost.
+        if ((event.data.kind === 'status' && event.data.status !== 'running') || (['snapshot', 'agent_message'].includes(event.data.kind) && !isBusy(this.view))) {
+          await reconcile();
+          if (!isBusy(this.view)) { transcript.finish(); return this.view; }
+        }
+      }
+      await reconcile();
+      if (!isBusy(this.view)) break;
+      if (++eofFailures > 5) throw new CliError('事件流反复中断。可用 /retry 重连，不会重新提交任务。');
+      onReconnect(eofFailures, 1000);
+      await delay(1000, undefined, { signal });
+    }
+    transcript.finish(); return this.view;
+  }
+}

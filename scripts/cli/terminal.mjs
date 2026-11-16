@@ -1,0 +1,140 @@
+import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { stripVTControlCharacters } from 'node:util';
+
+export const COMMANDS = {
+  '/help': '查看命令与快捷键', '/new': '开始新会话（保留旧会话）', '/sessions': '列出历史会话；可加搜索词',
+  '/resume': '恢复会话：/resume <ID 或列表序号>', '/more': '历史会话下一页', '/history': '查看当前对话',
+  '/answer': '处理恢复问题：/answer new|adopt|fail',
+  '/cancel': '停止当前执行', '/retry': '重连当前对话或重试未确认的提交', '/status': '查看当前状态',
+  '/clear': '清屏，保留会话', '/exit': '退出 CLI，保留服务端任务',
+};
+
+// Untrusted model/user strings must never inject terminal escape sequences.
+// eslint-disable-next-line no-control-regex
+export const terminalText = (value) => stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n')).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/\r\n?/g, '\n');
+
+export class ChatTerminal {
+  constructor({ input = process.stdin, output = process.stdout, plain = false, noColor = false, env = process.env } = {}) {
+    this.input = input; this.output = output;
+    this.rich = !plain && input.isTTY && output.isTTY && env.TERM !== 'dumb';
+    this.color = this.rich && !noColor && !env.NO_COLOR;
+    this.tail = ''; this.pending = ''; this.busy = false; this.active = false; this.closed = false;
+    this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
+  }
+  paint(text, code) { return this.color ? `\x1b[${code}m${text}\x1b[0m` : text; }
+  label() { return this.busy ? '… > ' : '> '; }
+  erase() {
+    if (!this.rich || !this.active) return;
+    const { rows } = this.rl.getCursorPos();
+    if (rows) moveCursor(this.output, 0, -rows);
+    cursorTo(this.output, 0); clearScreenDown(this.output);
+    this.active = false;
+  }
+  redraw() {
+    if (this.closed || !this.rl) return;
+    this.rl.setPrompt(`${this.tail ? `${this.tail}\n` : ''}${this.paint(this.label(), this.busy ? '2' : '36')}`);
+    this.rl.prompt(true); this.active = true;
+  }
+  print(text = '') {
+    if (this.closed) return;
+    this.flush(); this.erase();
+    if (this.tail) { this.output.write(`${this.tail}\n`); this.tail = ''; }
+    this.output.write(`${terminalText(text)}\n`);
+    this.redraw();
+  }
+  chunk(text) {
+    if (this.closed) return;
+    if (!this.rich) { this.output.write(terminalText(text)); return; }
+    this.pending += terminalText(text);
+    this.timer ??= setTimeout(() => this.flush(), 32);
+  }
+  flush() {
+    clearTimeout(this.timer); this.timer = undefined;
+    if (!this.pending) return;
+    this.erase();
+    this.tail += this.pending; this.pending = '';
+    const boundary = this.tail.lastIndexOf('\n');
+    if (boundary >= 0) { this.output.write(this.tail.slice(0, boundary + 1)); this.tail = this.tail.slice(boundary + 1); }
+    this.redraw();
+  }
+  finish() {
+    if (!this.rich) { if (!this.closed) this.output.write('\n'); return; }
+    this.flush(); this.erase();
+    if (this.tail) this.output.write(`${this.tail}\n`);
+    this.tail = ''; this.redraw();
+  }
+  setBusy(busy) { this.erase(); this.busy = busy; this.redraw(); }
+  insert(text) {
+    this.erase();
+    const clean = terminalText(text);
+    const { line, cursor } = this.rl;
+    this.rl.line = line.slice(0, cursor) + clean + line.slice(cursor);
+    this.rl.cursor = cursor + clean.length;
+    this.redraw();
+  }
+  clearDraft() { this.erase(); this.rl.line = ''; this.rl.cursor = 0; this.redraw(); }
+  start() {
+    if (!this.rich) {
+      this.rl = createInterface({ input: this.input, output: this.output, terminal: false });
+      let lines = [];
+      this.rl.on('line', (line) => {
+        if (line.endsWith('\\')) { lines.push(line.slice(0, -1)); this.output.write('· '); return; }
+        const text = [...lines, line].join('\n'); lines = []; this.active = false; this.onLine(text);
+      });
+      this.rl.on('close', () => this.onClose());
+      this.rl.on('SIGINT', () => this.onInterrupt());
+      this.redraw(); return;
+    }
+    // Readline owns editing/history/completion; key routing keeps paste and newlines atomic.
+    this.editorInput = new PassThrough();
+    this.rl = createInterface({ input: this.editorInput, output: this.output, terminal: true, historySize: 200, removeHistoryDuplicates: true,
+      completer: (line) => [Object.keys(COMMANDS).filter((command) => command.startsWith(line)), line],
+    });
+    this.wasRaw = this.input.isRaw;
+    this.input.setRawMode(true); emitKeypressEvents(this.input);
+    this.pasting = false; this.paste = '';
+    this.keyListener = (text, key = {}) => {
+      if (this.closed) return;
+      if (key.name === 'paste-start') { this.pasting = true; this.paste = ''; return; }
+      if (key.name === 'paste-end') { this.pasting = false; this.insert(this.paste.replace(/\r\n?/g, '\n')); this.paste = ''; return; }
+      if (this.pasting) { this.paste += text || ''; return; }
+      if (key.ctrl && key.name === 'c') { this.onInterrupt(); return; }
+      if (key.name === 'escape' && !this.rl.line) { if (this.busy) this.onInterrupt(); return; }
+      if (key.ctrl && key.name === 'd' && !this.rl.line) { this.onClose(); return; }
+      if ((key.ctrl && key.name === 'j') || (['return', 'enter'].includes(key.name) && (key.shift || key.meta))) { this.insert('\n'); return; }
+      if (['return', 'enter'].includes(key.name)) {
+        if (this.rl.line.endsWith('\\')) { this.erase(); this.rl.line = this.rl.line.slice(0, -1); this.rl.cursor = this.rl.line.length; this.insert('\n'); return; }
+        const line = this.rl.line;
+        if (this.busy && line.trim() && !line.trim().startsWith('/')) { this.print('正在回复；可继续编辑，Esc 或 Ctrl+C 停止当前执行。'); return; }
+        if (line.trim()) {
+          this.rl.history = [line, ...this.rl.history.filter((entry) => entry !== line)].slice(0, 200);
+          this.rl.historyIndex = -1;
+        }
+        this.clearDraft(); this.print(`> ${line}`); this.onLine(line); return;
+      }
+      this.rl.write(text, key);
+    };
+    this.input.on('keypress', this.keyListener);
+    this.endListener = () => this.onClose();
+    this.input.on('end', this.endListener);
+    this.resizeListener = () => { this.erase(); this.redraw(); };
+    this.output.on('resize', this.resizeListener);
+    this.output.write('\x1b[?2004h'); // Bracketed paste: pasted lines are never independent submissions.
+    this.input.resume(); this.redraw();
+  }
+  clear() { this.erase(); if (this.rich) this.output.write('\x1b[2J\x1b[H'); this.redraw(); }
+  close() {
+    if (this.closed) return;
+    this.finish(); this.erase(); this.closed = true;
+    clearTimeout(this.timer);
+    if (this.rich) {
+      this.input.off('keypress', this.keyListener); this.input.off('end', this.endListener);
+      this.output.off('resize', this.resizeListener);
+      this.input.setRawMode(Boolean(this.wasRaw));
+      this.output.write('\x1b[?2004l');
+      this.input.pause(); this.editorInput.end();
+    }
+    this.rl?.close();
+  }
+}
