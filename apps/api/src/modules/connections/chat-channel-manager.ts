@@ -8,8 +8,9 @@ type Reader = Pick<Database, 'select'>;
 /** Channel visibility is directional; observing a conversation never creates a delivery route. */
 class ChatChannelManager {
   private readonly channels: ReadonlyArray<ChatChannelView & { observes: readonly string[] }> = [
-    { id: 'web', name: 'Web', builtIn: true, presentation: ['streaming', 'markdown', 'questions', 'execution records'], observes: ['web', 'wechat'] },
+    { id: 'web', name: 'Web', builtIn: true, presentation: ['streaming', 'markdown', 'questions', 'execution records'], observes: ['web', 'wechat', 'cli'] },
     { id: 'wechat', name: '微信', builtIn: false, presentation: ['text messages', 'QR images'], observes: ['wechat'] },
+    { id: 'cli', name: 'CLI', builtIn: true, presentation: ['streaming', 'markdown', 'questions'], observes: ['web', 'wechat', 'cli'] },
   ];
 
   list(): ChatChannelView[] {

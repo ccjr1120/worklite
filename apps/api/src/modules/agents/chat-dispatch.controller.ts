@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, BadRequestException } from '@nestjs/common';
 import type { Request } from 'express';
 import type { ChatInboundEnvelope, ChatConversationRecordSection, AnswerAgentQuestionRequest, DispatchChatRequest, SaveChatMemoryRequest, SteerProjectTaskRequest, UpdateChatMemoryRequest } from '@worklite/contracts';
 import { ChatDispatchService } from './chat-dispatch.service';
@@ -55,7 +55,7 @@ export class ChatDispatchController {
   }
 
   @Post('conversations')
-  createConversation(@Req() request: Request) { return this.dispatches.registerChannel('web').create(request); }
+  createConversation(@Req() request: Request, @Headers('x-chat-channel') channel?: string) { return this.dispatches.registerChannel(channel?.trim() || 'web').create(request); }
 
   @Get('conversations')
   list(@Req() request: Request, @Query() query: { cursor?: string; search?: string }) {
@@ -72,7 +72,7 @@ export class ChatDispatchController {
   recordPage(@Req() request: Request, @Param('id') id: string, @Query('section') section: ChatConversationRecordSection, @Query('cursor') cursor?: string) { return this.conversations.recordPage(request, id, section, cursor); }
 
   @Post('conversations/:id/input')
-  receive(@Req() request: Request, @Param('id') id: string, @Body() input: ChatInboundEnvelope) { return this.dispatches.receive(request, id, input); }
+  receive(@Req() request: Request, @Param('id') id: string, @Body() input: ChatInboundEnvelope, @Headers('x-chat-channel') channel?: string) { return this.dispatches.receive(request, id, input, channel?.trim() || 'web'); }
 
   @Post('conversations/:id/terminate')
   terminate(@Req() request: Request, @Param('id') id: string) {
@@ -89,8 +89,8 @@ export class ChatDispatchController {
   }
 
   @Post('dispatch')
-  dispatch(@Req() request: Request, @Body() input: DispatchChatRequest) {
-    return this.dispatches.dispatch(request, input);
+  dispatch(@Req() request: Request, @Body() input: DispatchChatRequest, @Headers('x-chat-channel') channel?: string) {
+    return this.dispatches.dispatch(request, input, channel?.trim() || 'web');
   }
 
   @Get('memories')
