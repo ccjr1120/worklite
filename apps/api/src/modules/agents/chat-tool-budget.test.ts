@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import type { ChatProjectTasksService } from './chat-project-tasks.service';
+import { localSkillId } from '../skills/local-skill-source';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
 const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn() }));
@@ -369,6 +370,69 @@ describe('native Chat progressive tool exposure', () => {
     db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills: [{ id: skill.id, name: skill.name, instructions: skill.instructions, files }] } }).run();
     return { skill, files };
   }
+  function captureModules(db: Database) {
+    const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
+    const skills = platformSkillPackages().map((pkg) => ({ ...pkg, id: localSkillId(WORKSPACE_ID, pkg.name, 'platform'), instructions: pkg.files.find((file) => file.path === 'SKILL.md')!.content }));
+    db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills } }).run();
+    return skills;
+  }
+
+  it('automatically captures every protected module and excludes a user-root namesake', async () => {
+    const { db, service } = await setup(0);
+    for (const pkg of platformSkillPackages()) {
+      const id = localSkillId(WORKSPACE_ID, pkg.name, 'platform');
+      db.insert(skillRows).values({ id, workspaceId: WORKSPACE_ID, name: pkg.name, root: 'platform', directory: pkg.name, validation: 'valid', instructions: pkg.files.find((file) => file.path === 'SKILL.md')!.content }).run();
+      db.insert(skillFiles).values(pkg.files.map((file) => ({ skillId: id, ...file }))).run();
+    }
+    db.insert(skillRows).values({ id: 'user-namesake', workspaceId: WORKSPACE_ID, name: 'worklite-agents', root: 'agents', directory: 'worklite-agents', validation: 'valid' }).run();
+    const internal = service as unknown as { captureCapabilities(transaction: Database, workspaceId: string, agentId: string): { skills: Array<{ id: string; files: unknown[] }> } };
+    const snapshot = internal.captureCapabilities(db, WORKSPACE_ID, CHAT_AGENT_ID);
+    expect(snapshot.skills.map((skill) => skill.id).sort()).toEqual(platformSkillPackages().map((pkg) => localSkillId(WORKSPACE_ID, pkg.name, 'platform')).sort());
+    expect(snapshot.skills.every((skill) => skill.files.length > 0)).toBe(true);
+  });
+
+  it('reads rules from different captured modules and executes delete_agent from its owning Skill', async () => {
+    const { db, service } = await setup(0);
+    const skills = captureModules(db);
+    const agentSkill = skills.find((skill) => skill.name === 'worklite-agents')!;
+    const chatSkill = skills.find((skill) => skill.name === 'worklite-chat')!;
+    agentSkill.files.find((file) => file.path === 'references/chat-rules/agents.md')!.content = 'Captured modular Agent rules.';
+    chatSkill.files.find((file) => file.path === 'references/chat-rules/tooling.md')!.content = 'Captured modular tooling rules.';
+    const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
+    db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills } }).run();
+    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void>; hostCommands: { run: ReturnType<typeof vi.fn> } };
+    internal.hostCommands = { run: vi.fn(async () => ({ status: 'completed', command: 'pwd', cwd: '/test', argv: ['-lc', 'pwd'], exitCode: 0, output: '/test', durationMs: 1 })) };
+    const execute = internal.executeToolCall.bind(internal);
+    vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
+      const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, String(args[5]))).get()!;
+      if (call.mcpToolName !== 'delete_agent') return execute(...args);
+      db.update(agentToolCalls).set({ status: 'completed', output: 'Deleted requested Agent.' }).where(eq(agentToolCalls.id, call.id)).run();
+    });
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('read_module', 'agent_skill', { name: 'delete_agent' }))
+      .mockResolvedValueOnce(step('discover_modules', 'discover_tools', { groups: ['terminal', 'providers', 'memory'] }))
+      .mockResolvedValueOnce(step('terminal_module', 'run_host_command', { command: 'pwd' }))
+      .mockResolvedValueOnce(step('delete_module', 'agent_skill', { name: 'delete_agent', input: { agentId: 'requested-agent' } }))
+      .mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    const calls = db.select().from(agentToolCalls).all();
+    expect(calls.every((call) => call.status === 'completed')).toBe(true);
+    expect(internal.hostCommands.run).toHaveBeenCalledOnce();
+    const read = JSON.parse(calls.find((call) => call.toolCallId === 'read_module')!.output);
+    expect(read.instructions).toContain('Captured modular Agent rules.');
+    expect(read.instructions).toContain('Captured modular tooling rules.');
+    expect(JSON.parse(calls.find((call) => call.toolCallId === 'discover_modules')!.output).toolNames).toEqual(expect.arrayContaining(['run_host_command', 'create_provider', 'save_memory']));
+    const saved = calls.find((call) => call.toolCallId === 'delete_module')!;
+    expect(saved).toMatchObject({ skillId: agentSkill.id, skillName: 'worklite-agents', scriptPath: 'scripts/delete-agent.mjs', arguments: [JSON.stringify({ agentId: 'requested-agent' })] });
+    expect(saved.packageFiles.some((file) => file.path === 'scripts/create-provider.mjs')).toBe(false);
+    expect(names(gateway.generateAgentStep.mock.calls[2][0])).toEqual(expect.arrayContaining(['run_host_command', 'create_provider', 'save_memory']));
+    for (const [request] of gateway.generateAgentStep.mock.calls) {
+      expect(request.systemPrompt).not.toContain('Captured modular Agent rules.');
+      expect(names(request)).not.toContain('delete_agent');
+    }
+  });
+
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
 
   it('executes the bound delivery tool directly and keeps the model context free of delivered content', async () => {

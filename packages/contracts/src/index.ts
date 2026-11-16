@@ -190,6 +190,26 @@ export type WorkliteUpgradeView = {
 
 export const CHAT_AGENT_ID = 'agt_system_helper_chat';
 export const WORKLITE_PLATFORM_SKILL_NAME = 'worklite-platform';
+// The legacy name remains reserved for immutable snapshots and persisted ID aliases.
+export const WORKLITE_MODULE_SKILL_NAMES = [
+  'worklite-agents',
+  'worklite-artifacts',
+  'worklite-workspace',
+  'worklite-skills',
+  'worklite-mcp-servers',
+  'worklite-providers',
+  'worklite-chat',
+  'worklite-projects',
+  'worklite-tasks',
+  'worklite-diagnostics',
+  'worklite-publishing',
+  'worklite-deployment',
+  'worklite-settings',
+  'worklite-memory',
+  'worklite-terminal',
+] as const;
+export const WORKLITE_PROTECTED_SKILL_NAMES: readonly string[] = [WORKLITE_PLATFORM_SKILL_NAME, ...WORKLITE_MODULE_SKILL_NAMES];
+
 
 export type ChatChannelView = {
   id: string;

@@ -90,7 +90,7 @@ export class UpgradesService implements OnModuleInit {
     const currentTurn = execution ? execution.modelMessages.slice(execution.modelMessages.map((message) => message.role).lastIndexOf('user')) : [];
     const currentCall = currentTurn.some((message) => message.role === 'assistant' && message.content.some((part) => part.type === 'tool-call' && part.toolCallId === call?.toolCallId));
     if (!execution || execution.status !== 'running' || !userMessage || userMessage.id !== input.userMessageId || !input.summary?.trim()
-      || call?.status !== 'running' || call.skillName !== WORKLITE_PLATFORM_SKILL_NAME || call.scriptPath !== 'scripts/redeploy.mjs' || !currentCall) {
+      || call?.status !== 'running' || ![WORKLITE_PLATFORM_SKILL_NAME, 'worklite-deployment'].includes(call.skillName ?? '') || call.scriptPath !== 'scripts/redeploy.mjs' || !currentCall) {
       throw new BadRequestException('Redeployment requires the current server-bound Chat user request.');
     }
     const [chat] = await this.db.select({ id: externalChats.id }).from(externalChats).where(eq(externalChats.executionId, execution.id)).limit(1);

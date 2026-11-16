@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Request } from 'express';
 import type { AgentView, CreateAgentRequest, ModelProviderView, UpdateAgentRequest } from '@worklite/contracts';
-import { CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, CHAT_TURN_NOTIFICATION_SOUNDS, WORKLITE_PLATFORM_SKILL_NAME } from '@worklite/contracts';
+import { CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, CHAT_TURN_NOTIFICATION_SOUNDS, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 import { agentExecutions, chatConfigurations, agentMcpServers, agentVersions, agents, agentSkills, mcpServers, scheduledAgentTasks, skills, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
@@ -336,7 +336,7 @@ export class AgentsService {
         : Promise.resolve([]),
     ]);
     if (skillIds && skillRows.length !== skillIds.length) throw new BadRequestException('One or more selected Skills are not available in this workspace.');
-    if (skillRows.some((skill) => skill.name === WORKLITE_PLATFORM_SKILL_NAME)) throw new BadRequestException('The worklite-platform Skill is reserved for Chat.');
+    if (skillRows.some((skill) => WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.name))) throw new BadRequestException('WorkLite module Skills are reserved for Chat.');
     const invalidSkill = skillRows.find((skill) => skill.validation !== 'valid');
     if (invalidSkill) throw new BadRequestException(invalidSkill.validationReason ?? `Skill ${invalidSkill.name} is invalid.`);
     if (mcpServerIds && mcpRows.length !== mcpServerIds.length) throw new BadRequestException('One or more selected MCP servers are not available in this workspace.');
@@ -386,7 +386,7 @@ export class AgentsService {
       providerId: row.providerId,
       providerName,
       // Chat exposes only its protected platform Skill; legacy Chat Skill/MCP assignment rows are not shown.
-      skills: (assignments.skillsByAgent.get(row.id) ?? []).filter((skill) => row.id !== CHAT_AGENT_ID || skill.name === WORKLITE_PLATFORM_SKILL_NAME),
+      skills: (assignments.skillsByAgent.get(row.id) ?? []).filter((skill) => row.id !== CHAT_AGENT_ID || WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.name)),
       mcpServers: row.id === CHAT_AGENT_ID ? [] : assignments.mcpServersByAgent.get(row.id) ?? [],
       updatedAt: row.updatedAt.toISOString(),
     };

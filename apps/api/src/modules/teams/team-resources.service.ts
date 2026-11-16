@@ -32,7 +32,7 @@ import type {
   UsageRow,
   WorkspaceSettingsView,
 } from '@worklite/contracts';
-import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, WORKLITE_PLATFORM_SKILL_NAME } from '@worklite/contracts';
+import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, WORKLITE_PLATFORM_SKILL_NAME, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 import {
   agentExecutions,
   agentMcpServers,
@@ -45,7 +45,8 @@ import {
   chatConfigurations,
   mcpServers,
   modelProviders,
-  platformSkillPackageFiles,
+  platformSkillPackages,
+  legacyPlatformSkillPackageFiles,
   skillFiles,
   skills,
   skillIdAliases,
@@ -514,12 +515,14 @@ export class WorkspaceResourcesService {
       const key = `${skipped.root}\0${skipped.directory}`;
       if (!desired.has(key)) desired.set(key, { directory: skipped.directory, root: skipped.root, invalidReason: skipped.reason });
     }
-    const platformCoreDirectory = skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME);
+    // User-root name collisions must never shadow a protected module's executable contracts.
     const platformRootScan = scan.roots.find((root) => root.kind === 'platform');
-    const platformCorePackage = platformRootScan?.packages.find((skillPackage) => skillPackage.directory === platformCoreDirectory);
-    const platformCoreSkipped = platformRootScan?.skipped.find((item) => item.directory === platformCoreDirectory);
-    if (platformCorePackage) desired.set(`platform\0${platformCoreDirectory}`, { directory: platformCoreDirectory, root: 'platform', package: platformCorePackage });
-    else if (platformCoreSkipped) desired.set(`platform\0${platformCoreDirectory}`, { directory: platformCoreDirectory, root: 'platform', invalidReason: platformCoreSkipped.reason });
+    for (const directory of WORKLITE_PROTECTED_SKILL_NAMES) {
+      const pkg = platformRootScan?.packages.find((item) => item.directory === directory);
+      const skipped = platformRootScan?.skipped.find((item) => item.directory === directory);
+      if (pkg) desired.set(`platform\0${directory}`, { directory, root: 'platform', package: pkg });
+      else if (skipped) desired.set(`platform\0${directory}`, { directory, root: 'platform', invalidReason: skipped.reason });
+    }
 
     for (const item of desired.values()) {
       const id = localSkillId(workspaceId, item.directory, item.root);
@@ -692,14 +695,19 @@ export class WorkspaceResourcesService {
       .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted'), eq(auditLogs.resource, coreSkillId))).limit(1);
     if (deleted) return;
     const platformRoot = platformSkillRootDirectory();
-    const directory = skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME);
-    const desiredFiles = platformSkillPackageFiles();
-    const written = await writeSkillDirectory(platformRoot, directory, desiredFiles);
-    if (written === 'created') return;
     const current = await scanLocalSkillRoot(platformRoot, 'platform');
-    const currentPackage = current.packages.find((skillPackage) => skillPackage.directory === directory);
-    if (currentPackage && samePlatformSkillFiles(currentPackage.files, desiredFiles)) return;
-    await replaceSkillDirectory(platformRoot, directory, desiredFiles);
+    // Install modules before replacing the old aggregate with an inert compatibility marker.
+    const packages = [...platformSkillPackages(), { name: WORKLITE_PLATFORM_SKILL_NAME, files: legacyPlatformSkillPackageFiles() }];
+    const deletedIds = new Set((await this.db.select({ id: auditLogs.resource }).from(auditLogs)
+      .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted')))).map((row) => row.id));
+    for (const pkg of packages) {
+      const directory = skillDirectoryName(pkg.name);
+      if (deletedIds.has(localSkillId(workspaceId, directory, 'platform'))) continue;
+      const currentPackage = current.packages.find((item) => item.directory === directory);
+      if (currentPackage && samePlatformSkillFiles(currentPackage.files, pkg.files)) continue;
+      const written = await writeSkillDirectory(platformRoot, directory, pkg.files);
+      if (written !== 'created') await replaceSkillDirectory(platformRoot, directory, pkg.files);
+    }
   }
 
   private async migrateLegacySkills(workspaceId: string): Promise<Map<string, { currentId: string; name: string }>> {
@@ -789,7 +797,7 @@ export class WorkspaceResourcesService {
 
       const [configuration] = transaction.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspaceId)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
       const currentSkills = transaction.select({ id: skills.id, name: skills.name, instructions: skills.instructions, root: skills.root, directory: skills.directory }).from(skills).where(eq(skills.workspaceId, workspaceId)).all();
-      const platformIds = new Set(currentSkills.filter((skill) => skill.root === 'platform' && skill.directory === skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME)).map((skill) => skill.id));
+      const platformIds = new Set(currentSkills.filter((skill) => skill.root === 'platform' && WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.directory)).map((skill) => skill.id));
       if (configuration) {
         const skillIds = mapSkillIds(configuration.skillIds, mapping).filter((id) => id !== 'sk_worklite_platform' && !platformIds.has(id));
         if (!sameStringList(skillIds, configuration.skillIds)) transaction.update(chatConfigurations).set({ skillIds }).where(and(eq(chatConfigurations.workspaceId, workspaceId), eq(chatConfigurations.revision, configuration.revision))).run();
@@ -898,9 +906,8 @@ export class WorkspaceResourcesService {
   async skills(request: Request, workspaceSlug: string): Promise<SkillView[]> {
     const team = await this.workspaces.getWorkspace(request, workspaceSlug);
     const sync = await this.syncLocalSkills(team.id);
-    const coreDirectory = skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME);
     const rows = (await this.db.select().from(skills).where(eq(skills.workspaceId, team.id)).orderBy(desc(skills.updatedAt)))
-      .filter((row) => row.root !== 'platform' || row.directory !== coreDirectory);
+      .filter((row) => row.root !== 'platform' || !WORKLITE_PROTECTED_SKILL_NAMES.includes(row.directory));
     const files = rows.length === 0 ? [] : await this.db.select().from(skillFiles).where(inArray(skillFiles.skillId, rows.map((row) => row.id))).orderBy(asc(skillFiles.path));
     const bySkill = new Map<string, PackageFile[]>();
     for (const file of files) bySkill.set(file.skillId, [...(bySkill.get(file.skillId) ?? []), { path: file.path, content: file.content }]);
@@ -931,8 +938,8 @@ export class WorkspaceResourcesService {
     if (!name) throw new BadRequestException('Skill name is required.');
     const files = validatePackageFiles(input.files);
     const packageName = skillFrontmatter(files).name?.trim() || name;
-    if (skillNameKey(packageName) === skillNameKey(WORKLITE_PLATFORM_SKILL_NAME)) {
-      throw new ConflictException(`The Skill name "${WORKLITE_PLATFORM_SKILL_NAME}" is reserved for WorkLite.`);
+    if (WORKLITE_PROTECTED_SKILL_NAMES.some((reserved) => skillNameKey(packageName) === skillNameKey(reserved) || skillDirectoryName(name) === reserved)) {
+      throw new ConflictException(`The Skill name "${packageName}" or directory "${skillDirectoryName(name)}" is reserved for WorkLite.`);
     }
     const base = skillDirectoryName(name);
     await this.syncLocalSkills(workspaceId);
@@ -1305,8 +1312,7 @@ export class WorkspaceResourcesService {
       this.db.select().from(workspaceSettings).where(eq(workspaceSettings.workspaceId, workspace.id)).limit(1),
       this.db.select({ id: wechatOfficialAccounts.id, displayName: wechatOfficialAccounts.displayName, status: wechatOfficialAccounts.status }).from(wechatOfficialAccounts).where(eq(wechatOfficialAccounts.workspaceId, workspace.id)),
     ]);
-    const coreDirectory = skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME);
-    const visibleSkillRows = skillRows.filter((row) => row.root !== 'platform' || row.directory !== coreDirectory);
+    const visibleSkillRows = skillRows.filter((row) => row.root !== 'platform' || !WORKLITE_PROTECTED_SKILL_NAMES.includes(row.directory));
 
     const snapshot = {
       workspace: { id: workspace.id, slug: workspace.slug, name: workspace.name },
@@ -1317,7 +1323,7 @@ export class WorkspaceResourcesService {
           chatHostTools: ['run_host_command'],
           chatDirectTools: ['update_plan', 'ask_user', 'run_host_command'],
           chatProjectTaskDispatch: 'Chat creates no project tasks; project work goes through dispatch_task to a Coder, and historical Chat project tasks stay readable',
-          chatPlatformTools: 'one typed tool per protected worklite-platform script, declared in scripts/tools.json, plus the runtime run_host_command terminal tool',
+          chatPlatformTools: 'one typed tool per protected module Skill script, declared in scripts/tools.json, plus the runtime run_host_command terminal tool',
           chatCustomSkillsAndMcp: 'not selectable; neither the Chat model loop nor its project executors receive custom Skills or MCP servers',
           repairDispatchTool: 'dispatch_task',
           repairDispatchRoute: 'POST /chat/dispatch',
@@ -1386,8 +1392,8 @@ export class WorkspaceResourcesService {
             directHostTools: 'run_host_command provides arbitrary local terminal execution with no command allow-list',
             customSkillExecution: false,
             directMcpCalls: false,
-            platformTools: 'typed protected worklite-platform tools plus the runtime run_host_command terminal tool',
-            coderCapabilities: 'Chat receives selected Skill instructions and files in its turn snapshot; worklite-platform enables run_host_command. Arbitrary Skill scripts and direct user MCP calls stay unavailable. Project executors use native tools, receive no Skills from Chat, and Claude Code tasks receive the MCP servers declared in Chat configuration.',
+            platformTools: 'typed protected module Skill tools plus the runtime run_host_command terminal tool',
+            coderCapabilities: 'Chat receives selected Skill instructions and files in its turn snapshot; worklite-terminal enables run_host_command. Arbitrary Skill scripts and direct user MCP calls stay unavailable. Project executors use native tools, receive no Skills from Chat, and Claude Code tasks receive the MCP servers declared in Chat configuration.',
             codingTarget: 'dispatch_task to a Coder (QuickCoder by default)',
             localCommandTarget: 'run_host_command for everyday installs, system/version/CLI queries, ordinary file management and short local scripts; dispatch_task to a Coder for writing or changing code, repository-wide investigation, cross-file changes, validation/build/test and deployment',
             collaborationTarget: 'Chat-dispatched Coder Run operated from its Chat task card',

@@ -8,3 +8,4 @@ export * from './packed-json';
 export * from './stored-arrays';
 export * from './maintenance-worker';
 export * from './migrate-codex-providers';
+export { platformSkillPackages, legacyPlatformSkillPackageFiles } from './platform-skills';
