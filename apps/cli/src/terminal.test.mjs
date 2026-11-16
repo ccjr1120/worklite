@@ -110,6 +110,51 @@ test('scrolling away from the bottom holds position as more tokens arrive', () =
   mockInput.pressKey('END', { ctrl: true }); await flush(); expect(ui.scroll.scrollTop).toBeGreaterThan(20);
 }));
 
+test('hidden message scrollbars retain full viewport width, wheel scrolling and keyboard navigation after resize', () => screen(async ({ ui, flush, mockInput, mockMouse, resize, captureCharFrame }) => {
+  ui.chunk(Array.from({ length: 80 }, (_, i) => `message-line-${i}`).join('\n')); ui.finish(); await flush();
+  const checkBars = () => {
+    expect(ui.scroll.verticalScrollBar.visible).toBe(false); expect(ui.scroll.horizontalScrollBar.visible).toBe(false);
+    expect(ui.scroll.viewport.width).toBe(ui.scroll.width);
+  };
+  checkBars(); expect(captureCharFrame()).toContain('message-line-79');
+  const bottom = ui.scroll.scrollTop;
+  await mockMouse.scroll(ui.scroll.x + 2, ui.scroll.y + 2, 'up'); await flush();
+  expect(ui.scroll.scrollTop).toBeLessThan(bottom);
+  mockInput.pressKey('HOME', { ctrl: true }); await flush(); expect(captureCharFrame()).toContain('message-line-0');
+  mockInput.pressKey('\x1b[6~'); await flush(); expect(ui.scroll.scrollTop).toBeGreaterThan(0);
+  mockInput.pressKey('\x1b[5~'); await flush(); expect(ui.scroll.scrollTop).toBe(0);
+  resize(38, 12); await flush(); checkBars();
+  mockInput.pressKey('END', { ctrl: true }); await flush(); expect(captureCharFrame()).toContain('message-line-79');
+  checkBars();
+}));
+
+test('long input scrolls without a scrollbar and keeps every pasted line', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
+  const draft = Array.from({ length: 20 }, (_, i) => `draft-line-${i}`).join('\n');
+  await mockInput.pasteBracketedText(draft); await flush();
+  expect(ui.editor.plainText).toBe(draft); expect(ui.editor.scrollY).toBeGreaterThan(0);
+  expect(captureCharFrame()).toContain('draft-line-19');
+  const editorRows = captureCharFrame().split('\n').slice(ui.editor.y, ui.editor.y + ui.editor.height);
+  for (const row of editorRows) expect(row[ui.editor.x + ui.editor.width - 1]).toBe(' ');
+  expect(ui.editor.getChildren()).toHaveLength(0);
+  for (let i = 0; i < 20; i++) mockInput.pressArrow('up');
+  await flush(); expect(ui.editor.scrollY).toBe(0); expect(captureCharFrame()).toContain('draft-line-0');
+  expect(ui.editor.plainText).toBe(draft); expect(ui.editor.getChildren()).toHaveLength(0);
+}));
+
+test('overflowing session and question lists hide indicators while keeping every choice reachable', () => screen(async ({ ui, mockInput, flush, captureCharFrame, lines }) => {
+  let selected;
+  const items = Array.from({ length: 12 }, (_, i) => ({ id: String(i), title: `session-${i}` }));
+  ui.showSessions({ items }, { onSelect: (id) => { selected = id; } }); await flush();
+  expect(ui.select.showScrollIndicator).toBe(false);
+  for (let i = 0; i < 11; i++) mockInput.pressArrow('down');
+  await flush(); expect(captureCharFrame()).toContain('session-11'); mockInput.pressEnter(); expect(selected).toBe('11');
+  ui.showQuestion({ question: '选择', options: items.map((item) => item.title) }); await flush();
+  expect(ui.select.showScrollIndicator).toBe(false);
+  ui.select.setSelectedIndex(0);
+  for (let i = 0; i < 11; i++) mockInput.pressArrow('down');
+  await flush(); expect(captureCharFrame()).toContain('session-11'); mockInput.pressEnter(); expect(lines).toEqual(['12']);
+}));
+
 test('short narrow terminals retain composer, menu and editable CJK text after resize', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
   ui.chunk('长消息\n'.repeat(40)); ui.finish(); resize(38, 12); await flush();
   await mockInput.typeText('/res'); await flush(); const frame = captureCharFrame();

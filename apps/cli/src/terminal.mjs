@@ -52,7 +52,7 @@ export class OpenTuiTerminal {
     this.header.add(new TextRenderable(r, { content: 'WorkLite', fg: c.text, attributes: 1 }));
     this.root.add(this.header);
     this.scroll = new ScrollBoxRenderable(r, { id: 'messages', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
-      contentOptions: { flexDirection: 'column', gap: 1 }, verticalScrollbarOptions: { trackOptions: { backgroundColor: c.bg, foregroundColor: c.border } },
+      contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
     this.root.add(this.scroll);
     this.messageList = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, gap: 1 });
@@ -62,7 +62,7 @@ export class OpenTuiTerminal {
     this.scroll.add(this.status);
     this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, backgroundColor: c.panel, paddingLeft: 1, paddingRight: 1 });
     this.overlayTitle = new TextRenderable(r, { fg: c.muted, height: 1 }); this.overlay.add(this.overlayTitle);
-    this.select = new SelectRenderable(r, { id: 'selection', height: 4, width: '100%', showDescription: false, showScrollIndicator: true,
+    this.select = new SelectRenderable(r, { id: 'selection', height: 4, width: '100%', showDescription: false, showScrollIndicator: false,
       backgroundColor: c.panel, textColor: c.text, selectedBackgroundColor: c.selected, selectedTextColor: c.accent,
       descriptionColor: c.muted, selectedDescriptionColor: c.text, wrapSelection: true,
     });
