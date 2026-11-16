@@ -427,3 +427,30 @@ for (const format of ['note', 'progress']) test(`${format} delivery echoes rende
   transcript.snapshot(view('completed', [delivered, message('short', '已准')]));
   assert.equal(output, '已准备完成已准备好其他内容已准');
 });
+
+test('/history replays each role through the same renderer as resumed and live messages', async (t) => {
+  const f = await fixture(t, { initial: view('waiting_for_input', [message('user', '历史输入\n第二行', 'user'), message('reply', '历史回复')], { pendingQuestion: { id: 'question', question: '继续？', options: ['继续'] } }) });
+  const input = new PassThrough(), output = new PassThrough(); input.isTTY = output.isTTY = true;
+  const notices = [], replies = [], questions = [];
+  let terminal, resets = 0;
+  const result = run(parseArgs(['--resume', 'chat-1']), { input, output, env: { WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory }, terminalFactory: () => {
+    terminal = { start() {}, close() {}, finish() {}, setBusy() {}, print: (text) => notices.push(text), updateMessage: (message) => replies.push(message), showQuestion: (question) => questions.push(question), resetConversation: () => { resets++; } };
+    return terminal;
+  } });
+  t.after(() => terminal?.onLine('/exit'));
+  await waitFor(() => replies.length === 1 && questions.length === 1);
+  await terminal.onLine('/history');
+  await waitFor(() => questions.length === 2);
+  assert.equal(resets, 1);
+  assert.equal(notices.filter((text) => text === '> 历史输入\n第二行').length, 2);
+  assert.equal(replies.length, 2); assert.equal(replies.at(-1).content, '历史回复');
+  assert.equal(notices.some((text) => text.includes('历史回复')), false);
+  await terminal.onLine('/exit'); assert.equal(await result, 0);
+});
+
+test('plain pending questions without a saved assistant message use the reply marker', async (t) => {
+  const f = await fixture(t, { initial: view('waiting_for_input', [], { pendingQuestion: { id: 'q', question: '继续执行？', options: [] } }) });
+  const ui = await interactiveFixture(t, f, ['chat', '--plain']);
+  ui.line('开始'); await waitFor(() => ui.text().includes('• 继续执行？'));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});

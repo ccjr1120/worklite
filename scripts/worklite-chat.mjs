@@ -87,7 +87,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     questionSignature = signature;
     const shown = [...transcript.messages.values()].find((message) => message.content?.includes(q.question));
     if (terminal.showQuestion) { terminal.showQuestion(q, { questionShown: Boolean(shown) }); return; }
-    if (!shown) terminal.print(q.question);
+    if (!shown) { terminal.chunk(q.question); terminal.finish(); }
     if (q.options?.length) {
       const optionsShown = q.options.every((option, i) => shown?.content.includes(`${i + 1}. ${option}`));
       terminal.print((optionsShown ? '' : q.options.map((option, i) => `  ${i + 1}. ${option}`).join('\n') + '\n') + '输入序号或直接回答。');
@@ -151,7 +151,11 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       else if (command === '/more') { if (page?.nextCursor) await showSessions(page.nextCursor); else terminal.print('没有下一页。'); }
       else if (command === '/history') {
         if (!conversation.id) terminal.print('当前是新会话。');
-        else { const view = await conversation.refresh(signal); terminal.print(view.messages.map((message) => message.role === 'user' ? `> ${message.content}` : message.content).join('\n\n')); }
+        else {
+          const view = await conversation.refresh(signal);
+          stopWatch(); terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
+          transcript.snapshot(view, { showUsers: true }); transcript.finish(); watch();
+        }
       } else if (command === '/resume') {
         if (!arg) { search = ''; await showSessions(); }
         else {

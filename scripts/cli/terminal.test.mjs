@@ -68,3 +68,27 @@ test('plain mode avoids escape codes and accepts backslash continuation', (t) =>
   input.write('one\\\ntwo\n'); terminal.chunk('hello'); terminal.finish();
   assert.deepEqual(lines, ['one\ntwo']); assert.equal(rendered.includes('\x1b'), false);
 });
+
+test('plain replies keep one marker across split chunks and preserve Markdown interiors', (t) => {
+  const input = new PassThrough(), output = new PassThrough();
+  let rendered = ''; output.on('data', (chunk) => { rendered += chunk; });
+  const ui = new ChatTerminal({ input, output, plain: true });
+  t.after(() => ui.close());
+  ui.print('> 用户第一行\n第二行');
+  for (const chunk of ['回', '复\n', '\n```js\nconst x = 1;\n```\n', '| A | B |\n| - | - |\n| 1 | 2 |\n', '- 原有列表\n  - 嵌套']) ui.chunk(chunk);
+  ui.finish();
+  assert.equal(rendered, '> 用户第一行\n  第二行\n• 回复\n\n  ```js\n  const x = 1;\n  ```\n  | A | B |\n  | - | - |\n  | 1 | 2 |\n  - 原有列表\n    - 嵌套\n');
+  assert.equal(rendered.includes('\x1b'), false);
+});
+
+test('plain opening lists wait for a split marker and do not gain a second bullet', (t) => {
+  const input = new PassThrough(), output = new PassThrough();
+  let rendered = ''; output.on('data', (chunk) => { rendered += chunk; });
+  const ui = new ChatTerminal({ input, output, plain: true }); t.after(() => ui.close());
+  ui.chunk('-'); assert.equal(rendered, '');
+  ui.chunk(' 项目\n  - 子项'); ui.finish();
+  ui.chunk('1'); ui.chunk('.'); ui.chunk(' 数字列表'); ui.finish();
+  ui.chunk('-'); ui.finish();
+  ui.chunk('新回复'); ui.finish();
+  assert.equal(rendered, '  - 项目\n    - 子项\n  1. 数字列表\n• -\n• 新回复\n');
+});

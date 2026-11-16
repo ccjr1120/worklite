@@ -296,3 +296,45 @@ for (const format of ['note', 'progress']) test(`${format} and its echoed final 
   expect(ui.messages).toHaveLength(1);
   expect(captureCharFrame().split('阶段已完成').length - 1).toBe(1);
 }));
+
+test('live submissions and restored history use literal user and assistant gutters', () => screen(async ({ ui, mockInput, lines, flush, captureCharFrame }) => {
+  await mockInput.pasteBracketedText('用户消息\n保持原文'); mockInput.pressEnter();
+  const history = new Transcript({ onText: (_text, message) => ui.updateMessage(message), onBoundary: () => ui.finish(), onUser: (text) => ui.print(`> ${text}`) });
+  history.snapshot({ id: 'chat', messages: [{ id: 'old-user', role: 'user', content: '历史输入' }, { id: 'old-reply', role: 'assistant', content: '历史回复' }] }, { showUsers: true }); history.finish();
+  await flush(); const frame = captureCharFrame();
+  expect(frame).toContain('> 用户消息'); expect(frame).toContain('> 历史输入'); expect(frame).toContain('• 历史回复');
+  expect(lines).toEqual(['用户消息\n保持原文']);
+  expect(ui.messages[0].body.plainText).toBe('用户消息\n保持原文');
+  expect(ui.messages[2].body.content).toBe('历史回复');
+}));
+
+test('streamed list openings switch to their native marker without duplication', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = transcriptFor(ui);
+  const update = (content) => transcript.snapshot({ id: 'chat', messages: [{ id: 'reply', role: 'assistant', content }] });
+  update('-'); await flush(); expect(ui.messages[0].marker.plainText).toBe('• ');
+  update('- 第一项\n  - 子项'); transcript.finish(); await flush();
+  const frame = captureCharFrame(); expect(frame).toContain('- 第一项'); expect(frame).toContain('- 子项');
+  expect(frame).not.toContain('•'); expect(ui.messages[0].marker.plainText).toBe('  ');
+}));
+
+test('Markdown code, tables, quotes and wrapped lines stay inside a single reply gutter', () => screen(async ({ ui, flush, captureCharFrame, resize }) => {
+  const content = '简短说明\n\n```ts\nconst answer = 42;\n```\n\n| 名称 | 值 |\n| --- | --- |\n| A | B |\n\n> 引用\n\n- 已有列表\n  - 嵌套列表';
+  ui.updateMessage({ id: 'reply', content }); ui.finish(); await flush();
+  let frame = captureCharFrame();
+  expect(frame).toContain('• 简短说明'); expect(frame).toContain('const answer = 42;');
+  expect(frame).toContain('名称'); expect(frame).toContain('引用'); expect(frame).toContain('嵌套列表');
+  expect(frame.split('•').length - 1).toBe(1); expect(ui.messages[0].body.content).toBe(content);
+  resize(38, 30); await flush(); frame = captureCharFrame();
+  expect(frame).toContain('const answer = 42;'); expect(frame).toContain('嵌套列表');
+  expect(ui.messages[0].body.width).toBeLessThan(ui.messages[0].box.width);
+}));
+
+test('monochrome messages keep their symbols without depending on color', async () => {
+  const setup = await createTestRenderer({ width: 40, height: 16 });
+  const ui = new OpenTuiTerminal(setup.renderer, { noColor: true });
+  try {
+    ui.print('> 输入'); ui.chunk('回复'); ui.finish(); await setup.flush();
+    expect(setup.captureCharFrame()).toContain('> 输入'); expect(setup.captureCharFrame()).toContain('• 回复');
+    expect(ui.colors.accent).toBe(ui.colors.text);
+  } finally { ui.close(); await ui.whenClosed; }
+});

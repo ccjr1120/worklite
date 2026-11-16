@@ -187,13 +187,17 @@ export class OpenTuiTerminal {
   createMessage(role, content = '') {
     this.welcome.visible = false;
     const c = this.colors, r = this.renderer;
-    const box = new BoxRenderable(r, { id: this.id('message'), flexDirection: 'column', flexShrink: 0, width: '100%', paddingLeft: 1,
-      border: ['left'], borderColor: role === 'user' ? c.accent : c.border, paddingTop: 0, paddingBottom: 0,
-    });
-    const body = role === 'user' ? new TextRenderable(r, { content, fg: c.text, wrapMode: 'word', width: '100%' })
-      : new MarkdownRenderable(r, { content, fg: c.text, width: '100%', syntaxStyle: this.syntax, conceal: true, streaming: true,
+    const box = new BoxRenderable(r, { id: this.id('message'), flexDirection: 'row', flexShrink: 0, width: '100%' });
+    // A separate gutter keeps the source, Markdown nesting and wrapped lines intact.
+    const marker = new TextRenderable(r, { content: role === 'user' ? '> ' : '• ', fg: c.accent, width: 2, flexShrink: 0 });
+    const bodyOptions = { fg: c.text, flexGrow: 1, flexBasis: 0, minWidth: 0 };
+    const body = role === 'user' ? new TextRenderable(r, { ...bodyOptions, content, wrapMode: 'word' })
+      : new MarkdownRenderable(r, { ...bodyOptions, content, syntaxStyle: this.syntax, conceal: true, streaming: true,
         tableOptions: { style: 'columns', widthMode: 'full', wrapMode: 'word' },
         renderBlock: (block, context) => {
+          // Native lists already have markers. This also updates when an incomplete
+          // streamed paragraph becomes a list, without inserting text into Markdown.
+          if (block.index === 0) marker.content = block.kind === 'list' ? '  ' : '• ';
           if (block.kind !== 'code') return undefined;
           const code = context.defaultRender();
           if (!code) return undefined;
@@ -201,8 +205,8 @@ export class OpenTuiTerminal {
           panel.add(code); return panel;
         },
       });
-    box.add(body); this.messageList.add(box);
-    const item = { box, body, role }; this.messages.push(item); return item;
+    box.add(marker); box.add(body); this.messageList.add(box);
+    const item = { box, marker, body, role }; this.messages.push(item); return item;
   }
   print(value = '') {
     if (this.closed) return;
@@ -263,7 +267,7 @@ export class OpenTuiTerminal {
     const optionsText = (question.options || []).map((option, i) => `${i + 1}. ${option}`).join('\n');
     const last = this.messages.findLast((message) => message.role === 'assistant');
     if (optionsText && last?.body.content === `${question.question}\n${optionsText}`) last.body.content = question.question;
-    if (!questionShown) this.print(question.question);
+    if (!questionShown) this.createMessage('assistant', terminalText(question.question)).body.streaming = false;
     const options = (question.options || []).map((option, i) => ({ name: option, description: '', value: String(i + 1) }));
     if (question.action === 'new_conversation') options.unshift({ name: '开始新会话', description: '', value: '/answer new' });
     if (question.recovery?.commandExecutionId) options.push({ name: '接管执行', description: '', value: '/answer adopt' });

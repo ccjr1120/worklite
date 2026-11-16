@@ -14,12 +14,39 @@ export const COMMANDS = {
 // eslint-disable-next-line no-control-regex
 export const terminalText = (value) => stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n')).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/\r\n?/g, '\n');
 
+/** One display marker per reply, with a hanging indent for its Markdown body.
+ * Buffer only an ambiguous opening list marker, never an entire streamed line. */
+export class ReplyText {
+  constructor() { this.reset(); }
+  reset() { this.pending = ''; this.started = false; this.lineStart = false; }
+  push(text, final = false) {
+    let content = text;
+    let prefix = '';
+    if (!this.started) {
+      this.pending += text;
+      if (final && !this.pending) return '';
+      const first = this.pending.trimStart();
+      if (!final && (!first || /^(?:[-+*•]|\d+[.)]?)$/.test(first))) return '';
+      content = this.pending; this.pending = ''; this.started = true;
+      prefix = first && !/^(?:[-+*•]|\d+[.)])[ \t\n]/.test(first) ? '• ' : '  ';
+    }
+    let output = prefix;
+    for (const char of content) {
+      if (this.lineStart && char !== '\n') output += '  ';
+      output += char; this.lineStart = char === '\n';
+    }
+    return output;
+  }
+  finish() { const tail = this.push('', true); this.reset(); return tail; }
+}
+
 export class ChatTerminal {
   constructor({ input = process.stdin, output = process.stdout, plain = false, noColor = false, env = process.env } = {}) {
     this.input = input; this.output = output;
     this.rich = !plain && input.isTTY && output.isTTY && env.TERM !== 'dumb';
     this.color = this.rich && !noColor && !env.NO_COLOR;
     this.tail = ''; this.pending = ''; this.busy = false; this.active = false; this.closed = false;
+    this.replyText = new ReplyText();
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
   }
   paint(text, code) { return this.color ? `\x1b[${code}m${text}\x1b[0m` : text; }
@@ -38,15 +65,20 @@ export class ChatTerminal {
   }
   print(text = '') {
     if (this.closed) return;
+    const suffix = this.replyText.finish();
+    if (this.rich) this.pending += suffix;
+    else if (suffix) this.output.write(suffix);
     this.flush(); this.erase();
     if (this.tail) { this.output.write(`${this.tail}\n`); this.tail = ''; }
-    this.output.write(`${terminalText(text)}\n`);
+    const clean = terminalText(text);
+    this.output.write(`${clean.startsWith('> ') ? clean.replaceAll('\n', '\n  ') : clean}\n`);
     this.redraw();
   }
   chunk(text) {
     if (this.closed) return;
-    if (!this.rich) { this.output.write(terminalText(text)); return; }
-    this.pending += terminalText(text);
+    const content = this.replyText.push(terminalText(text));
+    if (!this.rich) { this.output.write(content); return; }
+    this.pending += content;
     this.timer ??= setTimeout(() => this.flush(), 32);
   }
   flush() {
@@ -59,7 +91,9 @@ export class ChatTerminal {
     this.redraw();
   }
   finish() {
-    if (!this.rich) { if (!this.closed) this.output.write('\n'); return; }
+    const suffix = this.replyText.finish();
+    if (!this.rich) { if (!this.closed) this.output.write(`${suffix}\n`); return; }
+    this.pending += suffix;
     this.flush(); this.erase();
     if (this.tail) this.output.write(`${this.tail}\n`);
     this.tail = ''; this.redraw();
