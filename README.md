@@ -22,8 +22,9 @@ worklite restart
 CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。已有 `worklite` 命令直接使用更新后的脚本；尚未安装时执行 `node scripts/install-command.mjs`。服务端及单次/JSON 模式继续使用 Node.js 22+。
 
 ```sh
-worklite                              # 进入交互对话，恢复上次 CLI 会话
+worklite                              # 进入空的新对话
 worklite chat --new                    # 新会话
+worklite chat --continue               # 恢复上次 CLI 会话
 worklite sessions                     # 查看会话 ID
 worklite chat --resume <ID>            # 恢复指定会话
 worklite status                       # 检查连接
@@ -50,7 +51,7 @@ worklite --help
 
 追问显示可选择的选项，输入为空时 ↑↓ 选择、Enter 确认，也可输入序号或直接回答。`/sessions` 打开会话选择器，可输入文字筛选当前页、↑↓ 选择、Enter 恢复，Esc 返回原草稿；`/sessions 关键词` 搜索服务端会话。其他渠道的会话可以查看；服务端仍按原有渠道规则限制发送，CLI 不会绕过该限制。连接断开后会按事件游标重连并去重，重试耗尽时可用 `/retry`，不会自动重启模型任务。OpenTUI 在独立的全屏区域显示对话，退出时恢复原终端；消息在应用内滚动。`--plain` 保留线性文本交互。
 
-脚本调用使用 `-p` / `--print`，回复后退出；stdin 或 stdout 不是终端时也自动进入单次模式。单次模式默认新建会话，显式加 `--continue` 恢复上次 CLI 会话，或加 `--resume <ID>` 指定会话。
+脚本调用使用 `-p` / `--print`，回复后退出；stdin 或 stdout 不是终端时也自动进入单次模式。交互和单次模式每次启动都默认进入新对话，首次发送消息时创建服务端会话；显式加 `--continue` 恢复上次 CLI 会话，或加 `--resume <ID>` 指定会话。
 
 ```sh
 worklite chat -p "总结今天的任务"

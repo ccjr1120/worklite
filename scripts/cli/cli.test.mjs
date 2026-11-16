@@ -286,19 +286,71 @@ async function waitFor(predicate) {
   while (!predicate()) { if (Date.now() > until) throw new Error('Timed out waiting for interactive state'); await delay(5); }
 }
 
-async function interactiveFixture(t, f) {
+async function interactiveFixture(t, f, args = []) {
   const previousTerm = process.env.TERM; process.env.TERM = 'xterm';
   t.after(() => { if (previousTerm === undefined) delete process.env.TERM; else process.env.TERM = previousTerm; });
   const input = new PassThrough(), output = new PassThrough(), errorOutput = new PassThrough();
   input.isTTY = output.isTTY = true; output.columns = 60; input.setRawMode = (value) => { input.isRaw = value; };
   let text = ''; output.on('data', (chunk) => { text += chunk; });
   const key = (text, name = '', extra = {}) => input.emit('keypress', text, { name, sequence: text, ...extra });
-  const line = (text) => { key(text); key('\r', 'return'); };
-  const result = run(parseArgs(['chat', '--new']), { input, output, errorOutput, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
+  const line = args.includes('--plain') ? (text) => input.write(`${text}\n`) : (text) => { key(text); key('\r', 'return'); };
+  const result = run(parseArgs(args), { input, output, errorOutput, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
   t.after(() => line('/exit'));
-  await waitFor(() => input.listenerCount('keypress') > 0);
+  await waitFor(() => input.listenerCount(args.includes('--plain') ? 'data' : 'keypress') > 0);
   return { input, key, line, result, text: () => text };
 }
+
+test('interactive launches start empty each time despite a saved session', async (t) => {
+  for (const args of [[], ['chat'], ['chat', '--plain'], ['chat', '--new']]) await t.test(args.join(' ') || 'worklite', async (t) => {
+    const f = await fixture(t, { initial: view('completed', [message('old', 'previous conversation')]) });
+    const store = new SessionStore(f.baseUrl, f.directory); store.save('chat-1');
+    for (let launch = 0; launch < 2; launch++) {
+      const callOffset = f.calls.length;
+      const ui = await interactiveFixture(t, f, args);
+      assert.deepEqual(f.calls.slice(callOffset).map((call) => call.path), ['/api/health']);
+      assert.doesNotMatch(ui.text(), /previous conversation|已恢复/);
+      ui.line('/history'); await waitFor(() => ui.text().includes('当前是新会话。'));
+      ui.line('fresh message'); await waitFor(() => ui.text().includes('previous conversation'));
+      assert.equal(f.calls.slice(callOffset).find((call) => call.path.endsWith('/dispatch')).body.executionId, null);
+      assert.equal(store.load(), 'chat-1');
+      ui.line('/exit'); assert.equal(await ui.result, 0);
+    }
+  });
+});
+
+test('interactive explicit continue and resume still restore history and send to the selected session', async (t) => {
+  for (const args of [['--continue'], ['-c'], ['--resume', 'chat-1'], ['-r', 'chat-1']]) await t.test(args.join(' '), async (t) => {
+    const f = await fixture(t, { initial: view('completed', [message('old', 'restored history')]) });
+    new SessionStore(f.baseUrl, f.directory).save(args.includes('--continue') || args.includes('-c') ? 'chat-1' : 'another-session');
+    const ui = await interactiveFixture(t, f, args);
+    assert.match(ui.text(), /restored history/);
+    await waitFor(() => ui.text().includes('restored history') && f.calls.filter((call) => call.path.endsWith('/chat-1')).length >= 2);
+    ui.line('follow up'); await waitFor(() => f.calls.some((call) => call.path.endsWith('/dispatch')));
+    assert.equal(f.calls.find((call) => call.path.endsWith('/dispatch')).body.executionId, 'chat-1');
+    ui.line('/exit'); assert.equal(await ui.result, 0);
+  });
+});
+
+test('opening and leaving a blank conversation preserves the explicit continue record even if it is stale', async (t) => {
+  const f = await fixture(t, { getError: 404 });
+  const store = new SessionStore(f.baseUrl, f.directory); store.save('chat-1');
+  const ui = await interactiveFixture(t, f);
+  ui.line('/history'); await waitFor(() => ui.text().includes('当前是新会话。'));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+  assert.equal(store.load(), 'chat-1');
+  const result = await f.execute(['chat', '--continue', '-p', 'continue']);
+  assert.equal(result.code, 1); assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
+});
+
+test('an interactive startup prompt creates a fresh conversation instead of joining saved running work', async (t) => {
+  const f = await fixture(t, { final: view('completed', [message('new', 'fresh reply')]) });
+  new SessionStore(f.baseUrl, f.directory).save('chat-1');
+  const ui = await interactiveFixture(t, f, ['chat', 'first prompt']);
+  await waitFor(() => ui.text().includes('fresh reply'));
+  assert.equal(f.calls.find((call) => call.path.endsWith('/dispatch')).body.executionId, null);
+  assert.equal(f.calls.findIndex((call) => call.path.endsWith('/dispatch')), 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
 
 test('interactive Ctrl+C during dispatch stops the accepted execution after its id arrives', async (t) => {
   const f = await fixture(t, { dispatchDelay: 100, disconnect: true });

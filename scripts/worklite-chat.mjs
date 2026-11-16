@@ -25,19 +25,14 @@ export async function readPrompt(options, input = process.stdin, signal) {
   return [options.prompt, piped].filter((value) => value?.trim()).join('\n\n');
 }
 
-async function restore(conversation, options, signal, warning, interactive) {
+async function restore(conversation, options, signal) {
   if (options.new) { conversation.fresh(); return; }
-  const id = options.resume || ((interactive || options.continue) && conversation.store.load());
+  const id = options.resume || (options.continue && conversation.store.load());
   if (!id) {
     if (options.continue) throw new CliError('没有可恢复的 CLI 会话。请先用 --new 发送消息。');
     return;
   }
-  try { await conversation.load(id, signal); }
-  catch (error) {
-    if (!options.resume && !options.continue && (error.status === 404 || /该会话已结束/.test(error.message))) {
-      conversation.fresh(); warning('上次会话已不可用，将开始新会话。');
-    } else throw error;
-  }
+  await conversation.load(id, signal);
 }
 
 export async function listSessions(client, { search, cursor, signal } = {}) {
@@ -233,7 +228,7 @@ export async function run(options = {}, { input = process.stdin, output = proces
     const prompt = await readPrompt(options, input, controller.signal);
     if (single && !prompt.trim()) throw new CliError('请提供消息，例如 worklite chat -p "你好"，或通过 stdin 输入。', 2);
     await client.request('/health', { signal: controller.signal });
-    await restore(conversation, options, controller.signal, (text) => errorOutput.write(`${text}\n`), !single);
+    await restore(conversation, options, controller.signal);
     const code = single ? await batch(conversation, options, prompt, { output, errorOutput, signal: controller.signal })
       : await interactive(conversation, options, prompt, { input, output, env, signal: controller.signal, terminalFactory });
     if (controller.signal.aborted) throw controller.signal.reason;

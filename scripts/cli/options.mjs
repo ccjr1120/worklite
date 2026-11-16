@@ -9,15 +9,15 @@ export const HELP = `WorkLite · 在终端与 Chat 对话
       worklite <命令> [选项]
 
 命令：
-  chat       进入对话；默认恢复上次 CLI 会话
+  chat       进入对话；默认新建会话
   sessions   列出会话（--search 关键词，--cursor 游标）
   status     检查服务连接
   start      启动已部署版本
   restart    重启已部署版本
 
 对话选项：
-  -n, --new          新建会话
-  -c, --continue     恢复上次 CLI 会话（单次模式默认新建）
+  -n, --new          新建会话（默认）
+  -c, --continue     恢复上次 CLI 会话
   -r, --resume ID    恢复指定会话
   -p, --print        单次执行，输出回复后退出
       --json         单次执行，输出一个 JSON 结果
