@@ -9,7 +9,7 @@ import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-q
 import { executionAgents, agentStateText } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
-  bg: '#101318', panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
+  panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -74,7 +74,7 @@ export class OpenTuiTerminal {
       string: { fg: RGBA.fromHex(c.warning) }, comment: { fg: RGBA.fromHex(c.muted), italic: true },
       number: { fg: RGBA.fromHex(c.code) }, function: { fg: RGBA.fromHex(c.code) },
     }, r.nativeScene);
-    this.root = new BoxRenderable(r, { id: 'worklite', width: '100%', height: '100%', flexDirection: 'column', backgroundColor: c.bg, paddingLeft: 0, paddingRight: 0 });
+    this.root = new BoxRenderable(r, { id: 'worklite', width: '100%', height: '100%', flexDirection: 'column', paddingLeft: 0, paddingRight: 0 });
     r.root.add(this.root);
     this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, flexDirection: 'row' });
     this.headerArt = new TextRenderable(r, { width: '100%', height: '100%', fg: c.accent, attributes: 1, wrapMode: 'none' });
@@ -140,7 +140,7 @@ export class OpenTuiTerminal {
     if (this.closed) return;
     this.sidebar.visible = this.agentRows.size > 0 && this.renderer.width >= 100;
     const width = this.renderer.width - (this.sidebar.visible ? 33 : 0);
-    const art = bannerLines(width, this.renderer.height);
+    const art = bannerLines(width);
     const depth = bannerDepth({ ...this.bannerSettings, capabilities: this.renderer.capabilities });
     this.header.height = art.length; this.headerArt.marginLeft = 0; this.headerArt.width = width;
     this.headerArt.content = depth ? new StyledText(bannerCells(art, depth).map(({ text, rgb, index }) => ({

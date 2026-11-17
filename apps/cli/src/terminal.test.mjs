@@ -161,7 +161,7 @@ test('short narrow terminals retain composer, menu and editable CJK text after r
   ui.chunk('长消息\n'.repeat(40)); ui.finish(); resize(38, 12); await flush();
   await mockInput.typeText('/res'); await flush(); const frame = captureCharFrame();
   expect(frame).toContain('/resume'); expect(frame).toContain('╭'); expect(frame).not.toContain('Enter 发送');
-  expect(ui.header.height).toBe(1); expect(ui.editor.width).toBeGreaterThan(0);
+  expect(ui.header.height).toBe(5); expect(ui.editor.width).toBeGreaterThan(0);
 }));
 
 test('clear and repeated cleanup free native nodes and preserve input history', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
@@ -470,19 +470,18 @@ test('empty filtered menus and Chat-only execution leave no phantom choices or A
   expect(captureCharFrame()).not.toContain('无匹配会话'); expect(ui.select.visible).toBe(false);
 }, { width: 120, height: 24 }));
 
-test('banner art aligns with chat and switches to a single line on narrow or short terminals', () => screen(async ({ ui, resize, flush, captureCharFrame, mockInput }) => {
+test('banner art always renders in full, centered, even on narrow or short terminals', () => screen(async ({ ui, resize, flush, captureCharFrame, mockInput }) => {
   await flush();
   expect(ui.header.height).toBe(5); expect(ui.headerArt.x).toBe(ui.chat.x);
   const art = ui.headerArt.plainText;
   expect(art).toContain('█'); expect(ui.headerArt.width).toBe(ui.chat.width);
   for (const [width, height] of [[30, 24], [120, 12], [8, 12], [6, 12]]) {
     resize(width, height); await flush();
-    expect(ui.header.height).toBe(1);
-    expect(ui.headerArt.plainText.length).toBeLessThanOrEqual(ui.chat.width);
-    expect(captureCharFrame().split('\n')[0].trim()).toBe(ui.headerArt.plainText);
+    expect(ui.header.height).toBe(5);
+    expect(ui.headerArt.plainText).toContain('█');
     expect(ui.editor.width).toBeGreaterThan(0);
   }
-  resize(120, 24); await flush(); expect(ui.headerArt.plainText).toBe(art);
+  resize(80, 24); await flush(); expect(ui.headerArt.plainText).toBe(art);
   await mockInput.typeText('/res'); await flush(); expect(captureCharFrame()).toContain('/resume');
 }));
 

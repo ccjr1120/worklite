@@ -172,7 +172,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (!text || exiting) return;
     const match = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text);
     const command = match?.[1], arg = match?.[2] || '';
-    if (command === '/exit' || command === '/quit') { exit(); return; }
+    if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
     if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter 发送 · Ctrl+J / 反斜杠+Enter 换行 · Tab 补全 · ↑↓ 历史\nF1 帮助 · 有选区时 Ctrl/Cmd+C 复制（TUI）；无选区时 Ctrl+C 清空草稿、停止或退出 · Ctrl+D 退出\n多行粘贴保持为一条消息；历史输入仅保存在当前进程内。'); return; }
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }

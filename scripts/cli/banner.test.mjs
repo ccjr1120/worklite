@@ -27,7 +27,8 @@ test('redirected, dumb, unknown, NO_COLOR and explicit no-color banners are plai
     assert.equal(renderBanner(settings), bannerLines().join('\n'));
     assert.ok(!renderBanner(settings).includes('\x1b'));
   }
-  for (const width of [6, 8, 30]) assert.ok(bannerLines(width)[0].length <= width);
+  for (const width of [6, 8, 30, 80]) assert.ok(bannerLines(width).every((line) => line.includes('█')));
+  assert.ok(bannerLines(80).every((line) => line.startsWith(' ')));
 });
 
 test('linear interactive entry uses shared art and F1 reaches help with the draft intact', () => {

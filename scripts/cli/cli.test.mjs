@@ -345,6 +345,14 @@ test('opening and leaving a blank conversation preserves the explicit continue r
   assert.equal(result.code, 1); assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
 });
 
+test('plain exit and quit behave the same as their slash commands', async (t) => {
+  for (const word of ['exit', 'quit']) await t.test(word, async (t) => {
+    const f = await fixture(t);
+    const ui = await interactiveFixture(t, f);
+    ui.line(word); assert.equal(await ui.result, 0);
+  });
+});
+
 test('an interactive startup prompt creates a fresh conversation instead of joining saved running work', async (t) => {
   const f = await fixture(t, { final: view('completed', [message('new', 'fresh reply')]) });
   new SessionStore(f.baseUrl, f.directory).save('chat-1');

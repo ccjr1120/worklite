@@ -14,9 +14,10 @@ export function bannerDepth({ output = process.stdout, env = process.env, noColo
   if (capabilities?.ansi256 || /256color/.test(env.TERM || '')) return 8;
   return 0;
 }
-export function bannerLines(width = 80, height = 24) {
-  return height >= 24 && width >= Math.max(...wordmark.map((line) => line.length))
-    ? wordmark : [width >= 12 ? '< WorkLite >' : 'WorkLite'.slice(0, Math.max(0, width))];
+export function bannerLines(width = 80) {
+  const artWidth = Math.max(...wordmark.map((line) => line.length));
+  const pad = Math.max(0, Math.floor((width - artWidth) / 2));
+  return pad ? wordmark.map((line) => ' '.repeat(pad) + line) : wordmark;
 }
 export function bannerCells(lines, depth) {
   const width = Math.max(...lines.map((line) => line.length), 1);
@@ -27,7 +28,7 @@ export function bannerCells(lines, depth) {
   }));
 }
 export function renderBanner(settings = {}) {
-  const depth = bannerDepth(settings), lines = bannerLines(settings.width, settings.height);
+  const depth = bannerDepth(settings), lines = bannerLines(settings.width);
   if (!depth) return lines.join('\n');
   return bannerCells(lines, depth).map(({ text, rgb, index }) => text === '\n' ? text
     : `\x1b[${depth === 24 ? `38;2;${rgb.join(';')}` : `38;5;${index}`}m${text}`).join('') + '\x1b[0m';
