@@ -6,10 +6,11 @@ import {
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
-import { executionAgents } from '../../../scripts/cli/agents.mjs';
+import { agentStateText, executionAgents } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
   panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
+  inputBackground: '#252b34', inputBorder: '#46505e',
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -101,22 +102,20 @@ export class OpenTuiTerminal {
     }, c);
     this.overlay.add(this.select); this.chat.add(this.overlay);
     this.queuePanel = new BoxRenderable(r, { id: 'message-queue', flexDirection: 'column', flexShrink: 0, visible: false });
-    this.queuePanel.add(new TextRenderable(r, { content: '消息队列', fg: c.muted, height: 1, flexShrink: 0 }));
+    this.queuePanel.add(new TextRenderable(r, { content: 'Queue', fg: c.muted, height: 1, flexShrink: 0 }));
     this.queueScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
     this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
-    this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.border,
+    this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.inputBorder, backgroundColor: c.inputBackground,
       paddingLeft: 0, paddingRight: 0, marginTop: 1,
     });
-    this.prompt = new TextRenderable(r, { content: '› ', fg: c.accent, width: 2, height: 1, flexShrink: 0 });
+    this.prompt = new TextRenderable(r, { content: '› ', fg: c.muted, width: 2, height: 1, flexShrink: 0 });
     this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, textColor: c.text,
-      backgroundColor: 'transparent', focusedBackgroundColor: 'transparent', focusedTextColor: c.text, cursorColor: c.accent,
+      backgroundColor: c.inputBackground, focusedBackgroundColor: c.inputBackground, focusedTextColor: c.text, cursorColor: c.text,
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
       onContentChange: () => this.changed(),
     });
-    this.editor.on('focused', () => this.updateComposerFocus());
-    this.editor.on('blurred', () => this.updateComposerFocus());
     this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
@@ -131,14 +130,11 @@ export class OpenTuiTerminal {
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
     this.capabilitiesListener = () => this.resize();
-    this.blurListener = () => { this.terminalBlurred = true; };
     this.focusListener = () => {
-      if (!this.terminalBlurred) return;
-      this.terminalBlurred = false;
-      if (this.started && !this.closed && !this.mode && !this.editor.focused && !r.currentFocusedRenderable) this.editor.focus();
+      if (this.started && !this.closed) this.editor.focus();
     };
     r.on('destroy', this.destroyListener); r.on('resize', this.resizeListener); r.on('capabilities', this.capabilitiesListener);
-    r.on('blur', this.blurListener); r.on('focus', this.focusListener);
+    r.on('focus', this.focusListener);
     this.resize();
   }
   start() {
@@ -146,10 +142,6 @@ export class OpenTuiTerminal {
     this.started = true;
     this.renderer.keyInput.on('keypress', this.keyListener);
     this.editor.focus();
-  }
-  updateComposerFocus() {
-    this.composer.borderColor = this.editor.focused ? this.colors.accent : this.colors.border;
-    this.prompt.fg = this.editor.focused ? this.colors.accent : this.colors.muted;
   }
   setModelInfo(agent) {
     if (this.closed) return;
@@ -383,7 +375,8 @@ export class OpenTuiTerminal {
         row = new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, fg: this.colors.muted });
         this.queueScroll.add(row); this.queueRows.set(entry.id, row);
       }
-      row.content = terminalText(`[${queueStatus[entry.status]}] ${entry.text}${entry.error ? ` · ${entry.error}（/retry 重试）` : ''}`);
+      const marker = entry.status === 'delivered' ? '>' : `[${queueStatus[entry.status]}]`;
+      row.content = terminalText(`${marker} ${entry.text}${entry.error ? ` · ${entry.error}（/retry 重试）` : ''}`);
     }
     this.queuePanel.visible = entries.length > 0; this.resizeQueue();
   }
@@ -398,25 +391,18 @@ export class OpenTuiTerminal {
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
-        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%' });
+        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: 2 });
         const line = new BoxRenderable(this.renderer, { flexDirection: 'row', width: '100%', height: 1, flexShrink: 0 });
         const dot = new TextRenderable(this.renderer, { content: '● ', width: 2, height: 1, flexShrink: 0, selectable: false });
         const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
-        const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'word', width: '100%', flexShrink: 0, visible: false });
+        const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
         line.add(dot); line.add(title); box.add(line); box.add(detail); this.agentScroll.add(box);
-        row = { box, line, dot, title, detail, expanded: false }; this.agentRows.set(agent.id, row);
-        line.onMouseDown = (event) => { row.dragged = false; if (event.button === 0) event.preventDefault(); };
-        line.onMouseDrag = () => { row.dragged = true; };
-        line.onMouseUp = (event) => {
-          if (event.button !== 0 || event.isDragging || row.dragged) return;
-          row.expanded = !row.expanded; row.detail.visible = row.expanded && Boolean(row.detail.plainText);
-        };
+        row = { box, line, dot, title, detail }; this.agentRows.set(agent.id, row);
+        line.onMouseDown = (event) => { if (event.button === 0) event.preventDefault(); };
       }
       const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
-      const activity = agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName ? `调用 ${agent.currentActivity.toolName}` : agent.progress || ({ skill: '调用工具', model: '处理任务', working: '处理任务' })[agent.stage];
-      const parts = [clean(agent.name), clean(agent.task), clean(activity)].filter(Boolean);
-      row.title.content = parts.join(' · ');
-      row.detail.content = parts.join('\n'); row.detail.visible = row.expanded && parts.length > 0;
+      row.title.content = [clean(agent.name), clean(agent.task)].filter(Boolean).join(' · ');
+      row.detail.content = clean(agentStateText(agent));
       const color = agent.status === 'failed' ? c.error : agent.status === 'cancelled' ? c.warning
         : ['completed', 'succeeded'].includes(agent.status) ? '#91d69a'
           : agent.status !== 'running' ? '#d5a9eb'
@@ -455,7 +441,7 @@ export class OpenTuiTerminal {
     this.finish(); this.closed = true;
     this.renderer.keyInput.off('keypress', this.keyListener);
     this.renderer.off('capabilities', this.capabilitiesListener); this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);
-    this.renderer.off('blur', this.blurListener); this.renderer.off('focus', this.focusListener);
+    this.renderer.off('focus', this.focusListener);
     // Let in-flight syntax work finish before the native renderer tears down its worker.
     const pending = [this.copying, this.clipboard?.dispose?.()];
     const visit = (node) => { if (node instanceof CodeRenderable) pending.push(node.highlightingDone); for (const child of node.getChildren()) visit(child); };

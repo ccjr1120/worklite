@@ -21,12 +21,18 @@ test('composer uses horizontal borders and a fixed prompt while editing and resi
     expect(rows[ui.composer.y + ui.composer.height - 1]).toBe('─'.repeat(width));
     expect(rows[ui.editor.y].startsWith('› ')).toBe(true);
     expect(ui.editor.x).toBe(2); expect(ui.editor.width).toBe(width - 2);
-    expect(ui.editor.backgroundColor.a).toBe(0);
+    expect(ui.editor.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
+    expect(ui.composer.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
     mockInput.pressArrow('left'); mockInput.pressBackspace(); await flush();
     expect(captureCharFrame().split('\n')[ui.editor.y].startsWith('› ')).toBe(true);
   }
-  ui.editor.blur(); await flush(); expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.border));
-  ui.editor.focus(); await flush(); expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.accent));
+  for (const focused of [false, true]) {
+    if (focused) ui.editor.focus(); else ui.editor.blur();
+    await flush();
+    expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.inputBorder));
+    expect(ui.prompt.fg).toEqual(RGBA.fromHex(ui.colors.muted));
+    expect(ui.editor.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
+  }
 }));
 
 test('startup information shows sanitized configured model and runtime with a fallback', () => screen(async ({ ui, flush, captureCharFrame }) => {
@@ -37,18 +43,22 @@ test('startup information shows sanitized configured model and runtime with a fa
   expect(captureCharFrame()).toContain('模型未配置 · 运行时 native');
 }));
 
-test('terminal focus reports restore an unfocused editor without stealing another interaction', () => screen(async ({ ui, renderer, mockInput, flush }) => {
+test('terminal focus restores input with menus and another component focused, preserving draft and cursor', () => screen(async ({ ui, renderer, mockInput, flush }) => {
   await mockInput.typeText('草稿'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
   // Test renderer has no active terminal session, so exercise its public events directly.
   const report = (event) => renderer.emit(event);
-  ui.editor.blur(); report('focus'); expect(ui.editor.focused).toBe(false);
-  report('blur'); report('focus'); expect(ui.editor.focused).toBe(true);
+  ui.editor.blur(); report('focus'); expect(ui.editor.focused).toBe(true);
   expect(ui.editor.cursorOffset).toBe(cursor);
   report('blur'); report('focus'); expect(ui.editor.cursorOffset).toBe(cursor);
-  ui.setText('/'); await flush(); ui.editor.blur(); ui.select.focus();
-  report('blur'); report('focus'); expect(ui.editor.focused).toBe(false); expect(ui.select.focused).toBe(true);
-  ui.select.blur(); report('blur'); report('focus'); expect(ui.editor.focused).toBe(false);
-  ui.dismissMenu(); report('blur'); report('focus'); expect(ui.editor.focused).toBe(true);
+  await mockInput.typeText('新'); expect(ui.editor.plainText).toBe('草新稿');
+  ui.setText('/res'); await flush(); ui.select.focus();
+  report('blur'); report('focus'); expect(ui.editor.focused).toBe(true); expect(ui.select.focused).toBe(false);
+  expect(ui.mode).toBe('commands'); expect(ui.editor.plainText).toBe('/res');
+  mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
+  ui.showSessions({ items: [{ id: 'session-one', title: '旧会话' }] }, { onSelect: () => {} });
+  ui.editor.blur(); report('focus'); expect(ui.editor.focused).toBe(true);
+  await mockInput.typeText('旧'); await flush(); expect(ui.editor.plainText).toBe('旧'); expect(ui.mode).toBe('sessions');
+  ui.dismissMenu(); ui.editor.blur(); report('blur'); report('focus'); expect(ui.editor.focused).toBe(true);
 }));
 
 test('banner and model information scroll with the conversation and return at the top', () => screen(async ({ ui, flush, captureCharFrame }) => {
@@ -61,24 +71,26 @@ test('banner and model information scroll with the conversation and return at th
   expect(captureCharFrame()).toContain('模型信息不可用');
 }));
 
-test('agent tasks expand on click, preserve draft and keep distinct state colors', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame }) => {
+test('agents keep task and progress on two clipped lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
   const view = agentView(4);
   view.toolCalls[0].agentInvocation.task = '很长的任务描述'.repeat(12);
+  view.messages = [{ agentMessage: { format: 'progress', payload: { items: [{ runId: 'run-0', progress: '进度内容'.repeat(30) + '\n不应另起一行' }] } } }];
   view.toolCalls[0].agentInvocation.phase = 'model';
   view.toolCalls[1].agentInvocation.status = 'completed';
   view.toolCalls[2].agentInvocation.status = 'failed';
   view.toolCalls[3].agentInvocation.status = 'cancelled';
   ui.setExecution(view); await mockInput.typeText('未发送'); await flush();
   const row = ui.agentRows.get('run-0'), cursor = ui.editor.cursorOffset;
-  expect(row.box.height).toBe(1); expect(row.detail.visible).toBe(false);
   const colors = [...ui.agentRows.values()].map((item) => item.dot.fg);
   for (let i = 0; i < colors.length; i++) for (let j = i + 1; j < colors.length; j++) expect(colors[i].equals(colors[j])).toBe(false);
-  await mockMouse.click(row.line.x + 3, row.line.y); await flush();
-  expect(row.detail.visible).toBe(true); expect(row.box.height).toBeGreaterThan(1);
-  expect(captureCharFrame()).toContain('很长的任务描述');
-  ui.setExecution(view); await flush(); expect(row.detail.visible).toBe(true);
-  await mockMouse.click(row.line.x + 3, row.line.y); await flush();
-  expect(row.box.height).toBe(1); expect(row.detail.visible).toBe(false);
+  for (const width of [120, 100, 140]) {
+    resize(width, 24); ui.setExecution(view); await flush();
+    const rows = captureCharFrame().split('\n');
+    expect(rows[row.title.y]).toContain('开发 Agent 0'); expect(rows[row.title.y]).not.toContain('进度内容');
+    expect(rows[row.detail.y]).toContain('进度内容'); expect(row.detail.y).toBe(row.title.y + 1);
+    for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
+    await mockMouse.click(row.line.x + 3, row.line.y); await flush(); expect(row.box.height).toBe(2);
+  }
   expect(ui.editor.plainText).toBe('未发送'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
 }, { width: 120, height: 24 }));
 
@@ -432,8 +444,9 @@ test('wide sidebar uses real run state and progress without disturbing the draft
   view.messages = [{ agentMessage: { format: 'progress', payload: { items: [{ id: 'progress', runId: 'run-0', stage: '验证', progress: '测试通过' }] } } }];
   ui.setExecution(view); await flush();
   let frame = captureCharFrame();
-  expect(frame).toContain('Running Task'); expect(frame).toContain('● 开发 Agent 0 · 测试通过');
-  expect(frame).not.toContain('等待输入'); expect(frame).not.toContain('处理中');
+  expect(frame).toContain('Running Task'); expect(frame).toContain('● 开发 Agent 0');
+  expect(frame).toContain('处理中 · 测试通过'); expect(frame).toContain('等待输入');
+  const first = ui.agentRows.get('run-0'); expect(first.detail.y).toBe(first.title.y + 1);
   expect(ui.chat.x).toBe(0);
   expect(ui.sidebar.x).toBeGreaterThanOrEqual(ui.chat.width);
   expect(ui.composer.x).toBe(ui.chat.x);
@@ -478,7 +491,9 @@ test('queue receipts update in place without changing draft, cursor, menus or th
   await mockInput.typeText('草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
   const rows = [{ id: 'one', text: '第一条', status: 'queued' }, { id: 'two', text: '第二条', status: 'delivered' }];
   ui.setQueue(rows); await flush();
-  expect(captureCharFrame()).toContain('排队中'); expect(captureCharFrame()).toContain('已投递');
+  expect(captureCharFrame()).toContain('Queue'); expect(captureCharFrame()).not.toContain('消息队列');
+  expect(captureCharFrame()).toContain('[排队中] 第一条'); expect(captureCharFrame()).toContain('> 第二条');
+  expect(captureCharFrame()).not.toContain('已投递'); expect(ui.queueRows.get('two').plainText).toBe('> 第二条');
   const waiting = ui.queueRows.get('two');
   ui.setQueue([{ ...rows[0], status: 'consumed' }, rows[1]]); await flush();
   expect(ui.queueRows.has('one')).toBe(false); expect(ui.queueRows.get('two')).toBe(waiting);
@@ -570,7 +585,7 @@ test('finished agents retain outcome, reorder behind active runs and age out wit
   const view = agentView(2);
   view.toolCalls[0].agentInvocation.currentActivity = { phase: 'tool', toolName: 'read_file src/main.ts' };
   ui.setExecution(view); await mockInput.typeText('继续输入'); await flush();
-  expect(ui.agentRows.get('run-0').title.plainText).toContain('read_file src/main.ts');
+  expect(ui.agentRows.get('run-0').detail.plainText).toContain('read_file src/main.ts');
   const row = ui.agentRows.get('run-0'), cursor = ui.editor.cursorOffset;
   view.toolCalls[0].agentInvocation.status = 'completed';
   view.toolCalls[0].agentInvocation.task = '检查文件';
@@ -600,7 +615,7 @@ test('last consumed queue entry hides the panel while completed Agents remain at
   ui.setQueue([{ id: 'done', status: 'consumed', text: '等待消费' }]); await flush();
   let frame = captureCharFrame();
   expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
-  expect(frame).not.toContain('消息队列'); expect(frame).not.toContain('等待消费');
+  expect(frame).not.toContain('Queue'); expect(frame).not.toContain('等待消费');
   expect(frame).toContain('● 开发 Agent 0'); expect(ui.sidebar.x).toBeGreaterThan(ui.chat.x + ui.chat.width);
   expect(ui.editor.focused).toBe(true); expect(ui.editor.cursorOffset).toBe(cursor);
   expect(ui.editor.x + ui.editor.width).toBeLessThan(ui.sidebar.x);
@@ -612,7 +627,7 @@ test('last consumed queue entry hides the panel while completed Agents remain at
   resize(100, 16); await flush(); frame = captureCharFrame();
   expect(ui.sidebar.visible).toBe(true); expect(ui.chat.x).toBe(0); expect(ui.sidebar.x).toBe(68);
   expect(ui.headerArt.x).toBe(ui.chat.x); expect(frame).toContain('● 开发 Agent 0');
-  expect(frame).not.toContain('消息队列'); expect(ui.editor.cursorOffset).toBe(cursor);
+  expect(frame).not.toContain('Queue'); expect(ui.editor.cursorOffset).toBe(cursor);
 }, { width: 120, height: 24 }));
 
 
