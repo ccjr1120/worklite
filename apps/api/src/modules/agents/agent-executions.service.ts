@@ -978,6 +978,20 @@ export class AgentExecutionsService implements OnModuleInit {
       const result = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'cancelled', queuedMessages: [], modelMessages, pendingQuestion: null, executionAuthorization: null, error: null, errorCode: null, updatedAt: cancelledAt })).where(and(eq(agentExecutions.id, executionId), terminating ? undefined : or(eq(agentExecutions.status, 'running'), eq(agentExecutions.status, 'waiting_for_input')))).run();
       if (result.changes === 0) return;
       cancelled = true;
+      // Continuing/rewinding uses cancellation only to stop the previous model turn.
+      // Retire its ordinary outbox windows in this same transaction: polling during
+      // cleanup must not announce a user cancellation or freeze it for later delivery.
+      // Agent messages and independent notices still own their delivery receipts.
+      if (interrupt && agentId === CHAT_AGENT_ID) {
+        const windows = transaction.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), eq(chatSubmissions.executionId, executionId), eq(chatSubmissions.settled, false))).all();
+        for (const window of windows) {
+          const reference = window.reference;
+          if (reference?.kind !== 'conversation' || reference.completionStatus || reference.agentMessageId || reference.dispatchNotice !== undefined || reference.authorizationNotice) continue;
+          transaction.update(chatSubmissions).set({ settled: true, updatedAt: cancelledAt,
+            reference: { ...reference, untilMessageId: current.displayMessages.at(-1)?.id ?? null, completionStatus: 'cancelled', completionError: null },
+          }).where(eq(chatSubmissions.id, window.id)).run();
+        }
+      }
       this.chatMessages.retireQuestion(workspace.id, executionId);
       for (const call of calls.filter((item) => !item.resultAppended)) {
         transaction.update(agentToolCalls).set({ resultAppended: true }).where(eq(agentToolCalls.id, call.id)).run();
@@ -987,7 +1001,7 @@ export class AgentExecutionsService implements OnModuleInit {
         transaction.update(agentToolCalls).set({ status: 'cancelled', output: call.output || (failure ? JSON.stringify({ failure }) : call.shell ? 'Shell execution cancelled.' : 'Tool execution cancelled.'), resultAppended: true, finishedAt: cancelledAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
         if (failure) transaction.insert(auditLogs).values(platformFailureAudit(call, failure)).onConflictDoNothing().run();
       }
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.cancelled', resource: executionId, metadata: { agentId, commandExecutionIds: runningCalls.flatMap((call) => call.commandExecutionId ? [call.commandExecutionId] : []) } }).run();
+      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.cancelled', resource: executionId, metadata: { agentId, interrupt, commandExecutionIds: runningCalls.flatMap((call) => call.commandExecutionId ? [call.commandExecutionId] : []) } }).run();
     });
 
     if (cancelled) {

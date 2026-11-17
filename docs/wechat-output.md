@@ -56,6 +56,38 @@ Chat 提示词与平台 Skill 使用统一回复规则，不再注入当前渠�
 
 本地测试覆盖实际协议请求体、加密图片上传、格式转换、Unicode 分段、代码围栏、文本图片顺序以及失败续传；测试使用模拟网络与真实内存数据库。没有向真实微信联系人发送探针消息，没有手机端视觉验收。各微信版本的 Markdown 外观、链接点击与预览、GIF 动画、服务端真实长度和频率上限、最终收件状态均未独立确认。接口返回成功仅证明接口接受请求。
 
+## 取消和失败提示调查（2026-11-17）
+
+已确认的问题是：运行中的 Chat 收到普通新消息时，平台用 `cancelTurn(interrupt=true)` 停止旧模型轮次，再沿用同一执行开始新轮次。微信把旧轮次的内部 `cancelled` 状态当成应向用户播报的终态；新消息受理时还会把该状态冻结进旧投递窗口，所以不依赖恰好轮询到短暂状态也会出现取消提示。
+
+只读核查 `.data/deployment/worklite.db`：当时保留了 23 条以“本轮对话已取消”开头的出站成功回执。最近一次为北京时间 2026-11-17 21:44:19：21:44:18 收到新消息“？”，21:44:19 同一 Chat 执行产生 `agent_execution.cancelled` 审计并发送该文案；新轮次 21:44:49 投递结果、21:44:51 完成。2026-11-13 23:18:51 收到“让coder去总结”，同秒取消旧轮次、下一秒发送取消提示，也符合这条链路。旧审计没有记录 `interrupt`，不能把全部历史取消都归因为新消息；成功回执证明接口接受请求，不等于手机端收件证明。调查时主目录和活动发布目录的 `wechat.service.ts`、`agent-executions.service.ts` 源码一致。
+
+关键代码（行号对应本次修复后的版本）：
+
+| 环节 | 文件与行号 | 触发条件与行为 |
+| --- | --- | --- |
+| 微信入站与调度 | `connections/wechat/wechat.service.ts:473`、`:516`、`:532` | `work` 先处理入站事件，再扫描未结算投递；普通新消息走 Chat `dispatch`，没有自动指定排队模式 |
+| 新消息抢占 | `agents/chat-dispatch.service.ts:112` → `agents/agent-executions.service.ts:547` | 旧 Chat 为 `running` 时，`continueTurn` 调用 `cancelTurn(..., true)`，等待旧执行清理，再启动下一轮；已派发的独立后台 Agent 不因这次中断被停止 |
+| 状态落库 | `agents/agent-executions.service.ts:978` | 中断与显式停止原来共用 `status=cancelled`；修复后审计额外记录 `interrupt`，可以区分两者 |
+| 旧轮次冻结 | `agents/chat-dispatch.service.ts:90` | 受理回调取得清理后的旧视图，把旧窗口冻结为 `completionStatus=cancelled`；微信后续优先读取该快照 |
+| 文案生成 | `connections/wechat/wechat.service.ts:658`、`:671`、`:672` | 微信使用 `reference.completionStatus` 或执行状态，终态为 `cancelled` 时生成“本轮对话已取消。”；`failed` 生成“失败：错误码 · 错误信息”，并附带普通助手回复 |
+| 状态聚合 | `agents/chat-conversation-status.ts:31`、`connections/wechat/wechat.service.ts:660` | 后台工作可以让 `conversationStatus` 保持 `running`，但微信只在轮次状态为 `completed` 时采用该聚合状态；不能据取消提示认定所有后台任务已停止 |
+| 发送与重试 | `connections/wechat/wechat.service.ts:603`、`:714`、`:771`、`:803` | 每个微信会话串行发送，按稳定 ID 和逐片回执去重，网络失败保留窗口等待续传；冻结的取消提示也可能延迟到网络恢复才送达 |
+
+以上路径均以 `apps/api/src/modules/` 为前缀。其他取消/失败提示分别来自：
+
+- 显式调用 `POST /agents/:agentId/executions/:executionId/cancel`（`agents/agents.controller.ts:197`）也调用 `cancelTurn`，这是需要保留的真实取消通知。
+- `新对话` 命令通过 `connections/wechat/wechat.service.ts:421` 终止整会话、关闭出站与旧窗口，单独发送“旧会话已关闭，已开启新对话。”；不是上述普通新消息中断路径。
+- 后台 Agent 终态通过 `agents/agent-executions.service.ts:1660`调用 `chatTerminalSummary`，生成带 Agent 来源的“已取消”或“失败：错误码”。结构化进度也会把条目的 `cancelled` 渲染为“已取消”（`packages/contracts/src/chat-message.ts:30`、`:51`）。这些属于独立 Agent 的真实状态，本次不屏蔽。
+- 入站提交的非重试错误保存到 `submission.error`，微信在 `connections/wechat/wechat.service.ts:621` 发送“请求失败：…”；`already running` 和 `pending answer required` 冲突保留排队，不按请求失败投递（`agents/chat-dispatch.service.ts:118`）。模型/工具异常由 `agent-executions.service.ts:1363` 和 `agent-execution-failure.ts:7` 分类为 `failed`。这些失败不能仅凭中文提示认定为同一个取消问题。
+- 微信长轮询超时/网络错误由 `connections/wechat/wechat.service.ts:322` 更新连接状态并重试；发送失败由 `:776` 保存失败回执并等待续传，都不会直接把 Chat 执行改为 `cancelled`。本次最近两例有新消息、取消审计和出站回执相互印证，没有证据指向超时或微信主动取消。
+
+修复在 `cancelTurn` 的状态事务内，针对 `interrupt=true` 的 Chat，将尚未冻结的旧普通轮次窗口保存为 `completionStatus=cancelled, settled=true`。微信即使已读到旧投递条目，发送前的 `deliveryOpen` 也会拦住；后续受理回调遇到已冻结窗口会跳过，重启不会重放。显式停止、已冻结的完成/失败结果、Agent 独立消息、派发通知和授权通知保持各自的投递路径。
+
+行为影响：新消息仍会中断当前 Chat；旧轮次尚未发送的普通汇总不再补发，执行历史保留，新轮次正常回复。没有修改模型选择、后台任务控制或微信协议。沿用现有 JSON 引用、结算字段和审计 metadata，无数据库迁移，也不回写历史数据；需重新构建部署 API 才在运行服务生效。本次仅本地修改验证，不推送、不部署、不清理分支。
+
+验证：新增 `chat-interruption-delivery.test.ts` 使用真实内存数据库、真实 Chat 调度和微信适配器、模拟模型及 iLink 请求，覆盖清理期间投递、已开始读取的旧投递、旧对象重放、适配器重建、受理后不重新打开旧窗口、新回复以及显式停止和独立通知。相关 189 项测试、API TypeScript 检查、改动文件 ESLint、API Webpack 构建通过；未向真实微信联系人发送测试消息。
+
 
 ## 文件发送：协议依据与边界
 
