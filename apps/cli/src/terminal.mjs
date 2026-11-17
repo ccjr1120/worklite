@@ -136,6 +136,9 @@ export class OpenTuiTerminal {
     });
     this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
     this.sidebar.add(this.agentColumns); this.body.add(this.sidebar, 0);
+    // The composer owns keyboard input, including menu and scroll navigation.
+    // Keep mouse selection and scrolling without OpenTUI auto-focusing these views.
+    for (const view of [this.scroll, this.queueScroll, this.agentScroll, this.agentDetailScroll, this.select]) view.focusable = false;
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };

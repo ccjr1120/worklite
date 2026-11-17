@@ -51,8 +51,10 @@ test('terminal focus restores input with menus and another component focused, pr
   expect(ui.editor.cursorOffset).toBe(cursor);
   report('blur'); report('focus'); expect(ui.editor.cursorOffset).toBe(cursor);
   await mockInput.typeText('新'); expect(ui.editor.plainText).toBe('草新稿');
-  ui.setText('/res'); await flush(); ui.select.focus();
+  ui.setText('/res'); await flush(); ui.select.focusable = true; ui.select.focus();
+  expect(ui.select.focused).toBe(true);
   report('blur'); report('focus'); expect(ui.editor.focused).toBe(true); expect(ui.select.focused).toBe(false);
+  ui.select.focusable = false;
   expect(ui.mode).toBe('commands'); expect(ui.editor.plainText).toBe('/res');
   mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
   ui.showSessions({ items: [{ id: 'session-one', title: '旧会话' }] }, { onSelect: () => {} });
@@ -677,6 +679,7 @@ for (const role of ['user', 'assistant', 'code']) test(`mouse selects ${role} Un
     ui.setBusy(true); let interrupts = 0; ui.onInterrupt = () => interrupts++;
     const before = JSON.stringify(captureSpans());
     await mockMouse.drag(body.x, body.y, body.x + Math.min(body.width - 1, 13), body.y); await flush();
+    expect(ui.editor.focused).toBe(true);
     const selected = renderer.getSelection()?.getSelectedText();
     expect(selected).toContain('中文'); expect(JSON.stringify(captureSpans())).not.toBe(before);
     mockInput.pressKey('c', { ctrl: true }); await ui.copying;
