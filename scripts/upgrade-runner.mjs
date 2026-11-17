@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, readlinkSync, symlinkSync, chmodSync, rmSync, openSync, closeSync, writeSync, statSync } from 'node:fs';
+import { refreshCli } from './refresh-cli.mjs';
 import { gatewayFingerprint } from './gateway-fingerprint.mjs';
 import { verifyRuntimeOwnership } from './runtime-ownership.mjs';
 
@@ -224,6 +225,7 @@ async function build(root, log) {
   await withRouteTreeRestored(root, async () => {
     for (const argv of [
       ['install', '--frozen-lockfile'],
+      ['--filter', '@worklite/cli', 'build'],
       ['--filter', '@portkey-ai/gateway', 'build'],
       ['--filter', '@worklite/api', 'exec', 'nest', 'build', '--builder', 'webpack', '--webpackPath', 'webpack.config.js'],
       ['--filter', '@worklite/web', 'exec', 'vite', 'build'],
@@ -626,6 +628,7 @@ async function install(profile) {
       await stopGateway(runtime.gateway);
       throw error;
     }
+    refreshCli(projectRoot, log);
     process.stdout.write(`Managed WorkLite deployment started on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
   } finally { closeSync(log); pruneRuntimeState(stateDirectory); }
 }
@@ -761,6 +764,7 @@ async function deploy(profile) {
     // a failed attempt leaves a release directory and a deployment log of its own behind.
     pruneRuntimeState(stateDirectory);
   }
+  refreshCli(projectRoot);
   process.stdout.write(`Managed WorkLite deployment completed on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
 }
 

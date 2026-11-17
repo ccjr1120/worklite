@@ -19,7 +19,7 @@ worklite restart
 
 ## CLI Chat
 
-CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。已有 `worklite` 命令直接使用更新后的脚本；尚未安装时执行 `node scripts/install-command.mjs`。服务端及单次/JSON 模式继续使用 Node.js 22+。
+CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。CLI 构建命令为 `pnpm --filter @worklite/cli build`，交互模式优先运行 `apps/cli/dist` 产物，未构建时使用源码；纯文本与单次/JSON 模式使用源码。部署及 Chat redeploy 会构建 CLI，并在服务就绪后重新安装主项目 CLI 依赖、构建并刷新 `worklite` 入口；尚未安装时执行 `node scripts/install-command.mjs`。服务端及单次/JSON 模式继续使用 Node.js 22+。
 
 ```sh
 worklite                              # 进入空的新对话

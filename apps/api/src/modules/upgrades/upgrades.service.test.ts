@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UpgradesService } from './upgrades.service';
 
 const JOB_ID = 'upgrade_abc123';
 
 function stateDirectory(phase: string): string {
-  const directory = mkdtempSync(join(tmpdir(), 'worklite-upgrades-test-'));
+  const base = join(process.cwd(), '.data');
+  mkdirSync(base, { recursive: true });
+  const directory = mkdtempSync(join(base, 'worklite-upgrades-test-'));
   writeFileSync(join(directory, 'current.json'), JSON.stringify({ projectRoot: '/tmp/worklite' }));
   mkdirSync(join(directory, 'upgrades'));
   writeFileSync(join(directory, 'upgrades', `${JOB_ID}.json`), JSON.stringify({
@@ -33,7 +34,9 @@ describe('UpgradesService.complete', () => {
     process.env.WORKLITE_RUNTIME_STATE_DIR = directory;
     process.env.WORKLITE_RELEASE_ROOT = '/tmp/worklite';
     const modules = { get: vi.fn((token: string) => transports[token]) };
-    return new UpgradesService({} as never, modules as never);
+    const service = new UpgradesService({} as never, modules as never);
+    vi.spyOn(service as unknown as { refreshCli(): Promise<void> }, 'refreshCli').mockResolvedValue();
+    return service;
   }
 
   it('reconnects WeChat after a succeeded upgrade', async () => {
@@ -41,6 +44,7 @@ describe('UpgradesService.complete', () => {
     const service = setup('succeeded', { WECHAT_UPGRADE_TRANSPORT: wechat });
     await expect(service.complete(JOB_ID)).resolves.toEqual({ connected: true });
     expect(wechat.connect).toHaveBeenCalledOnce();
+    expect((service as unknown as { refreshCli(): Promise<void> }).refreshCli).toHaveBeenCalledOnce();
   });
 
   it('isolates a WeChat reconnect failure from upgrade completion', async () => {
@@ -49,6 +53,15 @@ describe('UpgradesService.complete', () => {
     await expect(service.complete(JOB_ID)).resolves.toEqual({ connected: true });
     expect(wechat.connect).toHaveBeenCalledOnce();
   });
+  it('reports CLI failure while preserving the successful deployment and reconnecting channels', async () => {
+    const wechat = { connect: vi.fn(async () => undefined) };
+    const service = setup('succeeded', { WECHAT_UPGRADE_TRANSPORT: wechat });
+    vi.mocked((service as unknown as { refreshCli(): Promise<void> }).refreshCli).mockRejectedValue(new Error('build failed'));
+    await expect(service.complete(JOB_ID)).resolves.toEqual({ connected: true });
+    expect(service.view(JOB_ID)).toMatchObject({ phase: 'succeeded', error: expect.stringContaining('build failed') });
+    expect(wechat.connect).toHaveBeenCalledOnce();
+  });
+
   it.each(['worklite-platform', 'worklite-deployment', 'worklite-agents'])('checks the redeploy owner for %s without launching a deployment', async (skillName) => {
     directory = stateDirectory('succeeded');
     process.env.WORKLITE_RUNTIME_STATE_DIR = directory;

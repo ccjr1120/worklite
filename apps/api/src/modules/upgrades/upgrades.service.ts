@@ -143,6 +143,13 @@ export class UpgradesService implements OnModuleInit {
   async complete(id: string) {
     const job = this.load(id);
     if (job.phase !== 'succeeded') throw new BadRequestException('Upgrade has not succeeded.');
+    // The new API handles this callback even when the cutover used an older runner.
+    try { await this.refreshCli(); }
+    catch (error) {
+      const notice = `服务已部署，但 CLI 刷新失败：${error instanceof Error ? error.message : String(error)}`;
+      this.save({ ...this.load(id), error: notice });
+      this.logger.warn(notice);
+    }
     // A WeChat reconnect failure must not fail the upgrade completion itself; the monitor
     // also self-heals after a freeze, so this is a best-effort immediate reconnect.
     const wechat = this.modules.get<WechatService | undefined>('WECHAT_UPGRADE_TRANSPORT', { strict: false });
@@ -155,6 +162,20 @@ export class UpgradesService implements OnModuleInit {
       }
     }
     return { connected: true };
+  }
+
+  private async refreshCli() {
+    const runtime = this.readFile<{ projectRoot: string }>(join(this.directory(), 'current.json'));
+    const log = openSync(join(this.directory(), 'upgrades', 'cli-refresh.log'), 'a', 0o600);
+    try {
+      await new Promise<void>((done, fail) => {
+        const child = spawn(process.execPath, [join(process.env.WORKLITE_RELEASE_ROOT!, 'scripts/refresh-cli.mjs'), runtime.projectRoot], {
+          cwd: runtime.projectRoot, stdio: ['ignore', log, log], env: process.env,
+        });
+        child.once('error', fail);
+        child.once('exit', (code) => code === 0 ? done() : fail(new Error('See upgrades/cli-refresh.log')));
+      });
+    } finally { closeSync(log); }
   }
 
   private async interruptActiveWork(id: string) {

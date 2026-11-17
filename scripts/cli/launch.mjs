@@ -13,7 +13,9 @@ export async function launchChat(options, runPlain) {
   if (!usesOpenTui(options)) return runPlain(options);
   const runtime = join(root, 'apps/cli/node_modules/bun/bin/bun.exe');
   if (!existsSync(runtime)) throw new CliError('OpenTUI 尚未安装。请在项目目录运行 pnpm install --filter @worklite/cli；也可用 worklite --plain 进入纯文本模式。');
-  const child = spawn(runtime, [join(root, 'apps/cli/src/main.mjs'), JSON.stringify(options)], { stdio: 'inherit' });
+  const built = join(root, 'apps/cli/dist/main.mjs');
+  const entry = existsSync(built) ? built : join(root, 'apps/cli/src/main.mjs');
+  const child = spawn(runtime, [entry, JSON.stringify(options)], { stdio: 'inherit' });
   const interrupt = () => child.kill('SIGINT');
   const terminate = () => child.kill('SIGTERM');
   process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
