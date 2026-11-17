@@ -1,3 +1,4 @@
+import { renderBanner } from './banner.mjs';
 import { queueStatus, visibleQueueEntries } from './message-queue.mjs';
 import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
 import { PassThrough } from 'node:stream';
@@ -45,7 +46,8 @@ export class ChatTerminal {
   constructor({ input = process.stdin, output = process.stdout, plain = false, noColor = false, env = process.env } = {}) {
     this.input = input; this.output = output;
     this.rich = !plain && input.isTTY && output.isTTY && env.TERM !== 'dumb';
-    this.color = this.rich && !noColor && !env.NO_COLOR;
+    this.color = this.rich && !noColor && !('NO_COLOR' in env);
+    this.bannerSettings = { output, env, noColor: noColor || plain };
     this.tail = ''; this.pending = ''; this.busy = false; this.active = false; this.closed = false;
     this.replyText = new ReplyText();
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
@@ -71,6 +73,10 @@ export class ChatTerminal {
     else if (suffix) this.output.write(suffix);
     this.flush(); this.erase();
     if (this.tail) { this.output.write(`${this.tail}\n`); this.tail = ''; }
+    if (text === 'WorkLite · /help 查看命令 · /exit 退出') {
+      this.output.write(`${renderBanner({ ...this.bannerSettings, width: this.output.columns || 80, height: this.output.rows || 24 })}\n`);
+      this.redraw(); return;
+    }
     const clean = terminalText(text);
     this.output.write(`${clean.startsWith('> ') ? clean.replaceAll('\n', '\n  ') : clean}\n`);
     this.redraw();
@@ -144,6 +150,7 @@ export class ChatTerminal {
       if (key.name === 'paste-start') { this.pasting = true; this.paste = ''; return; }
       if (key.name === 'paste-end') { this.pasting = false; this.insert(this.paste.replace(/\r\n?/g, '\n')); this.paste = ''; return; }
       if (this.pasting) { this.paste += text || ''; return; }
+      if (key.name === 'f1') { this.onLine('/help'); return; }
       if (key.ctrl && key.name === 'c') { this.onInterrupt(); return; }
       if (key.name === 'escape' && !this.rl.line) { if (this.busy) this.onInterrupt(); return; }
       if (key.ctrl && key.name === 'd' && !this.rl.line) { this.onClose(); return; }

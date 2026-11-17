@@ -1,13 +1,13 @@
 import { test, expect } from 'bun:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createTestRenderer } from '@opentui/core/testing';
-import { RGBA } from '@opentui/core';
+import { RGBA, createClipboard, createRendererClipboardAdapter } from '@opentui/core';
 import { Transcript } from '../../../scripts/cli/conversation.mjs';
 import { OpenTuiTerminal } from './terminal.mjs';
 
-async function screen(check, dimensions = {}) {
-  const setup = await createTestRenderer({ width: 80, height: 24, ...dimensions });
-  const ui = new OpenTuiTerminal(setup.renderer);
+async function screen(check, dimensions = {}, settings = {}) {
+  const setup = await createTestRenderer({ width: 80, height: 24, exitOnCtrlC: false, ...dimensions });
+  const ui = new OpenTuiTerminal(setup.renderer, { output: { isTTY: true }, env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' }, ...settings });
   const lines = []; ui.onLine = (line) => lines.push(line); ui.start();
   try { await check({ ...setup, ui, lines }); }
   finally { ui.close(); await ui.whenClosed; }
@@ -166,7 +166,7 @@ test('short narrow terminals retain composer, menu and editable CJK text after r
 
 test('clear and repeated cleanup free native nodes and preserve input history', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
   await mockInput.typeText('hello'); mockInput.pressEnter(); ui.chunk('old answer'); ui.finish(); ui.clear(); await flush();
-  expect(captureCharFrame()).not.toContain('old answer'); expect(captureCharFrame()).toContain('输入消息开始对话');
+  expect(captureCharFrame()).not.toContain('old answer'); expect(captureCharFrame()).not.toContain('输入消息开始对话');
   mockInput.pressArrow('up'); expect(ui.editor.plainText).toBe('hello');
   ui.close(); ui.close(); await ui.whenClosed;
 }));
@@ -354,8 +354,8 @@ test('wide sidebar uses real run state and progress without disturbing the draft
   let frame = captureCharFrame();
   expect(frame).toContain('当前 Agent'); expect(frame).toContain('开发 Agent 0'); expect(frame).toContain('处理中 · 测试通过');
   expect(frame).toContain('测试通过'); expect(frame).toContain('等待输入');
-  expect(ui.sidebar.x).toBe(0);
-  expect(ui.sidebar.x + ui.sidebar.width).toBeLessThan(ui.chat.x);
+  expect(ui.chat.x).toBe(0);
+  expect(ui.sidebar.x).toBeGreaterThanOrEqual(ui.chat.width);
   expect(ui.composer.x).toBe(ui.chat.x);
   expect(ui.composer.x + ui.composer.width).toBeLessThanOrEqual(120);
   expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
@@ -363,7 +363,7 @@ test('wide sidebar uses real run state and progress without disturbing the draft
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); expect(ui.agentRows.get('run-0')).toBe(row);
   ui.setText('/res'); await flush(); expect(captureCharFrame()).toContain('/resume'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
   ui.setExecution({ ...view, toolCalls: [] }); await flush(); frame = captureCharFrame();
-  expect(frame).not.toContain('开发 Agent'); expect(frame).not.toContain('测试通过'); expect(frame).toContain('当前无 Agent 记录');
+  expect(frame).not.toContain('开发 Agent'); expect(frame).not.toContain('测试通过'); expect(frame).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false); expect(ui.chat.width).toBe(120);
 }, { width: 120, height: 24 }));
 
 test('sidebar hides below 100 columns and restores current state while drafts reflow and keep their cursor', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
@@ -389,7 +389,7 @@ test('overflowing agents scroll independently by wheel and clear with the conver
   ui.agentScroll.scrollTo(Infinity); await flush(); expect(captureCharFrame()).toContain('开发 Agent 19');
   expect(ui.scroll.scrollTop).toBe(0); expect(ui.editor.focused).toBe(true);
   await mockInput.typeText('保留输入'); ui.resetConversation(); await flush();
-  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).toContain('当前无 Agent 记录'); expect(ui.editor.plainText).toBe('保留输入');
+  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false); expect(ui.editor.plainText).toBe('保留输入');
 }, { width: 120, height: 16 }));
 
 
@@ -450,8 +450,8 @@ test('command rows touch both edges and retain full-row selection without a titl
   expect(backgroundAtMenu(ui.select.y + 1).equals(firstBackground)).toBe(true);
   expect(ui.agentRows.has('chat')).toBe(false);
   const agent = ui.agentRows.get('run-0').box;
-  expect(agent.x).toBe(0);
-  expect(agent.x + agent.width).toBe(ui.sidebar.width - 1);
+  expect(agent.x).toBe(ui.sidebar.x + 1);
+  expect(agent.x + agent.width).toBe(ui.sidebar.x + ui.sidebar.width);
   expect(ui.editor.x).toBe(ui.composer.x + 1);
   expect(ui.editor.width).toBe(ui.composer.width - 2);
 }, { width: 120, height: 24 }));
@@ -463,11 +463,11 @@ test('empty filtered menus and Chat-only execution leave no phantom choices or A
   expect(ui.select.options).toHaveLength(0); expect(ui.overlay.visible).toBe(false);
   mockInput.pressArrow('down'); mockInput.pressArrow('up'); mockInput.pressTab();
   expect(ui.editor.plainText).toBe('/zzzz'); expect(lines).toEqual([]);
-  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).toContain('当前无 Agent 记录');
+  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false);
   ui.clearDraft(); await mockInput.typeText('/'); await flush();
   expect(ui.overlay.visible).toBe(true); expect(ui.select.getSelectedOption().value).toBe('/help');
   ui.showSessions({ items: [] }, { onSelect() {} }); await flush();
-  expect(captureCharFrame()).toContain('无匹配会话'); expect(ui.select.visible).toBe(false);
+  expect(captureCharFrame()).not.toContain('无匹配会话'); expect(ui.select.visible).toBe(false);
 }, { width: 120, height: 24 }));
 
 test('banner art aligns with chat and switches to a single line on narrow or short terminals', () => screen(async ({ ui, resize, flush, captureCharFrame, mockInput }) => {
@@ -514,7 +514,7 @@ test('finished agents retain outcome, reorder behind active runs and age out wit
 }, { width: 120, height: 30 }));
 
 
-test('last consumed queue entry hides the panel while completed Agents remain at the left', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+test('last consumed queue entry hides the panel while completed Agents remain at the right', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
   const view = agentView(); view.toolCalls[0].agentInvocation.status = 'completed';
   ui.setExecution(view); ui.setQueue([{ id: 'done', status: 'delivered', text: '等待消费' }]);
   await mockInput.typeText('草稿'); mockInput.pressKey('👋'); const cursor = ui.editor.cursorOffset;
@@ -522,16 +522,107 @@ test('last consumed queue entry hides the panel while completed Agents remain at
   let frame = captureCharFrame();
   expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
   expect(frame).not.toContain('消息队列'); expect(frame).not.toContain('等待消费');
-  expect(frame).toContain('已完成'); expect(ui.sidebar.x).toBe(0);
+  expect(frame).toContain('已完成'); expect(ui.sidebar.x).toBeGreaterThan(ui.chat.x + ui.chat.width);
   expect(ui.editor.focused).toBe(true); expect(ui.editor.cursorOffset).toBe(cursor);
-  expect(ui.editor.x).toBeGreaterThan(ui.sidebar.x + ui.sidebar.width);
+  expect(ui.editor.x + ui.editor.width).toBeLessThan(ui.sidebar.x);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); ui.setQueue([]); await flush();
   expect(ui.agentRows.get('run-0')).toBe(row);
   expect(captureCharFrame().split('开发 Agent 0').length - 1).toBe(1);
   resize(99, 16); await flush(); expect(ui.chat.x).toBe(0); expect(ui.sidebar.visible).toBe(false);
   expect(ui.headerArt.x).toBe(ui.chat.x); expect(ui.editor.plainText).toBe('草稿👋');
   resize(100, 16); await flush(); frame = captureCharFrame();
-  expect(ui.sidebar.visible).toBe(true); expect(ui.chat.x).toBe(33);
+  expect(ui.sidebar.visible).toBe(true); expect(ui.chat.x).toBe(0); expect(ui.sidebar.x).toBe(68);
   expect(ui.headerArt.x).toBe(ui.chat.x); expect(frame).toContain('已完成');
   expect(frame).not.toContain('消息队列'); expect(ui.editor.cursorOffset).toBe(cursor);
 }, { width: 120, height: 24 }));
+
+
+test('blank conversation has no sidebar, empty notices or reserved columns even after resize and reset', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  for (const width of [120, 99, 100, 160]) {
+    resize(width, 28); await flush();
+    expect(ui.sidebar.visible).toBe(false); expect(ui.chat.width).toBe(width);
+    expect(ui.headerArt.x).toBe(0); expect(ui.headerArt.width).toBe(width);
+    expect(captureCharFrame()).not.toContain('当前 Agent'); expect(captureCharFrame()).not.toContain('输入消息开始对话');
+  }
+  ui.setExecution(agentView()); await flush(); expect(ui.sidebar.visible).toBe(true);
+  ui.resetConversation(); await flush(); expect(ui.chat.width).toBe(160); expect(ui.sidebar.visible).toBe(false);
+}, { width: 120, height: 28 }));
+
+test('banner paints multiple RGB foregrounds and explicit indexed colors, and uses plain text with NO_COLOR', async () => {
+  for (const [env, depth] of [[{ COLORTERM: 'truecolor' }, 24], [{ TERM: 'xterm-256color' }, 8], [{ NO_COLOR: '' }, 0]]) {
+    await screen(async ({ ui, flush, captureSpans }) => {
+      await flush();
+      expect(ui.headerArt.plainText).toContain('█');
+      const chunks = ui.headerArt.chunks;
+      if (depth) {
+        expect(new Set(chunks.filter((chunk) => chunk.fg).map((chunk) => chunk.fg.toString())).size).toBeGreaterThan(5);
+        expect(chunks[0].fg.intent).toBe(depth === 24 ? 'rgb' : 'indexed');
+        const foregrounds = captureSpans().lines.slice(0, 5).flatMap((line) => line.spans.filter((span) => span.text.includes('█')).map((span) => span.fg.toString()));
+        expect(new Set(foregrounds).size).toBeGreaterThan(5);
+      } else expect(chunks.every((chunk) => !chunk.fg || chunk.fg.equals(ui.colors.accent))).toBe(true);
+    }, {}, { env });
+  }
+});
+
+test('F1 opens existing local help without submitting or replacing the multiline draft', () => screen(async ({ ui, mockInput, lines }) => {
+  ui.setText('保留\n草稿'); const cursor = ui.editor.cursorOffset;
+  mockInput.pressKey('F1');
+  expect(lines).toEqual(['/help']); expect(ui.editor.plainText).toBe('保留\n草稿'); expect(ui.editor.cursorOffset).toBe(cursor);
+}));
+
+for (const role of ['user', 'assistant', 'code']) test(`mouse selects ${role} Unicode text, Ctrl+C copies while busy and preserves draft and mouse interaction`, () => {
+  const copies = [];
+  return screen(async ({ ui, renderer, mockMouse, mockInput, flush, captureSpans }) => {
+    if (role === 'user') ui.print('> 中文 copy 👋 tail');
+    else { ui.chunk(role === 'code' ? '```ts\nconst 中文 = "👋";\n```' : '中文 **copy** 👋 tail'); ui.finish(); }
+    await flush();
+    const nodes = [];
+    const visit = (node) => { if (node.plainText?.includes(role === 'code' ? 'const 中文' : '中文 copy')) nodes.push(node); for (const child of node.getChildren()) visit(child); };
+    visit(ui.messageList);
+    const body = nodes.at(-1); expect(body).toBeDefined();
+    if ('highlightingDone' in body) { await body.highlightingDone; await flush(); }
+    ui.setText('输入草稿👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
+    ui.setBusy(true); let interrupts = 0; ui.onInterrupt = () => interrupts++;
+    const before = JSON.stringify(captureSpans());
+    await mockMouse.drag(body.x, body.y, body.x + Math.min(body.width - 1, 13), body.y); await flush();
+    const selected = renderer.getSelection()?.getSelectedText();
+    expect(selected).toContain('中文'); expect(JSON.stringify(captureSpans())).not.toBe(before);
+    mockInput.pressKey('c', { ctrl: true }); await ui.copying;
+    expect(copies).toEqual([selected]); expect(interrupts).toBe(0);
+    expect(ui.editor.plainText).toBe('输入草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor);
+    expect(renderer.useMouse).toBe(true);
+    // Enhanced terminals can report Cmd/Super+C; other terminals can use Shift selection.
+    ui.keypress({ name: 'c', super: true, preventDefault() {}, stopPropagation() {} }); await ui.copying;
+    expect(copies).toEqual([selected, selected]);
+    renderer.clearSelection(); mockInput.pressKey('c', { ctrl: true }); expect(interrupts).toBe(1);
+  }, {}, { clipboard: { async writeText(text) { copies.push(text); return { host: { status: 'written' }, terminal: { status: 'not-attempted' } }; } } });
+});
+
+
+test('clipboard service prefers local host, falls back to OSC52 and uses the client terminal remotely', async () => {
+  for (const [remote, hostStatus] of [[false, 'written'], [false, 'unsupported'], [true, 'written']]) {
+    const writes = [], text = '中文👋\nsecond line';
+    const host = {
+      maxWriteBytes: 1048576,
+      async writeText(value) { writes.push(['host', value]); return { status: hostStatus }; },
+      async dispose() {},
+    };
+    const clipboard = createClipboard({ host, terminal: createRendererClipboardAdapter({
+      capabilities: { remote, osc52_support: 'supported' },
+      copyToClipboardOSC52(value) { writes.push(['terminal', value]); return true; },
+    }) });
+    try {
+      const result = await clipboard.writeText(text, { destination: 'best-available' });
+      expect(writes).toEqual(remote ? [['terminal', text]] : hostStatus === 'written' ? [['host', text]] : [['host', text], ['terminal', text]]);
+      expect(result.host.status === 'written' || result.terminal.status === 'attempted').toBe(true);
+    } finally { await clipboard.dispose(); }
+  }
+});
+
+test('copy failure is reported without interrupting the run or clearing the selected draft', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
+  let interrupts = 0; ui.onInterrupt = () => interrupts++;
+  ui.setText('selected draft'); ui.editor.selectAll();
+  mockInput.pressKey('c', { ctrl: true }); await ui.copying; await flush();
+  expect(interrupts).toBe(0); expect(ui.editor.plainText).toBe('selected draft');
+  expect(captureCharFrame()).toContain('复制失败');
+}, {}, { clipboard: { async writeText() { return { host: { status: 'unsupported' }, terminal: { status: 'not-attempted' } }; } } }));

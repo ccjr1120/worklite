@@ -1,7 +1,9 @@
 import {
   BoxRenderable, CodeRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable,
-  SyntaxStyle, TextareaRenderable, TextRenderable, createCliRenderer,
+  SyntaxStyle, StyledText, TextareaRenderable, TextRenderable, createCliRenderer,
+  createClipboard, createHostClipboard, createRendererClipboardAdapter,
 } from '@opentui/core';
+import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { executionAgents, agentStateText } from '../../../scripts/cli/agents.mjs';
@@ -11,13 +13,6 @@ const palette = {
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-const wordmark = [
-  '█   █  ███  ████  █   █ █     █ █████ █████',
-  '█   █ █   █ █   █ █  █  █     █   █   █',
-  '█ █ █ █   █ ████  ███   █     █   █   ████',
-  '██ ██ █   █ █  █  █  █  █     █   █   █',
-  '█   █  ███  █   █ █   █ █████ █   █   █████',
-];
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
 // Keep its selection/navigation behavior, but paint single-line choices edge to edge.
@@ -51,9 +46,11 @@ export async function createOpenTuiTerminal(settings = {}) {
 
 /** OpenTUI owns layout, editing, paste, scrolling and all terminal cell updates. */
 export class OpenTuiTerminal {
-  constructor(renderer, { noColor = false, env = process.env } = {}) {
+  constructor(renderer, { noColor = false, env = process.env, output = process.stdout, clipboard } = {}) {
     this.renderer = renderer;
-    this.noColor = noColor || Boolean(env.NO_COLOR);
+    this.noColor = noColor || 'NO_COLOR' in env;
+    this.bannerSettings = { noColor, env, output };
+    this.clipboard = clipboard;
     this.colors = this.noColor ? { ...palette, accent: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = '';
@@ -93,7 +90,6 @@ export class OpenTuiTerminal {
     this.chat.add(this.scroll);
     this.messageList = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, gap: 1 });
     this.scroll.add(this.messageList);
-    this.welcome = new TextRenderable(r, { content: '输入消息开始对话', fg: c.muted, marginTop: 1 }); this.messageList.add(this.welcome);
     this.status = new TextRenderable(r, { id: 'thinking', content: '思考中…', fg: c.muted, height: 1, visible: false });
     this.scroll.add(this.status);
     this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, backgroundColor: c.panel, paddingLeft: 0, paddingRight: 0 });
@@ -119,18 +115,19 @@ export class OpenTuiTerminal {
     });
     this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
-      marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.border,
+      marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
     });
     this.sidebar.add(new TextRenderable(r, { content: '当前 Agent', fg: c.text, height: 1, flexShrink: 0 }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
-    this.sidebar.add(this.agentScroll); this.body.add(this.sidebar, 0);
+    this.sidebar.add(this.agentScroll); this.body.add(this.sidebar);
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
-    r.on('destroy', this.destroyListener); r.on('resize', this.resizeListener);
+    this.capabilitiesListener = () => this.resize();
+    r.on('destroy', this.destroyListener); r.on('resize', this.resizeListener); r.on('capabilities', this.capabilitiesListener);
     this.resize();
   }
   start() {
@@ -141,10 +138,14 @@ export class OpenTuiTerminal {
   }
   resize() {
     if (this.closed) return;
-    this.sidebar.visible = this.renderer.width >= 100;
+    this.sidebar.visible = this.agentRows.size > 0 && this.renderer.width >= 100;
     const width = this.renderer.width - (this.sidebar.visible ? 33 : 0);
-    const art = this.renderer.height >= 24 && width >= Math.max(...wordmark.map((line) => line.length)) ? wordmark : [width >= 12 ? '< WorkLite >' : 'WorkLite'.slice(0, width)];
-    this.header.height = art.length; this.headerArt.marginLeft = this.sidebar.visible ? 33 : 0; this.headerArt.width = width; this.headerArt.content = art.join('\n');
+    const art = bannerLines(width, this.renderer.height);
+    const depth = bannerDepth({ ...this.bannerSettings, capabilities: this.renderer.capabilities });
+    this.header.height = art.length; this.headerArt.marginLeft = 0; this.headerArt.width = width;
+    this.headerArt.content = depth ? new StyledText(bannerCells(art, depth).map(({ text, rgb, index }) => ({
+      __isChunk: true, text, fg: depth === 24 ? RGBA.fromInts(...rgb) : RGBA.fromIndex(index),
+    }))) : art.join('\n');
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
@@ -198,7 +199,12 @@ export class OpenTuiTerminal {
       if (this.mode === 'sessions') this.filterSessions();
       else if (!this.mode || this.mode === 'commands') this.changed();
     }
-    if (key.ctrl && key.name === 'c') { stop(); this.onInterrupt(); return; }
+    if (key.name === 'f1') { stop(); this.onLine('/help'); return; }
+    if (key.name === 'c' && (key.ctrl || key.meta || key.super)) {
+      const text = this.renderer.getSelection()?.getSelectedText() || this.editor.getSelectedText();
+      if (text) { stop(); this.copying = this.copySelection(text); return; }
+      if (key.ctrl && !key.shift) { stop(); this.onInterrupt(); return; }
+    }
     if (key.ctrl && key.name === 'd' && !this.editor.plainText) { stop(); this.onClose(); return; }
     if (key.name === 'escape') {
       stop();
@@ -228,6 +234,19 @@ export class OpenTuiTerminal {
       this.setText(this.historyIndex < 0 ? this.historyDraft : this.history[this.historyIndex]);
     }
   }
+  async copySelection(text) {
+    try {
+      if (!this.clipboard) {
+        this.clipboard = createClipboard({ host: createHostClipboard(), terminal: createRendererClipboardAdapter(this.renderer) });
+      }
+      const result = await this.clipboard.writeText(text, { destination: 'best-available' });
+      if (result.host.status !== 'written' && result.terminal.status !== 'attempted') {
+        throw new Error(result.host.status === 'failed' ? result.host.error.message : result.host.status);
+      }
+    } catch (error) {
+      if (!this.closed) this.print(`复制失败：${terminalText(error.message)}`);
+    }
+  }
   submit() {
     const text = this.editor.plainText;
     if (!text.trim()) return;
@@ -237,12 +256,11 @@ export class OpenTuiTerminal {
     this.onLine(text);
   }
   createMessage(role, content = '') {
-    this.welcome.visible = false;
     const c = this.colors, r = this.renderer;
     const box = new BoxRenderable(r, { id: this.id('message'), flexDirection: 'row', flexShrink: 0, width: '100%' });
     // A separate gutter keeps the source, Markdown nesting and wrapped lines intact.
     const marker = new TextRenderable(r, { content: role === 'user' ? '> ' : '• ', fg: c.accent, width: 2, flexShrink: 0 });
-    const bodyOptions = { fg: c.text, flexGrow: 1, flexBasis: 0, minWidth: 0 };
+    const bodyOptions = { fg: c.text, selectable: true, selectionBg: c.selected, selectionFg: c.text, flexGrow: 1, flexBasis: 0, minWidth: 0 };
     const body = role === 'user' ? new TextRenderable(r, { ...bodyOptions, content, wrapMode: 'word' })
       : new MarkdownRenderable(r, { ...bodyOptions, content, syntaxStyle: this.syntax, conceal: true, streaming: true,
         tableOptions: { style: 'columns', widthMode: 'full', wrapMode: 'word' },
@@ -266,7 +284,6 @@ export class OpenTuiTerminal {
     if (text.startsWith('WorkLite · /help')) return;
     this.finish();
     if (text.startsWith('> ')) { this.createMessage('user', text.slice(2)); this.scroll.scrollTo(Infinity); return; }
-    this.welcome.visible = false;
     this.messageList.add(new TextRenderable(this.renderer, { id: this.id('notice'), content: text, fg: text.startsWith('错误：') || text.startsWith('失败：') ? this.colors.error : this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 }));
   }
   // A final snapshot can revise an earlier stream. Keep one native node per message ID,
@@ -357,9 +374,6 @@ export class OpenTuiTerminal {
       if (ids.has(id)) continue;
       this.agentScroll.remove(row.box); row.box.destroyRecursively(); this.agentRows.delete(id);
     }
-    this.agentEmpty ??= new TextRenderable(this.renderer, { content: '当前无 Agent 记录', fg: c.muted, marginTop: 1 });
-    if (!this.agentEmpty.parent) this.agentScroll.add(this.agentEmpty);
-    this.agentEmpty.visible = !agents.length;
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
@@ -377,9 +391,10 @@ export class OpenTuiTerminal {
       row.progress.content = terminalText(detail || '').replace(/\s+/g, ' ');
       row.progress.visible = Boolean(detail);
       // Reorder retained nodes in the same frame; keep their identity and input focus.
-      const index = agents.indexOf(agent) + 1;
+      const index = agents.indexOf(agent);
       if (this.agentScroll.getChildren()[index] !== row.box) this.agentScroll.add(row.box, index);
     }
+    this.resize();
   }
   showSessions(page, { onSelect, onMore }) {
     this.finish(); this.pickerDraft = this.editor.plainText; this.setText('');
@@ -392,14 +407,13 @@ export class OpenTuiTerminal {
     const options = this.sessionItems.filter((item) => `${item.title} ${item.id}`.toLowerCase().includes(search))
       .map((item) => ({ name: terminalText(item.title || item.id).replace(/\s+/g, ' '), description: '', value: item.id }));
     if (this.moreSessions && !search) options.push({ name: '下一页…', description: '', value: '__more__' });
-    this.openMenu('sessions', options.length ? '会话' : '无匹配会话', options);
+    this.openMenu('sessions', options.length ? '会话' : '', options);
   }
   resetConversation() {
     this.finish(); this.dismissMenu();
     this.setExecution(null); this.setQueue([]);
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
     this.messages = []; this.messageById.clear();
-    this.welcome = new TextRenderable(this.renderer, { content: '输入消息开始对话', fg: this.colors.muted, marginTop: 1 }); this.messageList.add(this.welcome);
     this.scroll.scrollTo(Infinity);
   }
   clear() { this.resetConversation(); }
@@ -408,9 +422,9 @@ export class OpenTuiTerminal {
     this.stopSpinner();
     this.finish(); this.closed = true;
     this.renderer.keyInput.off('keypress', this.keyListener);
-    this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);
+    this.renderer.off('capabilities', this.capabilitiesListener); this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);
     // Let in-flight syntax work finish before the native renderer tears down its worker.
-    const pending = [];
+    const pending = [this.copying, this.clipboard?.dispose?.()];
     const visit = (node) => { if (node instanceof CodeRenderable) pending.push(node.highlightingDone); for (const child of node.getChildren()) visit(child); };
     visit(this.root);
     let timer;

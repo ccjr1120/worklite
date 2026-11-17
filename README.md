@@ -31,13 +31,13 @@ worklite status                       # 检查连接
 worklite --help
 ```
 
-交互界面包含可滚动消息区、流式 Markdown、代码高亮和固定在底部的多行输入框。Enter 发送，Ctrl+J、终端支持的 Shift+Enter 或反斜杠+Enter 换行。输入 `/` 打开命令菜单，↑↓ 选择、Tab 补全、Enter 执行、Esc 关闭。输入为空时 ↑↓ 查找本次进程的输入历史。PgUp/PgDn 或鼠标滚轮查看历史，Ctrl+Home/End 跳到开头/结尾；离开底部后，新回复不会打断正在查看的位置。支持多行编辑和终端的 bracketed paste；粘贴多行后按 Enter 才会发送。回复逐步显示，并保留正在编辑的草稿。执行期间 Enter 保留草稿，待回复结束后再发送；输入为空时，Esc 或 Ctrl+C 停止当前执行。Ctrl+C 优先清空已有草稿，空闲时退出，再次快速按下可立即退出。
+交互界面包含可滚动消息区、流式 Markdown、代码高亮和固定在底部的多行输入框。Enter 发送，Ctrl+J、终端支持的 Shift+Enter 或反斜杠+Enter 换行。输入 `/` 打开命令菜单，↑↓ 选择、Tab 补全、Enter 执行、Esc 关闭。输入为空时 ↑↓ 查找本次进程的输入历史。PgUp/PgDn 或鼠标滚轮查看历史，Ctrl+Home/End 跳到开头/结尾；离开底部后，新回复不会打断正在查看的位置。支持多行编辑和终端的 bracketed paste；粘贴多行后按 Enter 才会发送。回复逐步显示，并保留正在编辑的草稿。执行期间 Enter 将消息加入队列。鼠标拖动选择正文或代码，Ctrl+C、终端可上报的 Cmd+C 或 Ctrl+Shift+C 复制选区，保留草稿和执行；本机优先写系统剪贴板，远程终端使用 OSC 52（需终端允许）。也可用终端支持的 Shift+拖动与原生复制快捷键旁路。没有选区时，Ctrl+C 优先清空已有草稿，输入为空时停止执行、空闲时退出；Esc 在输入为空时停止执行。再次快速按下 Ctrl+C 可立即退出。F1 显示现有命令帮助，不改变草稿。
 
 常用命令：
 
 | 命令 | 行为 |
 | --- | --- |
-| `/help` | 查看全部命令和快捷键 |
+| `/help`、F1 | 查看全部命令和快捷键 |
 | `/new` | 切换到新会话，保留旧会话和服务端任务 |
 | `/sessions [关键词]`、`/more` | 搜索会话和翻页 |
 | `/resume <序号或ID>` | 恢复会话；省略参数时列出会话 |
@@ -69,7 +69,7 @@ worklite chat --api-url http://127.0.0.1:23391/api -p "你好"
 
 `--timeout <秒>` 控制单次调用的总等待时间（默认 300 秒）；超时退出会保留服务端任务，可用返回的会话 ID 恢复。单次执行时 Ctrl+C 会尝试停止服务端执行后退出；服务不可用时最多等待 5 秒。
 
-`WORKLITE_API_URL` 可代替 `--api-url`，默认从当前本地部署读取端口，worktree 共享主仓库的部署位置。CLI 恢复记录默认位于 `~/.worklite/cli/last-conversation.json`，按 API 地址隔离；`WORKLITE_CLI_HOME` 可指定独立目录。仅持久保存会话 ID，输入历史留在当前进程中。`--plain` 使用线性文本交互；`TERM=dumb` 自动使用纯文本。`--no-color`、`NO_COLOR` 让 OpenTUI 使用单色主题。重定向输出不加载 OpenTUI，不含颜色和终端控制序列。`--no-input` 可显式禁用交互。
+`WORKLITE_API_URL` 可代替 `--api-url`，默认从当前本地部署读取端口，worktree 共享主仓库的部署位置。CLI 恢复记录默认位于 `~/.worklite/cli/last-conversation.json`，按 API 地址隔离；`WORKLITE_CLI_HOME` 可指定独立目录。仅持久保存会话 ID，输入历史留在当前进程中。`--plain` 使用线性文本交互；`TERM=dumb` 自动使用纯文本。`--no-color`、`NO_COLOR` 让 OpenTUI 使用单色主题。Banner 按终端能力使用逐字 RGB 渐变或 256 色色阶；无颜色能力时保留纯字符画，窄屏或短屏使用紧凑标识。Agent 列表位于右侧，仅在有运行记录且终端至少 100 列时显示。重定向输出不加载 OpenTUI，不含颜色和终端控制序列。`--no-input` 可显式禁用交互。
 
 交互设计参考 [Claude Code 的输入、快捷键和恢复方式](https://code.claude.com/docs/en/interactive-mode)、[GitHub CLI 的终端与无颜色配置](https://cli.github.com/manual/gh_help_environment) 和 [Command Line Interface Guidelines](https://clig.dev/) 的管道、错误和退出约定。交互渲染使用 OpenTUI 的原生布局、Textarea、ScrollBox、Select 和 Markdown 组件；会话与 SSE 传输继续复用同一套逻辑。纯文本交互保留 readline。
 

@@ -77,13 +77,7 @@ export function ConversationList({ selectedId, onSelect, variant = 'switcher' }:
           <div className="space-y-1.5 px-1" role="status" aria-label={t('history.loading')}>{[0, 1, 2, 3, 4].map((id) => <Skeleton key={id} className="h-10 w-full rounded-md" />)}</div>
         ) : query.isError && !query.data ? (
           <div className="space-y-2 p-2"><p role="alert" className="text-sm text-danger">{t('history.loadFailed')}</p><Button variant="secondary" size="compact" onClick={() => void query.refetch()}>{t('history.retry')}</Button></div>
-        ) : items.length === 0 ? (
-          sidebar ? null : (
-            <div className="wl-enter px-3 py-8 text-center">
-              <p className="text-[13px] text-muted-foreground">{t('history.empty')}</p>
-            </div>
-          )
-        ) : (
+        ) : items.length === 0 ? null : (
           <div className={sidebar ? 'space-y-0.5' : 'space-y-4'} aria-label={t('history.title')}>
             {groups.map((group) => (
               <section key={group.id} aria-labelledby={sidebar ? undefined : `chat-group-${group.id}`}>
