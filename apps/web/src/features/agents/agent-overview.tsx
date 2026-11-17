@@ -41,8 +41,8 @@ function EngineRunActivity({ run }: { run: AgentRunView }) {
   if (!activities.length && !output) return null;
   return <section className="min-w-0 space-y-3" aria-label={t('engineActivity')}>
     <h4 className="text-xs font-medium text-muted-foreground">{t('engineActivity')}</h4>
-    {activities.map((activity) => activity.kind === 'message'
-      ? <StreamingMarkdown key={activity.id} content={activity.text} />
+    {activities.map((activity) => activity.kind !== 'tool'
+      ? <StreamingMarkdown key={activity.id} content={activity.text} className={activity.kind === 'reasoning' ? 'text-muted-foreground' : undefined} />
       : <div key={activity.id} className="min-w-0 rounded-md border border-border px-3 py-2 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium">{i18n.exists(`agents:engineTools.${activity.toolName}`) ? t(`engineTools.${activity.toolName}`, { defaultValue: activity.toolName }) : activity.toolName}</span><span className={activity.status === 'failed' ? 'text-danger' : 'text-muted-foreground'}>{activity.status === 'interrupted' ? t('activityInterrupted') : t(`statusLabels.${activity.status}`)}</span></div>
         {activity.summary ? <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono leading-5 text-muted-foreground">{activity.summary}</p> : null}

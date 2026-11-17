@@ -128,6 +128,21 @@ function service(): ClaudeCodeService {
 }
 
 describe('ClaudeCodeService', () => {
+  it('records thinking, full tool input and tool output in order', async () => {
+    const thinking = { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Inspect the task first', signature: 'signature' }] }, parent_tool_use_id: null, uuid: 'thinking', session_id: 's' } as unknown as SDKMessage;
+    const output = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'Tests passed' }] }, parent_tool_use_id: null, uuid: 'output', session_id: 's' } as unknown as SDKMessage;
+    fakeQuery.impl = () => new FakeQuery([thinking, assistantToolUse('tool', 'Bash', { command: 'pnpm test' }), output, resultSuccess('Done')]);
+    const events: ProjectExecutorActivity[] = [];
+    const { request, prepared } = buildRequest({ onEvent: (event) => { events.push(event); } });
+    await service().execute(request, prepared);
+    expect(events.filter((event) => ['claude.reasoning', 'claude.tool_started', 'claude.tool_completed'].includes(event.phase))).toEqual([
+      expect.objectContaining({ phase: 'claude.reasoning', text: 'Inspect the task first' }),
+      expect.objectContaining({ phase: 'claude.tool_started', input: JSON.stringify({ command: 'pnpm test' }, null, 2) }),
+      expect.objectContaining({ phase: 'claude.tool_completed', output: 'Tests passed' }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain('signature');
+  });
+
   it('persists Coder sessions without resuming the session for another task attempt', async () => {
     fakeQuery.impl = () => new FakeQuery([systemInit('saved-session'), resultSuccess('done')]);
     const { request, prepared } = buildRequest({ owner: 'coder', model: 'provider/model' });

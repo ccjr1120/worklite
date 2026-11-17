@@ -3,8 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/client';
-import { MessageResponse } from '@/components/ai-elements/message';
-import { isLiveStatus, StatusBadge, StatusDot, toStatusKey } from '@/components/status-badge';
+import { isLiveStatus, StatusBadge, toStatusKey } from '@/components/status-badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { focusRingInset, surfaceInteraction } from '@/components/ui/interaction';
 import { TruncatedText } from '@/components/ui/truncated-text';
@@ -12,7 +11,8 @@ import { cn } from '@/lib/utils';
 import { useExecutionRowState, type ExecutionCandidate } from './execution-state';
 import { TaskCard } from './task-messages';
 import { CoderRunDetail } from '@/features/coders/coder-run-detail';
-import { CodexToolCallPanel } from './transcript';
+import { ProjectTaskTranscript } from './project-task-transcript';
+import { AgentRunTranscript } from './agent-run-transcript';
 
 export function RunningTasks({ candidates }: { candidates: ExecutionCandidate[] }) {
   const { t } = useTranslation('assistant');
@@ -61,16 +61,19 @@ function RunningTaskRow({ candidate, selected, onLive, onSelect }: {
   const label = t(`status.${status}`, { defaultValue: status });
   return <li>
     <button type="button" onClick={() => onSelect(candidate.id)} aria-label={t('runningTasks.open', { title: state.title, status: label })} aria-haspopup="dialog" aria-current={selected ? 'true' : undefined}
-      className={cn('flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-[13px] md:px-5', selected ? 'bg-brand-subtle' : surfaceInteraction, focusRingInset)}>
-      <StatusDot status={toStatusKey(status)} label={label} />
-      <TruncatedText text={state.title} className="min-w-0 flex-1 font-medium" />
+      className={cn('flex w-full min-w-0 flex-col gap-1 px-3 py-2 text-left text-[13px] md:px-5', selected ? 'bg-brand-subtle' : surfaceInteraction, focusRingInset)}>
+      <span className="flex w-full min-w-0 items-center gap-2">
+        <StatusBadge status={toStatusKey(status)} label={label} className="shrink-0" />
+        <TruncatedText text={state.title} className="min-w-0 flex-1 font-medium" />
+      </span>
+      <TruncatedText text={state.summary} className="w-full min-w-0 text-xs text-muted-foreground" />
     </button>
   </li>;
 }
 
 function TaskDetail({ candidate }: { candidate: ExecutionCandidate }) {
   if (candidate.kind === 'agent') return <AgentTaskDetail candidate={candidate} />;
-  if (candidate.kind === 'project') return <CodexToolCallPanel task={candidate.task} initiallyExpanded />;
+  if (candidate.kind === 'project') return <ProjectTaskTranscript task={candidate.task} />;
   if (candidate.kind === 'submission') {
     const reference = candidate.submission.reference;
     return reference?.kind === 'coder' ? <CoderRunDetail runId={reference.runId} /> : <TaskCard submission={candidate.submission} />;
@@ -93,10 +96,9 @@ function AgentTaskDetail({ candidate }: { candidate: Extract<ExecutionCandidate,
       <Link to="/agents/$agentId" params={{ agentId: invocation.agentId }} search={{ runId: invocation.runId }} className="text-sm font-medium text-brand-text hover:underline">@{invocation.agentName}</Link>
       <StatusBadge status={toStatusKey(status)} label={t(`status.${status}`, { defaultValue: status })} />
     </div>
-    <MessageResponse content={invocation.task} enabled />
+    <p className="whitespace-pre-wrap break-words text-sm font-medium">{invocation.task}</p>
     {query.isPending ? <p role="status" className="text-[13px] text-muted-foreground">{t('records.taskLoading')}</p> : null}
     {query.isError ? <p role="alert" className="text-[13px] text-danger">{t('records.taskLoadFailed')}</p> : null}
-    {run?.output ? <MessageResponse content={run.output} enabled /> : null}
-    {run?.error ? <p role="alert" className="whitespace-pre-wrap break-words text-[13px] text-danger">{run.error}</p> : null}
+    {run ? <AgentRunTranscript run={run} /> : null}
   </div>;
 }

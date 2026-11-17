@@ -244,6 +244,9 @@ class CodexAppServerSession {
 
   activity(phase: string, item?: Record<string, CodexJson>): Promise<void> {
     const summary = item ? codexItemSummary(item) : undefined;
+    const input = item?.type === 'commandExecution' ? item.command : item?.type === 'fileChange' ? item.changes : item?.arguments;
+    const output = item?.aggregatedOutput ?? item?.result ?? item?.contentItems ?? item?.error;
+    const reasoning = item?.type === 'reasoning' && Array.isArray(item.summary) ? item.summary.filter((part: unknown): part is string => typeof part === 'string').join('\n') : undefined;
     const activity: ProjectExecutorActivity = {
       phase,
       commandExecutionId: this.transport!.executionId,
@@ -252,6 +255,9 @@ class CodexAppServerSession {
       ...(typeof item?.id === 'string' ? { itemId: item.id } : {}),
       ...(typeof item?.type === 'string' ? { itemType: item.type } : {}),
       ...(summary ? { summary } : {}),
+      ...(input !== undefined ? { input: typeof input === 'string' ? input : JSON.stringify(input, null, 2) } : {}),
+      ...(output !== undefined ? { output: typeof output === 'string' ? output : JSON.stringify(output, null, 2) } : {}),
+      ...(reasoning ? { text: reasoning } : {}),
       ...(phase === 'codex.item_completed' ? { status: item?.status === 'failed' || item?.status === 'declined' || (typeof item?.exitCode === 'number' && item.exitCode !== 0) ? 'failed' as const : 'completed' as const } : {}),
       ...(phase === 'codex.item_completed' && item?.type === 'agentMessage' && typeof item.text === 'string' ? { text: item.text } : {}),
     };

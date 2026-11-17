@@ -15,7 +15,7 @@ function firstLine(value: string): string {
 }
 
 // Agent launch receipts do not carry execution status; read the same saved instance as its detail page.
-type RowState = { live: boolean; status: string | null; title: string };
+type RowState = { live: boolean; status: string | null; title: string; summary: string };
 
 export function useExecutionRowState(candidate: ExecutionCandidate): RowState {
   const { t } = useTranslation('assistant');
@@ -35,27 +35,32 @@ export function useExecutionRowState(candidate: ExecutionCandidate): RowState {
 
   if (candidate.kind === 'agent') {
     const status = agent.data?.run.status ?? candidate.invocation.status ?? null;
-    return { live: status !== null && isLiveStatus(status), status, title: `@${candidate.invocation.agentName} ${firstLine(candidate.invocation.task)}`.trim() };
+    const run = agent.data?.run;
+    const activity = run?.currentActivity ?? candidate.invocation.currentActivity;
+    const latest = [...(run?.activities ?? [])].reverse().find((entry) => entry.kind === 'message');
+    const summary = status && status !== 'running' ? t(`status.${status}`, { defaultValue: status }) : activity?.phase === 'tool' ? t('runningTasks.currentTool', { tool: activity.toolName ?? t('tool.label') }) : latest?.kind === 'message' ? firstLine(latest.text) : t('agentTask.phase.model');
+    return { summary, live: status !== null && isLiveStatus(status), status, title: `@${candidate.invocation.agentName} ${firstLine(candidate.invocation.task)}`.trim() };
   }
   if (candidate.kind === 'project') {
-    return { live: isLiveStatus(candidate.task.status), status: candidate.task.status, title: firstLine(candidate.task.goal) };
+    return { summary: firstLine(candidate.task.progressText ?? '') || (candidate.task.stage ? t(`codex.stage.${candidate.task.stage}`) : t('agentTask.phase.model')), live: isLiveStatus(candidate.task.status), status: candidate.task.status, title: firstLine(candidate.task.goal) };
   }
   const submission = candidate.submission;
   const title = firstLine(submission.message);
-  if (submission.error) return { live: false, status: 'failed', title };
+  const summary = t('status.queued');
+  if (submission.error) return { summary, live: false, status: 'failed', title };
   if (reference?.kind === 'workflow') {
     const run = workflow.data;
-    return { live: run ? isLiveStatus(run.status) : !submission.settled, status: run?.status ?? 'queued', title: run?.workflowName ?? title };
+    return { live: run ? isLiveStatus(run.status) : !submission.settled, status: run?.status ?? 'queued', summary: run ? t(`status.${run.status}`, { defaultValue: run.status }) : summary, title: run?.workflowName ?? title };
   }
   if (reference?.kind === 'coder') {
     const run = teamRun.data;
-    if (run) return { live: isLiveStatus(run.status), status: run.status, title };
-    return { live: !submission.settled, status: 'queued', title };
+    if (run) return { summary: firstLine(run.current?.progressText ?? '') || t(`status.${run.status}`, { defaultValue: run.status }), live: isLiveStatus(run.status), status: run.status, title };
+    return { summary, live: !submission.settled, status: 'queued', title };
   }
   if (reference?.kind === 'upgrade') {
     const job = upgrade.data;
     const active = job ? !['proposed', 'succeeded', 'rolled_back', 'failed'].includes(job.phase) : !submission.settled;
-    return { live: active, status: 'running', title: t('upgrade.title') };
+    return { summary: job ? t(`upgrade.phase.${job.phase}`, { defaultValue: job.phase }) : summary, live: active, status: 'running', title: t('upgrade.title') };
   }
-  return { live: false, status: null, title };
+  return { summary, live: false, status: null, title };
 }

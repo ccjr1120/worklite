@@ -24,6 +24,51 @@ beforeEach(async () => {
 afterEach(() => db.$client.close());
 
 describe('Agent history', () => {
+  it('orders native messages, reasoning and tools while excluding user messages', async () => {
+    db.update(agentExecutions).set({ displayMessages: [
+      { id: 'question', role: 'user', content: 'User instruction', createdAt: '2026-11-01T00:00:00Z' },
+      { id: 'step', role: 'assistant', content: 'Inspecting the component', reasoning: 'Check the data source', createdAt: '2026-11-01T00:00:01Z' },
+      { id: 'result', role: 'assistant', content: 'Verified', createdAt: '2026-11-01T00:00:03Z' },
+    ] }).where(eq(agentExecutions.id, 'execution')).run();
+    db.insert(agentToolCalls).values({ id: 'test', executionId: 'execution', workspaceId, agentId: 'lead', toolCallId: 'test', toolName: 'builtin', mcpToolName: 'bash', workingDirectory: '', input: { command: 'pnpm test' }, output: 'Tests passed', status: 'completed', createdAt: new Date('2026-11-01T00:00:02Z') }).run();
+    const { run } = await service.detail(request, 'lead', 'execution');
+    expect(run.activities).toEqual([
+      expect.objectContaining({ kind: 'reasoning', text: 'Check the data source' }),
+      expect.objectContaining({ kind: 'message', text: 'Inspecting the component' }),
+      expect.objectContaining({ kind: 'tool', toolName: 'bash', input: JSON.stringify({ command: 'pnpm test' }, null, 2), output: 'Tests passed' }),
+      expect.objectContaining({ kind: 'message', text: 'Verified' }),
+    ]);
+    expect(JSON.stringify(run.activities)).not.toContain('User instruction');
+  });
+
+  it('reads every saved native invocation step from its own checkpoint', async () => {
+    record('root', 'lead'); record('selected', 'child', 'root');
+    db.insert(auditLogs).values({ id: 'selected:state', workspaceId, resource: 'execution', action: 'agent.invocation_state', metadata: { messages: [
+      { role: 'user', content: 'private user context' },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'Check the data source' }, { type: 'text', text: 'Reading the component' }, { type: 'tool-call', toolCallId: 'read', toolName: 'read_file', input: { path: 'component.tsx' } }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'read', output: { type: 'text', value: 'Source code' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'The component is verified' }] },
+    ] } }).run();
+    const { run } = await service.detail(request, 'child', 'selected');
+    expect(run.activities).toEqual([
+      expect.objectContaining({ kind: 'reasoning', text: 'Check the data source' }),
+      expect.objectContaining({ kind: 'message', text: 'Reading the component' }),
+      expect.objectContaining({ kind: 'tool', toolName: 'read_file', input: JSON.stringify({ path: 'component.tsx' }, null, 2), status: 'completed', output: 'Source code' }),
+      expect.objectContaining({ kind: 'message', text: 'The component is verified' }),
+    ]);
+    expect(JSON.stringify(run.activities)).not.toContain('private user context');
+  });
+
+  it('keeps native child tool evidence scoped to the selected invocation', async () => {
+    record('root', 'lead'); record('selected', 'child', 'root'); record('sibling-run', 'sibling', 'root');
+    for (const id of ['selected', 'sibling-run']) db.insert(agentToolCalls).values({ id, executionId: 'execution', workspaceId, agentId: 'lead', toolCallId: id, toolName: 'builtin', mcpToolName: 'read', workingDirectory: '', input: { __agentRunId: id, path: id }, output: `${id} output`, status: 'completed' }).run();
+    const { run } = await service.detail(request, 'child', 'selected');
+    expect(run.activities).toHaveLength(1);
+    expect(run.activities?.[0]).toMatchObject({ kind: 'tool', output: 'selected output' });
+    expect(JSON.stringify(run.activities)).not.toContain('sibling-run');
+    expect(JSON.stringify(run.activities)).not.toContain('__agentRunId');
+  });
+
   it.each(['codex', 'claude'] as const)('shows %s lead messages and active tools across resumed turns without leaking other executions', async (runtime) => {
     const launch = runtime === 'claude' ? { executor: 'claude' as const, commandArguments: [], baseUrl: 'http://127.0.0.1:23392', model: null } : { executor: 'codex' as const, commandArguments: [], model: null };
     db.insert(agentRuntimeSessions).values({ id: 'execution', workspaceId, runtime, launch, resourceDirectory: '/tmp/session' }).run();
@@ -38,7 +83,7 @@ describe('Agent history', () => {
       { id: 'finished-start', runId: 'current', sequence: 2, data: { kind: 'activity', phase: toolStart, itemId: 'finished-tool', itemType: toolType, summary: 'pnpm build' } },
       { id: 'finished-end', runId: 'current', sequence: 3, data: { kind: 'activity', phase: toolEnd, itemId: 'finished-tool', itemType: toolType, status: 'failed' } },
       { id: 'current-tool', runId: 'current', sequence: 4, data: { kind: 'activity', phase: toolStart, itemId: 'reused-id', itemType: toolType, summary: 'pnpm test' } },
-      { id: 'reasoning', runId: 'current', sequence: 5, data: { kind: 'activity', phase: 'codex.item_completed', itemType: 'reasoning', itemId: 'private', text: 'private reasoning' } },
+      { id: 'reasoning', runId: 'current', sequence: 5, data: { kind: 'activity', phase: 'codex.item_completed', itemType: 'reasoning', itemId: 'private', text: '检查测试覆盖范围' } },
     ]).run();
     db.insert(agentExecutions).values({ id: 'other-execution', workspaceId, agentId: 'sibling' }).run();
     db.insert(agentRuntimeSessions).values({ id: 'other-execution', workspaceId, runtime, launch, resourceDirectory: '/tmp/other' }).run();
@@ -53,16 +98,17 @@ describe('Agent history', () => {
       expect.objectContaining({ kind: 'message', text: '我正在检查测试结果' }),
       expect.objectContaining({ kind: 'tool', summary: 'pnpm build', status: 'failed' }),
       expect.objectContaining({ kind: 'tool', summary: 'pnpm test', status: 'running' }),
+      expect.objectContaining({ kind: 'reasoning', text: '检查测试覆盖范围' }),
     ]);
-    expect(new Set(detail.run.activities!.map((activity) => activity.id)).size).toBe(4);
+    expect(new Set(detail.run.activities!.map((activity) => activity.id)).size).toBe(5);
     expect(detail.invocations[0]).toEqual(detail.run);
-    expect(JSON.stringify(detail)).not.toContain('private reasoning');
+    expect(JSON.stringify(detail)).toContain('检查测试覆盖范围');
     expect(JSON.stringify(detail)).not.toContain('other execution reply');
     expect((await service.list(request, 'lead')).items[0].activities).toBeUndefined();
     db.update(agentExecutions).set({ status: 'cancelled' }).where(eq(agentExecutions.id, 'execution')).run();
     const cancelled = await service.detail(request, 'lead', 'execution');
     expect(cancelled.run.currentActivity).toBeNull();
-    expect(cancelled.run.activities?.at(-1)).toMatchObject({ status: 'interrupted' });
+    expect(cancelled.run.activities?.find((activity) => activity.kind === 'tool' && activity.summary === 'pnpm test')).toMatchObject({ status: 'interrupted' });
   });
 
   it('keeps saved replies available after runtime events expire', async () => {

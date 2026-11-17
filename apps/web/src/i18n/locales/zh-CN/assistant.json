@@ -424,7 +424,12 @@
   "runningTasks": {
     "title": "运行任务",
     "details": "详情",
-    "open": "查看 {{title}} 的详情（{{status}}）"
+    "open": "查看 {{title}} 的详情（{{status}}）",
+    "activity": "执行过程",
+    "currentTool": "正在调用 {{tool}}",
+    "reasoning": "思考",
+    "toolOutput": "工具输出",
+    "noActivity": "暂无执行记录"
   },
   "upgrade": {
     "title": "WorkLite 部署",

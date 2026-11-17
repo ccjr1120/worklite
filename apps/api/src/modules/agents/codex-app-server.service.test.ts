@@ -64,6 +64,23 @@ const usageUpdate = (total: Record<string, unknown>, threadId = 'thread-1') => (
   method: 'thread/tokenUsage/updated', params: { threadId, turnId: 'turn-1', tokenUsage: { total, last: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } },
 });
 
+it('records displayable reasoning summaries and complete tool evidence without encrypted reasoning', async () => {
+  const item = (value: Record<string, unknown>) => ({ method: 'item/completed', params: { threadId: 'thread-1', item: value } });
+  const peer = rpcPeer(undefined, [
+    item({ id: 'thinking', type: 'reasoning', summary: ['Check the list', 'Then verify'], encryptedContent: 'encrypted-secret' }),
+    item({ id: 'command', type: 'commandExecution', command: 'pnpm test', aggregatedOutput: 'Tests passed', exitCode: 0 }),
+    item({ id: 'mcp', type: 'mcpToolCall', server: 'tools', tool: 'read_file', arguments: { path: 'running-tasks.tsx' }, result: { text: 'source' } }),
+  ]);
+  const events: import('./project-executor.types').ProjectExecutorActivity[] = [];
+  await peer.service.execute({ ...runtimeRequest(), onEvent: (event) => { events.push(event); } }, prepared);
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ itemId: 'thinking', text: 'Check the list\nThen verify' }),
+    expect.objectContaining({ itemId: 'command', input: 'pnpm test', output: 'Tests passed' }),
+    expect.objectContaining({ itemId: 'mcp', input: JSON.stringify({ path: 'running-tasks.tsx' }, null, 2), output: JSON.stringify({ text: 'source' }, null, 2) }),
+  ]));
+  expect(JSON.stringify(events)).not.toContain('encrypted-secret');
+});
+
 describe('Codex executor-reported token usage', () => {
   it('reads cumulative usage with an empty model, ignores foreign threads and duplicate notifications, and keeps cache inside input', async () => {
     const total = { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 80, cacheWriteInputTokens: 5, reasoningOutputTokens: 10 };

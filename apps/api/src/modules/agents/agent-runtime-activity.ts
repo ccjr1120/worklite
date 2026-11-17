@@ -1,8 +1,15 @@
 import type { AgentRunActivityView, AgentRunView } from '@worklite/contracts';
 import type { ProjectExecutorActivity } from './project-executor.types';
 
-// Keep only public messages and tool summaries. Reasoning and raw protocol payloads stay out.
+// Retain the engine-provided display text and tool evidence in execution order.
 export function appendRuntimeActivity(activities: AgentRunActivityView[], event: ProjectExecutorActivity, prefix: string): void {
+  if ((event.phase === 'claude.reasoning' || (event.phase === 'codex.item_completed' && event.itemType === 'reasoning')) && event.text?.trim()) {
+    const id = `${prefix}:reasoning:${event.itemId ?? activities.length}`;
+    const previous = activities.find((activity) => activity.id === id);
+    if (previous?.kind === 'reasoning') previous.text = event.text;
+    else activities.push({ id, kind: 'reasoning', text: event.text });
+    return;
+  }
   if ((event.phase === 'claude.agent_message' || (event.phase === 'codex.item_completed' && event.itemType === 'agentMessage')) && event.text?.trim()) {
     const id = `${prefix}:message:${event.itemId ?? activities.length}`;
     const previous = activities.find((activity) => activity.id === id);
@@ -18,6 +25,8 @@ export function appendRuntimeActivity(activities: AgentRunActivityView[], event:
   const previous = activities.find((activity) => activity.id === id && activity.kind === 'tool');
   const activity: AgentRunActivityView = { id, kind: 'tool', toolName: event.itemType,
     status: event.status ?? (completed ? 'completed' : 'running'),
+    ...(event.input !== undefined ? { input: event.input } : previous?.kind === 'tool' && previous.input !== undefined ? { input: previous.input } : {}),
+    ...(event.output !== undefined ? { output: event.output } : {}),
     ...(event.summary ? { summary: event.summary } : previous?.kind === 'tool' && previous.summary ? { summary: previous.summary } : {}),
   };
   if (previous) Object.assign(previous, activity);

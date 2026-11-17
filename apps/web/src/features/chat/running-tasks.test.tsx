@@ -8,14 +8,13 @@ import { RunningTasks } from './running-tasks';
 import type { ExecutionCandidate } from './execution-state';
 
 const state = vi.hoisted(() => ({ workflow: undefined as unknown, coder: undefined as unknown, upgrade: undefined as unknown }));
-vi.mock('@/api/client', () => ({ api: { agentRun: vi.fn() } }));
+vi.mock('@/api/client', () => ({ api: { agentRun: vi.fn(), chatProjectTask: vi.fn() } }));
 vi.mock('@/api/queries', () => ({
   useRunQuery: () => ({ data: state.workflow }),
   useAgentTeamRunQuery: () => ({ data: state.coder }),
   useWorkliteUpgradeQuery: () => ({ data: state.upgrade }),
 }));
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: React.ReactNode }) => <a href="/agents/lead?runId=air_original">{children}</a> }));
-vi.mock('./transcript', () => ({ CodexToolCallPanel: ({ task, initiallyExpanded }: { task: ChatProjectTaskView; initiallyExpanded: boolean }) => <p>{initiallyExpanded ? task.goal : 'collapsed'}</p> }));
 
 const candidate: ExecutionCandidate = { id: 'dispatch', kind: 'agent', invocation: { agentId: 'lead', agentName: 'coder', runId: 'air_original', task: '修复任务列表\n保留现有改动' } };
 const detail = (status: string, output = '') => ({ run: { status, output, error: null } }) as AgentRunDetailView;
@@ -31,10 +30,58 @@ function mount(candidates: ExecutionCandidate[] = [candidate]) {
 beforeEach(() => {
   state.workflow = state.coder = state.upgrade = undefined;
   vi.mocked(api.agentRun).mockResolvedValue(detail('running'));
+  vi.mocked(api.chatProjectTask).mockImplementation(async (id) => ({ id, status: 'running', goal: `项目 ${id}\n完整说明`, activities: [] } as unknown as ChatProjectTaskView));
 });
 afterEach(() => { cleanup(); clients.splice(0).forEach((client) => client.clear()); vi.clearAllMocks(); });
 
 describe('running task list', () => {
+  it('shows exactly two row lines and follows live tool activity without exposing detail fields in the list', async () => {
+    const current = { run: { status: 'running', output: '', error: null, currentActivity: { phase: 'tool', toolName: 'pnpm test' }, activities: [{ id: 'message', kind: 'message', text: '检查列表\n完整检查说明' }] } } as AgentRunDetailView;
+    vi.mocked(api.agentRun).mockResolvedValue(current);
+    const { client } = mount();
+    const list = await screen.findByRole('region', { name: '运行任务' });
+    const row = within(list).getByRole('button');
+    expect(row.children).toHaveLength(2);
+    expect(row.children[0]).toHaveTextContent('执行中');
+    expect(row.children[0]).toHaveTextContent('@coder 修复任务列表');
+    expect(row.children[1]).toHaveTextContent('正在调用 pnpm test');
+    expect(list).not.toHaveTextContent('完整检查说明');
+    act(() => client.setQueryData(['agent-run', 'lead', 'air_original'], { ...current, run: { ...current.run, currentActivity: { phase: 'model' } } }));
+    await waitFor(() => expect(row.children[1]).toHaveTextContent('检查列表'));
+    expect(row.children[1]).not.toHaveTextContent('完整检查说明');
+  });
+
+  it('renders reasoning, messages, tool arguments and output in execution order, updates live, and avoids repeated results', async () => {
+    const run = { status: 'running', output: '', error: null, activities: [
+      { id: 'reasoning', kind: 'reasoning', text: '先确认列表状态的来源' },
+      { id: 'message', kind: 'message', text: '我正在读取组件' },
+      { id: 'read', kind: 'tool', toolName: 'read_file', summary: 'running-tasks.tsx', input: '{"path":"running-tasks.tsx"}', output: '组件内容', status: 'completed' },
+      { id: 'test', kind: 'tool', toolName: 'bash', summary: 'pnpm test', status: 'running' },
+    ] };
+    vi.mocked(api.agentRun).mockResolvedValue({ run } as AgentRunDetailView);
+    const { client } = mount();
+    fireEvent.click(await screen.findByRole('button', { name: /修复任务列表/ }));
+    const dialog = await screen.findByRole('dialog');
+    const log = within(dialog).getByRole('log', { name: '执行过程' });
+    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*read_file.*running-tasks.tsx.*组件内容.*bash.*pnpm test/);
+    fireEvent.click(within(log).getByText('参数'));
+    expect(within(log).getByText('{"path":"running-tasks.tsx"}')).toBeVisible();
+    act(() => client.setQueryData(['agent-run', 'lead', 'air_original'], { run: { ...run, status: 'completed', output: '修复已验证', activities: [...run.activities, { id: 'result', kind: 'message', text: '修复已验证' }] } }));
+    expect(await within(log).findAllByText('修复已验证')).toHaveLength(1);
+    expect(within(dialog).queryByText('你')).not.toBeInTheDocument();
+  });
+
+  it('loads the full project activity log in order and shows a load error without losing recorded steps', async () => {
+    const task = { id: 'project', status: 'running', goal: '修复项目', activities: [{ phase: 'codex.item_completed', text: '已读取项目' }], progressText: '正在验证' } as unknown as ChatProjectTaskView;
+    vi.mocked(api.chatProjectTask).mockRejectedValue(new Error('offline'));
+    mount([{ id: 'project', kind: 'project', task }]);
+    fireEvent.click(await screen.findByRole('button', { name: /修复项目/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(api.chatProjectTask).toHaveBeenCalledWith('project', 'full');
+    expect(within(dialog).getByRole('log')).toHaveTextContent('已读取项目');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('无法加载关联任务');
+  });
+
   it.each(['running', 'waiting_for_input', 'paused', 'queued'])('lists an actual %s Agent without relying on transcript visibility', async (status) => {
     vi.mocked(api.agentRun).mockResolvedValue(detail(status));
     mount();

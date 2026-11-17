@@ -16,6 +16,8 @@ export type ProjectExecutorActivity = {
   itemId?: string;
   itemType?: string;
   summary?: string;
+  input?: string;
+  output?: string;
   text?: string;
   status?: 'running' | 'completed' | 'failed';
 };

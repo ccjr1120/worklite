@@ -370,10 +370,13 @@ class ClaudeCodeSession {
           this.text = block.text;
           this.queueActivity('claude.agent_message', { itemId: `${message.uuid}:${message.message.content.indexOf(block)}`, itemType: 'agent_message', text: block.text });
         }
+        if (block.type === 'thinking' && topLevel && typeof block.thinking === 'string') {
+          this.queueActivity('claude.reasoning', { itemId: `${message.uuid}:${message.message.content.indexOf(block)}`, itemType: 'reasoning', text: block.thinking });
+        }
         if (block.type === 'tool_use' && typeof block.id === 'string') {
           this.toolNames.set(block.id, String(block.name));
           const summary = toolSummary(String(block.name), block.input);
-          this.queueActivity('claude.tool_started', { itemId: block.id, itemType: String(block.name), ...(summary ? { summary } : {}) });
+          this.queueActivity('claude.tool_started', { itemId: block.id, itemType: String(block.name), input: JSON.stringify(block.input, null, 2), ...(summary ? { summary } : {}) });
         }
       }
       return;
@@ -381,10 +384,10 @@ class ClaudeCodeSession {
     if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
         if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'tool_result') continue;
-        const result = block as { tool_use_id?: unknown; is_error?: unknown };
+        const result = block as { tool_use_id?: unknown; is_error?: unknown; content?: unknown };
         if (typeof result.tool_use_id !== 'string') continue;
         const itemType = this.toolNames.get(result.tool_use_id);
-        this.queueActivity('claude.tool_completed', { itemId: result.tool_use_id, ...(itemType ? { itemType } : {}), status: result.is_error ? 'failed' : 'completed' });
+        this.queueActivity('claude.tool_completed', { itemId: result.tool_use_id, ...(itemType ? { itemType } : {}), status: result.is_error ? 'failed' : 'completed', ...(result.content !== undefined ? { output: typeof result.content === 'string' ? result.content : JSON.stringify(result.content, null, 2) } : {}) });
       }
       return;
     }

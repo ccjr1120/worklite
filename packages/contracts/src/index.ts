@@ -629,7 +629,8 @@ export type AgentExecutionView = {
 
 export type AgentRunActivityView =
   | { id: string; kind: 'message'; text: string }
-  | { id: string; kind: 'tool'; toolName: string; summary?: string; status: 'running' | 'completed' | 'failed' | 'interrupted' };
+  | { id: string; kind: 'reasoning'; text: string }
+  | { id: string; kind: 'tool'; toolName: string; summary?: string; input?: string; output?: string; status: 'running' | 'completed' | 'failed' | 'interrupted' };
 
 /** A recorded invocation, including calls delegated from Chat or another Agent. */
 export type AgentRunView = {

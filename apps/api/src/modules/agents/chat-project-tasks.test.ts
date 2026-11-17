@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, afterEach } from 'vitest';
-import { createDb, installStoredArrayStorage, type Database } from '@worklite/db';
+import { chatProjectTasks, createDb, installStoredArrayStorage, type Database } from '@worklite/db';
 import { ChatProjectTasksService, extractTaskResult, settleChatProjectTask } from './chat-project-tasks.service';
 import type { ProjectExecutorService } from './project-executor.service';
 import type { ChatAttachmentsService } from './chat-attachments.service';
@@ -425,6 +425,20 @@ describe('ChatProjectTasksService.capture workspace behavior', () => {
   const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
   const done = (summary: string) => JSON.stringify({ status: 'succeeded', summary });
   const gate = () => { let open!: () => void; const promise = new Promise<void>((resolve) => { open = resolve; }); return { promise, open }; };
+
+  it('returns all saved steps with tool evidence in full details while keeping context compact', async () => {
+    const { repository } = setup();
+    const { db, service } = scripted('acall_history', async () => done('ok'));
+    const task = await service.capture(WORKSPACE_ID, EXECUTION_ID, 'acall_history', { goal: 'Inspect every step', projectDirectory: repository });
+    const activities = Array.from({ length: 510 }, (_, index) => ({ phase: 'codex.item_completed', itemType: 'commandExecution', summary: `step ${index}`, input: `command ${index}`, output: `output ${index}`, status: 'completed' }));
+    db.update(chatProjectTasks).set({ activities }).run();
+    const full = service.view(task.id, WORKSPACE_ID, { activities: 'full' });
+    expect(full.activities).toHaveLength(510);
+    expect(full.activities[0]).toMatchObject({ summary: 'step 0', input: 'command 0', output: 'output 0', status: 'completed' });
+    const recent = service.view(task.id, WORKSPACE_ID);
+    expect(recent.activities).toHaveLength(20);
+    expect(recent.activities[0]).not.toHaveProperty('output');
+  });
 
   it('records each appended instruction with a per-task sequence number, source and timestamp', async () => {
     const { repository } = setup();

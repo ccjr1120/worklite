@@ -9,6 +9,7 @@ import type { AgentExecutionEventData, AgentRunDetailView, AgentRunListView, Age
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import { nativeRunActivities } from './native-run-activity';
 import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities } from './agent-runtime-activity';
 
 @Injectable()
@@ -87,7 +88,7 @@ export class AgentHistoryService {
       run = execution ? this.execution(execution, agent.name) : this.legacy(legacy!, agentId, agent.name);
       invocations = [run];
     }
-    const calls = this.db.select({ output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).all();
+    const calls = this.db.select({ id: agentToolCalls.id, createdAt: agentToolCalls.createdAt, scriptPath: agentToolCalls.scriptPath, output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).orderBy(agentToolCalls.createdAt, sql`${agentToolCalls}.rowid`).all();
     const invocationIds = new Set(invocations.map((item) => item.id));
     const refs = calls.flatMap((call) => {
       const input = call.input as { __agentRunId?: string } | null;
@@ -142,6 +143,27 @@ export class AgentHistoryService {
         const active = ['running', 'waiting_for_input'].includes(item.status);
         return { ...item, activities: active ? activities : settleRuntimeActivities(activities), currentActivity: active ? runtimeCurrentActivity(activities) : null };
       }
+      if (row) {
+        const checkpoint = this.db.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.id, `${item.id}:state`), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, item.executionId), eq(auditLogs.action, 'agent.invocation_state'))).get();
+        const activities = nativeRunActivities(checkpoint?.metadata.messages, item.id, ['running', 'waiting_for_input', 'paused'].includes(item.status));
+        if (activities.length) return { ...item, activities };
+      }
+      const timeline: Array<{ at: number; activity: NonNullable<AgentRunView['activities']>[number] }> = [];
+      if (!row) {
+        const messages = this.db.select({ messages: agentExecutions.displayMessages }).from(agentExecutions).where(and(eq(agentExecutions.id, item.executionId), eq(agentExecutions.workspaceId, workspaceId))).get()?.messages ?? [];
+        for (const message of messages) {
+          if (message.role !== 'assistant' || message.kind === 'summary_divider' || message.agentMessage) continue;
+          if (message.reasoning) timeline.push({ at: Date.parse(message.createdAt), activity: { id: `${message.id}:reasoning`, kind: 'reasoning', text: message.reasoning } });
+          if (message.content) timeline.push({ at: Date.parse(message.createdAt), activity: { id: message.id, kind: 'message', text: message.content } });
+        }
+      }
+      for (const call of calls) {
+        if (!row && (call.input as { __agentRunId?: string } | null)?.__agentRunId) continue;
+        if (row && (call.input as { __agentRunId?: string } | null)?.__agentRunId !== item.id) continue;
+        const input = Object.fromEntries(Object.entries(call.input ?? {}).filter(([key]) => !key.startsWith('__')));
+        timeline.push({ at: call.createdAt.getTime(), activity: { id: call.id, kind: 'tool', toolName: call.toolName ?? call.scriptPath ?? 'tool', status: call.status === 'cancelled' ? 'interrupted' : call.status, input: JSON.stringify(input, null, 2), ...(call.output ? { output: call.output } : {}) } });
+      }
+      item = { ...item, activities: timeline.sort((a, b) => a.at - b.at).map(({ activity }) => activity) };
       if (item.status !== 'running' || item.currentActivity) return item;
       const active = calls.filter((call) => call.status === 'running' && (!row || (call.input as { __agentRunId?: string } | null)?.__agentRunId === item.id));
       return { ...item, currentActivity: active.length ? { phase: 'tool', toolName: active.map((call) => call.toolName ?? 'tool').join(', ') } : { phase: 'model' } };

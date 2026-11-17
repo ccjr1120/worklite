@@ -16,7 +16,6 @@ import { enqueueTaskMerge, mergeTaskWorktree, reconcileInterruptedMerge } from '
 
 type Task = typeof chatProjectTasks.$inferSelect;
 const RECENT_ACTIVITY_LIMIT = 20;
-const FULL_ACTIVITY_LIMIT = 500;
 const RECENT_OPERATION_LIMIT = 50;
 const STEER_TEXT_LIMIT = 4000;
 const ROUND_STARTED_PHASE = 'task.round_started';
@@ -251,14 +250,16 @@ export class ChatProjectTasksService {
     const allOperations = this.db.select().from(chatProjectOperations).where(eq(chatProjectOperations.taskId, taskId)).orderBy(asc(chatProjectOperations.createdAt)).all();
     const operationStatuses: Record<string, number> = {};
     for (const operation of allOperations) operationStatuses[operation.status] = (operationStatuses[operation.status] ?? 0) + 1;
-    // 'recent' (default) feeds the model context and stays small; 'full' serves the
-    // expanded card and is hard-capped, with activitiesTruncated marking the cutoff.
+    // Model context stays small; the explicitly opened transcript includes every saved step.
     const full = options?.activities === 'full';
-    const activityWindow = task.activities.slice(full ? -FULL_ACTIVITY_LIMIT : -RECENT_ACTIVITY_LIMIT);
+    const activityWindow = full ? task.activities : task.activities.slice(-RECENT_ACTIVITY_LIMIT);
     const activities = activityWindow.map((activity) => ({
       ...(typeof activity.phase === 'string' ? { phase: activity.phase } : {}),
       ...(typeof activity.itemType === 'string' ? { itemType: activity.itemType } : {}),
       ...(typeof activity.summary === 'string' ? { summary: activity.summary } : {}),
+      ...(full && typeof activity.input === 'string' ? { input: activity.input } : {}),
+      ...(full && typeof activity.output === 'string' ? { output: activity.output } : {}),
+      ...(typeof activity.status === 'string' ? { status: activity.status } : {}),
       ...(typeof activity.text === 'string' ? { text: activity.text } : {}),
       ...(typeof activity.commandExecutionId === 'string' ? { commandExecutionId: activity.commandExecutionId } : {}),
       ...(typeof activity.toolName === 'string' ? { toolName: activity.toolName } : {}),
@@ -280,7 +281,6 @@ export class ChatProjectTasksService {
       steerQueue: task.steerQueue,
       worktreePath: task.worktreePath, worktreeBranch: task.worktreeBranch, baseBranch: task.baseBranch, baseCommit: task.baseCommit,
       mergeStatus: task.mergeStatus, mergeError: task.mergeError,
-      ...(full && task.activities.length > activityWindow.length ? { activitiesTruncated: true } : {}),
       operationCount: allOperations.length, operationStatuses, operations,
       createdAt: task.createdAt.toISOString(), updatedAt: task.updatedAt.toISOString(),
     };
