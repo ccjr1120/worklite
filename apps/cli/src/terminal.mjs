@@ -6,7 +6,7 @@ import {
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
-import { executionAgents, agentStateText } from '../../../scripts/cli/agents.mjs';
+import { executionAgents } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
   panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -79,9 +79,7 @@ export class OpenTuiTerminal {
     this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, flexDirection: 'row' });
     this.headerArt = new TextRenderable(r, { width: '100%', height: '100%', fg: c.accent, attributes: 1, wrapMode: 'none' });
     this.header.add(this.headerArt);
-    this.root.add(this.header);
     this.info = new TextRenderable(r, { content: '模型信息不可用', fg: c.muted, height: 1, width: '100%', flexShrink: 0, wrapMode: 'none' });
-    this.root.add(this.info);
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
     this.chat = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%' });
@@ -90,6 +88,7 @@ export class OpenTuiTerminal {
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
     this.chat.add(this.scroll);
+    this.scroll.add(this.header); this.scroll.add(this.info);
     this.messageList = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, gap: 1 });
     this.scroll.add(this.messageList);
     this.status = new TextRenderable(r, { id: 'thinking', content: '思考中…', fg: c.muted, height: 1, visible: false });
@@ -122,9 +121,9 @@ export class OpenTuiTerminal {
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
     });
-    this.sidebar.add(new TextRenderable(r, { content: '当前 Agent', fg: c.text, height: 1, flexShrink: 0 }));
+    this.sidebar.add(new TextRenderable(r, { content: 'Running Task', fg: c.text, height: 1, flexShrink: 0 }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
-      contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
+      contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
     this.sidebar.add(this.agentScroll); this.body.add(this.sidebar);
     this.agentRows = new Map(); this.setExecution(null);
@@ -132,7 +131,14 @@ export class OpenTuiTerminal {
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
     this.capabilitiesListener = () => this.resize();
+    this.blurListener = () => { this.terminalBlurred = true; };
+    this.focusListener = () => {
+      if (!this.terminalBlurred) return;
+      this.terminalBlurred = false;
+      if (this.started && !this.closed && !this.mode && !this.editor.focused && !r.currentFocusedRenderable) this.editor.focus();
+    };
     r.on('destroy', this.destroyListener); r.on('resize', this.resizeListener); r.on('capabilities', this.capabilitiesListener);
+    r.on('blur', this.blurListener); r.on('focus', this.focusListener);
     this.resize();
   }
   start() {
@@ -392,18 +398,29 @@ export class OpenTuiTerminal {
       let row = this.agentRows.get(agent.id);
       if (!row) {
         const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%' });
-        const name = new TextRenderable(this.renderer, { fg: c.accent, wrapMode: 'none', height: 1, width: '100%' });
-        const state = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'word', maxHeight: 3, width: '100%' });
-        const progress = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'word', maxHeight: 3, width: '100%' });
-        box.add(name); box.add(state); box.add(progress); this.agentScroll.add(box);
-        row = { box, name, state, progress }; this.agentRows.set(agent.id, row);
+        const line = new BoxRenderable(this.renderer, { flexDirection: 'row', width: '100%', height: 1, flexShrink: 0 });
+        const dot = new TextRenderable(this.renderer, { content: '● ', width: 2, height: 1, flexShrink: 0, selectable: false });
+        const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
+        const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'word', width: '100%', flexShrink: 0, visible: false });
+        line.add(dot); line.add(title); box.add(line); box.add(detail); this.agentScroll.add(box);
+        row = { box, line, dot, title, detail, expanded: false }; this.agentRows.set(agent.id, row);
+        line.onMouseDown = (event) => { row.dragged = false; if (event.button === 0) event.preventDefault(); };
+        line.onMouseDrag = () => { row.dragged = true; };
+        line.onMouseUp = (event) => {
+          if (event.button !== 0 || event.isDragging || row.dragged) return;
+          row.expanded = !row.expanded; row.detail.visible = row.expanded && Boolean(row.detail.plainText);
+        };
       }
-      row.name.content = terminalText(agent.name).replace(/\s+/g, ' ');
-      row.state.content = terminalText(agentStateText(agent)).replace(/\s+/g, ' ');
-      row.state.fg = agent.status === 'failed' ? c.error : agent.status === 'cancelled' ? c.warning : c.muted;
-      const detail = agent.status === 'running' && agent.currentActivity?.toolName ? agent.progress || agent.task : agent.task;
-      row.progress.content = terminalText(detail || '').replace(/\s+/g, ' ');
-      row.progress.visible = Boolean(detail);
+      const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
+      const activity = agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName ? `调用 ${agent.currentActivity.toolName}` : agent.progress || ({ skill: '调用工具', model: '处理任务', working: '处理任务' })[agent.stage];
+      const parts = [clean(agent.name), clean(agent.task), clean(activity)].filter(Boolean);
+      row.title.content = parts.join(' · ');
+      row.detail.content = parts.join('\n'); row.detail.visible = row.expanded && parts.length > 0;
+      const color = agent.status === 'failed' ? c.error : agent.status === 'cancelled' ? c.warning
+        : ['completed', 'succeeded'].includes(agent.status) ? '#91d69a'
+          : agent.status !== 'running' ? '#d5a9eb'
+            : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
+      row.dot.fg = this.noColor ? c.text : color;
       // Reorder retained nodes in the same frame; keep their identity and input focus.
       const index = agents.indexOf(agent);
       if (this.agentScroll.getChildren()[index] !== row.box) this.agentScroll.add(row.box, index);
@@ -437,6 +454,7 @@ export class OpenTuiTerminal {
     this.finish(); this.closed = true;
     this.renderer.keyInput.off('keypress', this.keyListener);
     this.renderer.off('capabilities', this.capabilitiesListener); this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);
+    this.renderer.off('blur', this.blurListener); this.renderer.off('focus', this.focusListener);
     // Let in-flight syntax work finish before the native renderer tears down its worker.
     const pending = [this.copying, this.clipboard?.dispose?.()];
     const visit = (node) => { if (node instanceof CodeRenderable) pending.push(node.highlightingDone); for (const child of node.getChildren()) visit(child); };
