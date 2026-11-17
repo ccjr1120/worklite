@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { Ban, Brain, Check, ChevronDown, ChevronRight, CircleX, FileCode2, Hourglass, LoaderCircle, MessageCircleQuestion, MessageSquareText, Pencil, RefreshCw, ShieldAlert, X } from 'lucide-react';
-import { memo, createContext, useContext, useEffect, useId, useRef, useState } from 'react';
+import { memo, createContext, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { agentTaskDisplayText, splitChatAttachmentImages, type AgentExecutionView, type AgentToolCallView, type ChatConversationView, type ChatProjectTaskView, type ChatSubmissionView, type RunView, type WorkflowView } from '@worklite/contracts';
 import { MarkdownImage } from '@/components/ai/markdown-image';
@@ -22,7 +22,6 @@ import { cn } from '@/lib/utils';
 import { toSingleLine } from '@/lib/single-line';
 import { ApiError, api } from '@/api/client';
 import { useChatProjectOperationQuery } from '@/api/queries';
-import { PinTrackingContext } from './pinned-executions';
 import { messagePreview } from './attachment-preview';
 import { ExecutionChecklist, parseChecklistProgress } from './execution-checklist';
 
@@ -504,10 +503,10 @@ function CodexActivityGroupSection({ groupKey, items, describeActivity, locale }
   );
 }
 
-function CodexToolCallPanel({ task: inputTask }: { task: ChatProjectTaskView }) {
+function CodexToolCallPanel({ task: inputTask, initiallyExpanded = false }: { task: ChatProjectTaskView; initiallyExpanded?: boolean }) {
   const { t } = useTranslation('assistant');
   const { locale } = useLocale();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const [rawOpen, setRawOpen] = useState(false);
   const [cancellingTask, setCancellingTask] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
@@ -523,11 +522,6 @@ function CodexToolCallPanel({ task: inputTask }: { task: ChatProjectTaskView }) 
   const statusKey = toStatusKey(task.status);
   const live = isLiveStatus(task.status);
   const pendingQuestion = task.status === 'waiting_for_input' ? task.pendingQuestion : null;
-  const pins = useContext(PinTrackingContext);
-  const expandRequest = pins?.expandRequest;
-  useEffect(() => {
-    if (expandRequest?.id === task.id) setExpanded(true);
-  }, [expandRequest, task.id]);
   useEffect(() => {
     if (!live) return;
     setClockNow(Date.now());
@@ -657,7 +651,6 @@ function CodexToolCallPanel({ task: inputTask }: { task: ChatProjectTaskView }) 
 
   return (
     <article
-      ref={pins?.track(task.id)}
       tabIndex={-1}
       className={cn('wl-enter my-2 overflow-hidden rounded-lg border bg-surface shadow-xs transition-[border-color,box-shadow] duration-[200ms] outline-none', live ? 'border-brand/40 wl-live-glow' : task.status === 'failed' ? 'border-danger/30' : 'border-border')}
       aria-label={t('codex.panel')}
@@ -921,14 +914,13 @@ function AgentTaskCard({ agentId, runId, agentName, task, status, progress }: {
 }
 
 function AgentInvocationMessage({ call }: { call: AgentToolCallView }) {
-  const pins = useContext(PinTrackingContext);
   const { t } = useTranslation('assistant');
   const invocation = call.agentInvocation;
   if (!invocation) return null;
   const status = invocation.status ?? (call.status === 'completed' ? 'unknown' : call.status);
   const progress = status === 'running' && invocation.phase ? t(`agentTask.phase.${invocation.phase}`) : undefined;
   return (
-    <Message ref={pins?.track(call.id, 'outside')} tabIndex={-1} from="assistant" className="wl-enter outline-none">
+    <Message tabIndex={-1} from="assistant" className="wl-enter outline-none">
       <MessageContent className="min-w-0 w-full">
         <AgentTaskCard {...invocation} status={status} progress={progress} />
       </MessageContent>

@@ -24,7 +24,8 @@ import { ConversationList } from './conversation-list';
 import { ConversationRecords } from './records';
 import { ChannelConfiguration } from './channel-configuration';
 import { TaskCard } from './task-messages';
-import { PinnedExecutionBar, PinTrackingContext, usePinTracking, type PinCandidate } from './pinned-executions';
+import type { ExecutionCandidate } from './execution-state';
+import { RunningTasks } from './running-tasks';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CHAT_AGENT_ID, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND } from '@worklite/contracts';
@@ -856,8 +857,6 @@ function ChatWorkspace() {
     finally { if (generation === mainRequestGenerationRef.current) { setBusy(false); setPendingAnswer(null); } }
   }
 
-  const transcriptHostRef = useRef<HTMLDivElement>(null);
-  const pinTracking = usePinTracking(transcriptHostRef);
   const progressReportExpansion = useMemo(() => ({ expanded: progressReportsExpanded, toggle: () => setProgressReportsExpanded((value) => !value) }), [progressReportsExpanded]);
   const submissions = currentView?.submissions ?? NO_SUBMISSIONS;
   const receipts = currentView?.pendingReceipts ?? NO_RECEIPTS;
@@ -877,35 +876,17 @@ function ChatWorkspace() {
   const visiblePendingAnswer = waitingForInput ? pendingAnswer : null;
   const lastEntry = timeline[timeline.length - 1];
   const showWorkingInLastTurn = running && lastEntry?.kind === 'assistant';
-  const allPinCandidates: PinCandidate[] = timeline.flatMap((entry): PinCandidate[] => entry.kind === 'task'
+  const allExecutionCandidates: ExecutionCandidate[] = timeline.flatMap((entry): ExecutionCandidate[] => entry.kind === 'task'
     ? [{ id: entry.submission.id, kind: 'submission', submission: entry.submission }]
     : entry.kind === 'agentInvocation' && entry.call.agentInvocation
       ? [{ id: entry.call.id, kind: 'agent', invocation: entry.call.agentInvocation }]
       : entry.kind === 'assistant'
-        ? entry.segments.flatMap((segment): PinCandidate[] => segment.kind === 'tool' && segment.item.projectTask ? [{ id: segment.item.projectTask.id, kind: 'project', task: segment.item.projectTask }] : [])
+        ? entry.segments.flatMap((segment): ExecutionCandidate[] => segment.kind === 'tool' && segment.item.projectTask ? [{ id: segment.item.projectTask.id, kind: 'project', task: segment.item.projectTask }] : [])
         : []);
 
-
-  // A follow-up wakes the same instance; pin its latest message only.
-  const latestAgentPins = new Map(allPinCandidates.flatMap((candidate) => candidate.kind === 'agent' ? [[candidate.invocation.runId, candidate.id] as const] : []));
-  const pinCandidates = allPinCandidates.filter((candidate) => candidate.kind !== 'agent' || latestAgentPins.get(candidate.invocation.runId) === candidate.id);
-
-  // Older messages can be collapsed out of the DOM; keep their live Agents reachable too.
-  const collapsedAgentIds = new Set(timeline.slice(0, hiddenTimelineCount).flatMap((entry) => entry.kind === 'agentInvocation' ? [entry.call.id] : []));
-  const offscreenPins = new Set([...pinTracking.above, ...collapsedAgentIds]);
-  const pendingPinnedReveal = useRef<string | null>(null);
-  const revealTrackedPin = pinTracking.reveal;
-  const revealPin = (id: string) => {
-    if (collapsedAgentIds.has(id)) {
-      pendingPinnedReveal.current = id;
-      setShowAllTimeline(true);
-    } else pinTracking.reveal(id);
-  };
-  useEffect(() => {
-    if (!showAllTimeline || !pendingPinnedReveal.current) return;
-    revealTrackedPin(pendingPinnedReveal.current);
-    pendingPinnedReveal.current = null;
-  }, [showAllTimeline, revealTrackedPin]);
+  // A follow-up wakes the same instance; list its latest task only.
+  const latestAgentTasks = new Map(allExecutionCandidates.flatMap((candidate) => candidate.kind === 'agent' ? [[candidate.invocation.runId, candidate.id] as const] : []));
+  const taskCandidates = allExecutionCandidates.filter((candidate) => candidate.kind !== 'agent' || latestAgentTasks.get(candidate.invocation.runId) === candidate.id);
 
   // The header badge reports server aggregate conversation state. A submission the server has
   // not accepted yet is reported by the Send control, not as a running execution.
@@ -941,17 +922,16 @@ function ChatWorkspace() {
       <div className="flex min-h-0 flex-1">
         <aside aria-label={t('assistant:history.title')} className="flex min-h-0 w-28 shrink-0 flex-col border-r border-border sm:w-56 lg:w-64">
           <h2 className="flex h-14 shrink-0 items-center border-b border-border px-3 text-sm font-semibold md:px-5">{t('assistant:history.title')}</h2>
-          <ConversationList selectedId={selectedConversationId} onSelect={selectConversation} variant="sidebar" />
+          <div className="min-h-24 flex-1 overflow-hidden"><ConversationList selectedId={selectedConversationId} onSelect={selectConversation} variant="sidebar" /></div>
+          <RunningTasks key={selectedConversationId ?? 'new'} candidates={taskCandidates} />
         </aside>
         <section ref={chatSurfaceRef} className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={t('assistant:title')}>
             <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3 md:px-5">
               <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold" title={selected?.title || undefined}>{selected?.title || t(selectedConversationId ? 'assistant:history.loading' : 'assistant:history.new')}</p></div>
               {selectedConversationId ? <Button type="button" variant="ghost" size="compact" aria-expanded={recordsOpen} onClick={() => setRecordsOpen((value) => !value)}><ScrollText className="size-4" />{t('assistant:records.title')}</Button> : null}
             </header>
-            <div ref={transcriptHostRef} className="relative min-h-0 flex-1">
-              <PinTrackingContext.Provider value={pinTracking.context}>
+            <div className="relative min-h-0 flex-1">
               <ProgressReportExpansionContext.Provider value={progressReportExpansion}>
-              {recordsOpen ? null : <PinnedExecutionBar candidates={pinCandidates} above={offscreenPins} onReveal={revealPin} />}
               <div className="flex h-full min-h-0 flex-col" inert={recordsOpen} aria-hidden={recordsOpen}>
               <Conversation scrollToBottomKey={scrollToBottomKey} className="min-h-0 flex-1 px-4 md:px-8" scrollToEndLabel={t('assistant:transcript.scrollToEnd')}>
                 <ConversationContent className="mx-auto w-full max-w-3xl">
@@ -990,7 +970,6 @@ function ChatWorkspace() {
               </Conversation>
               </div>
               </ProgressReportExpansionContext.Provider>
-              </PinTrackingContext.Provider>
               {recordsOpen && selectedConversationId ? <div className="absolute inset-0 z-10 flex flex-col bg-background"><ConversationRecords conversationId={selectedConversationId} /></div> : null}
             </div>
             {!recordsOpen && selectedWithoutExecution && !loadingConversation ? <p className="border-t border-border px-4 py-3 text-[13px] text-muted-foreground">{t('assistant:history.taskRecord')}</p> : null}

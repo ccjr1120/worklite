@@ -1,11 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { useContext, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { LoaderCircle, RefreshCw, Square, Users } from 'lucide-react';
 import type { AgentTeamPendingInputView, AgentTeamRunView, ChatSubmissionView } from '@worklite/contracts';
 import { agentTeamGroupQueryKey, agentTeamRunQueryKey, coderRunStatusCountsQueryKey, useAgentTeamRunQuery, useRunQuery, useWorkliteUpgradeQuery } from '@/api/queries';
 import { TaskLink } from './records';
 import { ExecutionChecklist } from './execution-checklist';
-import { PinTrackingContext } from './pinned-executions';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { api } from '@/api/client';
 import { queryClient } from '@/lib/query-client';
@@ -136,7 +135,6 @@ function TeamOperationRecovery({ run, operation, onRunUpdate }: { run: AgentTeam
 function TeamRunCard({ submission, runId, groupId }: { submission: ChatSubmissionView; runId: string; groupId?: string }) {
   const { t } = useTranslation('assistant');
   const { t: tTeams } = useTranslation('coders');
-  const pins = useContext(PinTrackingContext);
   const query = useAgentTeamRunQuery('personal', runId);
   const run = query.data;
   const live = !submission.error && (run ? !isSettledTeamRun(run) : !submission.settled);
@@ -159,7 +157,6 @@ function TeamRunCard({ submission, runId, groupId }: { submission: ChatSubmissio
   const statusKey = submission.error ? 'failed' : run ? toStatusKey(run.status) : 'queued';
 
   return <article
-    ref={pins?.track(submission.id)}
     tabIndex={-1}
     className={cn('wl-enter my-2 overflow-hidden rounded-lg border bg-surface shadow-xs transition-[border-color,box-shadow] duration-[200ms] outline-none', live && run ? 'border-brand/40 wl-live-glow' : statusKey === 'failed' ? 'border-danger/30' : 'border-border')}
     aria-label={t('teamRun.panel')}
@@ -231,11 +228,9 @@ function UpgradeTask({ jobId }: { jobId: string }) {
   </div>;
 }
 
-// One task card at its own place in the chronological transcript. Its element is tracked so the
-// pinned bar can list it while the task is unfinished and scrolled out of view.
+// Keep task receipts at their original place in the chronological transcript.
 export function TaskCard({ submission }: { submission: ChatSubmissionView }) {
   const { t } = useTranslation('assistant');
-  const pins = useContext(PinTrackingContext);
   if (submission.reference?.kind === 'coder') return <TeamRunCard submission={submission} runId={submission.reference.runId} groupId={submission.reference.groupId} />;
-  return <section ref={pins?.track(submission.id)} tabIndex={-1} className="wl-enter my-4 space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs outline-none"><TruncatedText as="p" text={toSingleLine(submission.message)} title={submission.message} className="text-sm" />{submission.error ? <div className="space-y-2"><StatusBadge status="failed" label={t('status.failed')} /><TruncatedText as="p" text={toSingleLine(submission.error)} title={submission.error} className="text-[13px] text-danger" role="alert" /></div> : null}{submission.reference?.kind === 'workflow' ? <WorkflowTask submission={submission} /> : submission.reference?.kind === 'upgrade' ? <UpgradeTask jobId={submission.reference.jobId} /> : null}</section>;
+  return <section tabIndex={-1} className="wl-enter my-4 space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs outline-none"><TruncatedText as="p" text={toSingleLine(submission.message)} title={submission.message} className="text-sm" />{submission.error ? <div className="space-y-2"><StatusBadge status="failed" label={t('status.failed')} /><TruncatedText as="p" text={toSingleLine(submission.error)} title={submission.error} className="text-[13px] text-danger" role="alert" /></div> : null}{submission.reference?.kind === 'workflow' ? <WorkflowTask submission={submission} /> : submission.reference?.kind === 'upgrade' ? <UpgradeTask jobId={submission.reference.jobId} /> : null}</section>;
 }

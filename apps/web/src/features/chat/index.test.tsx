@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chatSuggestionContext, type AgentExecutionView, type AgentToolCallView, type AgentView, type ChatConversation, type ChatSuggestionResponse } from '@worklite/contracts';
+import { chatSuggestionContext, type AgentExecutionView, type AgentRunDetailView, type AgentToolCallView, type AgentView, type ChatConversation, type ChatSuggestionResponse } from '@worklite/contracts';
 import '@/i18n/config';
 import { api } from '@/api/client';
 import { LocaleProvider } from '@/components/locale-provider';
@@ -33,6 +33,7 @@ beforeEach(() => {
   queryClient.clear();
   vi.spyOn(api, 'agent').mockResolvedValue({ providerId: 'provider', model: 'model' } as AgentView);
   vi.spyOn(api, 'agents').mockResolvedValue([]);
+  vi.spyOn(api, 'agentRun').mockResolvedValue({ run: { status: 'running', output: '', error: null } } as AgentRunDetailView);
   vi.spyOn(api, 'modelProviders').mockResolvedValue([]);
   vi.spyOn(api, 'skills').mockResolvedValue([]);
   vi.spyOn(api, 'chatChannels').mockResolvedValue([]);
@@ -414,6 +415,33 @@ describe('Chat conversation sidebar', () => {
     expect(completedRow).toHaveTextContent(/^completed$/);
     expect(within(completedRow).queryByRole('img')).not.toBeInTheDocument();
     expect(within(sidebar).queryByText('已完成')).not.toBeInTheDocument();
+  });
+});
+
+describe('Chat running tasks sidebar', () => {
+  it('places active tasks on the left, opens selected details and clears them when switching conversations', async () => {
+    const { sidebar } = await mountSuggestedChat();
+    const tasks = await within(sidebar).findByRole('region', { name: '运行任务' });
+    expect(screen.getByRole('region', { name: 'Chat' }).contains(tasks)).toBe(false);
+    fireEvent.click(within(tasks).getByRole('button', { name: /调查输入框/ }));
+    expect(await screen.findByRole('dialog', { name: '详情' })).toHaveTextContent('调查输入框');
+    fireEvent.click(within(screen.getByRole('dialog', { name: '详情' })).getByRole('button', { name: '关闭' }));
+    fireEvent.click(within(sidebar).getByRole('button', { name: '最近的会话 失败' }));
+    await waitFor(() => expect(within(sidebar).queryByRole('region', { name: '运行任务' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('dialog', { name: '详情' })).not.toBeInTheDocument();
+  });
+
+  it('lists one row for a resumed instance and reaches tasks in collapsed older history', async () => {
+    const { sidebar, execution, snapshot } = await mountSuggestedChat();
+    const original = execution.toolCalls[0]!;
+    const resumed = { ...original, id: 'resumed', createdAt: '2026-11-10T00:00:01Z', agentInvocation: { ...original.agentInvocation!, task: '更新后的任务' } };
+    snapshot({ ...execution, toolCalls: [original, resumed], messages: Array.from({ length: 40 }, (_, index) => ({ id: `message-${index}`, role: index % 2 ? 'assistant' as const : 'user' as const, content: `历史消息 ${index}`, createdAt: `2026-11-11T00:00:${String(index).padStart(2, '0')}Z` })) });
+    const tasks = await within(sidebar).findByRole('region', { name: '运行任务' });
+    await waitFor(() => expect(within(tasks).getAllByRole('listitem')).toHaveLength(1));
+    expect(screen.queryByRole('link', { name: '@coder' })).not.toBeInTheDocument();
+    fireEvent.click(within(tasks).getByRole('button', { name: /更新后的任务/ }));
+    expect(await screen.findByRole('dialog', { name: '详情' })).toHaveTextContent('更新后的任务');
+    expect(screen.getByRole('combobox', { name: '向 Chat 发送消息', hidden: true })).toBeInTheDocument();
   });
 });
 

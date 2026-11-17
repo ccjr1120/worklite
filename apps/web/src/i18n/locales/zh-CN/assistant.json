@@ -420,11 +420,10 @@
       "todo_list": "待办清单"
     }
   },
-  "pinned": {
-    "label": "未结束的执行",
-    "reveal": "回到 {{title}}（{{status}}）",
-    "more": "另有 {{count}} 个",
-    "collapse": "收起"
+  "runningTasks": {
+    "title": "运行任务",
+    "details": "详情",
+    "open": "查看 {{title}} 的详情（{{status}}）"
   },
   "upgrade": {
     "title": "WorkLite 部署",
