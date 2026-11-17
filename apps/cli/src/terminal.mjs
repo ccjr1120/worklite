@@ -80,6 +80,8 @@ export class OpenTuiTerminal {
     this.headerArt = new TextRenderable(r, { width: '100%', height: '100%', fg: c.accent, attributes: 1, wrapMode: 'none' });
     this.header.add(this.headerArt);
     this.root.add(this.header);
+    this.info = new TextRenderable(r, { content: '模型信息不可用', fg: c.muted, height: 1, width: '100%', flexShrink: 0, wrapMode: 'none' });
+    this.root.add(this.info);
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
     this.chat = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%' });
@@ -105,15 +107,18 @@ export class OpenTuiTerminal {
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
     this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
-    this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'column', flexShrink: 0, border: true, borderStyle: 'rounded', borderColor: c.border,
-      paddingLeft: 0, paddingRight: 0, marginTop: 1, backgroundColor: c.panel,
+    this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.border,
+      paddingLeft: 0, paddingRight: 0, marginTop: 1,
     });
-    this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, width: '100%', textColor: c.text,
-      backgroundColor: c.panel, focusedBackgroundColor: c.panel, focusedTextColor: c.text, cursorColor: c.accent,
+    this.prompt = new TextRenderable(r, { content: '› ', fg: c.accent, width: 2, height: 1, flexShrink: 0 });
+    this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, textColor: c.text,
+      backgroundColor: 'transparent', focusedBackgroundColor: 'transparent', focusedTextColor: c.text, cursorColor: c.accent,
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
       onContentChange: () => this.changed(),
     });
-    this.composer.add(this.editor); this.chat.add(this.composer);
+    this.editor.on('focused', () => this.updateComposerFocus());
+    this.editor.on('blurred', () => this.updateComposerFocus());
+    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
     });
@@ -136,6 +141,16 @@ export class OpenTuiTerminal {
     this.renderer.keyInput.on('keypress', this.keyListener);
     this.editor.focus();
   }
+  updateComposerFocus() {
+    this.composer.borderColor = this.editor.focused ? this.colors.accent : this.colors.border;
+    this.prompt.fg = this.editor.focused ? this.colors.accent : this.colors.muted;
+  }
+  setModelInfo(agent) {
+    if (this.closed) return;
+    const clean = (value) => terminalText(typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim();
+    const model = clean(agent?.model), provider = clean(agent?.providerName), runtime = clean(agent?.runtime?.kind);
+    this.info.content = [model ? `模型 ${model}` : '模型未配置', provider && `Provider ${provider}`, runtime && `运行时 ${runtime}`].filter(Boolean).join(' · ');
+  }
   resize() {
     if (this.closed) return;
     this.sidebar.visible = this.agentRows.size > 0 && this.renderer.width >= 100;
@@ -153,7 +168,7 @@ export class OpenTuiTerminal {
     if (!this.editor || this.closed) return;
     const max = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
     // Before the first frame and during resize the editor still has its old width.
-    // Account for the sidebar/divider gap and the composer's two border cells.
+    // Account for the sidebar/divider gap and the prompt's two cells.
     const width = this.renderer.width - (this.sidebar.visible ? 33 : 0) - 2;
     const lines = this.editor.plainText ? this.editor.editorView.measureForDimensions(Math.max(1, width), max)?.lineCount ?? this.editor.lineCount : 1;
     this.editor.height = Math.min(max, Math.max(1, lines));
@@ -328,7 +343,6 @@ export class OpenTuiTerminal {
       }, 80);
       this.spinnerTimer.unref?.();
     } else this.stopSpinner();
-    this.composer.borderColor = busy ? this.colors.border : this.colors.accent;
     if (busy && this.mode === 'question') this.dismissMenu();
   }
   showQuestion(question, { questionShown } = {}) {

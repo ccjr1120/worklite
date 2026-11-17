@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
-import { ApiClient, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
+import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
@@ -255,6 +255,10 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     transcript = makeTranscript();
     if (conversation.view) { terminal.print('已恢复上次会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
     terminal.start();
+    if (terminal.setModelInfo) {
+      void conversation.client.request(`/agents/${CHAT_AGENT_ID}`, { signal, timeout: 5000 })
+        .then((agent) => terminal.setModelInfo(agent)).catch(() => {});
+    }
     if (conversation.id) watch();
     if (prompt) { terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }
     await done;

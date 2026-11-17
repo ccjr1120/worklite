@@ -20,7 +20,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -29,6 +29,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     for await (const chunk of request) body += chunk;
     calls.push({ path: request.url, method: request.method, channel: request.headers['x-chat-channel'], body: body ? JSON.parse(body) : null });
     if (request.url === '/api/health') return json(response, { status: 'ok' });
+    if (request.url === '/api/agents/agt_system_helper_chat' && agent) return json(response, agent);
     if (request.url.startsWith('/api/chat/conversations?') || request.url === '/api/chat/conversations') return json(response, { items: [{ id: 'chat-1', executionId: 'chat-1', title: '你好' }], nextCursor: null });
     if (request.url === '/api/chat/dispatch') {
       if (dispatchError) return json(response, { message: dispatchError }, 409);
@@ -288,7 +289,7 @@ async function waitFor(predicate) {
   while (!predicate()) { if (Date.now() > until) throw new Error('Timed out waiting for interactive state'); await delay(5); }
 }
 
-async function interactiveFixture(t, f, args = []) {
+async function interactiveFixture(t, f, args = [], setupTerminal = () => {}) {
   const previousTerm = process.env.TERM; process.env.TERM = 'xterm';
   t.after(() => { if (previousTerm === undefined) delete process.env.TERM; else process.env.TERM = previousTerm; });
   const input = new PassThrough(), output = new PassThrough(), errorOutput = new PassThrough();
@@ -297,11 +298,20 @@ async function interactiveFixture(t, f, args = []) {
   const key = (text, name = '', extra = {}) => input.emit('keypress', text, { name, sequence: text, ...extra });
   const line = args.includes('--plain') ? (text) => input.write(`${text}\n`) : (text) => { key(text); key('\r', 'return'); };
   let terminal;
-  const result = run(parseArgs(args), { input, output, errorOutput, terminalFactory: (settings) => { terminal = new ChatTerminal(settings); return terminal; }, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
+  const result = run(parseArgs(args), { input, output, errorOutput, terminalFactory: (settings) => { terminal = new ChatTerminal(settings); setupTerminal(terminal); return terminal; }, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
   t.after(() => line('/exit'));
   await waitFor(() => input.listenerCount(args.includes('--plain') ? 'data' : 'keypress') > 0);
   return { input, key, line, result, get terminal() { return terminal; }, text: () => text };
 }
+
+test('interactive model information comes from the Chat Agent API without blocking startup', async (t) => {
+  const agent = { model: 'configured-model', providerName: 'configured-provider', runtime: { kind: 'native' } };
+  const f = await fixture(t, { agent }); let received;
+  const ui = await interactiveFixture(t, f, [], (terminal) => { terminal.setModelInfo = (value) => { received = value; }; });
+  await waitFor(() => received); assert.deepEqual(received, agent);
+  assert.ok(f.calls.some((call) => call.path === '/api/agents/agt_system_helper_chat'));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
 
 test('interactive launches start empty each time despite a saved session', async (t) => {
   for (const args of [[], ['chat'], ['chat', '--plain'], ['chat', '--new']]) await t.test(args.join(' ') || 'worklite', async (t) => {

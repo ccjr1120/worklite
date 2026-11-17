@@ -13,12 +13,36 @@ async function screen(check, dimensions = {}, settings = {}) {
   finally { ui.close(); await ui.whenClosed; }
 }
 
+test('composer uses horizontal borders and a fixed prompt while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
+  for (const width of [80, 12, 6, 80]) {
+    resize(width, 24); ui.setText('中文abcdefghijk\n第二行'); await flush();
+    const rows = captureCharFrame().split('\n');
+    expect(rows[ui.composer.y]).toBe('─'.repeat(width));
+    expect(rows[ui.composer.y + ui.composer.height - 1]).toBe('─'.repeat(width));
+    expect(rows[ui.editor.y].startsWith('› ')).toBe(true);
+    expect(ui.editor.x).toBe(2); expect(ui.editor.width).toBe(width - 2);
+    expect(ui.editor.backgroundColor.a).toBe(0);
+    mockInput.pressArrow('left'); mockInput.pressBackspace(); await flush();
+    expect(captureCharFrame().split('\n')[ui.editor.y].startsWith('› ')).toBe(true);
+  }
+  ui.editor.blur(); await flush(); expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.border));
+  ui.editor.focus(); await flush(); expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.accent));
+}));
+
+test('startup information shows sanitized configured model and runtime with a fallback', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  await flush(); expect(captureCharFrame()).toContain('模型信息不可用');
+  ui.setModelInfo({ model: 'model-x', providerName: 'provider-y', runtime: { kind: 'native' } }); await flush();
+  expect(captureCharFrame()).toContain('模型 model-x · Provider provider-y · 运行时 native');
+  ui.setModelInfo({ model: '', runtime: { kind: 'native' } }); await flush();
+  expect(captureCharFrame()).toContain('模型未配置 · 运行时 native');
+}));
+
 test('native frame keeps a fixed composer below scrollable messages', () => screen(async ({ ui, flush, captureCharFrame }) => {
   ui.print('> 你好，WorkLite'); ui.chunk('## 流式回复\n\n支持 **Markdown** 和 `code`。'); ui.finish();
   await flush(); const frame = captureCharFrame();
   expect(frame).toContain('你好，WorkLite'); expect(frame).toContain('流式回复'); expect(frame).toContain('Markdown');
   expect(frame).not.toContain('**Markdown**'); expect(frame).not.toContain('## 流式回复');
-  const rows = frame.trimEnd().split('\n'); expect(rows.at(-1)).toContain('╰');
+  const rows = frame.trimEnd().split('\n'); expect(rows.at(-1)).toContain('─');
   expect(frame).not.toContain('Enter 发送');
   expect(frame.split('WorkLite').length - 1).toBe(1); // Only the user's own text; the header is character art.
 }));
@@ -160,7 +184,7 @@ test('overflowing session and question lists hide indicators while keeping every
 test('short narrow terminals retain composer, menu and editable CJK text after resize', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
   ui.chunk('长消息\n'.repeat(40)); ui.finish(); resize(38, 12); await flush();
   await mockInput.typeText('/res'); await flush(); const frame = captureCharFrame();
-  expect(frame).toContain('/resume'); expect(frame).toContain('╭'); expect(frame).not.toContain('Enter 发送');
+  expect(frame).toContain('/resume'); expect(frame).toContain('─'); expect(frame).not.toContain('Enter 发送');
   expect(ui.header.height).toBe(5); expect(ui.editor.width).toBeGreaterThan(0);
 }));
 
@@ -406,7 +430,7 @@ test('queue receipts update in place without changing draft, cursor, menus or th
   expect(ui.editor.plainText).toBe('草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   expect(captureCharFrame()).toContain('开发 Agent 0');
   resize(38, 12); await flush();
-  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('已被消费'); expect(captureCharFrame()).toContain('第二条'); expect(captureCharFrame()).toContain('╰');
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('已被消费'); expect(captureCharFrame()).toContain('第二条'); expect(captureCharFrame()).toContain('─');
   expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.queuePanel.height).toBeLessThanOrEqual(3);
   ui.setText('/res'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
   ui.resetConversation(); await flush(); expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
@@ -430,7 +454,7 @@ test('command rows touch both edges and retain full-row selection without a titl
   await mockInput.typeText('/'); await flush();
   const frame = captureCharFrame(), row = frame.split('\n')[ui.select.y];
   expect(ui.overlayTitle.visible).toBe(false); expect(ui.select.y).toBe(ui.overlay.y);
-  expect(row.slice(ui.chat.x).startsWith('/help')).toBe(true); expect(frame).not.toMatch(/[▶›]/);
+  expect(row.slice(ui.chat.x).startsWith('/help')).toBe(true); expect(row).not.toMatch(/[▶›]/);
   expect(ui.select.x).toBe(ui.chat.x); expect(ui.select.width).toBe(ui.chat.width);
   const spans = captureSpans().lines[ui.select.y].spans;
   let column = 0;
@@ -452,7 +476,7 @@ test('command rows touch both edges and retain full-row selection without a titl
   const agent = ui.agentRows.get('run-0').box;
   expect(agent.x).toBe(ui.sidebar.x + 1);
   expect(agent.x + agent.width).toBe(ui.sidebar.x + ui.sidebar.width);
-  expect(ui.editor.x).toBe(ui.composer.x + 1);
+  expect(ui.editor.x).toBe(ui.composer.x + 2);
   expect(ui.editor.width).toBe(ui.composer.width - 2);
 }, { width: 120, height: 24 }));
 
