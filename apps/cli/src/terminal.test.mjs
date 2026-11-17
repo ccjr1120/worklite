@@ -154,6 +154,17 @@ test('busy frames animate thinking and replies without moving the draft cursor a
   ui.close(); expect(ui.spinnerTimer).toBeUndefined(); await ui.whenClosed;
 }));
 
+test('only live model deltas switch the current turn to replying', () => screen(async ({ ui, flush }) => {
+  ui.setBusy(true); ui.updateMessage({ id: 'old', content: '已有消息' });
+  expect(ui.status.plainText).toContain('思考中');
+  ui.updateMessage({ id: 'live', content: '新回复' }, { streaming: true });
+  expect(ui.status.plainText).toContain('回复中');
+  ui.setBusy(false); await flush(); expect(ui.status.visible).toBe(false);
+  ui.updateMessage({ id: 'result', content: '后台结果' });
+  expect(ui.status.visible).toBe(false);
+  ui.setBusy(true); expect(ui.status.plainText).toContain('思考中');
+}));
+
 test('native renderer destruction clears a running spinner', () => screen(async ({ ui, renderer }) => {
   ui.setBusy(true); renderer.destroy(); await ui.whenClosed;
   expect(ui.closed).toBe(true); expect(ui.spinnerTimer).toBeUndefined();

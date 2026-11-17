@@ -39,7 +39,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     }
     if (request.url === '/api/chat/conversations/chat-1') {
       if (getError) return json(response, { message: 'missing' }, getError);
-      return json(response, { conversation: { state: 'active' }, execution: streamed || !dispatched && final?.beforeSend ? final : initial });
+      return json(response, { conversation: { state: 'active' }, execution: (streamed && final || !dispatched && final?.beforeSend) ? final : initial });
     }
     if (request.url.endsWith('/messages') && queueMessage) return queueMessage(JSON.parse(body), response);
     if (request.url.includes('/events?')) {
@@ -48,6 +48,8 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
       if (disconnect) { eventStreams.add(response); response.on('close', () => eventStreams.delete(response)); response.flushHeaders(); return; }
       streamed = true;
       for (const value of events || []) response.write(frame(value));
+      if (request.url.includes('follow=1') && final && !events?.length) response.write(frame(event(11, { kind: 'snapshot', execution: final })));
+      if (request.url.includes('follow=1')) { eventStreams.add(response); response.on('close', () => eventStreams.delete(response)); return; }
       response.end(); return;
     }
     if (request.url.endsWith('/cancel')) { streamed = true; return json(response, view('cancelled')); }
@@ -313,6 +315,36 @@ test('interactive model information comes from the Chat Agent API without blocki
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
+test('background dispatch leaves the turn idle, reports once and delivers later SSE results', async (t) => {
+  const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
+  const f = await fixture(t, { initial: current, disconnect: true });
+  const busy = [], notices = [], replies = []; let terminal;
+  const ui = await interactiveFixture(t, f, [], (instance) => {
+    terminal = instance; instance.setBusy = (value) => busy.push(value);
+    instance.print = (text) => notices.push(text); instance.updateMessage = (message) => replies.push(message);
+    instance.setExecution = () => {};
+  });
+  ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);
+  assert.match(f.eventRequests[0], /follow=1/);
+  f.emit(event(11, { kind: 'native_activity', phase: 'model_end' }));
+  await waitFor(() => busy.at(-1) === false);
+  const call = { id: 'call', status: 'completed', agentInvocation: { runId: 'run', agentName: 'Coder A', status: 'running', task: '修复输入' } };
+  Object.assign(current, { status: 'completed', phase: 'model', toolCalls: [call] });
+  f.emit(event(12, { kind: 'snapshot', execution: current }));
+  await waitFor(() => notices.some((text) => text.includes('Coder A')));
+  assert.equal(busy.at(-1), false); assert.deepEqual(notices.filter((text) => text.includes('已经在执行')), ['Coder A：修复输入 已经在执行']);
+  f.emit(event(13, { kind: 'snapshot', execution: current }));
+  current.conversationStatus = 'completed';
+  f.emit(event(14, { kind: 'status', status: 'completed', phase: 'model', conversationStatus: 'completed' }));
+  await delay(20); // The completion notification may arrive after aggregate state settles.
+  f.emit(event(15, { kind: 'agent_message', messageId: 'result', content: '任务完成', format: 'result', seq: 1, executionId: 'background' }));
+  await waitFor(() => replies.some((message) => message.content === '任务完成'));
+  assert.equal(notices.filter((text) => text.includes('已经在执行')).length, 1);
+  assert.equal(busy.at(-1), false);
+  await terminal.onLine('继续'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
 test('interactive launches start empty each time despite a saved session', async (t) => {
   for (const args of [[], ['chat'], ['chat', '--plain'], ['chat', '--new']]) await t.test(args.join(' ') || 'worklite', async (t) => {
     const f = await fixture(t, { initial: view('completed', [message('old', 'previous conversation')]) });
@@ -484,8 +516,8 @@ test('observation forwards incremental calls and delivered progress, retaining s
     event(12, progress), event(13, { kind: 'snapshot', execution: view('completed') }),
   ] });
   const conversation = new Conversation(new ApiClient(f.baseUrl), { save() {} }); conversation.id = 'chat-1';
-  const states = [];
-  await conversation.observe(new Transcript(), { onState: (state) => states.push(state) });
+  const states = [], controller = new AbortController();
+  await assert.rejects(conversation.observe(new Transcript(), { observeWhileWaiting: true, signal: controller.signal, onState: (state) => { states.push(state); if (states.length === 4) controller.abort(); } }));
   assert.equal(states[1].toolCalls.length, 1); assert.deepEqual(states[1].toolCalls[0].agentInvocation, call.agentInvocation);
   assert.equal(states[1].toolCalls[0].output, '已派发');
   assert.equal(states[2].messages[0].agentMessage.payload.items[0].progress, '正在验证');
@@ -498,8 +530,8 @@ test('interactive observation continues background updates while a question awai
   const f = await fixture(t, { initial: pending, final, events: [event(11, { kind: 'snapshot', execution: final })] });
   const conversation = new Conversation(new ApiClient(f.baseUrl), { save() {} }); conversation.id = 'chat-1';
   await conversation.observe(new Transcript()); assert.equal(f.eventRequests.length, 0); // Batch returns the question.
-  const states = [];
-  await conversation.observe(new Transcript(), { observeWhileWaiting: true, onState: (state) => states.push(state) });
+  const states = [], controller = new AbortController();
+  await assert.rejects(conversation.observe(new Transcript(), { observeWhileWaiting: true, signal: controller.signal, onState: (state) => { states.push(state); if (states.length === 2) controller.abort(); } }));
   assert.equal(f.eventRequests.length, 1); assert.equal(states.at(-1).conversationStatus, 'waiting_for_input');
   assert.equal(isBusy(states[0]), false); // Input stays available during the observation.
 });
@@ -550,7 +582,7 @@ test('interactive transport buffers during the first dispatch and queue delivery
   await waitFor(() => !ui.terminal.queueRows.has(consumed.id));
   assert.ok([...ui.terminal.queueRows.values()].some((row) => row.includes('[已投递] third')));
   assert.doesNotMatch(ui.text(), /已被消费/);
-  ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.endsWith('afterSequence=11')));
+  ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.includes('afterSequence=11')));
   assert.doesNotMatch(ui.text(), /正在处理上一条命令|正在回复。可用/);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });

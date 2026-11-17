@@ -60,6 +60,13 @@ describe('execution SSE resume', () => {
     h.request.emit('close');
     expect(vi.getTimerCount()).toBe(0);
   });
+  it('follows a settled conversation for later background delivery and closes on disconnect', async () => {
+    vi.useFakeTimers();
+    const h = harness('completed'); h.request.query.follow = '1';
+    await h.open(); expect(h.response.end).not.toHaveBeenCalled();
+    h.publish(event(1)); expect(h.response.write).toHaveBeenCalledWith(expect.stringContaining('id: 1'));
+    h.request.emit('close'); expect(h.unsubscribe).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  });
   it('replays only the latest snapshot and its trailing deltas for a fresh observer', async () => {
     const h = harness();
     const snapshot: AgentExecutionEvent = { ...event(9), data: { kind: 'snapshot', execution: h.execution } };

@@ -5,8 +5,7 @@ import { conversationPath, executionPath, executionEvents } from './client.mjs';
 
 export function isBusy(view) {
   if (view?.pendingQuestion || view?.status === 'waiting_for_input') return false;
-  return view?.status === 'running' || view?.conversationStatus === 'running' ||
-    view?.toolCalls?.some((call) => call.projectTask && ['running', 'waiting_for_input'].includes(call.projectTask.status));
+  return view?.status === 'running';
 }
 
 /** Track persisted messages separately from live deltas, including replay and updated canonical messages. */
@@ -14,13 +13,13 @@ export class Transcript {
   constructor({ onText = () => {}, onBoundary = () => {}, onUser = () => {} } = {}) {
     this.messages = new Map(); this.rendered = new Map(); this.hidden = new Set(); this.persisted = new Set(); this.onText = onText; this.onBoundary = onBoundary; this.onUser = onUser; this.lastId = null;
   }
-  append(id, text, message) {
+  append(id, text, message, streaming = false) {
     if (!text) return;
     if (this.lastId !== id) { if (this.lastId) this.onBoundary(); this.lastId = id; }
     // Rich renderers use the canonical message to replace revised text in place.
-    this.onText(text, message);
+    this.onText(text, message, streaming);
   }
-  render(message, final = false) {
+  render(message, final = false, streaming = false) {
     const before = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id));
     const previous = before.at(-1);
     const ownResult = (entry) => entry?.agentMessage?.format === 'result' && entry.agentMessage.executionId === this.executionId;
@@ -44,7 +43,7 @@ export class Transcript {
     const content = message.content || '';
     const suffix = content.startsWith(shown) ? content.slice(shown.length) : `\n${content}`;
     this.rendered.set(message.id, content);
-    this.append(message.id, suffix, message);
+    this.append(message.id, suffix, message, streaming);
   }
   snapshot(view, { showUsers = false, silent = false } = {}) {
     this.executionId = view.id;
@@ -73,7 +72,7 @@ export class Transcript {
     if (data.kind === 'message_delta' && !this.persisted.has(data.messageId)) {
       const old = this.messages.get(data.messageId);
       this.messages.set(data.messageId, { id: data.messageId, role: 'assistant', content: (old?.content || '') + data.delta });
-      this.render(this.messages.get(data.messageId));
+      this.render(this.messages.get(data.messageId), false, true);
     }
     if (data.kind === 'agent_message') {
       const old = this.messages.get(data.messageId);
@@ -147,21 +146,22 @@ export class Conversation {
     timer.unref?.();
     return () => { stopped = true; clearInterval(timer); };
   }
-  async observe(transcript, { signal, afterSequence = this.sequence, onState = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
+  async observe(transcript, { signal, afterSequence = this.sequence, onState = () => {}, onActivity = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
     let cursor = afterSequence, eofFailures = 0;
     // Interactive observers keep background Agents visible while the user answers a question.
     // Batch callers still return the pending question immediately.
-    const observing = () => isBusy(this.view) || (observeWhileWaiting && (this.view?.conversationStatus === 'running' || this.view?.status === 'completed' && this.view?.queuedMessages?.length > 0));
+    const observing = () => isBusy(this.view) || observeWhileWaiting;
     const reconcile = async () => {
       await this.refresh(signal);
       if (!this.view) throw new CliError('会话已不存在。');
-      transcript.snapshot(this.view); onState(this.view);
+      transcript.snapshot(this.view); if (!isBusy(this.view)) transcript.finish(); onState(this.view);
     };
     await reconcile();
     while (observing()) {
-      for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, retryDelays, idleTimeout })) {
+      for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, retryDelays, idleTimeout, follow: observeWhileWaiting })) {
         transcript.apply(event);
         if (event.sequence > 0) this.sequence = cursor = event.sequence;
+        if (event.data.kind === 'native_activity') onActivity(event.data);
         if (event.data.kind === 'snapshot') { this.view = event.data.execution; onState(this.view); }
         if (event.data.kind === 'status') { this.view = { ...this.view, ...event.data, conversationStatus: event.data.conversationStatus }; onState(this.view); }
         if (event.data.kind === 'tool_call') {
@@ -176,6 +176,7 @@ export class Conversation {
           this.view = { ...this.view, messages: [...transcript.messages.values()] };
           onState(this.view);
         }
+        if (!isBusy(this.view)) transcript.finish();
         // Reconcile after settling so final messages and pending questions are never lost.
         if ((event.data.kind === 'status' && event.data.status !== 'running') || (['snapshot', 'agent_message'].includes(event.data.kind) && !observing())) {
           await reconcile();

@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
+import { executionAgents } from './cli/agents.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
 import { launchChat } from './cli/launch.mjs';
@@ -73,14 +74,24 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   let stopActivity, watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
+  let announced = new Set(executionAgents(conversation.view).map((agent) => agent.id));
   let finish;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`错误：${readableError(error).message}`);
   conversation.onWarning = (text) => terminal.print(text);
-  const setBusy = (value) => { busy = value; terminal.setBusy(value); };
+  const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
-  const showExecution = (view) => { terminal.setExecution?.(view); queue.reconcile(view); showQueue(); };
-  const makeTranscript = () => new Transcript({ onText: (text, message) => terminal.updateMessage ? terminal.updateMessage(message) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
+  const showExecution = (view) => {
+    for (const agent of executionAgents(view)) {
+      if (announced.has(agent.id) || !agent.name || !agent.task || !['running', 'waiting_for_input'].includes(agent.status)) continue;
+      announced.add(agent.id);
+      const name = terminalText(agent.name).replace(/\s+/g, ' ').trim();
+      const task = Array.from(terminalText(agent.task).replace(/\s+/g, ' ').trim());
+      if (name && task.length) terminal.print(`${name}：${task.slice(0, 120).join('')}${task.length > 120 ? '…' : ''} 已经在执行`);
+    }
+    terminal.setExecution?.(view); queue.reconcile(view); showQueue();
+  };
+  const makeTranscript = () => new Transcript({ onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
   const stopWatch = () => { stopActivity?.(); stopActivity = undefined; generation++; watchController?.abort(); watchController = undefined; };
   const showQuestion = () => {
     const q = conversation.view?.pendingQuestion;
@@ -106,7 +117,12 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     stopActivity = terminal.setExecution ? conversation.pollActivity((view) => { if (current === generation) terminal.setExecution(view); }, { signal: watchSignal }) : undefined;
     setBusy(isBusy(conversation.view) || !conversation.view);
     watching = conversation.observe(transcript, { signal: watchSignal, afterSequence, observeWhileWaiting: true,
-      onState: (view) => { if (current === generation) { setBusy(isBusy(view)); showExecution(view); showQuestion(); void deliverQueue(); } },
+      onState: (view) => { if (current === generation) { setBusy(isBusy(view), isBusy(view) && view.phase === 'model'); showExecution(view); showQuestion(); void deliverQueue(); } },
+      onActivity: (activity) => {
+        if (current !== generation) return;
+        if (activity.phase === 'model_start') terminal.setBusy(isBusy(conversation.view));
+        else if (['model_end', 'tool_start', 'run_end'].includes(activity.phase)) terminal.setBusy(false);
+      },
       onReconnect: (attempt, ms) => { if (current === generation) terminal.print(`连接中断，${ms / 1000} 秒后重连（${attempt}/5）…`); },
     }).then((view) => {
       if (current !== generation || exiting) return;
@@ -208,13 +224,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           if (busy) throw new CliError('当前执行尚未结束。可先 /cancel，或 /new 保留任务并切换。');
           stopWatch();
           await conversation.load(id, signal);
+          announced = new Set(executionAgents(conversation.view).map((agent) => agent.id));
           const pending = queue.pending; queue = new MessageQueue();
           for (const entry of pending) queue.entries.set(entry.id, entry);
           queuePaused = false; terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
           terminal.print('已恢复会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); watch();
         }
       } else if (command === '/new') {
-        stopWatch(); transcript.finish(); conversation.fresh(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
+        stopWatch(); transcript.finish(); conversation.fresh(); announced.clear(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
       } else if (command === '/retry') {
         if (busy) throw new CliError('当前仍在执行，请先等待或 /cancel。');
         if (conversation.failedSubmission) { const ref = await conversation.submit(conversation.failedSubmission, signal); watch(ref.afterSequence || 0); }
@@ -239,7 +256,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (!explicit && Date.now() - lastInterrupt < 1000) { exit(); return; }
     lastInterrupt = Date.now();
     if (queue.pending.length) { queuePaused = true; queue.cancelPending(); showQueue(); }
-    if (busy || isBusy(conversation.view) || conversation.view?.status === 'waiting_for_input') {
+    if (busy || isBusy(conversation.view) || conversation.view?.conversationStatus === 'running' || conversation.view?.status === 'waiting_for_input') {
       queuePaused = true; terminal.print('正在停止…（再次 Ctrl+C 退出）');
       if (sending) { cancelRequested = true; return; }
       try { await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('已停止。'); }

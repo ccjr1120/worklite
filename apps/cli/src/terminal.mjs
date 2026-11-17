@@ -309,7 +309,7 @@ export class OpenTuiTerminal {
   }
   // A final snapshot can revise an earlier stream. Keep one native node per message ID,
   // including interleaved Agent updates, instead of appending the full replacement text.
-  updateMessage(message) {
+  updateMessage(message, { streaming = false } = {}) {
     if (this.closed) return;
     const content = terminalText(message.content);
     let item = this.messageById.get(message.id);
@@ -320,7 +320,7 @@ export class OpenTuiTerminal {
     }
     this.active = item;
     item.body.content = content;
-    if (this.busy) this.setStatus('回复中…');
+    if (this.busy && streaming) this.setStatus('回复中…');
   }
   chunk(text) {
     if (this.closed || !text) return;
@@ -338,10 +338,11 @@ export class OpenTuiTerminal {
   }
   setBusy(busy) {
     if (this.closed) return;
+    const wasBusy = this.busy;
     this.busy = busy; this.status.visible = busy;
     if (busy) {
       if (!this.spinnerTimer) this.spinnerFrame = 0;
-      this.setStatus(this.active ? '回复中…' : '思考中…');
+      if (!wasBusy) this.setStatus('思考中…');
       // Mutate only the status node; OpenTUI diffs terminal cells and preserves input focus/cursor.
       this.spinnerTimer ??= setInterval(() => {
         this.spinnerFrame = (this.spinnerFrame + 1) % spinnerFrames.length;

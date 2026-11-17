@@ -138,7 +138,7 @@ export async function* sseFrames(body) {
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
 
-export async function* executionEvents(client, id, { afterSequence = 0, signal, onReconnect = () => {}, retryDelays = [500, 1000, 2000, 4000, 8000], idleTimeout = 45000 } = {}) {
+export async function* executionEvents(client, id, { afterSequence = 0, signal, onReconnect = () => {}, retryDelays = [500, 1000, 2000, 4000, 8000], idleTimeout = 45000, follow = false } = {}) {
   let cursor = afterSequence, failures = 0;
   while (!signal?.aborted) {
     const connection = new AbortController();
@@ -146,7 +146,7 @@ export async function* executionEvents(client, id, { afterSequence = 0, signal, 
     const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => connection.abort(new CliError('事件流长时间没有响应。')), idleTimeout); };
     try {
       watchdog = setTimeout(() => connection.abort(new CliError('连接事件流超时。')), 15000);
-      const response = await client.response(`${executionPath(id)}/events?afterSequence=${cursor}`, {
+      const response = await client.response(`${executionPath(id)}/events?afterSequence=${cursor}${follow ? '&follow=1' : ''}`, {
         signal: AbortSignal.any([connection.signal, ...(signal ? [signal] : [])]), timeout: 86400000,
         headers: { Accept: 'text/event-stream' },
       });
