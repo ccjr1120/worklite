@@ -9,13 +9,14 @@ type Props = {
   value: ModelParameters;
   onChange: (value: ModelParameters) => void;
   protocol?: string;
+  inheritLabel?: string;
   runtime?: 'native' | 'codex' | 'claude';
   disabled?: boolean;
   onValidityChange?: (valid: boolean) => void;
 };
 const INHERIT = 'inherit';
 
-export function ModelParametersFields({ value, onChange, protocol, runtime = 'native', disabled, onValidityChange }: Props) {
+export function ModelParametersFields({ value, onChange, protocol, runtime = 'native', inheritLabel, disabled, onValidityChange }: Props) {
   const { t } = useTranslation('common');
   const id = useId();
   const serialized = JSON.stringify(value.requestBody ?? {}, null, 2);
@@ -30,12 +31,12 @@ export function ModelParametersFields({ value, onChange, protocol, runtime = 'na
     {structured ? <div className="grid gap-3 sm:grid-cols-2">
       <Field label={t('modelParameters.reasoningEffort')} htmlFor={`${id}-effort`}>
         <Select value={value.reasoningEffort ?? INHERIT} disabled={disabled || Boolean(error)} onValueChange={(next) => onChange({ ...value, reasoningEffort: next === INHERIT ? undefined : next as ModelParameters['reasoningEffort'] })}>
-          <SelectTrigger id={`${id}-effort`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={INHERIT}>{t('modelParameters.inherit')}</SelectItem>{efforts.map((effort) => <SelectItem key={effort} value={effort}>{effort}</SelectItem>)}</SelectContent>
+          <SelectTrigger id={`${id}-effort`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={INHERIT}>{inheritLabel ?? t('modelParameters.inherit')}</SelectItem>{efforts.map((effort) => <SelectItem key={effort} value={effort}>{effort}</SelectItem>)}</SelectContent>
         </Select>
       </Field>
       <Field label={t('modelParameters.serviceTier')} htmlFor={`${id}-tier`}>
         <Select value={value.serviceTier ?? INHERIT} disabled={disabled || Boolean(error)} onValueChange={(next) => onChange({ ...value, serviceTier: next === INHERIT ? undefined : next as ModelParameters['serviceTier'] })}>
-          <SelectTrigger id={`${id}-tier`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={INHERIT}>{t('modelParameters.inherit')}</SelectItem>{tiers.map((tier) => <SelectItem key={tier} value={tier}>{tier === 'fast' ? t('modelParameters.fast') : tier}</SelectItem>)}</SelectContent>
+          <SelectTrigger id={`${id}-tier`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={INHERIT}>{inheritLabel ?? t('modelParameters.inherit')}</SelectItem>{tiers.map((tier) => <SelectItem key={tier} value={tier}>{tier === 'fast' ? t('modelParameters.fast') : tier}</SelectItem>)}</SelectContent>
         </Select>
       </Field>
     </div> : null}

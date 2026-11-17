@@ -189,6 +189,7 @@
     "description": "选择此工作区中已配置的模型。",
     "model": "提供商和模型",
     "placeholder": "选择已配置的模型",
+    "inheritModel": "未指定（沿用模型配置）",
     "skills": "注册到 Chat 的 Skill",
     "skillsHint": "从工作区共享 Skill 资源池选择。已选 Skill 的说明会在下一轮对话提供给 Chat；Chat 只使用 WorkLite 明确开放的受保护工具，不运行 Skill 包中的脚本。",
     "skillsLoading": "正在加载共享 Skill…",

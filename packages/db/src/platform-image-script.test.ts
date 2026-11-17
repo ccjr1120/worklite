@@ -19,6 +19,21 @@ async function runScript(path: string, input: unknown, data: unknown, status = 2
 }
 
 describe('packaged protected tool result contracts', () => {
+  it.each(['native', 'claude', 'codex'])('rejects the removed %s Chat runtime setting in the packaged script', async (kind) => {
+    await expect(runScript('scripts/update-chat.mjs', { expectedConfigurationRevision: 1, runtime: { kind } }, {})).rejects.toThrow('Unsupported input field: runtime');
+  });
+
+  it('saves Chat configuration through the packaged script without runtime metadata', async () => {
+    const input = { expectedConfigurationRevision: 1, systemPrompt: 'Chat prompt' };
+    const data = { systemPrompt: 'Chat prompt', chatConfiguration: { revision: 2 } };
+    const { result, fetch } = await runScript('scripts/update-chat.mjs', input, data);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('http://worklite.test/api/agents/agt_system_helper_chat', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(input) }));
+    expect(result).toMatchObject({ worklite: { type: 'snapshot' }, data });
+    const contract = JSON.parse(files.get('scripts/tools.json')!)['scripts/update-chat.mjs'];
+    expect(contract.inputSchema.properties).not.toHaveProperty('runtime');
+    expect(contract.inputSchema.additionalProperties).toBe(false);
+  });
+
   it.each([
     [{ agentId: 'agent/one', executionId: 'aex_one' }, '/agents/agent%2Fone/executions/aex_one/cancel'],
   ])('cancels the entire exact Agent execution through the protected script', async (input, route) => {

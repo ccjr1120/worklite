@@ -1008,7 +1008,7 @@ export class AgentExecutionsService implements OnModuleInit {
           await this.db.update(agentToolCalls).set({ shell: { ...call.shell!, state: 'settled' }, output: await this.commands.output(command.id), exitCode: command.exitCode, finishedAt: command.finishedAt ? new Date(command.finishedAt) : cancelledAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'cancelled')));
         } else await this.db.update(agentToolCalls).set({ shell: { ...call.shell!, state: 'settled' } }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'cancelled')));
       }
-      if (execution.capabilitySnapshot?.agent.runtime && execution.capabilitySnapshot.agent.runtime.kind !== 'native') await this.agentRuntime.waitForStop(executionId);
+      if (agentId !== CHAT_AGENT_ID && execution.capabilitySnapshot?.agent.runtime && execution.capabilitySnapshot.agent.runtime.kind !== 'native') await this.agentRuntime.waitForStop(executionId);
       await this.scheduledExecutions.get(executionId);
       // Also settle orphaned invocation records left by a previous process, preserving evidence.
       const interrupted = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspace.id), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'))).all();
@@ -2021,7 +2021,7 @@ export class AgentExecutionsService implements OnModuleInit {
     if (invalidSkill) throw new ConflictException(invalidSkill.validationReason ?? `Chat Skill ${invalidSkill.name} is invalid.`);
     return {
       revision: configuration.revision,
-      agent: { id: agent.id, providerId: agent.providerId, model: agent.model, runtime: { kind: 'native' as const }, modelParameters: agent.modelParameters ?? undefined, systemPrompt: agent.systemPrompt },
+      agent: { id: agent.id, providerId: agent.providerId, model: agent.model, modelParameters: agent.modelParameters ?? undefined, systemPrompt: agent.systemPrompt },
       skills: selected.map((skill) => ({ id: skill.id, name: skill.name, instructions: skill.instructions, files: transaction.select({ path: skillFiles.path, content: skillFiles.content }).from(skillFiles).where(eq(skillFiles.skillId, skill.id)).all() })),
       mcpServers: [],
     };

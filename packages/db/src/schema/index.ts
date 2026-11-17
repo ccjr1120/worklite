@@ -445,8 +445,8 @@ export type StoredChatCapabilities = {
   mcpServers: Array<{ id: string; name: string; endpoint: string; authSecret: string | null; allowedTools: string[] }>;
 };
 
+// The legacy runtime SQL column remains for compatibility; Chat has no runtime setting.
 export const chatConfigurations = sqliteTable('chat_bot_configurations', {
-  runtime: text('runtime', { mode: 'json' }).$type<StoredAgentRuntimeConfiguration>().notNull().default({ kind: 'native' }),
   modelParameters: text('model_parameters', { mode: 'json' }).$type<ModelParameters>(),
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
   revision: integer('revision').notNull(),

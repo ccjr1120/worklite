@@ -15,7 +15,7 @@ const props = () => ({
   turnNotificationsEnabled: false, turnNotificationSound: '', onTurnNotificationsChange: vi.fn(), saving: false, loading: false, error: '', loadFailed: false, providersLoading: false, providersLoadFailed: false, onReload: vi.fn(),
 });
 
-describe('native-only Chat configuration', () => {
+describe('Chat configuration', () => {
   it('requires a Provider model and has no engine runtime selector', () => {
     render(<Configuration {...props()} />);
     expect(screen.queryByRole('combobox', { name: /^运行时/ })).not.toBeInTheDocument();
@@ -23,7 +23,15 @@ describe('native-only Chat configuration', () => {
     expect(screen.queryByText('Codex App Server')).not.toBeInTheDocument();
     expect(screen.queryByText('Claude Agent SDK')).not.toBeInTheDocument();
   });
-  it('offers configured models including codex/responses Providers to native Chat', () => {
+  it('shows model parameter defaults without runtime terminology', () => {
+    const provider = { id: 'provider', name: 'Provider', protocol: 'openai/responses' as const, models: ['model'], baseURL: '', apiKey: '', maskedKey: '', headerNames: [], status: 'connected' as const };
+    render(<Configuration {...props()} providers={[provider]} selection="provider::model" onModelParametersChange={vi.fn()} />);
+    expect(screen.getByRole('combobox', { name: '推理强度' })).toHaveTextContent('未指定（沿用模型配置）');
+    expect(screen.getByRole('combobox', { name: '服务档位' })).toHaveTextContent('未指定（沿用模型配置）');
+    expect(screen.queryByText(/运行时/)).not.toBeInTheDocument();
+  });
+
+  it('offers configured models including codex/responses Providers to Chat', () => {
     const selected = vi.fn();
     const provider = { id: 'proxy', name: 'proxy', protocol: 'codex/responses' as const, baseURL: 'https://example.com', models: ['gpt-test'], apiKey: '', maskedKey: '', headerNames: [], status: 'connected' as const };
     render(<Configuration {...props()} providers={[provider]} onSelectionChange={selected} />);

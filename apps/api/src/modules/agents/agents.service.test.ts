@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
-import { chatConfigurations, createDb, initializeDatabase, skills, type Database } from '@worklite/db';
+import { agents, chatConfigurations, createDb, initializeDatabase, skills, type Database } from '@worklite/db';
 import { WorkspaceService } from '../teams/teams.service';
 import type { WorkspaceResourcesService } from '../teams/team-resources.service';
 import { AgentsService } from './agents.service';
@@ -39,6 +39,20 @@ async function currentConfiguration(database: Database) {
 }
 
 describe('AgentsService.update — Chat skillIds', () => {
+  it.each(['native', 'claude', 'codex'] as const)('omits legacy %s runtime metadata when reading and updating Chat', async (kind) => {
+    const { service } = await setup();
+    const request = {} as Request;
+    const runtime = kind === 'native' ? { kind } : { kind, projectDirectory: '' };
+    db!.update(agents).set({ runtime }).where(eq(agents.id, CHAT_AGENT_ID)).run();
+    const before = await service.get(request, 'personal', CHAT_AGENT_ID);
+    expect(before).not.toHaveProperty('runtime');
+    const view = await service.update(request, 'personal', CHAT_AGENT_ID, { expectedConfigurationRevision: 1, systemPrompt: 'Chat prompt' });
+    expect(view).toMatchObject({ systemPrompt: 'Chat prompt', chatConfiguration: { revision: 2 } });
+    expect(view).not.toHaveProperty('runtime');
+    expect(db!.select().from(agents).where(eq(agents.id, CHAT_AGENT_ID)).get()?.runtime).toEqual(runtime);
+    expect(await currentConfiguration(db!)).not.toHaveProperty('runtime');
+  });
+
   it('updates skillIds and bumps the configuration revision', async () => {
     const { service } = await setup();
     const request = {} as Request;
@@ -103,6 +117,18 @@ describe('AgentsService.update — Chat skillIds', () => {
 });
 
 describe('AgentsService — user-managed lifecycle', () => {
+  it.each(['native', 'claude', 'codex'] as const)('preserves the %s runtime when creating and editing a user-managed Agent', async (kind) => {
+    const { service } = await setup();
+    const request = {} as Request;
+    const runtime = kind === 'native' ? { kind } : { kind, projectDirectory: '' };
+    const created = await service.create(request, 'personal', {
+      name: 'Worker', responsibility: 'Task', systemPrompt: 'Work', providerId: null, model: '', skillIds: [], mcpServerIds: [], runtime,
+    });
+    expect(created.runtime).toEqual(runtime);
+    const updated = await service.update(request, 'personal', created.id, { systemPrompt: 'Updated instructions' });
+    expect(updated.runtime).toEqual(runtime);
+  });
+
   it('starts without task Agents and persists creation, edits and deletion across initialization', async () => {
     const { service } = await setup();
     const request = {} as Request;

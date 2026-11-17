@@ -296,6 +296,24 @@ function mount() {
   return screen.getByRole('complementary', { name: '会话' });
 }
 
+describe('Chat configuration persistence', () => {
+  it('saves from the settings UI without sending a runtime setting', async () => {
+    const chat = { providerId: null, model: '', systemPrompt: 'Existing prompt', chatConfiguration: { revision: 1 } } as AgentView;
+    vi.mocked(api.agent).mockResolvedValue(chat);
+    const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...chat, systemPrompt: 'Updated prompt', chatConfiguration: { ...chat.chatConfiguration!, revision: 2 } });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: '绑定模型提供商和模型后使用 Chat' }));
+    const prompt = await screen.findByRole('textbox', { name: /^Chat 系统提示词/ });
+    await waitFor(() => expect(prompt).toHaveValue('Existing prompt'));
+    fireEvent.change(prompt, { target: { value: 'Updated prompt' } });
+    fireEvent.blur(prompt);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]?.[2]).toMatchObject({ expectedConfigurationRevision: 1, systemPrompt: 'Updated prompt', providerId: null, model: '' });
+    expect(update.mock.calls[0]?.[2]).not.toHaveProperty('runtime');
+    await waitFor(() => expect(prompt).not.toBeDisabled());
+  });
+});
+
 describe('Chat conversation sidebar', () => {
   it('shows titles and statuses in update order and preserves drafts when switching', async () => {
     window.localStorage.setItem('worklite.chat.selected', earlier.id);

@@ -354,6 +354,7 @@ export type AgentView = {
   modelParameters?: ModelParameters;
   subAgents?: AgentView[];
   collaboration?: AgentCollaboration | null;
+  /** Execution choice for user-managed Agents; omitted for Chat. */
   runtime?: AgentRuntimeConfiguration;
   chatConfiguration?: { revision: number; summarizePrompt: string; turnNotificationsEnabled: boolean; turnNotificationSound: string; skillIds: string[] };
   id: string;

@@ -41,7 +41,7 @@ async function settled(id: string) {
   return executions.get(request, 'personal', chat, id);
 }
 
-describe('native-only Chat', () => {
+describe('Chat', () => {
   it('captures the main prompt without injecting transport identity', async () => {
     await setup();
     db.update(agents).set({ systemPrompt: 'Single configured prompt.' }).where(eq(agents.id, chat)).run();
@@ -52,19 +52,21 @@ describe('native-only Chat', () => {
     await settled(first.id);
     const snapshot = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.capabilitySnapshot!;
     expect(snapshot.agent.systemPrompt).toBe('Single configured prompt.');
+    expect(snapshot.agent).not.toHaveProperty('runtime');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('Single configured prompt.');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('search_memories');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).not.toContain('Memory must not be injected.');
   });
 
-  it.each(['claude', 'codex'] as const)('rejects %s Chat configuration without a partial write', async (kind) => {
+  it.each(['native', 'claude', 'codex'] as const)('rejects the removed %s runtime setting without a partial write', async (kind) => {
     const { workspace, resources } = await setup();
     const service = new AgentsService(db, workspace, resources as never);
-    await expect(service.update(request, 'personal', chat, { runtime: { kind, projectDirectory: '' }, systemPrompt: 'Must not save' })).rejects.toThrow('Chat only supports the native runtime.');
-    expect(db.select().from(agents).where(eq(agents.id, chat)).get()?.runtime).toEqual({ kind: 'native' });
+    await expect(service.update(request, 'personal', chat, { runtime: { kind, projectDirectory: '' }, systemPrompt: 'Must not save' })).rejects.toThrow('Unsupported Chat configuration field.');
+    expect(db.select().from(chatConfigurations).all()).toHaveLength(1);
+    expect(db.select().from(agents).where(eq(agents.id, chat)).get()?.systemPrompt).not.toBe('Must not save');
   });
 
-  it.each(['claude', 'codex'] as const)('runs old %s Chat snapshots through native and captures native on continuation', async (kind) => {
+  it.each(['claude', 'codex'] as const)('ignores old %s Chat runtime metadata and omits it on continuation', async (kind) => {
     const { runtime } = await setup();
     gateway.generateAgentStep.mockResolvedValue(reply('Native reply'));
     const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
@@ -75,8 +77,19 @@ describe('native-only Chat', () => {
     expect(runtime.executeTurn).not.toHaveBeenCalled();
     await executions.continue(request, 'personal', chat, first.id, { message: 'Continue' });
     expect(await settled(first.id)).toMatchObject({ status: 'completed' });
-    expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()?.capabilitySnapshot?.agent.runtime).toEqual({ kind: 'native' });
+    expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()?.capabilitySnapshot?.agent).not.toHaveProperty('runtime');
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['claude', 'codex'] as const)('cancels Chat with legacy %s metadata without waiting for an engine', async (kind) => {
+    const { runtime } = await setup();
+    gateway.generateAgentStep.mockResolvedValue(reply('Reply'));
+    const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
+    await settled(first.id);
+    const execution = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!;
+    db.update(agentExecutions).set({ status: 'running', capabilitySnapshot: { ...execution.capabilitySnapshot!, agent: { ...execution.capabilitySnapshot!.agent, runtime: { kind, projectDirectory: '' } } } }).where(eq(agentExecutions.id, first.id)).run();
+    expect(await executions.cancel(request, 'personal', chat, first.id)).toMatchObject({ status: 'cancelled' });
+    expect(runtime.waitForStop).not.toHaveBeenCalled();
   });
 
   it('continues after an ordinary clarification without invoking a removed question tool', async () => {

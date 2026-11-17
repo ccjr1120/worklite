@@ -27,7 +27,8 @@ describe('retired Codex Provider migration', () => {
     expect(db.select().from(modelProviders).all().map((provider) => provider.id)).not.toContain('old');
     expect(db.select().from(agents).where(eq(agents.id, 'old-agent')).get()).toMatchObject({ providerId: null, model: 'gpt-test', modelParameters: { reasoningEffort: 'high' }, runtime: { kind: 'codex', projectDirectory: '' } });
     expect(db.select().from(agentVersions).get()).toMatchObject({ providerId: null, runtime: { kind: 'codex' } });
-    expect(db.select().from(chatConfigurations).get()).toMatchObject({ providerId: null, model: 'gpt-chat', runtime: { kind: 'codex' } });
+    expect(db.select().from(chatConfigurations).get()).toMatchObject({ providerId: null, model: 'gpt-chat' });
+    expect(db.$client.prepare('SELECT runtime FROM chat_bot_configurations').get()).toEqual({ runtime: JSON.stringify({ kind: 'codex', projectDirectory: '', approvalPolicy: 'auto' }) });
     expect(db.select().from(agentExecutions).get()?.capabilitySnapshot?.agent).toMatchObject({ providerId: null, model: 'gpt-chat', runtime: { kind: 'codex' } });
   });
 
@@ -57,12 +58,13 @@ describe('retired Codex Provider migration', () => {
     db.insert(modelProviders).values({ id: 'active', workspaceId: 'workspace_personal', name: 'active-codex', protocol: 'codex/responses', models: ['gpt-test'] }).run();
     db.$client.prepare("INSERT INTO retired_codex_providers VALUES ('active', 'active-codex')").run();
     db.update(agents).set({ providerId: 'active', model: 'gpt-test', runtime: { kind: 'native' } }).where(eq(agents.id, 'agt_system_helper_chat')).run();
-    db.update(chatConfigurations).set({ providerId: 'active', model: 'gpt-test', runtime: { kind: 'native' } }).run();
+    db.update(chatConfigurations).set({ providerId: 'active', model: 'gpt-test' }).run();
     await initializeDatabase(db);
     migrateCodexProviders(db.$client);
     expect(db.select().from(modelProviders).where(eq(modelProviders.id, 'active')).get()).toMatchObject({ protocol: 'codex/responses', models: ['gpt-test'] });
     expect(db.select().from(agents).where(eq(agents.id, 'agt_system_helper_chat')).get()).toMatchObject({ providerId: 'active', runtime: { kind: 'native' } });
-    expect(db.select().from(chatConfigurations).get()).toMatchObject({ providerId: 'active', runtime: { kind: 'native' } });
+    expect(db.select().from(chatConfigurations).get()).toMatchObject({ providerId: 'active' });
+    expect(db.$client.prepare('SELECT runtime FROM chat_bot_configurations').get()).toEqual({ runtime: JSON.stringify({ kind: 'native' }) });
   });
 
   it('preserves a live Gateway Provider whose name reuses a retired identity without rolling back engine configurations', async () => {

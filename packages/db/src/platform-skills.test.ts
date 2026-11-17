@@ -7,21 +7,21 @@ import { legacyPlatformSkillPackageFiles, platformSkillPackages } from './platfo
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 describe('module platform Skills', () => {
-  it('preserves every pre-split tool contract and script byte without duplicate ownership', () => {
+  it('preserves tool contracts and script bytes without duplicate ownership', () => {
     const packages = platformSkillPackages();
     expect(packages.map((pkg) => pkg.name)).toEqual(WORKLITE_MODULE_SKILL_NAMES);
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
-    // Captured from main 01d6e2a before extraction. Includes names, descriptions, schemas,
+    // Baseline updated to remove the Chat runtime setting. Includes names, descriptions, schemas,
     // script bodies and return envelopes; update only for an intentional contract change.
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('36c9a352318392b83a4e955e68aee29e8bc73910ebecdf3415bc2caed698a70f');
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('79a151e787390741d9ee6e652a34df31416cf370db168ab81c89f6acada0d02c');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);
       else if (scripts.has(file.path)) expect(file).toEqual(scripts.get(file.path));
       scripts.set(file.path, file);
     }
-    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('fd65128889ea7d4bd63523392b61dc8aaafba59e04cce2448747afda575b9fb5');
+    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('63f7149278873646c17e3c034e7d1fdb4224ee0deff74a08e03bac945b07cc05');
     const agents = packages.find((pkg) => pkg.name === 'worklite-agents')!;
     expect(agents.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(packages.filter((pkg) => pkg.files.some((file) => file.path === 'scripts/delete-agent.mjs'))).toHaveLength(1);

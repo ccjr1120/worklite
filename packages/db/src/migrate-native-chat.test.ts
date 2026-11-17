@@ -17,7 +17,8 @@ describe('native Chat migration', () => {
     await initializeDatabase(db);
     const runtime = { kind, projectDirectory: '/tmp' };
     db.update(agents).set({ runtime, providerId: 'saved-provider', model: 'saved-model' }).where(eq(agents.id, chat)).run();
-    db.update(chatConfigurations).set({ runtime, skillIds: ['saved-skill'] }).run();
+    db.update(chatConfigurations).set({ skillIds: ['saved-skill'] }).run();
+    db.$client.prepare('UPDATE chat_bot_configurations SET runtime = ?').run(JSON.stringify(runtime));
     db.insert(agents).values({ id: 'worker', workspaceId, name: 'Worker', responsibility: '', model: '', runtime }).run();
     const snapshot = { revision: 1, agent: { id: chat, providerId: 'saved-provider', model: 'saved-model', systemPrompt: 'Preserved prompt '.repeat(2000), runtime }, skills: [], mcpServers: [] };
     const modelMessages = [{ role: 'user' as const, content: 'Original request' }];
@@ -46,7 +47,8 @@ describe('native Chat migration', () => {
     expect(db.select().from(agents).where(eq(agents.id, 'worker')).get()?.runtime).toEqual(runtime);
     expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, 'agent-history')).get()?.capabilitySnapshot?.agent.runtime).toEqual(runtime);
     expect(db.select().from(agents).where(eq(agents.id, chat)).get()).toMatchObject({ runtime: { kind: 'native' }, providerId: 'saved-provider', model: 'saved-model' });
-    expect(db.select().from(chatConfigurations).get()).toMatchObject({ runtime: { kind: 'native' }, skillIds: ['saved-skill'] });
+    expect(db.select().from(chatConfigurations).get()).toMatchObject({ skillIds: ['saved-skill'] });
+    expect(db.$client.prepare('SELECT runtime FROM chat_bot_configurations').get()).toEqual({ runtime: JSON.stringify({ kind: 'native' }) });
     migrateNativeChat(db.$client);
     expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, 'chat-history')).get()).toEqual(migrated);
   });

@@ -140,7 +140,7 @@ Agent 使用 `send_chat_message` 向所属 Chat 投递 `note`、结构化 `progr
 
 授权二维码刷新留在授权页及过期自动刷新流程内部，模型工具不再提供 `refresh_agent_action`。
 
-## 运行时与微信配置
+## Chat 与微信配置
 
 Chat 历史过长时会先压缩上下文。网页显示当前压缩轮次及已完成分段；微信发送开始、分段进度和完成反馈，中间进度最多每 30 秒一次，最终回复照常发送。进度单独保存为执行事件，不会作为助手回复重新进入模型上下文。
 
@@ -148,9 +148,9 @@ Chat 历史过长时会先压缩上下文。网页显示当前压缩轮次及已
 
 Chat 在空输入框中提供推荐输入：新对话可从梳理目标开始；任务运行中可追问进展，结束后可检查结果、排查失败或讨论下一步。同一对话中的多个任务会一起参与推荐，已结束任务不会从上下文中移除。按 Tab 将推荐填入草稿，按 Enter 发送，按 Esc 忽略；任务状态变化后可产生新的推荐。
 
-Chat 只使用 native 模型循环，通过配置的 Provider 和模型运行。每轮捕获当前选择的 Skills、提示词和模型配置；平台工具按需发现。旧 Codex/Claude Chat 会话在启动时转为 native，保留历史消息、工具证据和后台 Agent；未完成的引擎操作标记为中断且不会自动重放。原先使用本机默认模型的 Chat 需要先配置 Provider 和模型。
+Chat 通过配置的 Provider 和模型使用内置模型循环。Chat 没有运行时选项：配置接口及 Skill 不再接受或返回 `runtime`，新执行快照也不保存该字段。历史数据库列仅为兼容保留，不新增数据迁移。每轮捕获当前选择的 Skills、提示词和模型配置；平台工具按需发现。旧 Codex/Claude Chat 会话沿用已有启动兼容逻辑转为内置模型循环，保留历史消息、工具证据和后台 Agent；未完成的引擎操作标记为中断且不会自动重放。原先使用本机默认模型的 Chat 需要先配置 Provider 和模型。
 
-Codex App Server 和 Claude Agent SDK 也是内置 Agent 运行时，无需插件配置。Codex 使用主机上可用的 `codex` 命令和 `CODEX_HOME`（默认 `~/.codex`）配置；显式选择 Gateway 模型时注入本次执行的 Responses Provider。旧会话保留已捕获的启动配置。Codex 的 `service_tier = "fast"` 会在本次进程中覆盖为上游接受的 `priority`，不会修改用户的 `config.toml`。Claude 默认配置位于 `~/.worklite/claude`；也可直接选择 `anthropic/messages` 的 Gateway 模型。
+Codex App Server 和 Claude Agent SDK 是内置 Agent 运行时，无需插件配置。Codex 使用主机上可用的 `codex` 命令和 `CODEX_HOME`（默认 `~/.codex`）配置；显式选择 Gateway 模型时注入本次执行的 Responses Provider。旧会话保留已捕获的启动配置。Codex 的 `service_tier = "fast"` 会在本次进程中覆盖为上游接受的 `priority`，不会修改用户的 `config.toml`。Claude 默认配置位于 `~/.worklite/claude`；也可直接选择 `anthropic/messages` 的 Gateway 模型。
 
 Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求后会先中断当前轮并等待引擎收尾，再沿用同一 `executionId` 和 Codex thread / Claude session 继续；历史、部分回复和已有项目产出保留。Chat 中已派发的独立后台 Agent 不受改方向影响；要修改其任务，使用 `run_agent mode=continue` 指定原 `executionId`。显式停止优先于尚在等待收尾的新消息，停止后仍可按原执行继续。待回答的问题继续使用原回答入口。
 

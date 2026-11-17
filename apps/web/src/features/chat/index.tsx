@@ -175,7 +175,7 @@ function ChatWorkspace() {
       const saved = await api.updateAgent(workspaceSlug, CHAT_AGENT_ID, {
         providerId: separator >= 0 ? selection.slice(0, separator) : null,
         model: separator >= 0 ? selection.slice(separator + 2) : '',
-        modelParameters, runtime: { kind: 'native' },
+        modelParameters,
         systemPrompt: prompt, summarizePrompt: summarize, expectedConfigurationRevision: agentQuery.data?.chatConfiguration?.revision,
         turnNotificationsEnabled: notifications.enabled, turnNotificationSound: notifications.sound,
         ...(skillIds === undefined ? {} : { skillIds }),
