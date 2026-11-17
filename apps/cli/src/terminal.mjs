@@ -16,6 +16,9 @@ const palette = {
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const settledStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
+const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ │', '    │  ╰─╯  │', '    ╰───┬───╯', '      ──┴──  ✧'].join('\n');
+const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const maxImageBytes = 10 * 1024 * 1024;
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
 // Keep its selection/navigation behavior, but paint single-line choices edge to edge.
@@ -58,6 +61,8 @@ export class OpenTuiTerminal {
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = '';
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
+    this.onPasteImage = async () => { throw new Error('图片上传尚未就绪，请稍后重试。'); };
+    this.draftGeneration = 0;
     this.build();
   }
   get rl() { return { line: this.editor.plainText }; }
@@ -110,7 +115,7 @@ export class OpenTuiTerminal {
     });
     this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
     this.composer = new BoxRenderable(r, { id: 'composer', width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.inputBorder,
-      paddingLeft: 0, paddingRight: 0, marginTop: 1,
+      paddingLeft: 1, paddingRight: 1, marginTop: 1,
     });
     this.prompt = new TextRenderable(r, { content: '› ', fg: c.accent, attributes: 1, width: 2, height: 1, flexShrink: 0 });
     this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, textColor: c.text,
@@ -128,24 +133,30 @@ export class OpenTuiTerminal {
     this.agentColumns = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.agentDetailScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%', paddingLeft: 1, paddingRight: 1,
       stickyScroll: true, stickyStart: 'bottom', contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false } });
-    this.agentDetail = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.text, width: '100%', wrapMode: 'word', flexShrink: 0 });
+    this.agentDetail = new TextRenderable(r, { fg: c.text, width: '100%', wrapMode: 'word', flexShrink: 0 });
     this.agentDetailScroll.add(this.agentDetail);
     this.coderEntryRows = new Map();
     this.coderDetailState = new TextRenderable(r, { fg: c.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
     this.agentDetailScroll.add(this.coderDetailState);
     this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
-    this.agentEmpty = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.muted, height: 1, width: '100%', wrapMode: 'none' });
-    this.agentList.add(this.agentEmpty);
+    this.agentEmpty = new BoxRenderable(r, { flexGrow: 1, height: '100%', alignItems: 'center', justifyContent: 'center' });
+    this.agentEmpty.add(new TextRenderable(r, { content: coderEmptyArt, fg: c.accent, width: 15, height: 5, wrapMode: 'none', selectable: false }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
+    this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentEmpty); this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
     this.sidebar.add(this.agentColumns); this.body.add(this.sidebar, 0);
     // The composer owns keyboard input, including menu and scroll navigation.
     // Keep mouse selection and scrolling without OpenTUI auto-focusing these views.
     for (const view of [this.scroll, this.queueScroll, this.agentScroll, this.agentDetailScroll, this.select]) view.focusable = false;
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
+    this.pasteListener = (event) => {
+      if (imageTypes.includes(event.metadata?.mimeType)) {
+        event.preventDefault(); event.stopPropagation();
+        this.beginPaste(() => event);
+      }
+    };
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
     this.capabilitiesListener = () => this.resize();
@@ -160,6 +171,7 @@ export class OpenTuiTerminal {
     if (this.started || this.closed) return;
     this.started = true;
     this.renderer.keyInput.on('keypress', this.keyListener);
+    this.renderer.keyInput.on('paste', this.pasteListener);
     this.editor.focus();
   }
   setModelInfo(agent) {
@@ -174,7 +186,8 @@ export class OpenTuiTerminal {
     const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
     this.sidebarWidth = expanded ? Math.min(92, Math.floor(this.renderer.width * 0.5)) : Math.min(42, Math.floor(this.renderer.width * 0.36));
     this.sidebar.width = this.sidebarWidth;
-    this.agentDetailScroll.visible = expanded;
+    this.agentList.visible = !this.agentEmpty.visible;
+    this.agentDetailScroll.visible = expanded && !this.agentEmpty.visible;
     this.agentMetrics.visible = !expanded && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
     this.agentList.width = expanded ? 32 : this.sidebarWidth - 1;
     this.agentList.border = expanded ? ['right'] : []; this.agentList.borderColor = this.colors.border;
@@ -192,8 +205,8 @@ export class OpenTuiTerminal {
     if (!this.editor || this.closed) return;
     const max = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
     // Before the first frame and during resize the editor still has its old width.
-    // Chat has no horizontal padding; reserve the sidebar, its one-cell gap and prompt.
-    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2;
+    // Reserve the sidebar, its gap, the prompt and equal one-cell composer insets.
+    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 4;
     const lines = this.editor.plainText ? this.editor.editorView.measureForDimensions(Math.max(1, width), max)?.lineCount ?? this.editor.lineCount : 1;
     this.editor.height = Math.min(max, Math.max(1, lines));
   }
@@ -229,10 +242,18 @@ export class OpenTuiTerminal {
     finally { this.settingText = false; }
     this.resizeEditor();
   }
-  clearDraft() { this.setText(''); if (this.mode === 'commands') this.dismissMenu(); }
+  clearDraft() { this.draftGeneration++; this.setText(''); if (this.mode === 'commands') this.dismissMenu(); }
   keypress(key) {
     if (this.closed) return;
     const stop = () => { key.preventDefault(); key.stopPropagation(); };
+    if (key.name === 'v' && (key.ctrl || key.meta || key.super)) {
+      stop(); this.beginPaste(async () => {
+        const result = await this.getClipboard().read({ preferredTypes: [...imageTypes, 'text/plain'] });
+        if (result.status === 'empty') return null;
+        if (result.status !== 'read') throw new Error(result.status === 'limit-exceeded' ? '图片不能超过 10 MB。' : '无法读取剪贴板，请在本机终端使用 Ctrl+V 粘贴图片。');
+        return { bytes: result.representation.bytes, metadata: { mimeType: result.representation.mimeType } };
+      }); return;
+    }
     // A terminal can send text, Tab and Enter in one packet, before native content callbacks run.
     if (['return', 'tab', 'up', 'down'].includes(key.name)) {
       if (this.mode === 'sessions') this.filterSessions();
@@ -280,12 +301,36 @@ export class OpenTuiTerminal {
       this.setText(this.historyIndex < 0 ? this.historyDraft : this.history[this.historyIndex]);
     }
   }
+  getClipboard() {
+    return this.clipboard ??= createClipboard({ host: createHostClipboard({ maxReadBytes: maxImageBytes }), terminal: createRendererClipboardAdapter(this.renderer) });
+  }
+  beginPaste(read) {
+    if (this.pastePending || this.closed) return;
+    const generation = this.draftGeneration;
+    this.pastePending = true;
+    this.pasting = (async () => {
+      try {
+        const paste = await read();
+        if (!paste || this.closed || generation !== this.draftGeneration) return;
+        const mimeType = paste.metadata?.mimeType?.split(';')[0];
+        let text;
+        if (imageTypes.includes(mimeType)) {
+          if (!paste.bytes.length) throw new Error('图片内容为空。');
+          if (paste.bytes.length > maxImageBytes) throw new Error('图片不能超过 10 MB。');
+          const attachment = await this.onPasteImage({ bytes: paste.bytes, mimeType });
+          text = `\n${attachment.markdown}\n`;
+        } else if (mimeType === 'text/plain') {
+          text = new TextDecoder().decode(paste.bytes).replace(/\r\n?/g, '\n');
+        } else throw new Error('仅支持 PNG、JPEG、GIF 或 WebP 图片。');
+        if (!this.closed && generation === this.draftGeneration) this.editor.insertText(text);
+      } catch (error) {
+        if (!this.closed && generation === this.draftGeneration) this.print(`粘贴失败：${terminalText(error.message)}`);
+      } finally { this.pastePending = false; }
+    })();
+  }
   async copySelection(text) {
     try {
-      if (!this.clipboard) {
-        this.clipboard = createClipboard({ host: createHostClipboard(), terminal: createRendererClipboardAdapter(this.renderer) });
-      }
-      const result = await this.clipboard.writeText(text, { destination: 'best-available' });
+      const result = await this.getClipboard().writeText(text, { destination: 'best-available' });
       if (result.host.status !== 'written' && result.terminal.status !== 'attempted') {
         throw new Error(result.host.status === 'failed' ? result.host.error.message : result.host.status);
       }
@@ -294,6 +339,7 @@ export class OpenTuiTerminal {
     }
   }
   submit() {
+    if (this.pastePending) return;
     const text = this.editor.plainText;
     if (!text.trim()) return;
     this.history = [text, ...this.history.filter((entry) => entry !== text)].slice(0, 200); this.historyIndex = -1;
@@ -487,7 +533,7 @@ export class OpenTuiTerminal {
     }
     const details = this.coderDetail && agent ? [
       `${agent.name} · ${agentStateText({ status: agent.status })}`, ...agentMetrics(agent), agent.task && `› ${agent.task}`,
-    ].filter(Boolean) : agentDetails(agent);
+    ].filter(Boolean) : agent ? agentDetails(agent) : [];
     this.agentMetrics.content = agentMetrics(agent).map(terminalText).join('\n');
     this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
     const content = details.join('\n\n');
@@ -563,6 +609,7 @@ export class OpenTuiTerminal {
     this.openMenu('sessions', options.length ? '会话' : '', options);
   }
   resetConversation() {
+    this.draftGeneration++;
     this.finish(); this.dismissMenu();
     this.setExecution(null); this.setQueue([]);
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
@@ -575,10 +622,11 @@ export class OpenTuiTerminal {
     this.stopSpinner();
     this.finish(); this.closed = true;
     this.renderer.keyInput.off('keypress', this.keyListener);
+    this.renderer.keyInput.off('paste', this.pasteListener);
     this.renderer.off('capabilities', this.capabilitiesListener); this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);
     this.renderer.off('focus', this.focusListener);
     // Let in-flight syntax work finish before the native renderer tears down its worker.
-    const pending = [this.copying, this.clipboard?.dispose?.()];
+    const pending = [this.copying, this.pasting, this.clipboard?.dispose?.()];
     const visit = (node) => { if (node instanceof CodeRenderable) pending.push(node.highlightingDone); for (const child of node.getChildren()) visit(child); };
     visit(this.root);
     let timer;

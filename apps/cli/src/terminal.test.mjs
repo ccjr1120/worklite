@@ -33,12 +33,12 @@ test('composer aligns with the chat column with or without the sidebar while edi
     for (const span of spans) expect(span.bg.a).toBe(0);
     expect(rows[ui.composer.y].slice(ui.chat.x)).toBe('─'.repeat(chatWidth));
     expect(rows[ui.composer.y + ui.composer.height - 1].slice(ui.chat.x)).toBe('─'.repeat(chatWidth));
-    expect(rows[ui.editor.y].slice(ui.chat.x).startsWith('› ')).toBe(true);
-    expect(ui.editor.x).toBe(ui.chat.x + 2); expect(ui.editor.width).toBe(chatWidth - 2);
+    expect(rows[ui.editor.y].slice(ui.chat.x).startsWith(' › ')).toBe(true);
+    expect(ui.editor.x).toBe(ui.chat.x + 3); expect(ui.editor.width).toBe(chatWidth - 4);
     expect(ui.editor.backgroundColor.a).toBe(0);
     expect(ui.composer.backgroundColor.a).toBe(0);
     mockInput.pressArrow('left'); mockInput.pressBackspace(); await flush();
-    expect(captureCharFrame().split('\n')[ui.editor.y].slice(ui.chat.x).startsWith('› ')).toBe(true);
+    expect(captureCharFrame().split('\n')[ui.editor.y].slice(ui.chat.x).startsWith(' › ')).toBe(true);
   }
   for (const focused of [false, true]) {
     if (focused) ui.editor.focus(); else ui.editor.blur();
@@ -593,8 +593,8 @@ test('command rows align with chat edges and show selection using foreground wit
   const agent = ui.agentRows.get('run-0').box;
   expect(agent.x).toBe(ui.sidebar.x);
   expect(agent.x + agent.width).toBe(ui.sidebar.x + ui.sidebar.width - 1);
-  expect(ui.editor.x).toBe(ui.composer.x + 2);
-  expect(ui.editor.width).toBe(ui.composer.width - 2);
+  expect(ui.editor.x).toBe(ui.composer.x + 3);
+  expect(ui.editor.width).toBe(ui.composer.width - 4);
 }, { width: 120, height: 24 }));
 
 test('empty filtered menus and Chat-only execution leave no phantom choices or Agent rows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, lines }) => {
@@ -663,7 +663,7 @@ test('last consumed queue entry hides the panel while live Agents remain on the 
   expect(frame).not.toContain('Queue'); expect(frame).not.toContain('等待消费');
   expect(frame).toContain('● 开发 Agent 0'); expect(ui.sidebar.x).toBe(0); expect(ui.chat.x).toBe(ui.sidebar.width + 1);
   expect(ui.editor.focused).toBe(true); expect(ui.editor.cursorOffset).toBe(cursor);
-  expect(ui.editor.x).toBe(ui.chat.x + 2); expect(ui.editor.width).toBe(ui.chat.width - 2);
+  expect(ui.editor.x).toBe(ui.chat.x + 3); expect(ui.editor.width).toBe(ui.chat.width - 4);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); ui.setQueue([]); await flush();
   expect(ui.agentRows.get('run-0')).toBe(row);
   expect(captureCharFrame().split('开发 Agent 0').length - 1).toBe(1);
@@ -805,7 +805,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   ui.resetConversation(); await flush(); expect(ui.agentRows.size).toBe(18); expect(ui.selectedAgentId).toBe('coder-2');
   expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   ui.setCoders(coders.filter((coder) => coder.id !== 'coder-2')); await flush(); expect(ui.selectedAgentId).toBe('coder-0');
-  ui.setCoders([]); await flush(); expect(captureCharFrame()).toContain('当前无 coder 记录'); expect(ui.agentRows.size).toBe(0);
+  ui.setCoders([]); await flush(); expect(captureCharFrame()).not.toContain('当前无 coder 记录'); expect(captureCharFrame()).toContain('◉   ◉'); expect(ui.agentRows.size).toBe(0);
 }, { width: 180, height: 28 }));
 
 test('selected metrics omit unknown values and details scroll separately without changing input focus', () => screen(async ({ ui, mockInput, mockMouse, flush, captureCharFrame }) => {
@@ -866,3 +866,70 @@ test('coder transcript follows new activity at the bottom and holds manual scrol
   resize(120, 24); await flush(); resize(180, 24); await flush();
   expect(ui.coderEntryRows.get('step-20')).toBe(retained); expect(ui.editor.focused).toBe(true); expect(ui.editor.plainText).toBe('草稿');
 }, { width: 180, height: 24 }, { noColor: true }));
+
+
+test('empty coder illustration replaces both empty notices across sidebar sizes', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  for (const width of [100, 139, 140, 180]) {
+    resize(width, 24); ui.setCoders([]); await flush();
+    const frame = captureCharFrame();
+    expect(frame).not.toContain('当前无 coder 记录');
+    expect(frame.split('◉   ◉')).toHaveLength(2);
+    expect(ui.agentList.visible).toBe(false); expect(ui.agentDetailScroll.visible).toBe(false);
+    expect(ui.agentEmpty.x).toBe(ui.sidebar.x);
+    expect(ui.agentEmpty.width).toBe(ui.sidebar.width - 1);
+    ui.setCoders([{ id: 'live', status: 'running', name: 'Coder' }]); await flush();
+    expect(captureCharFrame()).not.toContain('◉   ◉'); expect(ui.agentList.visible).toBe(true);
+    expect(ui.agentDetailScroll.visible).toBe(width >= 140);
+  }
+}, { width: 180, height: 24 }));
+
+test('Ctrl+V uploads clipboard images once and waits before allowing an image-only send', () => {
+  const bytes = Uint8Array.of(137, 80, 78, 71), uploads = [];
+  return screen(async ({ ui, mockInput, lines }) => {
+    let resolveUpload;
+    ui.onPasteImage = (image) => { uploads.push(image); return new Promise((resolve) => { resolveUpload = resolve; }); };
+    mockInput.pressKey('v', { ctrl: true });
+    await delay(0);
+    mockInput.pressKey('v', { ctrl: true }); mockInput.pressEnter();
+    expect(uploads).toEqual([{ bytes, mimeType: 'image/png' }]); expect(lines).toEqual([]);
+    resolveUpload({ markdown: '![clipboard.png](/api/chat/attachments/att_test)' }); await ui.pasting;
+    expect(ui.editor.plainText).toContain('![clipboard.png](/api/chat/attachments/att_test)');
+    mockInput.pressEnter();
+    expect(lines).toHaveLength(1); expect(lines[0]).toContain('/api/chat/attachments/att_test');
+    expect(ui.editor.plainText).toBe('');
+  }, {}, { clipboard: { async read() { return { status: 'read', representation: { mimeType: 'image/png', bytes } }; } } });
+});
+
+test('binary image paste uploads and text clipboard paste preserves multiline editing', () => screen(async ({ ui, renderer, mockInput, lines }) => {
+  const uploads = [];
+  ui.onPasteImage = async (image) => { uploads.push(image); return { markdown: '![image](/api/chat/attachments/att_binary)' }; };
+  ui.setText('前后'); mockInput.pressArrow('left');
+  renderer.keyInput.processPaste(Uint8Array.of(1, 2, 3), { kind: 'binary', mimeType: 'image/png' });
+  await ui.pasting;
+  expect(uploads).toHaveLength(1); expect(ui.editor.plainText).toBe('前\n![image](/api/chat/attachments/att_binary)\n后');
+  expect(lines).toEqual([]);
+  ui.clearDraft(); mockInput.pressKey('v', { ctrl: true }); await ui.pasting;
+  expect(ui.editor.plainText).toBe('第一行\n第二行'); expect(lines).toEqual([]);
+}, {}, { clipboard: { async read() { return { status: 'read', representation: { mimeType: 'text/plain;charset=utf-8', bytes: new TextEncoder().encode('第一行\r\n第二行') } }; } } }));
+
+test('failed and oversized image pastes preserve the draft and report errors', () => screen(async ({ ui, renderer, mockInput, flush, captureCharFrame }) => {
+  let uploads = 0;
+  ui.onPasteImage = async () => { uploads++; throw new Error('上传失败'); };
+  ui.setText('保留草稿');
+  renderer.keyInput.processPaste(Uint8Array.of(1), { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
+  expect(captureCharFrame()).toContain('上传失败'); expect(ui.editor.plainText).toBe('保留草稿');
+  renderer.keyInput.processPaste(new Uint8Array(10 * 1024 * 1024 + 1), { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
+  expect(captureCharFrame()).toContain('图片不能超过 10 MB'); expect(uploads).toBe(1);
+  mockInput.pressKey('v', { ctrl: true }); await ui.pasting; await flush();
+  expect(captureCharFrame()).toContain('无法读取剪贴板'); expect(ui.editor.plainText).toBe('保留草稿');
+}, {}, { clipboard: { async read() { return { status: 'unsupported' }; } } }));
+
+for (const action of ['clearDraft', 'resetConversation', 'close']) test(`image upload completing after ${action} cannot alter the new draft`, () => screen(async ({ ui, renderer }) => {
+  let resolveUpload;
+  ui.onPasteImage = () => new Promise((resolve) => { resolveUpload = resolve; });
+  renderer.keyInput.processPaste(Uint8Array.of(1), { kind: 'binary', mimeType: 'image/png' });
+  await delay(0); ui[action]();
+  if (action !== 'close') ui.setText('新草稿');
+  resolveUpload({ markdown: '![old](/api/chat/attachments/att_old)' }); await ui.pasting;
+  if (action !== 'close') expect(ui.editor.plainText).toBe('新草稿');
+}));

@@ -78,6 +78,12 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   let finish, exitCode = 0;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`错误：${readableError(error).message}`);
+  terminal.onPasteImage = async ({ bytes, mimeType }) => {
+    const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[mimeType];
+    const query = new URLSearchParams({ fileName: `clipboard-${Date.now()}.${extension}` });
+    if (conversation.id) query.set('conversationId', conversation.id);
+    return conversation.client.request(`/chat/attachments?${query}`, { method: 'POST', body: bytes, headers: { 'Content-Type': mimeType }, signal });
+  };
   conversation.onWarning = (text) => terminal.print(text);
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
@@ -188,7 +194,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (command === '/reload') { exitCode = RELOAD_EXIT_CODE; exit(); return; }
     if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
-    if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter 发送 · Ctrl+J / 反斜杠+Enter 换行 · Tab 补全 · ↑↓ 历史\nF1 帮助 · 有选区时 Ctrl/Cmd+C 复制（TUI）；无选区时 Ctrl+C 清空草稿、停止或退出 · Ctrl+D 退出\n多行粘贴保持为一条消息；历史输入仅保存在当前进程内。'); return; }
+    if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter 发送 · Ctrl+J / 反斜杠+Enter 换行 · Tab 补全 · ↑↓ 历史\nF1 帮助 · 有选区时 Ctrl/Cmd+C 复制（TUI）；无选区时 Ctrl+C 清空草稿、停止或退出 · Ctrl+D 退出\nTUI 本机 Ctrl+V 粘贴图片（PNG/JPEG/GIF/WebP，最大 10 MB），上传后插入草稿，Enter 发送。\n多行粘贴保持为一条消息；历史输入仅保存在当前进程内。'); return; }
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     if (!command && (operation || sending || busy || isBusy(conversation.view) || queue.pending.length && !conversation.view?.pendingQuestion)) {

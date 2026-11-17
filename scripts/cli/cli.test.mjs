@@ -21,14 +21,19 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, coders = [], transferCoder, coderDetail } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, coders = [], transferCoder, coderDetail, attachmentError } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
   const server = createServer(async (request, response) => {
-    let body = '';
-    for await (const chunk of request) body += chunk;
-    calls.push({ path: request.url, method: request.method, channel: request.headers['x-chat-channel'], body: body ? JSON.parse(body) : null });
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks), body = bytes.toString('utf8');
+    const image = request.headers['content-type']?.startsWith('image/');
+    calls.push({ path: request.url, method: request.method, channel: request.headers['x-chat-channel'], contentType: request.headers['content-type'], body: image ? bytes : body ? JSON.parse(body) : null });
+    if (request.url.startsWith('/api/chat/attachments?')) return attachmentError
+      ? json(response, { message: attachmentError }, 413)
+      : json(response, { id: 'att_clipboard', markdown: '![clipboard.png](/api/chat/attachments/att_clipboard)' });
     if (request.url === '/api/chat/coders') return json(response, { items: coders });
     if (coderDetail && (request.url.includes('/history/') || request.url.startsWith('/api/chat/project-tasks/'))) return json(response, coderDetail(request.url));
     if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
@@ -774,4 +779,33 @@ test('progress stays as evidence across SSE and history while results, questions
   assert.deepEqual(shown, ['exception', 'question', 'result']);
   assert.deepEqual(transcript.messages.get('progress').agentMessage.payload, progressReport);
   assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['exception', 'question', 'result']);
+});
+
+
+test('interactive image upload sends raw bytes with CLI identity and image-only messages carry the returned attachment', async (t) => {
+  for (const restored of [false, true]) {
+    const f = await fixture(t, { initial: view('completed'), final: view('completed') });
+    const ui = await interactiveFixture(t, f, restored ? ['--resume', 'chat-1'] : []);
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC7sAAAAASUVORK5CYII=', 'base64');
+    const attachment = await ui.terminal.onPasteImage({ bytes, mimeType: 'image/png' });
+    const upload = f.calls.find((call) => call.path.startsWith('/api/chat/attachments?'));
+    assert.deepEqual(upload.body, bytes); assert.equal(upload.contentType, 'image/png'); assert.equal(upload.channel, 'cli');
+    const params = new URL(upload.path, f.baseUrl).searchParams;
+    assert.match(params.get('fileName'), /^clipboard-\d+\.png$/);
+    assert.equal(params.get('conversationId'), restored ? 'chat-1' : null);
+    ui.line(attachment.markdown);
+    await waitFor(() => f.calls.some((call) => call.path === '/api/chat/dispatch'));
+    const dispatch = f.calls.find((call) => call.path === '/api/chat/dispatch');
+    assert.equal(dispatch.body.message, attachment.markdown);
+    assert.equal(dispatch.body.executionId, restored ? 'chat-1' : null);
+    ui.line('/exit'); assert.equal(await ui.result, 0);
+  }
+});
+
+test('image upload errors propagate without dispatching a message', async (t) => {
+  const f = await fixture(t, { attachmentError: '图片不能超过 10 MB。' });
+  const ui = await interactiveFixture(t, f);
+  await assert.rejects(ui.terminal.onPasteImage({ bytes: Buffer.from([1, 2]), mimeType: 'image/png' }), /图片不能超过 10 MB/);
+  assert.equal(f.calls.some((call) => call.path === '/api/chat/dispatch'), false);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
 });
