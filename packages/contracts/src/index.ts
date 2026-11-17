@@ -2446,3 +2446,23 @@ export type AgentTeamRunActionResponse = {
 export function agentTaskDisplayText(content: string): string {
   return content.replace(/^请调用 Agent ([^\n]+)（id: agt_[A-Za-z0-9_-]+）完成任务：\n/, '@$1\n');
 }
+
+/** Live workspace coder ownership; historical launch messages remain in the original Chat. */
+export interface ChatCoder {
+  id: string;
+  kind: 'execution' | 'project_task';
+  agentId: string | null;
+  name: string;
+  task: string;
+  status: AgentExecutionStatus | 'waiting_for_recovery' | 'succeeded';
+  stage?: string;
+  currentActivity?: { phase: 'model' | 'tool'; toolName?: string };
+  conversationId: string | null;
+  conversationTitle: string;
+  updatedAt: string;
+}
+export interface TransferChatCoderRequest {
+  kind: ChatCoder['kind'];
+  conversationId: string;
+  expectedConversationId: string | null;
+}

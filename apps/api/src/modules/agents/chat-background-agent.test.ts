@@ -422,3 +422,27 @@ describe('background Agent dispatch from Chat', () => {
     expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).toHaveProperty('reportedStatus', 'completed');
   });
 });
+
+
+it('transfers a live Agent without replaying its launch or sending later fallback output to the source', async () => {
+  const { internal } = await setup();
+  vi.spyOn(service, 'schedule').mockImplementation(() => {});
+  await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+  const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
+  db.insert(chatConversationSessions).values({ id: 'target', workspaceId: 'workspace_personal', instanceId: 'cli' }).run();
+  db.insert(agentExecutions).values({ id: 'target', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, conversationId: 'target', status: 'completed' }).run();
+  await service.transferCoder({} as never, 'personal', binding.resource, { kind: 'execution', conversationId: 'target', expectedConversationId: 'chat' });
+  const source = await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat');
+  expect(source.toolCalls.find((call) => call.id === 'dispatch')?.agentInvocation).toBeUndefined();
+  expect(source.conversationStatus).toBe('completed');
+  expect((await service.get({} as never, 'personal', CHAT_AGENT_ID, 'target')).conversationStatus).toBe('running');
+  // An interruption between acceptance and tool-result persistence must recover the same launch.
+  db.update(agentToolCalls).set({ status: 'running', output: '' }).where(eq(agentToolCalls.id, 'dispatch')).run();
+  await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+  expect(db.select(agentExecutionColumns).from(agentExecutions).all()).toHaveLength(3);
+  expect(JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output)).toMatchObject({ executionId: binding.resource });
+  db.update(agentExecutions).set({ status: 'failed', errorCode: 'internal' }).where(eq(agentExecutions.id, binding.resource)).run();
+  await internal.reportBackgroundAgent(binding.id);
+  expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages).toEqual([]);
+  expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'target')).get()!.displayMessages.length).toBeGreaterThan(0);
+});

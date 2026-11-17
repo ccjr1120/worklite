@@ -127,25 +127,6 @@ export class Conversation {
     if (!this.id) return;
     this.view = await this.client.request(`${executionPath(this.id)}/cancel`, { method: 'POST', signal, timeout: 5000 });
   }
-  // Activity records may change without a Chat stream event. This read-only poll
-  // updates only the sidebar; it never replaces stream state or transcript text.
-  pollActivity(onActivity, { signal, interval = 2000 } = {}) {
-    let pending = false, stopped = false;
-    const timer = setInterval(async () => {
-      if (pending || stopped || signal?.aborted || !this.id) return;
-      const id = this.id, view = this.view;
-      const active = view?.toolCalls?.some((call) => ['running', 'waiting_for_input', 'waiting_for_recovery', 'paused'].includes(call.agentInvocation?.status || call.projectTask?.status));
-      if (!active) return;
-      pending = true;
-      try {
-        const result = await this.client.request(conversationPath(id), { signal });
-        if (!stopped && !signal?.aborted && this.id === id && this.view === view && result.execution) onActivity(result.execution);
-      } catch { /* Stream reconnection owns connection errors; keep the last sidebar state. */ }
-      finally { pending = false; }
-    }, interval);
-    timer.unref?.();
-    return () => { stopped = true; clearInterval(timer); };
-  }
   async observe(transcript, { signal, afterSequence = this.sequence, onState = () => {}, onActivity = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
     let cursor = afterSequence, eofFailures = 0;
     // Interactive observers keep background Agents visible while the user answers a question.

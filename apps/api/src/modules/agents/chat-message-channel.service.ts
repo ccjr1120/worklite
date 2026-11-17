@@ -3,7 +3,7 @@ import { Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, SEND_CHAT_MESSAGE_TOOL, chatProgressText, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
-import { agentExecutionColumns, agentExecutionEvents, agentExecutions, agents, artifacts, auditLogs, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
+import { agentExecutionColumns, agentExecutionEvents, agentExecutions, chatProjectTasks, chatProjectTaskSubscriptions, agents, artifacts, auditLogs, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
 import { openConversationReportWindow } from '../connections/chat-channel-routing';
 import { DATABASE } from '../../infrastructure/database.module';
 import { LocalFileArtifactsService } from '../artifacts/local-file-artifacts.service';
@@ -16,7 +16,7 @@ function contentHash(value: unknown): string {
   return createHash('sha256').update(canonical ?? '').digest('hex');
 }
 type Receipt = { status: 'accepted' | 'rejected'; seq: number; reason?: string; messageId?: string; merged?: boolean };
-type ChatMessageSource = { workspaceId: string; executionId: string; agentName?: string; seq?: number };
+type ChatMessageSource = { workspaceId: string; executionId: string; agentName?: string; seq?: number; projectTaskId?: string; subscriptionId?: string };
 /** A server-bound port. Caller input can never select a workspace, execution or conversation. */
 @Injectable()
 export class ChatMessageChannelService {
@@ -76,7 +76,12 @@ export class ChatMessageChannelService {
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
       if (!execution) return rejected('execution_unavailable');
       const binding = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, 'chat_agent.dispatched'))).get();
-      const conversationId = execution.conversationId ?? (execution.agentId === CHAT_AGENT_ID ? execution.id : binding?.metadata.conversationId);
+      const task = source.projectTaskId ? tx.select({ executionId: chatProjectTasks.executionId }).from(chatProjectTasks)
+        .where(and(eq(chatProjectTasks.id, source.projectTaskId), eq(chatProjectTasks.workspaceId, source.workspaceId))).get() : undefined;
+      if (source.projectTaskId && !task) return rejected('task_unavailable');
+      if (source.subscriptionId && !tx.select({ id: chatProjectTaskSubscriptions.id }).from(chatProjectTaskSubscriptions)
+        .where(and(eq(chatProjectTaskSubscriptions.id, source.subscriptionId), eq(chatProjectTaskSubscriptions.workspaceId, source.workspaceId), eq(chatProjectTaskSubscriptions.subscriberExecutionId, source.executionId))).get()) return rejected('subscription_unavailable');
+      const conversationId = (task && !source.subscriptionId ? task.executionId : undefined) ?? execution.conversationId ?? (execution.agentId === CHAT_AGENT_ID ? execution.id : binding?.metadata.conversationId);
       if (typeof conversationId !== 'string') return rejected('channel_unbound');
       const conversation = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
       if (!conversation) return rejected('conversation_unavailable');
@@ -89,7 +94,7 @@ export class ChatMessageChannelService {
       const lastSeq = Math.max(0, ...last.map((row) => Number(row.metadata.seq) || 0));
       if (source.seq !== undefined && source.seq <= lastSeq) return rejected('out_of_order', source.seq);
       const seq = source.seq ?? lastSeq + 1;
-      const lastProgress = last.find((row) => row.metadata.format === 'progress');
+      const lastProgress = last.find((row) => row.metadata.format === 'progress' && row.metadata.conversationId === conversationId);
       const merged = input.format === 'progress' && !!lastProgress && Date.now() - Number(lastProgress.metadata.publishedAt ?? lastProgress.createdAt.getTime()) < 60_000;
       if (merged && input.format === 'progress') {
         const previous = conversation.displayMessages.find((message) => message.id === lastProgress!.metadata.messageId)?.progressReport;

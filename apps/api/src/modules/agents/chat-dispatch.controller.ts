@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, BadRequestException } from '@nestjs/common';
 import type { Request } from 'express';
-import type { ChatInboundEnvelope, ChatConversationRecordSection, AnswerAgentQuestionRequest, DispatchChatRequest, SaveChatMemoryRequest, SteerProjectTaskRequest, UpdateChatMemoryRequest } from '@worklite/contracts';
+import type { ChatInboundEnvelope, ChatConversationRecordSection, AnswerAgentQuestionRequest, DispatchChatRequest, SaveChatMemoryRequest, SteerProjectTaskRequest, UpdateChatMemoryRequest, TransferChatCoderRequest } from '@worklite/contracts';
 import { ChatDispatchService } from './chat-dispatch.service';
 import { ChatConversationsService } from './chat-conversations.service';
 import { ChatMemoriesService } from './chat-memories.service';
@@ -12,6 +12,14 @@ import { ChatSuggestionsService } from './chat-suggestions.service';
 @Controller('chat')
 export class ChatDispatchController {
   constructor(private readonly dispatches: ChatDispatchService, private readonly conversations: ChatConversationsService, private readonly projectTasks: ChatProjectTasksService, private readonly executions: AgentExecutionsService, private readonly workspaces: WorkspaceService, private readonly memories: ChatMemoriesService, private readonly suggestions: ChatSuggestionsService) {}
+
+  @Get('coders')
+  listCoders(@Req() request: Request) { return this.executions.listCoders(request, 'personal'); }
+
+  @Post('coders/:id/transfer')
+  transferCoder(@Req() request: Request, @Param('id') id: string, @Body() input: TransferChatCoderRequest) {
+    return this.executions.transferCoder(request, 'personal', id, input);
+  }
 
   @Get('project-tasks')
   async listProjectTasks(@Req() request: Request, @Query('status') status?: string, @Query('limit') limit?: string) {

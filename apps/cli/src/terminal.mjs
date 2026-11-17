@@ -382,7 +382,16 @@ export class OpenTuiTerminal {
   }
   setExecution(view) {
     if (this.closed) return;
-    const agents = executionAgents(view), c = this.colors;
+    if (this.globalCoders) return;
+    this.renderAgents(executionAgents(view));
+  }
+  setCoders(items) {
+    this.globalCoders = true;
+    this.renderAgents(items);
+  }
+  renderAgents(agents) {
+    if (this.closed) return;
+    const c = this.colors;
     const ids = new Set(agents.map((agent) => agent.id));
     for (const [id, row] of this.agentRows) {
       if (ids.has(id)) continue;
@@ -391,18 +400,20 @@ export class OpenTuiTerminal {
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
-        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: 2 });
+        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: agent.kind ? 3 : 2 });
         const line = new BoxRenderable(this.renderer, { flexDirection: 'row', width: '100%', height: 1, flexShrink: 0 });
         const dot = new TextRenderable(this.renderer, { content: '● ', width: 2, height: 1, flexShrink: 0, selectable: false });
         const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
         const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
-        line.add(dot); line.add(title); box.add(line); box.add(detail); this.agentScroll.add(box);
-        row = { box, line, dot, title, detail }; this.agentRows.set(agent.id, row);
+        const owner = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
+        line.add(dot); line.add(title); box.add(line); box.add(detail); if (agent.kind) box.add(owner); this.agentScroll.add(box);
+        row = { box, line, dot, title, detail, owner }; this.agentRows.set(agent.id, row);
         line.onMouseDown = (event) => { if (event.button === 0) event.preventDefault(); };
       }
       const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
       row.title.content = [clean(agent.name), clean(agent.task)].filter(Boolean).join(' · ');
       row.detail.content = clean(agentStateText(agent));
+      row.owner.content = clean(agent.conversationTitle || agent.conversationId || '未绑定对话');
       const color = agent.status === 'failed' ? c.error : agent.status === 'cancelled' ? c.warning
         : ['completed', 'succeeded'].includes(agent.status) ? '#91d69a'
           : agent.status !== 'running' ? '#d5a9eb'

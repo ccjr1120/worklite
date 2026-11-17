@@ -720,3 +720,13 @@ test('copy failure is reported without interrupting the run or clearing the sele
   expect(interrupts).toBe(0); expect(ui.editor.plainText).toBe('selected draft');
   expect(captureCharFrame()).toContain('复制失败');
 }, {}, { clipboard: { async writeText() { return { host: { status: 'unsupported' }, terminal: { status: 'not-attempted' } }; } } }));
+
+test('global coders retain owners and status across conversation reset without taking input focus', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
+  await mockInput.typeText('草稿');
+  ui.setCoders([{ id: 'global', kind: 'execution', name: 'Global Coder', status: 'running', conversationTitle: '其他对话' }]);
+  ui.resetConversation(); ui.setExecution(null); await flush();
+  expect(captureCharFrame()).toContain('Global Coder'); expect(captureCharFrame()).toContain('其他对话');
+  expect(ui.editor.plainText).toBe('草稿'); expect(ui.editor.focused).toBe(true);
+  ui.setCoders([{ id: 'global', kind: 'execution', name: 'Global Coder', status: 'completed', conversationTitle: '目标对话' }]);
+  await flush(); expect(captureCharFrame()).toContain('目标对话'); expect(captureCharFrame()).toContain('已完成');
+}, { width: 120, height: 24 }));

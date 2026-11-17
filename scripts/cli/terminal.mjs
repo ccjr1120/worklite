@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 export const COMMANDS = {
   '/help': '查看命令与快捷键', '/new': '开始新会话（保留旧会话）', '/sessions': '列出历史会话；可加搜索词',
+  '/coders': '查看全局 coder 列表', '/transfer': '转交 coder：/transfer <coder序号或ID> <会话ID|here>',
   '/resume': '恢复会话：/resume <ID 或列表序号>', '/more': '历史会话下一页', '/history': '查看当前对话',
   '/answer': '处理恢复问题：/answer new|adopt|fail',
   '/cancel': '停止当前执行', '/retry': '重连当前对话或重试未确认的提交', '/status': '查看当前状态',

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { formatCoders, pollCoders, visibleCoders } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
@@ -72,7 +73,8 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
 async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
   const terminal = await terminalFactory({ input, output, env, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
-  let stopActivity, watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
+  let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
+  let coders = [], coderSelection = [];
   let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
   let announced = new Set(executionAgents(conversation.view).map((agent) => agent.id));
   let finish;
@@ -89,10 +91,10 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       const task = Array.from(terminalText(agent.task).replace(/\s+/g, ' ').trim());
       if (name && task.length) terminal.print(`${name}：${task.slice(0, 120).join('')}${task.length > 120 ? '…' : ''} 已经在执行`);
     }
-    terminal.setExecution?.(view); queue.reconcile(view); showQueue();
+    if (!terminal.setCoders) terminal.setExecution?.(view); queue.reconcile(view); showQueue();
   };
   const makeTranscript = () => new Transcript({ onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
-  const stopWatch = () => { stopActivity?.(); stopActivity = undefined; generation++; watchController?.abort(); watchController = undefined; };
+  const stopWatch = () => { generation++; watchController?.abort(); watchController = undefined; };
   const showQuestion = () => {
     const q = conversation.view?.pendingQuestion;
     const signature = q ? JSON.stringify(q) : '';
@@ -114,7 +116,6 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     const current = generation;
     watchController = new AbortController();
     const watchSignal = AbortSignal.any([signal, watchController.signal]);
-    stopActivity = terminal.setExecution ? conversation.pollActivity((view) => { if (current === generation) terminal.setExecution(view); }, { signal: watchSignal }) : undefined;
     setBusy(isBusy(conversation.view) || !conversation.view);
     watching = conversation.observe(transcript, { signal: watchSignal, afterSequence, observeWhileWaiting: true,
       onState: (view) => { if (current === generation) { setBusy(isBusy(view), isBusy(view) && view.phase === 'model'); showExecution(view); showQuestion(); void deliverQueue(); } },
@@ -126,15 +127,16 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       onReconnect: (attempt, ms) => { if (current === generation) terminal.print(`连接中断，${ms / 1000} 秒后重连（${attempt}/5）…`); },
     }).then((view) => {
       if (current !== generation || exiting) return;
-      stopActivity?.(); stopActivity = undefined; setBusy(false); showQuestion();
+      setBusy(false); showQuestion();
       if (view.status === 'failed') terminal.print(`失败：${view.error || '执行失败'}。可输入新消息继续。`);
       if (view.status === 'cancelled') terminal.print('已停止。');
     }).catch((error) => {
       if (watchSignal.aborted || current !== generation || exiting) return;
-      stopActivity?.(); stopActivity = undefined; transcript.finish(); setBusy(false); warn(error);
+      transcript.finish(); setBusy(false); warn(error);
     });
   };
-  const exit = () => { if (exiting) return; exiting = true; stopWatch(); terminal.close(); finish(); };
+  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(visibleCoders(items)); }, { signal });
+  const exit = () => { if (exiting) return; exiting = true; coderPoll.stop(); stopWatch(); terminal.close(); finish(); };
   const send = async (text, extra) => {
     queuePaused = false; setBusy(true); questionSignature = '';
     sending = true; cancelRequested = false;
@@ -207,7 +209,27 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     }
     operation = true;
     try {
-      if (command === '/sessions') { search = arg; await showSessions(); }
+      if (command === '/coders') {
+        const items = await coderPoll.refresh();
+        if (!items) throw new CliError('无法获取 coder 列表。');
+        coderSelection = [...items]; terminal.print(formatCoders(coderSelection));
+      } else if (command === '/transfer') {
+        if (sending) throw new CliError('正在提交消息，请稍后转交。');
+        const [selector, target, ...extra] = arg.trim().split(/\s+/);
+        if (!selector || !target || extra.length) throw new CliError('用法：/transfer <coder序号或ID> <会话ID|here>；/coders 查看 coder，/sessions 查看目标会话。');
+        const coder = /^\d+$/.test(selector) ? coderSelection[Number(selector) - 1] : coders.find((item) => item.id === selector);
+        if (!coder) throw new CliError('未找到 coder，请先 /coders 刷新列表。');
+        let conversationId = target === 'here' ? conversation.id : target;
+        if (!conversationId && target === 'here') {
+          const created = await conversation.client.request('/chat/conversations', { method: 'POST', signal });
+          conversationId = created.id;
+          await conversation.load(conversationId, signal); watch();
+        }
+        const receipt = await conversation.client.request(`/chat/coders/${encodeURIComponent(coder.id)}/transfer`, { method: 'POST', signal,
+          body: JSON.stringify({ kind: coder.kind, conversationId, expectedConversationId: coder.conversationId }) });
+        terminal.print(`已转交 ${coder.id} → ${receipt.conversationId}`);
+        await coderPoll.refresh({ fresh: true });
+      } else if (command === '/sessions') { search = arg; await showSessions(); }
       else if (command === '/more') { if (page?.nextCursor) await showSessions(page.nextCursor); else terminal.print('没有下一页。'); }
       else if (command === '/history') {
         if (!conversation.id) terminal.print('当前是新会话。');
@@ -221,7 +243,6 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         else {
           const id = /^\d+$/.test(arg) ? page?.items[Number(arg) - 1]?.id : arg;
           if (!id) throw new CliError('无效的会话序号。请先输入 /sessions。');
-          if (busy) throw new CliError('当前执行尚未结束。可先 /cancel，或 /new 保留任务并切换。');
           stopWatch();
           await conversation.load(id, signal);
           announced = new Set(executionAgents(conversation.view).map((agent) => agent.id));

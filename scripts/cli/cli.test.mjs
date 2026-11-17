@@ -20,7 +20,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, coders = [], transferCoder } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -28,8 +28,11 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     let body = '';
     for await (const chunk of request) body += chunk;
     calls.push({ path: request.url, method: request.method, channel: request.headers['x-chat-channel'], body: body ? JSON.parse(body) : null });
+    if (request.url === '/api/chat/coders') return json(response, { items: coders });
+    if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
     if (request.url === '/api/health') return json(response, { status: 'ok' });
     if (request.url === '/api/agents/agt_system_helper_chat' && agent) return json(response, agent);
+    if (request.url === '/api/chat/conversations' && request.method === 'POST') return json(response, { id: 'chat-1' });
     if (request.url.startsWith('/api/chat/conversations?') || request.url === '/api/chat/conversations') return json(response, { items: [{ id: 'chat-1', executionId: 'chat-1', title: '你好' }], nextCursor: null });
     if (request.url === '/api/chat/dispatch') {
       if (dispatchError) return json(response, { message: dispatchError }, 409);
@@ -352,7 +355,7 @@ test('interactive launches start empty each time despite a saved session', async
     for (let launch = 0; launch < 2; launch++) {
       const callOffset = f.calls.length;
       const ui = await interactiveFixture(t, f, args);
-      assert.deepEqual(f.calls.slice(callOffset).map((call) => call.path), ['/api/health']);
+      assert.deepEqual(f.calls.slice(callOffset).map((call) => call.path), ['/api/health', '/api/chat/coders']);
       assert.doesNotMatch(ui.text(), /previous conversation|已恢复/);
       ui.line('/history'); await waitFor(() => ui.text().includes('当前是新会话。'));
       ui.line('fresh message'); await waitFor(() => ui.text().includes('previous conversation'));
@@ -401,7 +404,7 @@ test('an interactive startup prompt creates a fresh conversation instead of join
   const ui = await interactiveFixture(t, f, ['chat', 'first prompt']);
   await waitFor(() => ui.text().includes('fresh reply'));
   assert.equal(f.calls.find((call) => call.path.endsWith('/dispatch')).body.executionId, null);
-  assert.equal(f.calls.findIndex((call) => call.path.endsWith('/dispatch')), 1);
+  assert.equal(f.calls.filter((call) => call.path !== '/api/chat/coders').findIndex((call) => call.path.endsWith('/dispatch')), 1);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
@@ -666,5 +669,44 @@ test('completed-turn queue hides consumption even when the server consumed befor
   await waitFor(() => f.calls.some((call) => call.path.endsWith('/messages')) && ui.terminal.queueRows?.size === 0);
   assert.doesNotMatch(ui.text(), /已被消费/);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+
+test('global sidebar and transfer work across /new and /resume with stable numbered coder selection', async (t) => {
+  const coders = [{ id: 'coder-1', kind: 'execution', name: 'Coder', conversationId: 'chat-1', conversationTitle: 'Source', status: 'running', updatedAt: '2026-11-17T00:00:00Z' }];
+  const f = await fixture(t, { initial: view('completed'), disconnect: true, coders, transferCoder: (body) => {
+    assert.deepEqual(body, { kind: 'execution', conversationId: 'chat-2', expectedConversationId: 'chat-1' });
+    coders[0] = { ...coders[0], conversationId: 'chat-2', conversationTitle: 'Target' };
+    return { id: 'coder-1', conversationId: 'chat-2' };
+  } });
+  const input = new PassThrough(), output = new PassThrough(); input.isTTY = output.isTTY = true;
+  let terminal; const updates = [], printed = [];
+  const result = run(parseArgs(['--resume', 'chat-1']), { input, output, env: { WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory }, terminalFactory: () => {
+    terminal = { start() {}, close() {}, finish() {}, setBusy() {}, print: (text) => printed.push(text), resetConversation() {}, setCoders: (items) => updates.push(items) };
+    return terminal;
+  } });
+  t.after(() => terminal?.onLine('/exit'));
+  await waitFor(() => updates.length > 0);
+  await terminal.onLine('/coders'); assert.match(printed.at(-1), /1\. coder-1/);
+  await terminal.onLine('/new'); assert.equal(updates.at(-1)[0].conversationId, 'chat-1');
+  await terminal.onLine('/resume chat-1');
+  await terminal.onLine('/transfer 1 chat-2');
+  assert.equal(updates.at(-1)[0].conversationId, 'chat-2');
+  assert.ok(printed.some((text) => text.includes('已转交 coder-1 → chat-2')));
+  await terminal.onLine('/exit'); assert.equal(await result, 0);
+});
+
+
+test('transfer here creates an empty CLI conversation before adopting a running coder', async (t) => {
+  const f = await fixture(t, { initial: view('completed'), disconnect: true,
+    coders: [{ id: 'coder-1', kind: 'execution', name: 'Coder', conversationId: 'other', status: 'running', updatedAt: '2026-11-17' }],
+    transferCoder: (body) => { assert.deepEqual(body, { kind: 'execution', conversationId: 'chat-1', expectedConversationId: 'other' }); return { conversationId: 'chat-1' }; },
+  });
+  const ui = await interactiveFixture(t, f);
+  ui.line('/coders'); await waitFor(() => ui.text().includes('1. coder-1'));
+  ui.line('/transfer 1 here'); await waitFor(() => ui.text().includes('已转交 coder-1'));
+  assert.ok(f.calls.some((call) => call.path === '/api/chat/conversations' && call.method === 'POST' && call.channel === 'cli'));
+  assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });

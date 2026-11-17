@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
-import { Conversation } from './conversation.mjs';
 import { executionAgents, agentStateText, completedAgentLimit } from './agents.mjs';
 
 const invocation = (runId, status, name = '开发 Agent') => ({ id: `call-${runId}`, status: 'completed',
@@ -64,36 +62,4 @@ test('activity wording uses real tool detail, then progress, phase and task with
   for (const [status, text] of [['completed', '已完成'], ['succeeded', '已完成'], ['failed', '失败'], ['cancelled', '已取消'], ['paused', '已暂停']]) {
     assert.equal(agentStateText({ ...agent, status }), text);
   }
-});
-
-
-test('activity polling updates only the sidebar, serializes reads and stops without late writes', async () => {
-  const activity = { id: 'chat', toolCalls: [invocation('run', 'running')] };
-  let resolveRead, reads = 0;
-  const conversation = new Conversation({ request: () => { reads++; return new Promise((resolve) => { resolveRead = resolve; }); } }, {});
-  conversation.id = 'chat'; conversation.view = activity;
-  const updates = [];
-  const stop = conversation.pollActivity((view) => updates.push(view), { interval: 5 });
-  try {
-    await delay(25); assert.equal(reads, 1);
-    const updated = { ...activity, toolCalls: [invocation('run', 'completed')] };
-    resolveRead({ execution: updated }); await delay(1);
-    assert.deepEqual(updates, [updated]); assert.equal(conversation.view, activity);
-    await delay(15); assert.equal(reads, 2);
-    stop(); resolveRead({ execution: updated }); await delay(15);
-    assert.equal(updates.length, 1); assert.equal(reads, 2);
-  } finally { stop(); }
-});
-
-test('activity polling ignores a stale read after stream state changes or conversation switches', async () => {
-  let resolveRead;
-  const conversation = new Conversation({ request: () => new Promise((resolve) => { resolveRead = resolve; }) }, {});
-  conversation.id = 'old'; conversation.view = { toolCalls: [invocation('run', 'running')] };
-  const updates = [], controller = new AbortController();
-  const stop = conversation.pollActivity((view) => updates.push(view), { interval: 5, signal: controller.signal });
-  try {
-    await delay(15); conversation.view = { ...conversation.view }; conversation.id = 'new'; controller.abort();
-    resolveRead({ execution: { id: 'old' } }); await delay(15);
-    assert.deepEqual(updates, []);
-  } finally { stop(); }
 });

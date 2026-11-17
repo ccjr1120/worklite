@@ -1,3 +1,5 @@
+import { listChatCoders, transferChatCoder } from './chat-coders';
+import type { TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
 import { queueAgentDispatch } from '../connections/chat-channel-routing';
@@ -415,6 +417,20 @@ export class AgentExecutionsService implements OnModuleInit {
       correlation: correlation ? { surface: 'workflow', ...correlation } : undefined,
       limits,
     });
+  }
+
+  async listCoders(request: Request, workspaceSlug: string) {
+    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
+    return { items: listChatCoders(this.db, workspace.id) };
+  }
+
+  async transferCoder(request: Request, workspaceSlug: string, id: string, input: TransferChatCoderRequest) {
+    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
+    const receipt = transferChatCoder(this.db, workspace.id, id, input);
+    for (const conversationId of new Set([receipt.previousConversationId, receipt.conversationId])) {
+      if (conversationId) await this.publishSnapshotForExecution(workspace.id, conversationId);
+    }
+    return receipt;
   }
 
   async get(request: Request, workspaceSlug: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
@@ -1532,7 +1548,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
     // Acceptance can commit before the tool result is saved. Recover that receipt on a
     // retry instead of launching again or reopening an already delivered notice.
-    const accepted = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${conversationId}`, sql`json_extract(${auditLogs.metadata}, '$.toolCallId') = ${call.id}`)).get();
+    const accepted = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), sql`coalesce(json_extract(${auditLogs.metadata}, '$.dispatchConversationId'), json_extract(${auditLogs.metadata}, '$.conversationId')) = ${conversationId}`, sql`json_extract(${auditLogs.metadata}, '$.toolCallId') = ${call.id}`)).get();
     if (accepted) {
       const metadata = asRecord(accepted.metadata)!;
       return JSON.stringify({ status: 'running', executionId: accepted.resource, agentId: metadata.agentId, agentName: metadata.agentName, runId: metadata.invocationId, background: true, ...(input.mode === 'continue' ? { continued: true } : {}), message: 'Agent 派发已受理，结果会自动汇报。' });
@@ -1787,19 +1803,19 @@ export class AgentExecutionsService implements OnModuleInit {
     await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
   }
 
-  private startProjectTaskBackground(workspaceId: string, executionId: string, taskId: string): void {
+  private startProjectTaskBackground(workspaceId: string, _executionId: string, taskId: string): void {
     void this.projectTasks.run(taskId, async () => {
       const view = this.projectTasks.view(taskId);
       const backend = [...view.activities].reverse().find((activity) => typeof activity.commandExecutionId === 'string' && /^(codex|claude)\./.test(String(activity.phase)));
       // The originating tool call has already settled, so progress linkage updates without a status guard.
       await this.db.update(agentToolCalls).set({ workingDirectory: view.worktreePath ?? view.projectDirectory, commandExecutionId: typeof backend?.commandExecutionId === 'string' ? backend.commandExecutionId : null }).where(eq(agentToolCalls.id, taskId));
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-    }, (settled) => this.scheduleProjectTaskReport(workspaceId, executionId, settled.id),
+      await this.publishSnapshotForExecution(workspaceId, view.executionId);
+    }, (settled) => this.scheduleProjectTaskReport(workspaceId, settled.executionId, settled.id),
     // A live Claude question parks the round without settling it; report the question now.
     (waiting) => {
-      void this.publishSnapshotForExecution(workspaceId, executionId)
+      void this.publishSnapshotForExecution(workspaceId, waiting.executionId)
         .catch((error) => this.logger.warn(`Project task ${taskId} snapshot failed: ${error instanceof Error ? error.message : String(error)}`));
-      this.scheduleProjectTaskReport(workspaceId, executionId, waiting.id);
+      this.scheduleProjectTaskReport(workspaceId, waiting.executionId, waiting.id);
     })
       .catch((error) => this.logger.warn(`Chat project task ${taskId} background run failed: ${error instanceof Error ? error.message : String(error)}`));
   }
@@ -1817,7 +1833,7 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   // Legacy task settlements also use the channel; no model turn is needed.
-  private async reportProjectTaskSettled(workspaceId: string, executionId: string, taskId: string, _deferredAttempts = 0): Promise<void> {
+  private async reportProjectTaskSettled(workspaceId: string, _executionId: string, taskId: string, _deferredAttempts = 0): Promise<void> {
     const task = await this.db.select(projectTaskColumns).from(chatProjectTasks).where(eq(chatProjectTasks.id, taskId)).get();
     if (!task || task.reportedAt) return;
     if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input') return;
@@ -1825,7 +1841,7 @@ export class AgentExecutionsService implements OnModuleInit {
     for (const subscription of this.projectTasks.subscriptionsFor(taskId)) {
       this.scheduleSubscriptionReport(workspaceId, subscription.subscriberExecutionId, taskId, subscription.id);
     }
-    const result = await this.deliverTaskReport(workspaceId, executionId, task);
+    const result = await this.deliverTaskReport(workspaceId, task.executionId, task);
     if (!result) return;
     this.db.update(chatProjectTasks).set({ reportedAt: new Date() }).where(eq(chatProjectTasks.id, taskId)).run();
   }
@@ -1853,6 +1869,7 @@ export class AgentExecutionsService implements OnModuleInit {
   // The same report mechanism as the owning conversation, into a subscribed conversation; the
   // subscription row is consumed once the report is accepted.
   private async reportProjectTaskToSubscriber(workspaceId: string, executionId: string, taskId: string, subscriptionId: string, deferredAttempts = 0): Promise<void> {
+    if (!this.projectTasks.subscriptionsFor(taskId).some((subscription) => subscription.id === subscriptionId)) return;
     const task = await this.db.select(projectTaskColumns).from(chatProjectTasks).where(eq(chatProjectTasks.id, taskId)).get();
     if (!task || task.status === 'cancelled') {
       this.projectTasks.consumeSubscription(subscriptionId);
@@ -1870,13 +1887,13 @@ export class AgentExecutionsService implements OnModuleInit {
 
   private async deliverTaskReport(workspaceId: string, executionId: string, task: typeof chatProjectTasks.$inferSelect, subscriptionId = ''): Promise<boolean> {
     const key = `task:${task.id}:${task.status}:${task.updatedAt.toISOString()}:${subscriptionId}`;
-    const progress = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, {
+    const progress = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务', projectTaskId: task.id, ...(subscriptionId ? { subscriptionId } : {}) }, {
       format: 'progress', payload: { items: [{ kind: 'task', id: task.id, title: `项目任务 ${task.id}（${task.goal}）`, status: task.status }] }, dedupeKey: `${key}:progress`,
     });
     if (progress.status !== 'accepted') return false;
     const output = task.status === 'waiting_for_input' ? task.pendingQuestion?.question : task.status === 'failed' ? `失败：${task.error || 'internal'}` : task.result || '完成（无结果输出）';
     for (const [index, text] of splitChatMessageText(output || '').entries()) {
-      const result = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, { format: 'note', payload: { text }, dedupeKey: `${key}:output:${index}` });
+      const result = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务', projectTaskId: task.id, ...(subscriptionId ? { subscriptionId } : {}) }, { format: 'note', payload: { text }, dedupeKey: `${key}:output:${index}` });
       if (result.status !== 'accepted') return false;
     }
     await this.publishSnapshotForExecution(workspaceId, executionId);
@@ -2264,7 +2281,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const id = asRecord(call.input)?.__backgroundExecutionId;
       return call.mcpToolName === 'run_agent' && typeof id === 'string' ? [id] : [];
     }))];
-    const backgroundExecutions = backgroundIds.length ? await this.db.select({ id: agentExecutions.id, status: agentExecutions.status, phase: agentExecutions.phase, updatedAt: agentExecutions.updatedAt }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, execution.workspaceId), inArray(agentExecutions.id, backgroundIds))) : [];
+    const backgroundExecutions = backgroundIds.length ? await this.db.select({ id: agentExecutions.id, conversationId: agentExecutions.conversationId, status: agentExecutions.status, phase: agentExecutions.phase, updatedAt: agentExecutions.updatedAt }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, execution.workspaceId), inArray(agentExecutions.id, backgroundIds))) : [];
     const activeBackgroundIds = backgroundExecutions.filter((background) => background.status === 'running').map((background) => background.id);
     const activeBackgroundCalls = activeBackgroundIds.length ? await this.db.select({ executionId: agentToolCalls.executionId, toolName: agentToolCalls.toolName, mcpToolName: agentToolCalls.mcpToolName, skillName: agentToolCalls.skillName }).from(agentToolCalls)
       .where(and(inArray(agentToolCalls.executionId, activeBackgroundIds), eq(agentToolCalls.status, 'running'))) : [];
@@ -2287,6 +2304,8 @@ export class AgentExecutionsService implements OnModuleInit {
       if (activities && background.status === 'running') return { ...background, currentActivity: runtimeCurrentActivity(activities) };
       return { ...background, ...(background.status === 'running' && tools.length ? { currentActivity: { phase: 'tool' as const, toolName: tools.map((call) => call.mcpToolName || call.skillName || call.toolName).join(', ') } } : {}) };
     }), execution.status);
+    const transferredIds = new Set(backgroundExecutions.filter((background) => background.conversationId && background.conversationId !== execution.id).map((background) => background.id));
+    for (const call of calls) if (transferredIds.has(String(asRecord(call.input)?.__backgroundExecutionId))) invocations.delete(call.id);
     const conversationStatus = execution.agentId === CHAT_AGENT_ID
       ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id))
       : undefined;
