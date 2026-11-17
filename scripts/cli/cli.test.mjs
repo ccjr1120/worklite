@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ApiClient, SessionStore, apiBaseUrl, deploymentPath, executionEvents, sseFrames } from './client.mjs';
 import { Conversation, Transcript, isBusy } from './conversation.mjs';
 import { parseArgs } from './options.mjs';
-import { terminalText } from './terminal.mjs';
+import { ChatTerminal, terminalText } from './terminal.mjs';
 import { readPrompt, run } from '../worklite-chat.mjs';
 
 const entry = resolve(import.meta.dirname, '../worklite.mjs');
@@ -296,10 +296,11 @@ async function interactiveFixture(t, f, args = []) {
   let text = ''; output.on('data', (chunk) => { text += chunk; });
   const key = (text, name = '', extra = {}) => input.emit('keypress', text, { name, sequence: text, ...extra });
   const line = args.includes('--plain') ? (text) => input.write(`${text}\n`) : (text) => { key(text); key('\r', 'return'); };
-  const result = run(parseArgs(args), { input, output, errorOutput, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
+  let terminal;
+  const result = run(parseArgs(args), { input, output, errorOutput, terminalFactory: (settings) => { terminal = new ChatTerminal(settings); return terminal; }, env: { TERM: 'xterm', NO_COLOR: '1', WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory } });
   t.after(() => line('/exit'));
   await waitFor(() => input.listenerCount(args.includes('--plain') ? 'data' : 'keypress') > 0);
-  return { input, key, line, result, text: () => text };
+  return { input, key, line, result, get terminal() { return terminal; }, text: () => text };
 }
 
 test('interactive launches start empty each time despite a saved session', async (t) => {
@@ -523,10 +524,14 @@ test('interactive transport buffers during the first dispatch and queue delivery
   assert.ok(queued.every((call) => call.body.mode === 'steering' && call.channel === 'cli'));
   assert.equal(new Set(queued.map((call) => call.body.messageId)).size, 3);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
+  // Queue delivery reconnects observation; emit only after the latest stream is attached.
+  await waitFor(() => f.calls.at(-1)?.path.includes('/events?'));
   const consumed = initial.queuedMessages.shift();
   initial.messages.push(message(consumed.id, consumed.message, 'user'));
   f.emit(event(11, { kind: 'snapshot', execution: initial }));
-  await waitFor(() => ui.text().includes('[已被消费] second'));
+  await waitFor(() => !ui.terminal.queueRows.has(consumed.id));
+  assert.ok([...ui.terminal.queueRows.values()].some((row) => row.includes('[已投递] third')));
+  assert.doesNotMatch(ui.text(), /已被消费/);
   ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.endsWith('afterSequence=11')));
   assert.doesNotMatch(ui.text(), /正在处理上一条命令|正在回复。可用/);
   ui.line('/exit'); assert.equal(await ui.result, 0);
@@ -560,7 +565,8 @@ test('an ambiguous queue response reconciles accepted state before allowing anot
   } });
   const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
   ui.line('accepted despite disconnect');
-  await waitFor(() => ui.text().includes('[已被消费] accepted despite disconnect'));
+  await waitFor(() => f.calls.filter((call) => call.path === '/api/chat/conversations/chat-1').length >= 2 && ui.terminal.queueRows?.size === 0);
+  assert.doesNotMatch(ui.text(), /已被消费/);
   ui.line('/retry'); await delay(25);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
   ui.line('/exit'); assert.equal(await ui.result, 0);
@@ -599,7 +605,7 @@ test('cancelling during queue delivery stops unsent entries instead of dispatchi
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
-test('completed-turn queue receipts render consumption even when the server consumed before returning HTTP', async (t) => {
+test('completed-turn queue hides consumption even when the server consumed before returning HTTP', async (t) => {
   const initial = view('completed', [], { queuedMessages: [] });
   const f = await fixture(t, { initial, dispatchDelay: 40, queueMessage: (body, response) => {
     initial.messages.push(message(`queued_${body.messageId}`, body.message, 'user'));
@@ -607,7 +613,8 @@ test('completed-turn queue receipts render consumption even when the server cons
   } });
   const ui = await interactiveFixture(t, f);
   ui.line('first'); ui.line('fast follow up');
-  await waitFor(() => ui.text().includes('[已被消费] fast follow up'));
+  await waitFor(() => f.calls.some((call) => call.path.endsWith('/messages')) && ui.terminal.queueRows?.size === 0);
+  assert.doesNotMatch(ui.text(), /已被消费/);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });

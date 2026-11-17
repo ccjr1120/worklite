@@ -3,7 +3,7 @@ import {
   SyntaxStyle, TextareaRenderable, TextRenderable, createCliRenderer,
 } from '@opentui/core';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
-import { queueStatus } from '../../../scripts/cli/message-queue.mjs';
+import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { executionAgents, agentStateText } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
@@ -119,13 +119,13 @@ export class OpenTuiTerminal {
     });
     this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
-      marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
+      marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.border,
     });
     this.sidebar.add(new TextRenderable(r, { content: '当前 Agent', fg: c.text, height: 1, flexShrink: 0 }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
-    this.sidebar.add(this.agentScroll); this.body.add(this.sidebar);
+    this.sidebar.add(this.agentScroll); this.body.add(this.sidebar, 0);
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
@@ -144,7 +144,7 @@ export class OpenTuiTerminal {
     this.sidebar.visible = this.renderer.width >= 100;
     const width = this.renderer.width - (this.sidebar.visible ? 33 : 0);
     const art = this.renderer.height >= 24 && width >= Math.max(...wordmark.map((line) => line.length)) ? wordmark : [width >= 12 ? '< WorkLite >' : 'WorkLite'.slice(0, width)];
-    this.header.height = art.length; this.headerArt.width = width; this.headerArt.content = art.join('\n');
+    this.header.height = art.length; this.headerArt.marginLeft = this.sidebar.visible ? 33 : 0; this.headerArt.width = width; this.headerArt.content = art.join('\n');
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
@@ -332,6 +332,7 @@ export class OpenTuiTerminal {
     this.queuePanel.height = Math.min(this.queueRows.size + 1, Math.max(2, Math.min(6, Math.floor(this.renderer.height / 4))));
   }
   setQueue(entries) {
+    entries = visibleQueueEntries(entries);
     if (this.closed) return;
     const ids = new Set(entries.map((entry) => entry.id));
     for (const [id, row] of this.queueRows) {

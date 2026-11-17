@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 export const queueStatus = { queued: '排队中', delivered: '已投递', consumed: '已被消费', cancelled: '已停止' };
 
+// Keep consumed receipts internally to prevent stale snapshots or retries resurrecting them.
+export const visibleQueueEntries = (entries) => entries.filter((entry) => entry.status !== 'consumed');
+
 /** Transport receipts only: the platform owns persistence, scheduling and consumption. */
 export class MessageQueue {
   constructor() { this.entries = new Map(); }
@@ -28,5 +31,5 @@ export class MessageQueue {
       if (entry.status === 'delivered' && !queued.has(entry.id)) entry.status = 'cancelled';
     }
   }
-  rows() { return [...this.entries.values()].map((entry) => ({ ...entry })); }
+  rows() { return visibleQueueEntries([...this.entries.values()]).map((entry) => ({ ...entry })); }
 }

@@ -1,4 +1,4 @@
-import { queueStatus } from './message-queue.mjs';
+import { queueStatus, visibleQueueEntries } from './message-queue.mjs';
 import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
@@ -100,6 +100,7 @@ export class ChatTerminal {
     this.tail = ''; this.redraw();
   }
   setQueue(entries) {
+    entries = visibleQueueEntries(entries);
     this.queueRows ??= new Map();
     const ids = new Set(entries.map((entry) => entry.id));
     for (const id of this.queueRows.keys()) if (!ids.has(id)) this.queueRows.delete(id);

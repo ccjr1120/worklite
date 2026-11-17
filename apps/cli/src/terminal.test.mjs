@@ -354,8 +354,10 @@ test('wide sidebar uses real run state and progress without disturbing the draft
   let frame = captureCharFrame();
   expect(frame).toContain('当前 Agent'); expect(frame).toContain('开发 Agent 0'); expect(frame).toContain('处理中 · 测试通过');
   expect(frame).toContain('测试通过'); expect(frame).toContain('等待输入');
-  expect(ui.sidebar.x).toBeGreaterThanOrEqual(ui.chat.x + ui.chat.width);
-  expect(ui.composer.x + ui.composer.width).toBeLessThanOrEqual(ui.sidebar.x);
+  expect(ui.sidebar.x).toBe(0);
+  expect(ui.sidebar.x + ui.sidebar.width).toBeLessThan(ui.chat.x);
+  expect(ui.composer.x).toBe(ui.chat.x);
+  expect(ui.composer.x + ui.composer.width).toBeLessThanOrEqual(120);
   expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   expect(ui.scroll.scrollTop).toBe(0);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); expect(ui.agentRows.get('run-0')).toBe(row);
@@ -397,13 +399,14 @@ test('queue receipts update in place without changing draft, cursor, menus or th
   const rows = [{ id: 'one', text: '第一条', status: 'queued' }, { id: 'two', text: '第二条', status: 'delivered' }];
   ui.setQueue(rows); await flush();
   expect(captureCharFrame()).toContain('排队中'); expect(captureCharFrame()).toContain('已投递');
-  const node = ui.queueRows.get('one');
+  const waiting = ui.queueRows.get('two');
   ui.setQueue([{ ...rows[0], status: 'consumed' }, rows[1]]); await flush();
-  expect(ui.queueRows.get('one')).toBe(node); expect(captureCharFrame()).toContain('已被消费');
+  expect(ui.queueRows.has('one')).toBe(false); expect(ui.queueRows.get('two')).toBe(waiting);
+  expect(captureCharFrame()).not.toContain('第一条'); expect(captureCharFrame()).not.toContain('已被消费');
   expect(ui.editor.plainText).toBe('草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   expect(captureCharFrame()).toContain('开发 Agent 0');
   resize(38, 12); await flush();
-  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).toContain('已被消费'); expect(captureCharFrame()).toContain('╰');
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('已被消费'); expect(captureCharFrame()).toContain('第二条'); expect(captureCharFrame()).toContain('╰');
   expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.queuePanel.height).toBeLessThanOrEqual(3);
   ui.setText('/res'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
   ui.resetConversation(); await flush(); expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
@@ -427,23 +430,28 @@ test('command rows touch both edges and retain full-row selection without a titl
   await mockInput.typeText('/'); await flush();
   const frame = captureCharFrame(), row = frame.split('\n')[ui.select.y];
   expect(ui.overlayTitle.visible).toBe(false); expect(ui.select.y).toBe(ui.overlay.y);
-  expect(row.startsWith('/help')).toBe(true); expect(frame).not.toMatch(/[▶›]/);
-  expect(ui.select.x).toBe(0); expect(ui.select.width).toBe(ui.chat.width);
+  expect(row.slice(ui.chat.x).startsWith('/help')).toBe(true); expect(frame).not.toMatch(/[▶›]/);
+  expect(ui.select.x).toBe(ui.chat.x); expect(ui.select.width).toBe(ui.chat.width);
   const spans = captureSpans().lines[ui.select.y].spans;
   let column = 0;
   for (const span of spans) {
-    if (column >= ui.select.width) break;
+    const start = column; column += span.width;
+    if (column <= ui.select.x) continue;
+    if (start >= ui.select.x + ui.select.width) break;
     expect(span.bg.equals(RGBA.fromHex(ui.colors.selected))).toBe(true);
-    column += span.width;
   }
-  const firstBackground = captureSpans().lines[ui.select.y].spans[0].bg;
+  const backgroundAtMenu = (y) => {
+    let column = 0;
+    return captureSpans().lines[y].spans.find((span) => { column += span.width; return column > ui.select.x; }).bg;
+  };
+  const firstBackground = backgroundAtMenu(ui.select.y);
   mockInput.pressArrow('down'); await flush();
-  expect(captureSpans().lines[ui.select.y].spans[0].bg.equals(firstBackground)).toBe(false);
-  expect(captureSpans().lines[ui.select.y + 1].spans[0].bg.equals(firstBackground)).toBe(true);
+  expect(backgroundAtMenu(ui.select.y).equals(firstBackground)).toBe(false);
+  expect(backgroundAtMenu(ui.select.y + 1).equals(firstBackground)).toBe(true);
   expect(ui.agentRows.has('chat')).toBe(false);
   const agent = ui.agentRows.get('run-0').box;
-  expect(agent.x).toBe(ui.sidebar.x + 1); // Only the divider cell remains.
-  expect(agent.x + agent.width).toBe(120);
+  expect(agent.x).toBe(0);
+  expect(agent.x + agent.width).toBe(ui.sidebar.width - 1);
   expect(ui.editor.x).toBe(ui.composer.x + 1);
   expect(ui.editor.width).toBe(ui.composer.width - 2);
 }, { width: 120, height: 24 }));
@@ -471,7 +479,7 @@ test('banner art aligns with chat and switches to a single line on narrow or sho
     resize(width, height); await flush();
     expect(ui.header.height).toBe(1);
     expect(ui.headerArt.plainText.length).toBeLessThanOrEqual(ui.chat.width);
-    expect(captureCharFrame().split('\n')[0].trimEnd()).toBe(ui.headerArt.plainText);
+    expect(captureCharFrame().split('\n')[0].trim()).toBe(ui.headerArt.plainText);
     expect(ui.editor.width).toBeGreaterThan(0);
   }
   resize(120, 24); await flush(); expect(ui.headerArt.plainText).toBe(art);
@@ -504,3 +512,26 @@ test('finished agents retain outcome, reorder behind active runs and age out wit
   resize(120, 30); await flush(); expect(captureCharFrame()).toContain('失败');
   ui.resetConversation(); expect(ui.agentRows.size).toBe(0);
 }, { width: 120, height: 30 }));
+
+
+test('last consumed queue entry hides the panel while completed Agents remain at the left', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+  const view = agentView(); view.toolCalls[0].agentInvocation.status = 'completed';
+  ui.setExecution(view); ui.setQueue([{ id: 'done', status: 'delivered', text: '等待消费' }]);
+  await mockInput.typeText('草稿'); mockInput.pressKey('👋'); const cursor = ui.editor.cursorOffset;
+  ui.setQueue([{ id: 'done', status: 'consumed', text: '等待消费' }]); await flush();
+  let frame = captureCharFrame();
+  expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
+  expect(frame).not.toContain('消息队列'); expect(frame).not.toContain('等待消费');
+  expect(frame).toContain('已完成'); expect(ui.sidebar.x).toBe(0);
+  expect(ui.editor.focused).toBe(true); expect(ui.editor.cursorOffset).toBe(cursor);
+  expect(ui.editor.x).toBeGreaterThan(ui.sidebar.x + ui.sidebar.width);
+  const row = ui.agentRows.get('run-0'); ui.setExecution(view); ui.setQueue([]); await flush();
+  expect(ui.agentRows.get('run-0')).toBe(row);
+  expect(captureCharFrame().split('开发 Agent 0').length - 1).toBe(1);
+  resize(99, 16); await flush(); expect(ui.chat.x).toBe(0); expect(ui.sidebar.visible).toBe(false);
+  expect(ui.headerArt.x).toBe(ui.chat.x); expect(ui.editor.plainText).toBe('草稿👋');
+  resize(100, 16); await flush(); frame = captureCharFrame();
+  expect(ui.sidebar.visible).toBe(true); expect(ui.chat.x).toBe(33);
+  expect(ui.headerArt.x).toBe(ui.chat.x); expect(frame).toContain('已完成');
+  expect(frame).not.toContain('消息队列'); expect(ui.editor.cursorOffset).toBe(cursor);
+}, { width: 120, height: 24 }));

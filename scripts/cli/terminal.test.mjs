@@ -92,3 +92,15 @@ test('plain opening lists wait for a split marker and do not gain a second bulle
   ui.chunk('新回复'); ui.finish();
   assert.equal(rendered, '  - 项目\n    - 子项\n  1. 数字列表\n• -\n• 新回复\n');
 });
+
+
+test('queue renderers remove consumed receipts and retain delivered messages without duplicate output', (t) => {
+  const f = terminal(t);
+  const waiting = { id: 'wait', status: 'delivered', text: '等待处理' };
+  f.terminal.setQueue([waiting, { id: 'done', status: 'queued', text: '旧消息' }]);
+  const rendered = f.rendered();
+  f.terminal.setQueue([waiting, { id: 'done', status: 'consumed', text: '旧消息' }]);
+  assert.deepEqual([...f.terminal.queueRows.keys()], ['wait']);
+  assert.equal(f.rendered(), rendered);
+  assert.doesNotMatch(f.rendered(), /已被消费/);
+});
