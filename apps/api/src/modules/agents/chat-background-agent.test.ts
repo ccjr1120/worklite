@@ -1,4 +1,4 @@
-import { agentExecutionColumns, agentCapabilityResults, agentExecutions, agents, agentToolCalls, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, agentCapabilityResults, agentExecutions, agents, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
@@ -387,6 +387,16 @@ describe('background Agent dispatch from Chat', () => {
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()?.displayMessages).toEqual([]);
     const chatView = await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat');
     expect(chatView.toolCalls.find((item) => item.id === 'dispatch')?.agentInvocation).toMatchObject({ agentName: 'qcoder', task: 'Investigate', status: 'running' });
+    db.insert(agentToolCalls).values({ id: 'active-tool', executionId: background.id, workspaceId: 'workspace_personal', agentId: 'lead', toolCallId: 'active-tool', toolName: 'mcp', mcpToolName: 'read_file', workingDirectory: '', status: 'running' }).run();
+    const current = async () => (await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat')).toolCalls.find((item) => item.id === 'dispatch')?.agentInvocation;
+    expect((await current())?.currentActivity).toEqual({ phase: 'tool', toolName: 'read_file' });
+    db.update(agentToolCalls).set({ status: 'completed' }).where(eq(agentToolCalls.id, 'active-tool')).run();
+    db.insert(agentRuntimeSessions).values({ id: background.id, workspaceId: 'workspace_personal', runtime: 'codex', resourceDirectory: '', launch: {} as never }).run();
+    db.insert(agentRuntimeRuns).values({ id: 'runtime-turn', sessionId: background.id, status: 'running' }).run();
+    db.insert(agentRuntimeEvents).values({ id: 'runtime-tool', runId: 'runtime-turn', sequence: 1, data: { kind: 'activity', phase: 'codex.item_started', itemId: 'file', itemType: 'fileChange', summary: '修改 src/main.ts' } }).run();
+    expect((await current())?.currentActivity).toEqual({ phase: 'tool', toolName: '修改 src/main.ts' });
+    db.insert(agentRuntimeEvents).values({ id: 'runtime-tool-end', runId: 'runtime-turn', sequence: 2, data: { kind: 'activity', phase: 'codex.item_completed', itemId: 'file', itemType: 'fileChange' } }).run();
+    expect((await current())?.currentActivity).toEqual({ phase: 'model' });
     const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!;
     expect(call).toMatchObject({ status: 'completed', resultAppended: true });
     expect(JSON.parse(call.output)).toMatchObject({ background: true, status: 'running', executionId: background.id });

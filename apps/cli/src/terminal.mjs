@@ -4,7 +4,7 @@ import {
 } from '@opentui/core';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus } from '../../../scripts/cli/message-queue.mjs';
-import { executionAgents } from '../../../scripts/cli/agents.mjs';
+import { executionAgents, agentStateText } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
   bg: '#101318', panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -356,25 +356,28 @@ export class OpenTuiTerminal {
       if (ids.has(id)) continue;
       this.agentScroll.remove(row.box); row.box.destroyRecursively(); this.agentRows.delete(id);
     }
-    this.agentEmpty ??= new TextRenderable(this.renderer, { content: '当前无执行中的 Agent', fg: c.muted, marginTop: 1 });
+    this.agentEmpty ??= new TextRenderable(this.renderer, { content: '当前无 Agent 记录', fg: c.muted, marginTop: 1 });
     if (!this.agentEmpty.parent) this.agentScroll.add(this.agentEmpty);
     this.agentEmpty.visible = !agents.length;
-    const statuses = { running: '执行中', waiting_for_input: '等待输入', waiting_for_recovery: '等待恢复', paused: '已暂停' };
-    const stages = { model: '思考中', skill: '调用工具', recovery: '恢复中', starting: '启动中', working: '工作中', responding: '回复中', waiting: '等待中' };
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
         const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%' });
-        const name = new TextRenderable(this.renderer, { fg: c.accent, wrapMode: 'word', maxHeight: 2 });
-        const state = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'word', maxHeight: 2 });
-        const progress = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'word', maxHeight: 3 });
+        const name = new TextRenderable(this.renderer, { fg: c.accent, wrapMode: 'none', height: 1, width: '100%' });
+        const state = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'word', maxHeight: 3, width: '100%' });
+        const progress = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'word', maxHeight: 3, width: '100%' });
         box.add(name); box.add(state); box.add(progress); this.agentScroll.add(box);
         row = { box, name, state, progress }; this.agentRows.set(agent.id, row);
       }
       row.name.content = terminalText(agent.name).replace(/\s+/g, ' ');
-      row.state.content = `${statuses[agent.status]}${agent.status === 'running' && agent.stage ? ` · ${terminalText(stages[agent.stage] || agent.stage).replace(/\s+/g, ' ')}` : ''}`;
-      row.progress.content = terminalText(agent.progress || '').replace(/\s+/g, ' ');
-      row.progress.visible = Boolean(agent.progress);
+      row.state.content = terminalText(agentStateText(agent)).replace(/\s+/g, ' ');
+      row.state.fg = agent.status === 'failed' ? c.error : agent.status === 'cancelled' ? c.warning : c.muted;
+      const detail = agent.status === 'running' && agent.currentActivity?.toolName ? agent.progress || agent.task : agent.task;
+      row.progress.content = terminalText(detail || '').replace(/\s+/g, ' ');
+      row.progress.visible = Boolean(detail);
+      // Reorder retained nodes in the same frame; keep their identity and input focus.
+      const index = agents.indexOf(agent) + 1;
+      if (this.agentScroll.getChildren()[index] !== row.box) this.agentScroll.add(row.box, index);
     }
   }
   showSessions(page, { onSelect, onMore }) {

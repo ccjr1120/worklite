@@ -9,7 +9,7 @@ import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
 import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, DISCOVER_CHAT_TOOLS, capturedChatRuleContents, CHAT_TOOL_DISCOVERY_PROMPT, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
-import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
+import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
 
@@ -19,6 +19,7 @@ import { agentFiles } from './agent-file-store';
 import { platformFailure, platformInputIssues, platformContractHash, scriptFailure, type PlatformFailure } from './platform-failure';
 import { NativeAgentLoop } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
+import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { agentInvocationDisplays } from './agent-invocation-display';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
 import { AgentCollaborationService, CHAT_AGENT_TOOLS } from './agent-collaboration.service';
@@ -27,7 +28,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from 'drizzle-orm';
 import type { Request } from 'express';
-import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
+import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentRunActivityView, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
 import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 
 import { createModelGateway, estimateModelCost, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
@@ -2263,8 +2264,29 @@ export class AgentExecutionsService implements OnModuleInit {
       const id = asRecord(call.input)?.__backgroundExecutionId;
       return call.mcpToolName === 'run_agent' && typeof id === 'string' ? [id] : [];
     }))];
-    const backgroundExecutions = backgroundIds.length ? await this.db.select({ id: agentExecutions.id, status: agentExecutions.status, phase: agentExecutions.phase }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, execution.workspaceId), inArray(agentExecutions.id, backgroundIds))) : [];
-    const invocations = agentInvocationDisplays(calls, invocationRows, agentNames, backgroundExecutions, execution.status);
+    const backgroundExecutions = backgroundIds.length ? await this.db.select({ id: agentExecutions.id, status: agentExecutions.status, phase: agentExecutions.phase, updatedAt: agentExecutions.updatedAt }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, execution.workspaceId), inArray(agentExecutions.id, backgroundIds))) : [];
+    const activeBackgroundIds = backgroundExecutions.filter((background) => background.status === 'running').map((background) => background.id);
+    const activeBackgroundCalls = activeBackgroundIds.length ? await this.db.select({ executionId: agentToolCalls.executionId, toolName: agentToolCalls.toolName, mcpToolName: agentToolCalls.mcpToolName, skillName: agentToolCalls.skillName }).from(agentToolCalls)
+      .where(and(inArray(agentToolCalls.executionId, activeBackgroundIds), eq(agentToolCalls.status, 'running'))) : [];
+    // Direct Codex/Claude sessions record tool/file summaries in runtime events.
+    // Only replay currently running turns, so old tools never become current again.
+    const runtimeEvents = activeBackgroundIds.length ? await this.db.select({ sessionId: agentRuntimeRuns.sessionId, runId: agentRuntimeRuns.id, data: agentRuntimeEvents.data }).from(agentRuntimeEvents)
+      .innerJoin(agentRuntimeRuns, eq(agentRuntimeEvents.runId, agentRuntimeRuns.id))
+      .where(and(inArray(agentRuntimeRuns.sessionId, activeBackgroundIds), eq(agentRuntimeRuns.status, 'running')))
+      .orderBy(agentRuntimeEvents.sequence) : [];
+    const runtimeActivities = new Map<string, AgentRunActivityView[]>();
+    for (const event of runtimeEvents) {
+      if (event.data.kind !== 'activity') continue;
+      const activities = runtimeActivities.get(event.sessionId) ?? [];
+      appendRuntimeActivity(activities, event.data, event.runId);
+      runtimeActivities.set(event.sessionId, activities);
+    }
+    const invocations = agentInvocationDisplays(calls, invocationRows, agentNames, backgroundExecutions.map((background) => {
+      const tools = activeBackgroundCalls.filter((call) => call.executionId === background.id);
+      const activities = runtimeActivities.get(background.id);
+      if (activities && background.status === 'running') return { ...background, currentActivity: runtimeCurrentActivity(activities) };
+      return { ...background, ...(background.status === 'running' && tools.length ? { currentActivity: { phase: 'tool' as const, toolName: tools.map((call) => call.mcpToolName || call.skillName || call.toolName).join(', ') } } : {}) };
+    }), execution.status);
     const conversationStatus = execution.agentId === CHAT_AGENT_ID
       ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id))
       : undefined;

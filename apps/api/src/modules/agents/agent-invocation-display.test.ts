@@ -52,3 +52,12 @@ describe('Chat Agent invocation mentions', () => {
     expect(result.get('call')).toEqual({ agentId: 'agent', agentName: 'Original', runId: 'bound', task: '' });
   });
 });
+
+
+it('exposes recorded tool activity and finish time while background state remains authoritative', () => {
+  const call = { id: 'call', mcpToolName: 'run_agent', input: { agentId: 'agent', __agentInvocationId: 'run', __agentName: 'Coder', __backgroundExecutionId: 'background' }, createdAt: new Date() };
+  const rows = [{ id: 'run', metadata: { agentId: 'agent', currentActivity: { phase: 'tool', toolName: 'read src/main.ts' }, finishedAt: '2026-11-17T00:00:00Z' } }];
+  const backgrounds = [{ id: 'background', status: 'running' as const, phase: 'skill' as const }];
+  expect(agentInvocationDisplays([call], rows, [], backgrounds).get('call')).toMatchObject({ currentActivity: { phase: 'tool', toolName: 'read src/main.ts' }, finishedAt: '2026-11-17T00:00:00Z' });
+  expect(agentInvocationDisplays([call], rows, [], [{ ...backgrounds[0]!, currentActivity: { phase: 'tool', toolName: 'exec_command' } }]).get('call')?.currentActivity?.toolName).toBe('exec_command');
+});

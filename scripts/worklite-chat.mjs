@@ -71,7 +71,7 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
 async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
   const terminal = await terminalFactory({ input, output, env, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
-  let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
+  let stopActivity, watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
   let finish;
   const done = new Promise((resolve) => { finish = resolve; });
@@ -81,7 +81,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const showQueue = () => terminal.setQueue?.(queue.rows());
   const showExecution = (view) => { terminal.setExecution?.(view); queue.reconcile(view); showQueue(); };
   const makeTranscript = () => new Transcript({ onText: (text, message) => terminal.updateMessage ? terminal.updateMessage(message) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
-  const stopWatch = () => { generation++; watchController?.abort(); watchController = undefined; };
+  const stopWatch = () => { stopActivity?.(); stopActivity = undefined; generation++; watchController?.abort(); watchController = undefined; };
   const showQuestion = () => {
     const q = conversation.view?.pendingQuestion;
     const signature = q ? JSON.stringify(q) : '';
@@ -103,18 +103,19 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     const current = generation;
     watchController = new AbortController();
     const watchSignal = AbortSignal.any([signal, watchController.signal]);
+    stopActivity = terminal.setExecution ? conversation.pollActivity((view) => { if (current === generation) terminal.setExecution(view); }, { signal: watchSignal }) : undefined;
     setBusy(isBusy(conversation.view) || !conversation.view);
     watching = conversation.observe(transcript, { signal: watchSignal, afterSequence, observeWhileWaiting: true,
       onState: (view) => { if (current === generation) { setBusy(isBusy(view)); showExecution(view); showQuestion(); void deliverQueue(); } },
       onReconnect: (attempt, ms) => { if (current === generation) terminal.print(`连接中断，${ms / 1000} 秒后重连（${attempt}/5）…`); },
     }).then((view) => {
       if (current !== generation || exiting) return;
-      setBusy(false); showQuestion();
+      stopActivity?.(); stopActivity = undefined; setBusy(false); showQuestion();
       if (view.status === 'failed') terminal.print(`失败：${view.error || '执行失败'}。可输入新消息继续。`);
       if (view.status === 'cancelled') terminal.print('已停止。');
     }).catch((error) => {
       if (watchSignal.aborted || current !== generation || exiting) return;
-      transcript.finish(); setBusy(false); warn(error);
+      stopActivity?.(); stopActivity = undefined; transcript.finish(); setBusy(false); warn(error);
     });
   };
   const exit = () => { if (exiting) return; exiting = true; stopWatch(); terminal.close(); finish(); };
