@@ -1,3 +1,5 @@
+import { chatBackgroundTaskView } from './chat-background-tasks';
+import { chatBackgroundTasks } from '@worklite/db';
 import { conversationState } from './chat-conversation-lifecycle';
 import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
 
@@ -172,6 +174,28 @@ export class ChatConversationsService {
       return page(rows, (row) => row.id, (row) => Date.parse(row.createdAt));
     }
     return { items: [], nextCursor: null };
+  }
+
+  async backgroundTasks(request: Request, id: string, cursor?: string) {
+    const workspace = await this.workspaces.getWorkspace(request, 'personal');
+    const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+      .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
+    if (!conversation) throw new NotFoundException('Chat conversation not found.');
+    let before: number | undefined;
+    if (cursor !== undefined) {
+      try {
+        const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+        if (parsed.id !== id || !Number.isSafeInteger(parsed.before) || parsed.before <= 0) throw new Error();
+        before = parsed.before;
+      } catch { throw new BadRequestException('Invalid background task cursor.'); }
+    }
+    const rowid = sql<number>`${chatBackgroundTasks}.rowid`;
+    const rows = this.db.select({ task: chatBackgroundTasks, rowid }).from(chatBackgroundTasks)
+      .where(and(eq(chatBackgroundTasks.workspaceId, workspace.id), eq(chatBackgroundTasks.executionId, id), before === undefined ? undefined : lt(rowid, before)))
+      .orderBy(desc(rowid)).limit(51).all();
+    const page = rows.slice(0, 50);
+    return { items: page.map((row) => chatBackgroundTaskView(row.task)), nextCursor: rows.length > 50
+      ? Buffer.from(JSON.stringify({ id, before: page.at(-1)!.rowid })).toString('base64url') : null };
   }
 
   async summarize(request: Request, id: string): Promise<AgentExecutionView> {

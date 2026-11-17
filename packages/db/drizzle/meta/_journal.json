@@ -617,6 +617,13 @@
       "when": 1795800000004,
       "tag": "0088_chat_conversation_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1795800000005,
+      "tag": "0089_chat_background_tasks",
+      "breakpoints": true
     }
   ]
 }

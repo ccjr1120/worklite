@@ -35,7 +35,7 @@ export type StoredChatTarget =
   | { kind: 'coder'; coderId: string; projectDirectory: string; role?: string }
   | { kind: 'workflow'; workflowId: string };
 export type StoredChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
+  | { kind: 'conversation'; executionId: string; backgroundTaskId?: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
   | { kind: 'coder'; coderId: string; runId: string }
   | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
@@ -528,6 +528,25 @@ export const agentExecutions = sqliteTable('agent_executions', {
   capabilitySnapshot: packedJson<StoredChatCapabilities | null>('capability_snapshot'),
   id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), status: text('status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>().notNull().default('running'), phase: text('phase').$type<'model' | 'skill' | 'recovery'>().notNull().default('model'), errorCode: text('error_code').$type<'provider' | 'provider_request' | 'invalid_request' | 'invalid_tool_request' | 'incomplete_tool_request' | 'missing_tool_results' | 'too_many_tool_calls' | 'skill' | 'mcp' | 'restarted' | 'internal'>(), modelMessages: text('model_messages', { mode: 'json' }).$type<StoredAgentModelMessage[]>().notNull().default([]), displayMessages: text('display_messages', { mode: 'json' }).$type<StoredAgentDisplayMessage[]>().notNull().default([]), plan: text('plan', { mode: 'json' }).$type<StoredAgentPlanStep[]>().notNull().default([]), pendingQuestion: text('pending_question', { mode: 'json' }).$type<StoredAgentPendingQuestion | null>(), contextDropped: integer('context_dropped').notNull().default(0), error: text('error'), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
 }, (table) => [index('agent_executions_conversation_idx').on(table.conversationId), index('agent_executions_workspace_agent_updated_idx').on(table.workspaceId, table.agentId, table.updatedAt)]);
+
+/** Durable Chat jobs; never overwrite the outcome when the conversation starts another turn. */
+export const chatBackgroundTasks = sqliteTable('chat_background_tasks', {
+  id: text('id').primaryKey(),
+  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),
+  userMessageId: text('user_message_id').notNull(),
+  status: text('status').$type<'queued' | 'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>().notNull().default('queued'),
+  phase: text('phase').$type<'model' | 'skill' | 'recovery'>().notNull().default('model'),
+  errorCode: text('error_code').$type<import('@worklite/contracts').AgentExecutionErrorCode>(),
+  error: text('error'),
+  createdAt: timestamp('created_at'),
+  updatedAt: timestamp('updated_at'),
+  startedAt: integer('started_at', { mode: 'timestamp_ms' }),
+  finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
+}, (table) => [
+  index('chat_background_tasks_execution_idx').on(table.executionId, table.createdAt),
+  uniqueIndex('chat_background_tasks_active_idx').on(table.executionId).where(sql`${table.status} in ('queued', 'running', 'waiting_for_input')`),
+]);
 
 export const agentExecutionEvents = sqliteTable('agent_execution_events', {
   executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),

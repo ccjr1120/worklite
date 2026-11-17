@@ -1,3 +1,5 @@
+import { chatBackgroundTasks } from '@worklite/db';
+import { checkpointChatBackgroundTask, latestChatBackgroundTask } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
@@ -218,6 +220,11 @@ export class AgentExecutionsService implements OnModuleInit {
       const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, event.executionId)).get();
       if (owner) void this.publishSnapshotForExecution(owner.workspaceId, event.executionId).catch((error) => this.logger.warn(String(error)));
     });
+    // Recovery settles jobs in the database without replaying model/tool operations.
+    // Publish their saved state so reconnecting clients observe the recovered outcome.
+    const recovered = this.db.select({ workspaceId: chatBackgroundTasks.workspaceId, executionId: chatBackgroundTasks.executionId }).from(chatBackgroundTasks)
+      .where(eq(chatBackgroundTasks.errorCode, 'restarted')).groupBy(chatBackgroundTasks.workspaceId, chatBackgroundTasks.executionId).all();
+    for (const task of recovered) await this.publishSnapshotForExecution(task.workspaceId, task.executionId);
     this.scheduleBackgroundAgentReports();
     const retired = await this.db.select({ executionId: auditLogs.resource, workspaceId: auditLogs.workspaceId }).from(auditLogs)
       .where(eq(auditLogs.action, 'chat_execution.question_retired')).groupBy(auditLogs.resource, auditLogs.workspaceId);
@@ -262,6 +269,7 @@ export class AgentExecutionsService implements OnModuleInit {
     this.db.transaction((transaction) => {
       if (agentId === CHAT_AGENT_ID) transaction.insert(chatConversationSessions).values({ id, workspaceId: workspace.id }).run();
       transaction.insert(agentExecutions).values({ id, workspaceId: workspace.id, agentId, conversationId: agentId === CHAT_AGENT_ID ? id : null, definitionSnapshot: agentId !== CHAT_AGENT_ID ? this.collaboration?.captureDefinitions?.(workspace.id, agentId) : null, projectDirectory, capabilitySnapshot: this.captureCapabilities(transaction, workspace.id, agentId), status: 'running', phase: 'model', modelMessages, displayMessages }).run();
+      checkpointChatBackgroundTask(transaction, workspace.id, id);
       accept?.(transaction, id);
     });
     await this.publishSnapshotForExecution(workspace.id, id);
@@ -307,6 +315,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const rows = tx.select({ id: agentExecutions.id, agentId: agentExecutions.agentId, status: agentExecutions.status }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.conversationId, conversationId))).all();
       // Claim every active execution together. No sibling remains runnable if cleanup fails.
       tx.update(agentExecutions).set({ status: 'cancelled' }).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.conversationId, conversationId), inArray(agentExecutions.status, ['running', 'waiting_for_input']))).run();
+      checkpointChatBackgroundTask(tx, workspaceId, conversationId);
       // No channel may deliver a previously queued window once shutdown has begun.
       tx.update(chatSubmissions).set({ settled: true, updatedAt: new Date() }).where(and(eq(chatSubmissions.workspaceId, workspaceId), eq(chatSubmissions.executionId, conversationId))).run();
       return rows;
@@ -447,7 +456,7 @@ export class AgentExecutionsService implements OnModuleInit {
     }).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
     if (!row) throw new NotFoundException('Chat conversation not found.');
     const conversationStatus = chatConversationStatus(row.status, (await activeChatBackgroundExecutionIds(this.db, workspace.id, [row.id])).has(row.id));
-    return { id: row.id, agentId: row.agentId, status: row.status, conversationStatus, phase: row.phase,
+    return { backgroundTask: latestChatBackgroundTask(this.db, workspace.id, row.id), id: row.id, agentId: row.agentId, status: row.status, conversationStatus, phase: row.phase,
       errorCode: row.errorCode, error: row.error, usage: executionUsageView(row.usage) ?? undefined,
       messages: row.firstMessage ? [JSON.parse(row.firstMessage)] : [], toolCalls: [], plan: [], pendingQuestion: null,
       executionAuthorization: null, contextDropped: 0, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
@@ -591,6 +600,7 @@ export class AgentExecutionsService implements OnModuleInit {
         }
         const interruptedChildren = transaction.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspace.id), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is not null`, sql`json_extract(${auditLogs.metadata}, '$.status') = 'running'`)).all();
         for (const child of interruptedChildren) transaction.update(auditLogs).set({ metadata: { ...child.metadata, status: 'failed', error: 'Interrupted before a result was recorded.', finishedAt: new Date().toISOString() } }).where(eq(auditLogs.id, child.id)).run();
+        checkpointChatBackgroundTask(transaction, workspace.id, executionId);
         accept?.(transaction, executionId, previousView);
       }
     });
@@ -694,6 +704,7 @@ export class AgentExecutionsService implements OnModuleInit {
       })).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'completed'), eq(agentExecutions.status, 'cancelled'), eq(agentExecutions.status, 'failed')))).run();
       accepted = updated.changes > 0;
       if (!accepted) return;
+      checkpointChatBackgroundTask(transaction, workspace.id, executionId);
       if (historyRef) transaction.insert(agentCapabilityResults).values({ id: historyRef, executionId, value: { kind: 'conversation-history', messages: execution.modelMessages } }).run();
       // Discarded tool calls remain in the database as inert evidence (under their original
       // archive reference) rather than being deleted: their external effects, if any, already
@@ -769,6 +780,7 @@ export class AgentExecutionsService implements OnModuleInit {
         displayMessages: [...execution.displayMessages, { id: next.id, role: 'user', content: agentTaskDisplayText(next.message), createdAt: new Date().toISOString() }],
         status: 'running', phase: 'model', executionAuthorization: null, updatedAt: new Date(),
       })).where(eq(agentExecutions.id, executionId)).run();
+      checkpointChatBackgroundTask(tx, workspaceId, executionId, true);
       return true;
     });
   }
@@ -1037,8 +1049,9 @@ export class AgentExecutionsService implements OnModuleInit {
 
   schedule(request: Request, workspaceSlug: string, executionId: string): void {
     if (this.scheduledExecutions.has(executionId)) return;
-    const work = this.advance(request, workspaceSlug, executionId)
-      .then(() => undefined)
+    // Register the runner before starting model work. Admission has already persisted a
+    // queued Chat job and published its receipt, just as run_agent returns before work ends.
+    const work = Promise.resolve().then(() => this.advance(request, workspaceSlug, executionId)).then(() => undefined)
       .catch(async (error) => {
         const workspace = await this.workspaces.getWorkspace(request, workspaceSlug).catch(() => null);
         if (workspace) await this.failBackgroundExecution(workspace.id, executionId, error);
@@ -1059,6 +1072,8 @@ export class AgentExecutionsService implements OnModuleInit {
   private async advance(request: Request, workspaceSlug: string, executionId: string): Promise<AgentExecutionView> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     this.consumeQueuedMessage(workspace.id, executionId);
+    const task = checkpointChatBackgroundTask(this.db, workspace.id, executionId, true);
+    if (task?.status === 'running') await this.publishSnapshotForExecution(workspace.id, executionId);
     const [execution] = await this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id))).limit(1);
     if (!execution) throw new NotFoundException('Agent execution not found');
     assertConversationActive(this.db, workspace.id, executionId);
@@ -1128,7 +1143,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const runtime = await this.resources.providerRuntime(request, workspaceSlug, agent.providerId!, agent.model);
       const streamedMessageId = `msg_${randomUUID()}`;
       const streamedMessageCreatedAt = new Date().toISOString();
-      const deliveries = turnChatDeliveries(readyExecution);
+      const deliveries = turnChatDeliveries(readyExecution, task?.id);
       const deliveredResultBeforeStep = deliveries.some((message) => message.agentMessage?.format === 'result');
       const deliveredTexts = deliveries.map((message) => message.content.trim());
       let pendingText = '';
@@ -1190,7 +1205,7 @@ export class AgentExecutionsService implements OnModuleInit {
       if (toolBudgetExhausted && result.toolCalls.length > 0) throw new Error('The Agent reached its maximum tool rounds for this turn.');
       const currentExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
       if (currentExecution.status !== 'running') return this.toView(currentExecution);
-      const currentDeliveries = turnChatDeliveries(currentExecution);
+      const currentDeliveries = turnChatDeliveries(currentExecution, task?.id);
       const deliveredResult = currentDeliveries.some((message) => message.agentMessage?.format === 'result');
       const duplicateReply = deliveredResult || currentDeliveries.some((message) => message.content.trim() === responseText.trim());
       if (pendingText && !duplicateReply) await this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta: pendingText });
@@ -1434,7 +1449,7 @@ export class AgentExecutionsService implements OnModuleInit {
     try {
       if (agentId === CHAT_AGENT_ID && (call.mcpToolName === 'control_agent_instance' || (call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined))) throw new BadRequestException('Tell the owning Agent using run_agent mode=message; Chat cannot directly control child instances.');
       if (call.toolName === 'builtin' && call.mcpToolName === 'send_chat_message') {
-        const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
+        const delivered = await this.chatMessages.execute({ workspaceId, executionId, ...(agentId === CHAT_AGENT_ID ? { backgroundTaskId: latestChatBackgroundTask(this.db, workspaceId, executionId)?.id } : {}) }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
         result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && (call.mcpToolName === 'discover_tools' || call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name)) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
@@ -2323,7 +2338,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const conversationStatus = execution.agentId === CHAT_AGENT_ID
       ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id))
       : undefined;
-    return { ...(contextCompaction ? { contextCompaction } : {}), queuedMessages: execution.queuedMessages, executionAuthorization: execution.executionAuthorization ?? null, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}), ...(call.toolName === 'builtin' && call.mcpToolName === 'project_task' ? { projectTask: projectTasks.get(call.id) } : {}) })), error: execution.error, plan: execution.plan ?? [], pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
+    return { ...(execution.agentId === CHAT_AGENT_ID ? { backgroundTask: latestChatBackgroundTask(this.db, execution.workspaceId, execution.id) } : {}), ...(contextCompaction ? { contextCompaction } : {}), queuedMessages: execution.queuedMessages, executionAuthorization: execution.executionAuthorization ?? null, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}), ...(call.toolName === 'builtin' && call.mcpToolName === 'project_task' ? { projectTask: projectTasks.get(call.id) } : {}) })), error: execution.error, plan: execution.plan ?? [], pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
   }
 
   private async failBackgroundExecution(workspaceId: string, executionId: string, error: unknown): Promise<void> {
@@ -2354,8 +2369,18 @@ export class AgentExecutionsService implements OnModuleInit {
   async publishSnapshotForExecution(workspaceId: string, executionId: string): Promise<void> {
     const [execution] = await this.db.select(agentExecutionViewColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).limit(1);
     if (!execution) return;
-    if (execution.conversationId && conversationState(this.db, workspaceId, execution.conversationId) !== 'active') return;
+    if (execution.conversationId && conversationState(this.db, workspaceId, execution.conversationId) !== 'active') {
+      checkpointChatBackgroundTask(this.db, workspaceId, executionId);
+      return;
+    }
     if (['completed', 'failed', 'cancelled'].includes(execution.status)) this.chatMessages.retireQuestion(workspaceId, executionId);
+    const task = checkpointChatBackgroundTask(this.db, workspaceId, executionId);
+    if (task) {
+      const latest = this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
+        .where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, 'background_task'))).orderBy(desc(agentExecutionEvents.sequence)).get();
+      const data: AgentExecutionEventData = { kind: 'background_task', task };
+      if (JSON.stringify(latest?.data) !== JSON.stringify(data)) await this.persistEvent(executionId, data);
+    }
     const view = await this.toView(execution);
     const status: AgentExecutionEventData = { kind: 'status', status: view.status, ...(view.conversationStatus ? { conversationStatus: view.conversationStatus } : {}), phase: view.phase, errorCode: view.errorCode, error: view.error };
     const [latestStatus] = await this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
@@ -2421,6 +2446,11 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   private async persistEvent(executionId: string, data: AgentExecutionEventData): Promise<void> {
+    if (data.kind === 'native_activity') {
+      const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get();
+      const task = owner ? latestChatBackgroundTask(this.db, owner.workspaceId, executionId) : undefined;
+      if (task) data = { ...data, taskId: task.id };
+    }
     if (data.kind === 'message_delta') {
       let batch = this.textBatches.get(executionId);
       if (!batch) {
@@ -2454,8 +2484,8 @@ export class AgentExecutionsService implements OnModuleInit {
       // Reserve the writer before reading: WAL read-to-write promotion can fail with
       // SQLITE_BUSY_SNAPSHOT if maintenance commits meanwhile, bypassing busy_timeout.
       const row = this.db.transaction((transaction) => {
-        if (data.kind === 'snapshot') {
-          const previous = transaction.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, 'snapshot'))).orderBy(desc(agentExecutionEvents.sequence)).get();
+        if (data.kind === 'snapshot' || data.kind === 'background_task') {
+          const previous = transaction.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, data.kind))).orderBy(desc(agentExecutionEvents.sequence)).get();
           if (JSON.stringify(previous?.data) === JSON.stringify(data)) return undefined;
         }
         const inserted = transaction.insert(agentExecutionEvents).values({
@@ -2527,9 +2557,10 @@ export function projectTaskSteerOutput(task: Pick<ChatProjectTaskView, 'id' | 'e
     : `${label}已排队（taskId: ${task.id}，状态: queued）：${task.executor === 'claude' ? 'Claude Code 无法在执行中途接收输入，' : '当前轮次暂时无法接收，'}将在当前轮次结束后由后续轮次作为 userCorrections 应用。任务继续运行，结束时会自动汇报。`;
 }
 
-function turnChatDeliveries(execution: { id: string; displayMessages: StoredAgentDisplayMessage[] }): StoredAgentDisplayMessage[] {
+function turnChatDeliveries(execution: { id: string; displayMessages: StoredAgentDisplayMessage[] }, taskId?: string): StoredAgentDisplayMessage[] {
   const turnStart = execution.displayMessages.map((message) => message.role).lastIndexOf('user') + 1;
   return execution.displayMessages.slice(turnStart).filter((message) => message.agentMessage?.executionId === execution.id
+    && (!taskId || !message.agentMessage.backgroundTaskId || message.agentMessage.backgroundTaskId === taskId)
     && ['result', 'note', 'progress'].includes(message.agentMessage.format));
 }
 

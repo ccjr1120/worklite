@@ -148,7 +148,7 @@ export type ChatTarget =
   | { kind: 'workflow'; workflowId: string };
 
 export type ChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string }
+  | { kind: 'conversation'; executionId: string; backgroundTaskId?: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string }
   | { kind: 'coder'; coderId: string; runId: string; groupId?: string }
   | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
@@ -603,7 +603,23 @@ export type ChatContextCompactionProgress = {
   total: number;
 };
 
+/** One background invocation of Chat. Conversation history outlives these tasks. */
+export type ChatBackgroundTask = {
+  id: string;
+  executionId: string;
+  userMessageId: string;
+  status: 'queued' | AgentExecutionStatus;
+  phase: AgentExecutionPhase;
+  errorCode: AgentExecutionErrorCode | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+};
+
 export type AgentExecutionView = {
+  backgroundTask?: ChatBackgroundTask;
   contextCompaction?: ChatContextCompactionProgress;
   queuedMessages?: QueuedAgentMessage[];
   executionAuthorization: ChatExecutionAuthorization | null;
@@ -669,9 +685,10 @@ export type AgentRunDetailView = {
 };
 
 export type AgentExecutionEventData =
+  | { kind: 'background_task'; task: ChatBackgroundTask }
   | ({ kind: 'agent_message'; messageId: string; content: string } & ChatAgentMessage)
   | { kind: 'context_compaction'; progress: ChatContextCompactionProgress }
-  | { kind: 'native_activity'; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
+  | { kind: 'native_activity'; taskId?: string; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
   | { kind: 'snapshot'; execution: AgentExecutionView }
   | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport }
   | { kind: 'reasoning_delta'; messageId: string; delta: string }

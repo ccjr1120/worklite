@@ -8,7 +8,7 @@ export type ChatMessageInput = { dedupeKey?: string; replyTo?: string } & (
   | { format: 'artifact'; payload: { artifactId?: string; path?: string; caption?: string } }
 );
 export type ChatAgentMessage = ChatMessageInput & {
-  agentName: string; executionId: string; seq: number; late: boolean; merged?: boolean;
+  agentName: string; executionId: string; backgroundTaskId?: string; seq: number; late: boolean; merged?: boolean;
 };
 // Resource budget for a canonical message, independent of transport fragment sizes.
 export const CHAT_MESSAGE_MAX_BYTES = 65_536;

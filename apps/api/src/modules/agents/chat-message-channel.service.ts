@@ -3,7 +3,7 @@ import { Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, SEND_CHAT_MESSAGE_TOOL, chatProgressText, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
-import { agentExecutionColumns, agentExecutionEvents, agentExecutions, chatProjectTasks, chatProjectTaskSubscriptions, agents, artifacts, auditLogs, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
+import { chatBackgroundTasks, agentExecutionColumns, agentExecutionEvents, agentExecutions, chatProjectTasks, chatProjectTaskSubscriptions, agents, artifacts, auditLogs, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
 import { openConversationReportWindow } from '../connections/chat-channel-routing';
 import { DATABASE } from '../../infrastructure/database.module';
 import { LocalFileArtifactsService } from '../artifacts/local-file-artifacts.service';
@@ -16,7 +16,7 @@ function contentHash(value: unknown): string {
   return createHash('sha256').update(canonical ?? '').digest('hex');
 }
 type Receipt = { status: 'accepted' | 'rejected'; seq: number; reason?: string; messageId?: string; merged?: boolean };
-type ChatMessageSource = { workspaceId: string; executionId: string; agentName?: string; seq?: number; projectTaskId?: string; subscriptionId?: string };
+type ChatMessageSource = { workspaceId: string; executionId: string; backgroundTaskId?: string; agentName?: string; seq?: number; projectTaskId?: string; subscriptionId?: string };
 /** A server-bound port. Caller input can never select a workspace, execution or conversation. */
 @Injectable()
 export class ChatMessageChannelService {
@@ -49,7 +49,7 @@ export class ChatMessageChannelService {
     const strings = (value: unknown): string[] => typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
     if (strings(input).some((value) => Buffer.byteLength(value, 'utf8') > CHAT_MESSAGE_MAX_BYTES)) return rejected('message_too_large');
     const key = input.dedupeKey ?? contentHash({ format: input.format, payload: input.payload });
-    const receiptId = `chat_message:${createHash('sha256').update(`${source.workspaceId}:${source.executionId}:${key}`).digest('hex')}`;
+    const receiptId = `chat_message:${createHash('sha256').update(`${source.workspaceId}:${source.backgroundTaskId ?? source.executionId}:${key}`).digest('hex')}`;
     const prior = this.db.select().from(auditLogs).where(eq(auditLogs.id, receiptId)).get();
     if (prior) return prior.metadata.receipt as Receipt;
     const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
@@ -75,6 +75,9 @@ export class ChatMessageChannelService {
       if (previous) return previous.metadata.receipt as Receipt;
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
       if (!execution) return rejected('execution_unavailable');
+      const backgroundTask = source.backgroundTaskId ? tx.select().from(chatBackgroundTasks).where(and(
+        eq(chatBackgroundTasks.id, source.backgroundTaskId), eq(chatBackgroundTasks.workspaceId, source.workspaceId), eq(chatBackgroundTasks.executionId, source.executionId))).get() : undefined;
+      if (source.backgroundTaskId && !backgroundTask) return rejected('task_unavailable');
       const binding = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, 'chat_agent.dispatched'))).get();
       const task = source.projectTaskId ? tx.select({ executionId: chatProjectTasks.executionId }).from(chatProjectTasks)
         .where(and(eq(chatProjectTasks.id, source.projectTaskId), eq(chatProjectTasks.workspaceId, source.workspaceId))).get() : undefined;
@@ -86,7 +89,7 @@ export class ChatMessageChannelService {
       const conversation = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
       if (!conversation) return rejected('conversation_unavailable');
       if (conversationState(tx, source.workspaceId, conversationId) !== 'active') return rejected('conversation_closed');
-      const late = ['completed', 'failed', 'cancelled'].includes(execution.status);
+      const late = ['completed', 'failed', 'cancelled'].includes(execution.status) || !!backgroundTask && ['completed', 'failed', 'cancelled'].includes(backgroundTask.status);
       if (late && (input.format === 'result' || input.format === 'question')) return rejected('execution_terminal');
       if (input.format === 'question' && execution.id !== conversation.id && conversation.status === 'running') return rejected('conversation_busy');
       if (input.format === 'question' && (conversation.pendingQuestion || execution.pendingQuestion)) return rejected('question_already_pending');
@@ -94,7 +97,7 @@ export class ChatMessageChannelService {
       const lastSeq = Math.max(0, ...last.map((row) => Number(row.metadata.seq) || 0));
       if (source.seq !== undefined && source.seq <= lastSeq) return rejected('out_of_order', source.seq);
       const seq = source.seq ?? lastSeq + 1;
-      const lastProgress = last.find((row) => row.metadata.format === 'progress' && row.metadata.conversationId === conversationId);
+      const lastProgress = last.find((row) => row.metadata.format === 'progress' && row.metadata.conversationId === conversationId && row.metadata.backgroundTaskId === source.backgroundTaskId);
       const merged = input.format === 'progress' && !!lastProgress && Date.now() - Number(lastProgress.metadata.publishedAt ?? lastProgress.createdAt.getTime()) < 60_000;
       if (merged && input.format === 'progress') {
         const previous = conversation.displayMessages.find((message) => message.id === lastProgress!.metadata.messageId)?.progressReport;
@@ -118,7 +121,7 @@ export class ChatMessageChannelService {
       const agentName = source.agentName ?? tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
       const previousId = merged ? lastProgress!.metadata.messageId as string : undefined;
       const messageId = previousId ?? `msg_${randomUUID()}`;
-      const envelope: ChatAgentMessage = { ...input, agentName, executionId: execution.id, seq, late, ...(merged ? { merged: true } : {}) };
+      const envelope: ChatAgentMessage = { ...input, agentName, executionId: execution.id, ...(source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, late, ...(merged ? { merged: true } : {}) };
       const message: StoredAgentDisplayMessage = { id: messageId, role: 'assistant', content: content.trim(), createdAt: new Date().toISOString(), agentMessage: envelope, ...(input.format === 'progress' ? { progressReport: input.payload } : {}) };
       const existing = conversation.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
@@ -133,7 +136,7 @@ export class ChatMessageChannelService {
       emitted = { executionId: conversationId, sequence: row.sequence, data, createdAt: row.createdAt.toISOString() };
       openConversationReportWindow(tx, source.workspaceId, conversationId, conversation.displayMessages, messageId, merged ? new Date(Number(lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime()) + 60_000).toISOString() : undefined, seq);
       const result: Receipt = { status: 'accepted', seq, messageId, ...(merged ? { merged: true } : {}) };
-      tx.insert(auditLogs).values({ id: receiptId, createdAt: new Date(), workspaceId: source.workspaceId, action: 'chat_message.sent', resource: execution.id, metadata: { seq, format: input.format, dedupeKey: key, messageId, conversationId, previousStatus: conversation.status, receipt: result, late, publishedAt: merged ? lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime() : Date.now() } }).run();
+      tx.insert(auditLogs).values({ id: receiptId, createdAt: new Date(), workspaceId: source.workspaceId, action: 'chat_message.sent', resource: execution.id, metadata: { ...(source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, format: input.format, dedupeKey: key, messageId, conversationId, previousStatus: conversation.status, receipt: result, late, publishedAt: merged ? lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime() : Date.now() } }).run();
       return result;
     }, { behavior: 'immediate' });
     if (emitted) this.emit(emitted);
