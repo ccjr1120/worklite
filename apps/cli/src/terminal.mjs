@@ -7,6 +7,7 @@ import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/bann
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, executionAgents } from '../../../scripts/cli/agents.mjs';
+import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 
 const palette = {
   panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -125,9 +126,13 @@ export class OpenTuiTerminal {
     this.agentMetrics = new TextRenderable(r, { fg: c.muted, height: 2, width: '100%', wrapMode: 'none', flexShrink: 0, visible: false });
     this.sidebar.add(this.agentMetrics);
     this.agentColumns = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
-    this.agentDetailScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%', paddingRight: 1, scrollbarOptions: { visible: false } });
+    this.agentDetailScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%', paddingLeft: 1, paddingRight: 1,
+      stickyScroll: true, stickyStart: 'bottom', contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false } });
     this.agentDetail = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.text, width: '100%', wrapMode: 'word', flexShrink: 0 });
     this.agentDetailScroll.add(this.agentDetail);
+    this.coderEntryRows = new Map();
+    this.coderDetailState = new TextRenderable(r, { fg: c.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
+    this.agentDetailScroll.add(this.coderDetailState);
     this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
     this.agentEmpty = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.muted, height: 1, width: '100%', wrapMode: 'none' });
     this.agentList.add(this.agentEmpty);
@@ -474,13 +479,76 @@ export class OpenTuiTerminal {
       row.title.attributes = selected ? 1 : 0;
     }
     const agent = this.agents.find((agent) => agent.id === this.selectedAgentId);
-    const details = agentDetails(agent).map(terminalText);
+    const key = agent ? `${agent.kind || 'execution'}:${agent.agentId || ''}:${agent.id}` : '';
+    if (this.detailAgentKey !== key) {
+      this.detailAgentKey = key; this.coderDetail = undefined; this.coderDetailError = false;
+      this.clearCoderEntries();
+      this.onAgentSelect?.(agent);
+      this.agentDetailScroll.scrollTo(0);
+    }
+    const details = this.coderDetail && agent ? [
+      `${agent.name} · ${agentStateText({ status: agent.status })}`, ...agentMetrics(agent), agent.task && `› ${agent.task}`,
+    ].filter(Boolean) : agentDetails(agent);
     this.agentMetrics.content = agentMetrics(agent).map(terminalText).join('\n');
     this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
     const content = details.join('\n\n');
-    if (this.agentDetail.content !== content) this.agentDetail.content = content;
-    if (this.detailAgentId !== this.selectedAgentId) this.agentDetailScroll.scrollTo(0);
-    this.detailAgentId = this.selectedAgentId;
+    if (this.agentDetail.content !== terminalText(content)) this.agentDetail.content = terminalText(content);
+    const activity = this.coderDetail?.run?.currentActivity || agent?.currentActivity;
+    this.coderDetailState.content = !agent ? '' : this.coderDetailError ? '执行记录暂时无法刷新，正在重试…'
+      : this.coderDetail ? (agent.status === 'running' && activity?.phase === 'model' ? '思考中…' : this.coderEntryRows.size ? '' : '暂无执行记录') : '正在加载执行记录…';
+    this.coderDetailState.visible = Boolean(this.coderDetailState.content);
+  }
+  clearCoderEntries() {
+    for (const row of this.coderEntryRows.values()) { this.agentDetailScroll.remove(row.box); row.box.destroyRecursively(); }
+    this.coderEntryRows.clear();
+  }
+  setCoderDetailError(id) {
+    if (this.closed || this.selectedAgentId !== id) return;
+    this.coderDetailError = true; this.updateAgentSelection();
+  }
+  setCoderDetail(id, detail, kind = 'execution') {
+    if (this.closed || this.selectedAgentId !== id) return;
+    const first = !this.coderDetail;
+    this.coderDetail = detail; this.coderDetailError = false;
+    const entries = coderTranscript(detail, kind), ids = new Set(entries.map((entry) => entry.id));
+    for (const [id, row] of this.coderEntryRows) {
+      if (ids.has(id)) continue;
+      this.agentDetailScroll.remove(row.box); row.box.destroyRecursively(); this.coderEntryRows.delete(id);
+    }
+    entries.forEach((entry, index) => {
+      let row = this.coderEntryRows.get(entry.id);
+      if (!row) {
+        const message = entry.kind === 'message';
+        const box = new BoxRenderable(this.renderer, { flexDirection: message ? 'row' : 'column', width: '100%', flexShrink: 0 });
+        const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: 'word', flexShrink: 0 });
+        const body = message ? new MarkdownRenderable(this.renderer, { flexGrow: 1, flexBasis: 0, minWidth: 0, flexShrink: 0, content: '', syntaxStyle: this.syntax, conceal: true })
+          : new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2 });
+        const output = new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2, fg: this.colors.muted });
+        box.add(title); box.add(body); box.add(output);
+        row = { box, title, body, output, expanded: false }; this.coderEntryRows.set(entry.id, row);
+        box.onMouseDown = (event) => {
+          if (event.button !== 0 || row.entry.kind !== 'tool') return;
+          event.preventDefault(); row.expanded = !row.expanded; this.renderCoderEntry(row);
+        };
+      }
+      row.entry = entry; this.renderCoderEntry(row);
+      if (this.agentDetailScroll.getChildren()[index + 1] !== row.box) this.agentDetailScroll.add(row.box, index + 1);
+    });
+    this.updateAgentSelection();
+    if (first) this.agentDetailScroll.scrollTo(Infinity);
+  }
+  renderCoderEntry(row) {
+    const entry = row.entry, c = this.colors;
+    const tool = entry.kind === 'tool' ? toolTranscript(entry, row.expanded) : null;
+    const title = tool?.title || (entry.kind === 'reasoning' ? '· 思考摘要' : entry.kind === 'error' ? '● 失败' : '●');
+    const body = tool ? tool.input : entry.text;
+    const output = tool?.output || '';
+    row.title.content = terminalText(title); row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
+    row.body.fg = entry.kind === 'reasoning' ? c.muted : c.text;
+    if (row.body.content !== terminalText(body || '')) row.body.content = terminalText(body || '');
+    row.body.visible = Boolean(body);
+    if (row.output.content !== terminalText(output)) row.output.content = terminalText(output);
+    row.output.visible = Boolean(output);
   }
   showSessions(page, { onSelect, onMore }) {
     this.finish(); this.pickerDraft = this.editor.plainText; this.setText('');

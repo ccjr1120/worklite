@@ -21,7 +21,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, coders = [], transferCoder } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, coders = [], transferCoder, coderDetail } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -30,6 +30,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     for await (const chunk of request) body += chunk;
     calls.push({ path: request.url, method: request.method, channel: request.headers['x-chat-channel'], body: body ? JSON.parse(body) : null });
     if (request.url === '/api/chat/coders') return json(response, { items: coders });
+    if (coderDetail && (request.url.includes('/history/') || request.url.startsWith('/api/chat/project-tasks/'))) return json(response, coderDetail(request.url));
     if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
     if (request.url === '/api/health') return json(response, { status: 'ok' });
     if (request.url === '/api/agents/agt_system_helper_chat' && agent) return json(response, agent);
@@ -731,6 +732,30 @@ test('transfer here creates an empty CLI conversation before adopting a running 
   assert.ok(f.calls.some((call) => call.path === '/api/chat/conversations' && call.method === 'POST' && call.channel === 'cli'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('blank interactive Chat loads selected coder transcripts independently of conversation changes', async (t) => {
+  const coders = [{ id: 'coder-1', kind: 'execution', agentId: 'developer', name: 'Coder', status: 'running' },
+    { id: 'legacy', kind: 'project_task', name: 'Legacy', status: 'running' }];
+  const f = await fixture(t, { coders, coderDetail: (path) => path.includes('/history/')
+    ? { run: { activities: [{ id: 'tool', kind: 'tool', toolName: 'Bash', status: 'completed', output: '通过' }] } }
+    : { activities: [{ phase: 'claude.reasoning', text: '检查项目' }] } });
+  const input = new PassThrough(), output = new PassThrough(); input.isTTY = output.isTTY = true;
+  const details = []; let terminal;
+  const result = run(parseArgs([]), { input, output, env: { WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory }, terminalFactory: () => {
+    terminal = { start() {}, close() {}, finish() {}, setBusy() {}, print() {}, resetConversation() {},
+      setCoders(items) { this.onAgentSelect(items[0]); }, setCoderDetail: (...args) => details.push(args) };
+    return terminal;
+  } });
+  t.after(() => terminal?.onLine('/exit'));
+  await waitFor(() => details.length === 1);
+  assert.equal(details[0][0], 'coder-1'); assert.equal(details[0][1].run.activities[0].output, '通过');
+  await terminal.onLine('/new'); terminal.onAgentSelect(coders[1]);
+  await waitFor(() => details.length === 2);
+  assert.equal(details[1][0], 'legacy'); assert.equal(details[1][2], 'project_task');
+  assert.ok(f.calls.some((call) => call.path === '/api/chat/project-tasks/legacy?activities=full'));
+  assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
+  await terminal.onLine('/exit'); assert.equal(await result, 0);
 });
 
 

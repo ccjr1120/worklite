@@ -771,3 +771,53 @@ test('selected metrics omit unknown values and details scroll separately without
   expect(ui.agentDetailScroll.scrollTop).toBeGreaterThan(0); expect(ui.agentScroll.scrollTop).toBe(0);
   expect(ui.editor.focused).toBe(true); await mockInput.typeText('继续'); expect(ui.editor.plainText).toBe('草稿继续');
 }, { width: 160, height: 16 }));
+
+test('coder detail renders an ordered CLI transcript with expandable tools and sanitized Markdown', () => screen(async ({ ui, mockMouse, flush, captureCharFrame }) => {
+  const selected = [];
+  ui.onAgentSelect = (coder) => selected.push(coder?.id);
+  ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);
+  ui.setText('保留草稿');
+  const detail = { run: { activities: [
+    { id: 'reasoning', kind: 'reasoning', text: '先检查入口' },
+    { id: 'message', kind: 'message', text: '**开始检查**\u001b[2J' },
+    { id: 'tool', kind: 'tool', toolName: 'Bash', input: '{"cmd":"pnpm test"}', output: 'first\nsecond\nthird\nfourth\nfifth\nsixth', status: 'running' },
+  ] } };
+  ui.setCoderDetail('coder', detail); await flush();
+  const frame = captureCharFrame();
+  expect(frame).toContain('思考摘要'); expect(frame).toContain('先检查入口');
+  expect(frame).toContain('开始检查'); expect(frame).not.toContain('**开始检查**'); expect(frame).not.toContain('\u001b');
+  expect(frame).toContain('Bash · 执行中'); expect(frame).toContain('pnpm test'); expect(frame).toContain('另 2 行');
+  const rows = [...ui.coderEntryRows.values()];
+  expect(rows[0].box.y).toBeLessThan(rows[1].box.y); expect(rows[1].box.y).toBeLessThan(rows[2].box.y);
+  const tool = rows[2];
+  await mockMouse.click(tool.title.x + 1, tool.title.y); await flush();
+  expect(tool.expanded).toBe(true); expect(tool.output.plainText).toContain('fifth'); expect(tool.output.plainText).not.toContain('点击展开');
+  detail.run.activities[2] = { ...detail.run.activities[2], status: 'completed' };
+  ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);
+  ui.setCoderDetail('coder', detail); await flush();
+  expect(ui.coderEntryRows.get('tool')).toBe(tool); expect(tool.expanded).toBe(true); expect(tool.title.plainText).toContain('完成');
+  expect(selected).toEqual(['coder']); expect(ui.editor.plainText).toBe('保留草稿'); expect(ui.editor.focused).toBe(true);
+  ui.setCoderDetailError('coder'); await flush(); expect(ui.coderDetailState.plainText).toContain('正在重试');
+  expect(ui.coderEntryRows.get('tool')).toBe(tool);
+  ui.setCoders([{ id: 'other', agentId: 'developer', kind: 'execution', name: 'Other', status: 'running' }]);
+  ui.setCoderDetail('coder', detail); await flush();
+  expect(ui.coderEntryRows.size).toBe(0); expect(selected).toEqual(['coder', 'other']);
+  ui.setCoders([]); expect(selected).toEqual(['coder', 'other', undefined]);
+}, { width: 200, height: 40 }));
+
+test('coder transcript follows new activity at the bottom and holds manual scroll across refresh and resize', () => screen(async ({ ui, mockMouse, resize, flush }) => {
+  ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', status: 'running' }]);
+  ui.setText('草稿');
+  const detail = { run: { activities: Array.from({ length: 35 }, (_, i) => ({ id: `step-${i}`, kind: 'message', text: `执行记录 ${i}` })) } };
+  ui.setCoderDetail('coder', detail); await flush();
+  const bottom = ui.agentDetailScroll.scrollTop; expect(bottom).toBeGreaterThan(0);
+  detail.run.activities.push({ id: 'latest', kind: 'message', text: '最新一步' });
+  ui.setCoderDetail('coder', detail); await flush(); expect(ui.agentDetailScroll.scrollTop).toBeGreaterThan(bottom);
+  await mockMouse.scroll(ui.agentDetailScroll.x + 3, ui.agentDetailScroll.y + 3, 'up'); await flush();
+  const reading = ui.agentDetailScroll.scrollTop, retained = ui.coderEntryRows.get('step-20');
+  detail.run.activities.push({ id: 'newer', kind: 'message', text: '后续记录' });
+  ui.setCoderDetail('coder', detail); await flush();
+  expect(ui.agentDetailScroll.scrollTop).toBe(reading); expect(ui.coderEntryRows.get('step-20')).toBe(retained);
+  resize(120, 24); await flush(); resize(180, 24); await flush();
+  expect(ui.coderEntryRows.get('step-20')).toBe(retained); expect(ui.editor.focused).toBe(true); expect(ui.editor.plainText).toBe('草稿');
+}, { width: 180, height: 24 }, { noColor: true }));
