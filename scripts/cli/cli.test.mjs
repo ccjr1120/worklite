@@ -12,6 +12,7 @@ import { Conversation, Transcript, isBusy } from './conversation.mjs';
 import { parseArgs } from './options.mjs';
 import { ChatTerminal, terminalText } from './terminal.mjs';
 import { readPrompt, run } from '../worklite-chat.mjs';
+import { RELOAD_EXIT_CODE } from './launch.mjs';
 
 const entry = resolve(import.meta.dirname, '../worklite.mjs');
 const message = (id, content, role = 'assistant') => ({ id, content, role, createdAt: '2026-01-01T00:00:00Z' });
@@ -308,6 +309,26 @@ async function interactiveFixture(t, f, args = [], setupTerminal = () => {}) {
   await waitFor(() => input.listenerCount(args.includes('--plain') ? 'data' : 'keypress') > 0);
   return { input, key, line, result, get terminal() { return terminal; }, text: () => text };
 }
+
+test('/reload closes the terminal and observer without cancelling the server task', async (t) => {
+  for (const args of [['--resume', 'chat-1'], ['--plain', '--resume', 'chat-1']]) {
+    const f = await fixture(t, { initial: view('running'), disconnect: true });
+    let closed = false;
+    const ui = await interactiveFixture(t, f, args, (terminal) => {
+      const close = terminal.close.bind(terminal);
+      terminal.whenClosed = new Promise((resolve) => {
+        terminal.close = () => { close(); setTimeout(() => { closed = true; resolve(); }, 20); };
+      });
+    });
+    await waitFor(() => f.eventRequests.length > 0);
+    ui.line('/reload');
+    assert.equal(await ui.result, RELOAD_EXIT_CODE); assert.equal(closed, true);
+    assert.equal(ui.input.isRaw, args.includes('--plain') ? undefined : false);
+    assert.equal(f.calls.some((call) => call.path.endsWith('/cancel')), false);
+    assert.equal(new SessionStore(f.baseUrl, f.directory).load(), 'chat-1');
+    assert.equal(ui.input.listenerCount('keypress'), 0);
+  }
+});
 
 test('interactive model information comes from the Chat Agent API without blocking startup', async (t) => {
   const agent = { model: 'configured-model', providerName: 'configured-provider', runtime: { kind: 'native' } };

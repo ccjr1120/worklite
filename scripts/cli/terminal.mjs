@@ -10,7 +10,7 @@ export const COMMANDS = {
   '/resume': '恢复会话：/resume <ID 或列表序号>', '/more': '历史会话下一页', '/history': '查看当前对话',
   '/answer': '处理恢复问题：/answer new|adopt|fail',
   '/cancel': '停止当前执行', '/retry': '重连当前对话或重试未确认的提交', '/status': '查看当前状态',
-  '/clear': '清屏，保留会话', '/exit': '退出 CLI，保留服务端任务',
+  '/clear': '清屏，保留会话', '/reload': '重新启动 CLI，保留服务端任务', '/exit': '退出 CLI，保留服务端任务',
 };
 
 // Untrusted model/user strings must never inject terminal escape sequences.

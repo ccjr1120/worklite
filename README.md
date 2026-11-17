@@ -19,7 +19,7 @@ worklite restart
 
 ## CLI Chat
 
-CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。CLI 构建命令为 `pnpm --filter @worklite/cli build`，交互模式优先运行 `apps/cli/dist` 产物，未构建时使用源码；纯文本与单次/JSON 模式使用源码。部署及 Chat redeploy 会构建 CLI，并在服务就绪后重新安装主项目 CLI 依赖、构建并刷新 `worklite` 入口；尚未安装时执行 `node scripts/install-command.mjs`。已打开的 CLI 进程不会热更新；更新后退出并重新打开 `worklite`。服务端及单次/JSON 模式继续使用 Node.js 22+。
+CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。CLI 构建命令为 `pnpm --filter @worklite/cli build`，交互模式优先运行 `apps/cli/dist` 产物，未构建时使用源码；纯文本与单次/JSON 模式使用源码。部署及 Chat redeploy 会构建 CLI，并在服务就绪后重新安装主项目 CLI 依赖、构建并刷新 `worklite` 入口；尚未安装时执行 `node scripts/install-command.mjs`。已打开的 CLI 进程不会热更新；更新后输入 `/reload` 重新打开 CLI。服务端及单次/JSON 模式继续使用 Node.js 22+。
 
 ```sh
 worklite                              # 进入空的新对话
@@ -49,6 +49,7 @@ worklite --help
 | `/retry` | 重连；提交未确认时使用原 submissionId 重试，避免重复执行 |
 | `/answer new\|adopt\|fail` | 按待回答问题的提示处理新会话或恢复操作 |
 | `/clear` | 清屏并保留会话 |
+| `/reload` | 重新启动 CLI 并加载最新代码，进入空白新对话；保留旧会话和服务端任务，沿用连接地址与显示设置 |
 | `/exit`、Ctrl+D | 退出 CLI，保留服务端任务 |
 
 追问显示可选择的选项，输入为空时 ↑↓ 选择、Enter 确认，也可输入序号或直接回答。`/sessions` 打开会话选择器，可输入文字筛选当前页、↑↓ 选择、Enter 恢复，Esc 返回原草稿；`/sessions 关键词` 搜索服务端会话。其他渠道的会话可以查看；服务端仍按原有渠道规则限制发送，CLI 不会绕过该限制。连接断开后会按事件游标重连并去重，重试耗尽时可用 `/retry`，不会自动重启模型任务。OpenTUI 在独立的全屏区域显示对话，退出时恢复原终端；消息在应用内滚动。`--plain` 保留线性文本交互。

@@ -6,7 +6,7 @@ import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } fro
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
-import { launchChat } from './cli/launch.mjs';
+import { launchChat, RELOAD_EXIT_CODE } from './cli/launch.mjs';
 import { CliError, HELP, parseArgs } from './cli/options.mjs';
 
 const stateLabel = (view) => ({ running: '正在回复', waiting_for_input: '等待回答', completed: '已完成', failed: '失败', cancelled: '已停止' })[view?.status] || '新会话';
@@ -75,7 +75,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let coders = [], coderSelection = [];
   let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
-  let finish;
+  let finish, exitCode = 0;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`错误：${readableError(error).message}`);
   conversation.onWarning = (text) => terminal.print(text);
@@ -181,6 +181,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (!text || exiting) return;
     const match = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text);
     const command = match?.[1], arg = match?.[2] || '';
+    if (command === '/reload') { exitCode = RELOAD_EXIT_CODE; exit(); return; }
     if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
     if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter 发送 · Ctrl+J / 反斜杠+Enter 换行 · Tab 补全 · ↑↓ 历史\nF1 帮助 · 有选区时 Ctrl/Cmd+C 复制（TUI）；无选区时 Ctrl+C 清空草稿、停止或退出 · Ctrl+D 退出\n多行粘贴保持为一条消息；历史输入仅保存在当前进程内。'); return; }
@@ -291,7 +292,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (prompt) { terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }
     await done;
   } finally { signal.removeEventListener('abort', abort); exit(); await watching; await terminal.whenClosed; }
-  return 0;
+  return exitCode;
 }
 
 export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env, terminalFactory = (settings) => new ChatTerminal(settings) } = {}) {
