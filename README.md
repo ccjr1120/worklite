@@ -19,7 +19,7 @@ worklite restart
 
 ## CLI Chat
 
-CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。CLI 构建命令为 `pnpm --filter @worklite/cli build`，交互模式优先运行 `apps/cli/dist` 产物，未构建时使用源码；纯文本与单次/JSON 模式使用源码。部署及 Chat redeploy 会构建 CLI，并在服务就绪后重新安装主项目 CLI 依赖、构建并刷新 `worklite` 入口；尚未安装时执行 `node scripts/install-command.mjs`。服务端及单次/JSON 模式继续使用 Node.js 22+。
+CLI 直接连接已运行的 WorkLite API，交互界面使用 [OpenTUI](https://opentui.com/)。在仓库根目录运行 `pnpm install --filter @worklite/cli` 安装固定版本的 OpenTUI 和项目内 Bun 运行时；`worklite` 自动调用它们，不要求全局安装或升级 Bun。CLI 构建命令为 `pnpm --filter @worklite/cli build`，交互模式优先运行 `apps/cli/dist` 产物，未构建时使用源码；纯文本与单次/JSON 模式使用源码。部署及 Chat redeploy 会构建 CLI，并在服务就绪后重新安装主项目 CLI 依赖、构建并刷新 `worklite` 入口；尚未安装时执行 `node scripts/install-command.mjs`。已打开的 CLI 进程不会热更新；更新后退出并重新打开 `worklite`。服务端及单次/JSON 模式继续使用 Node.js 22+。
 
 ```sh
 worklite                              # 进入空的新对话
@@ -53,7 +53,7 @@ worklite --help
 
 追问显示可选择的选项，输入为空时 ↑↓ 选择、Enter 确认，也可输入序号或直接回答。`/sessions` 打开会话选择器，可输入文字筛选当前页、↑↓ 选择、Enter 恢复，Esc 返回原草稿；`/sessions 关键词` 搜索服务端会话。其他渠道的会话可以查看；服务端仍按原有渠道规则限制发送，CLI 不会绕过该限制。连接断开后会按事件游标重连并去重，重试耗尽时可用 `/retry`，不会自动重启模型任务。OpenTUI 在独立的全屏区域显示对话，退出时恢复原终端；消息在应用内滚动。`--plain` 保留线性文本交互。
 
-终端宽度达到 100 列时，右侧常驻任务区域展示全局 coder（独立 Agent execution 和旧项目任务，不包含 Chat），显示名称、任务、状态及所属对话。数据通过 `GET /chat/coders` 在进入 CLI 时立即获取，此后每 2 秒串行刷新，与当前对话 SSE 分离；切换、清屏或进入尚未发送消息的新对话时仍保留全局列表。列表在右侧，点击或 Alt+↑/↓ 选择 coder；至少 140 列且 12 行时，列表左侧并排展示所选 coder 的任务、状态、阶段、当前工具、模型和已消耗 token，详情和列表分别滚动。侧栏最多占一半宽度，列表至少保留 32 列；100–139 列或较矮窗口收起详情，高度允许时模型和 token 在栏顶显示，少于 100 列或 8 行时隐藏侧栏，放宽窗口后恢复选择。输入焦点、草稿和原有快捷键保持不变。模型和 token 取自已有运行启动快照、原生调用账本和引擎 usage 事件；未知字段不显示，Codex 累计快照不重复相加。全局列表为空时展示空态。活动任务全部显示，结束记录按更新时间倒序保留最近 8 条；`/coders` 可查看完整列表和转交所需的 ID。
+终端宽度达到 100 列时，左侧常驻任务区域以列表展示全局 coder（独立 Agent execution 和旧项目任务，不包含 Chat），显示名称、任务、状态及所属对话。数据通过 `GET /chat/coders` 在进入 CLI 时立即获取，此后每 2 秒串行刷新，与当前对话 SSE 分离；切换、清屏或进入尚未发送消息的新对话时仍保留全局列表。列表在最左侧，点击或 Alt+↑/↓ 选择 coder；至少 140 列且 12 行时，在列表与 Chat 之间并排展示所选 coder 的任务、状态、阶段、当前工具、模型和已消耗 token，详情和列表分别滚动。侧栏最多占一半宽度，列表至少保留 32 列；100–139 列或较矮窗口收起详情，高度允许时模型和 token 在栏顶显示，少于 100 列或 8 行时隐藏侧栏，放宽窗口后恢复选择。输入焦点、草稿和原有快捷键保持不变。模型和 token 取自已有运行启动快照、原生调用账本和引擎 usage 事件；未知字段不显示，Codex 累计快照不重复相加。全局列表为空时展示空态。活动任务全部显示，已结束任务（completed / succeeded / failed / cancelled）移出侧栏；选中任务结束后自动选择剩余第一项。`/coders` 可查看包含历史记录的完整列表和转交所需的 ID。
 
 先用 `/coders` 查看 coder 序号，用 `/sessions` 查目标会话 ID，再执行 `/transfer 1 <会话ID>`，或用 `/transfer <coderID> here` 接到当前对话。`/resume` 和 `/new` 均保留服务端运行任务。转交调用 `POST /chat/coders/:id/transfer`，请求体为 `{kind: "execution" | "project_task", conversationId, expectedConversationId}`；会校验同一工作区、目标会话存在且未结束、coder 仍在运行及归属未被别人修改。同一目标的重试不会重复转交。等待回答中的 coder 需先回答再转交。
 
@@ -75,7 +75,7 @@ worklite chat --api-url http://127.0.0.1:23391/api -p "你好"
 
 `--timeout <秒>` 控制单次调用的总等待时间（默认 300 秒）；超时退出会保留服务端任务，可用返回的会话 ID 恢复。单次执行时 Ctrl+C 会尝试停止服务端执行后退出；服务不可用时最多等待 5 秒。
 
-`WORKLITE_API_URL` 可代替 `--api-url`，默认从当前本地部署读取端口，worktree 共享主仓库的部署位置。CLI 恢复记录默认位于 `~/.worklite/cli/last-conversation.json`，按 API 地址隔离；`WORKLITE_CLI_HOME` 可指定独立目录。仅持久保存会话 ID，输入历史留在当前进程中。`--plain` 使用线性文本交互；`TERM=dumb` 自动使用纯文本。`--no-color`、`NO_COLOR` 让 OpenTUI 使用单色主题。Banner 按终端能力使用逐字 RGB 渐变或 256 色色阶；无颜色能力时保留纯字符画，窄屏或短屏使用紧凑标识。Agent 列表位于右侧，首次全局查询后在至少 100 列、8 行时显示。CLI 正文过滤结构化 progress、旧 progressReport 及派发进度提示，进度仍保留在任务状态中；结果、提问与异常提示继续显示。重定向输出不加载 OpenTUI，不含颜色和终端控制序列。`--no-input` 可显式禁用交互。
+`WORKLITE_API_URL` 可代替 `--api-url`，默认从当前本地部署读取端口，worktree 共享主仓库的部署位置。CLI 恢复记录默认位于 `~/.worklite/cli/last-conversation.json`，按 API 地址隔离；`WORKLITE_CLI_HOME` 可指定独立目录。仅持久保存会话 ID，输入历史留在当前进程中。`--plain` 使用线性文本交互；`TERM=dumb` 自动使用纯文本。`--no-color`、`NO_COLOR` 让 OpenTUI 使用单色主题。Banner 按终端能力使用逐字 RGB 渐变或 256 色色阶；无颜色能力时保留纯字符画，窄屏或短屏使用紧凑标识。Agent 列表位于左侧，首次全局查询后在至少 100 列、8 行时显示。CLI 正文过滤结构化 progress、旧 progressReport 及派发进度提示，进度仍保留在任务状态中；结果、提问与异常提示继续显示。重定向输出不加载 OpenTUI，不含颜色和终端控制序列。`--no-input` 可显式禁用交互。
 
 交互设计参考 [Claude Code 的输入、快捷键和恢复方式](https://code.claude.com/docs/en/interactive-mode)、[GitHub CLI 的终端与无颜色配置](https://cli.github.com/manual/gh_help_environment) 和 [Command Line Interface Guidelines](https://clig.dev/) 的管道、错误和退出约定。交互渲染使用 OpenTUI 的原生布局、Textarea、ScrollBox、Select 和 Markdown 组件；会话与 SSE 传输继续复用同一套逻辑。纯文本交互保留 readline。
 

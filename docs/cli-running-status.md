@@ -1,15 +1,24 @@
 # CLI Running Task 状态与左右详情
 
-本次从已包含全局 coder / 跨对话转交的本地 main（44c8b475）继续开发。
+在已有全局 coder / 跨对话转交与所选详情基础上增量维护。
 
 ## 行为
 
-- 终端至少 140 列、12 行时，右侧区域左边是详情，右边是选择列表；列表固定保留 32 列，侧栏最多 92 列且不超过终端宽度的一半。
+- Running Task 位于 Chat 左侧。终端至少 140 列、12 行时，从左到右依次是选择列表、所选详情、Chat；列表固定保留 32 列，侧栏最多 92 列且不超过终端宽度的一半。
+- 列表只展示未结束任务；completed / succeeded / failed / cancelled 均移出列表，选中项结束后自动选择剩余第一项并更新详情。`/coders` 仍可查看历史记录。
 - 100–139 列或 8–11 行收起详情；高度至少 12 行时在栏顶保留所选项的模型和 token。少于 100 列或 8 行隐藏整个侧栏，恢复尺寸后保留选择。
 - 点击列表任意行或 Alt+↑/↓ 选择；详情与列表各自滚动。选中项消失后选第一项，全局列表为空时显示空态。
 - 原有每项固定两行 / 全局 coder 三行的布局、状态配色、输入焦点、Queue 和已投递 `>` 保持。刷新复用节点，详情文本更新时保留滚动位置，只有切换选择时回到详情顶部。
 - 字标改为逐字设计的 5 行、68 列宽字符画，重新安排两列字距，80 列完整显示。较窄窗口切换紧凑字符画，所有输出行均限制在可用宽度内。
 - CLI 正文不再打印结构化 progress、旧 progressReport、派发后的“已经在执行”提示及其重复回声；仍保存进度证据供侧栏读取。结果、问题、附件和可能包含必要异常的 note 继续投递；隐藏的进度不会让真实待答问题被误判为已经展示。
+
+## 重新部署后仍在右侧的原因（2026-11-17）
+
+- `faa2d7df` 已合入本地 main，但只修改 Web Chat 的 `apps/web/src/features/chat/running-tasks.tsx` 等文件；OpenTUI 的 `apps/cli/src/terminal.mjs` 仍沿用右侧布局。并非改动遗留在未合并分支。
+- 实际命令 `~/.local/bin/worklite` 指向主仓库 `scripts/worklite.mjs`，`scripts/cli/launch.mjs` 优先用项目 Bun 启动 `apps/cli/dist/main.mjs`，无产物时才用源码。排查时运行进程确为此 dist 入口。
+- `8417eccc` 已让 `scripts/upgrade-runner.mjs` 构建 CLI，并由 `scripts/refresh-cli.mjs` 在部署就绪后安装依赖、重建主仓库 CLI 和检查命令链接；Chat redeploy 通过 `UpgradesService.complete` 执行相同刷新。最近部署日志也记录了 CLI 构建。
+- 修改前直接加载已部署 dist，用 OpenTUI 测试渲染器在 180×28 下复现：Chat x=0，侧栏 x=90，且同时包含 running 和 completed。源码自身即为右侧布局，重新构建也会得到右侧。
+- 本次同时修正 CLI 布局与终态过滤，并将部署构建测试扩展为真实加载 dist 渲染验证。部署会更新磁盘产物，已打开的 Bun 进程不会热更新界面；更新后退出并重新打开 `worklite`。
 
 ## 真实数据来源
 
@@ -43,7 +52,14 @@
 
 测试：`apps/cli/src/terminal.test.mjs`、`scripts/cli/{agents,banner,cli}.test.mjs`、`apps/api/src/modules/agents/{chat-coders,agent-collaboration.service}.test.ts`。
 
-## 验证
+## 本轮验证
+
+- `pnpm test:cli`：Node 94、Bun/OpenTUI 58 项通过，含构建后直接加载 dist 的布局、终态过滤和选择回退验证。
+- Web RunningTasks / Chat 页面与 UpgradesService 回归：43 项通过。
+- `pnpm typecheck`：11 项任务成功（5 项缓存命中）；CLI、API webpack、Web Vite 构建通过。
+- 修改文件 ESLint 零警告，`git diff --check` 通过。
+
+## 上一批验证（6331df2f）
 
 2026-11-17，在本次独立 worktree 中执行：
 

@@ -14,6 +14,7 @@ const palette = {
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const settledStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
 // Keep its selection/navigation behavior, but paint single-line choices edge to edge.
@@ -118,7 +119,7 @@ export class OpenTuiTerminal {
     });
     this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
-      marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
+      marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.border,
     });
     this.sidebar.add(new TextRenderable(r, { content: 'Running Task', fg: c.text, height: 1, flexShrink: 0 }));
     this.agentMetrics = new TextRenderable(r, { fg: c.muted, height: 2, width: '100%', wrapMode: 'none', flexShrink: 0, visible: false });
@@ -126,14 +127,15 @@ export class OpenTuiTerminal {
     this.agentColumns = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.agentDetailScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%', paddingRight: 1, scrollbarOptions: { visible: false } });
     this.agentDetail = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.text, width: '100%', wrapMode: 'word', flexShrink: 0 });
-    this.agentDetailScroll.add(this.agentDetail); this.agentColumns.add(this.agentDetailScroll);
+    this.agentDetailScroll.add(this.agentDetail);
     this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
     this.agentEmpty = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.muted, height: 1, width: '100%', wrapMode: 'none' });
     this.agentList.add(this.agentEmpty);
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentList); this.sidebar.add(this.agentColumns); this.body.add(this.sidebar);
+    this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
+    this.sidebar.add(this.agentColumns); this.body.add(this.sidebar, 0);
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
@@ -167,7 +169,7 @@ export class OpenTuiTerminal {
     this.agentDetailScroll.visible = expanded;
     this.agentMetrics.visible = !expanded && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
     this.agentList.width = expanded ? 32 : this.sidebarWidth - 1;
-    this.agentList.border = expanded ? ['left'] : []; this.agentList.borderColor = this.colors.border;
+    this.agentList.border = expanded ? ['right'] : []; this.agentList.borderColor = this.colors.border;
     const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0);
     const art = bannerLines(width);
     const depth = bannerDepth({ ...this.bannerSettings, capabilities: this.renderer.capabilities });
@@ -414,6 +416,9 @@ export class OpenTuiTerminal {
   }
   renderAgents(agents) {
     if (this.closed) return;
+    // Both global coder polls and restored conversation snapshots include history.
+    // Running Task shows live work; keep historical records available to /coders.
+    agents = agents.filter((agent) => !settledStatuses.has(agent.status));
     const c = this.colors;
     this.agents = agents;
     if (!agents.some((agent) => agent.id === this.selectedAgentId)) this.selectedAgentId = agents[0]?.id;
