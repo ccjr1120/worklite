@@ -253,6 +253,7 @@ export class AgentCollaborationService {
       const saveState = () => this.db.insert(auditLogs).values({ id: stateId, workspaceId, action: 'agent.invocation_state', resource: executionId, metadata: state }).onConflictDoUpdate({ target: auditLogs.id, set: { metadata: state } }).run();
       const run: AgentRunView = { id: runId, executionId, agentId: id, agentName: directory.get(id)?.agent.name ?? id, parentRunId,
         runtime: savedRun?.runtime ?? directory.get(id)!.agent.runtime.kind,
+        ...(savedRun?.model ? { model: savedRun.model } : {}),
         ...(savedRun?.commandExecutionId ? { commandExecutionId: savedRun.commandExecutionId } : {}),
         ...(savedRun?.activities ? { activities: settleRuntimeActivities(savedRun.activities) } : {}),
         task: savedRun?.task ?? invocationTask(context), currentActivity: { phase: 'model' }, status: 'running', usage: savedRun?.usage ?? null, output: '', error: null, createdAt: savedRun?.createdAt ?? new Date().toISOString(), finishedAt: null };
@@ -272,8 +273,10 @@ export class AgentCollaborationService {
         const execute = (attemptSignal: AbortSignal) => {
           const activityPrefix = randomUUID();
           if (run.activities) run.activities = settleRuntimeActivities(run.activities);
-          return perform(id, context, ancestors, runId, overrides, (usage, cumulative = false, commandExecutionId) => {
+          return perform(id, context, ancestors, runId, overrides, (usage, cumulative = false, commandExecutionId, model) => {
+            if (model) run.model = model;
             if (!usage) {
+              if (model) persist();
               if (commandExecutionId && run.commandExecutionId !== commandExecutionId) { run.commandExecutionId = commandExecutionId; persist(); }
               return;
             }
@@ -352,7 +355,7 @@ export class AgentCollaborationService {
         stopped();
       }
     };
-    const perform = async (id: string, context: unknown, ancestors: string[], runId: string, overrides: DelegationOverrides, onUsage: (usage: AgentRunView['usage'], cumulative?: boolean, commandExecutionId?: string) => void, parentSignal: AbortSignal, state: InvocationState, saveState: () => unknown, report: (activity: AgentRunView['currentActivity'], output?: string, event?: ProjectExecutorActivity) => void): Promise<unknown> => {
+    const perform = async (id: string, context: unknown, ancestors: string[], runId: string, overrides: DelegationOverrides, onUsage: (usage: AgentRunView['usage'], cumulative?: boolean, commandExecutionId?: string, model?: string) => void, parentSignal: AbortSignal, state: InvocationState, saveState: () => unknown, report: (activity: AgentRunView['currentActivity'], output?: string, event?: ProjectExecutorActivity) => void): Promise<unknown> => {
       const signal = overrides.timeoutMs ? AbortSignal.any([parentSignal, AbortSignal.timeout(overrides.timeoutMs)]) : parentSignal;
       signal.throwIfAborted();
       if (remainingCalls <= (ancestors.length ? finishReserve : 0) || ancestors.length >= 8 || ancestors.includes(id)) throw new BadRequestException('Agent collaboration limit reached.');
@@ -620,7 +623,7 @@ export class AgentCollaborationService {
           if (Date.now() - lastOutputAt >= 1000) { report({ phase: 'model' }, rawOutput); lastOutputAt = Date.now(); }
           if (ancestors.length === 0) await onTextDelta?.(delta);
         },
-        onModelRound: (round) => { thinking(); if (round.usage) onUsage(round.usage); },
+        onModelRound: (round) => { thinking(); onUsage(round.usage ?? null, false, undefined, round.model); },
         onSkillScript: (call) => { skillCalls.push(call); thinking(); },
         onMcpCall: (activity) => { toolActivities.push(activity); thinking(); },
         onBuiltinTool: (activity) => { toolActivities.push(activity); thinking(); },

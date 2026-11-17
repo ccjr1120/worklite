@@ -1,10 +1,16 @@
-export const wordmark = [
-  '█   █  ███  ████  █   █ █     █ █████ █████',
-  '█   █ █   █ █   █ █  █  █     █   █   █',
-  '█ █ █ █   █ ████  ███   █     █   █   ████',
-  '██ ██ █   █ █  █  █  █  █     █   █   █',
-  '█   █  ███  █   █ █   █ █████ █   █   █████',
+// Each glyph has its own wider strokes/counters; spacing remains two cells.
+const glyphs = [
+  ['█     █', '█     █', '█  █  █', '███ ███', '█     █'],
+  [' █████ ', '█     █', '█     █', '█     █', ' █████ '],
+  ['██████ ', '█     █', '██████ ', '█   █  ', '█    ██'],
+  ['█    ██', '█  ██  ', '███    ', '█  ██  ', '█    ██'],
+  ['█      ', '█      ', '█      ', '█      ', '███████'],
+  ['█████', '  █  ', '  █  ', '  █  ', '█████'],
+  ['███████', '   █   ', '   █   ', '   █   ', '   █   '],
+  ['███████', '█      ', '██████ ', '█      ', '███████'],
 ];
+export const wordmark = Array.from({ length: 5 }, (_, row) => glyphs.map((glyph) => glyph[row]).join('  '));
+const compactWordmark = ['█   █ █    ', '█ █ █ █    ', '██ ██ █████'];
 
 // RGB teal → blue → violet; indexed colors use an explicit xterm-256 ramp.
 export const gradient256 = [79, 80, 81, 75, 69, 63, 99, 135, 171];
@@ -15,9 +21,10 @@ export function bannerDepth({ output = process.stdout, env = process.env, noColo
   return 0;
 }
 export function bannerLines(width = 80) {
-  const artWidth = Math.max(...wordmark.map((line) => line.length));
+  const art = width >= wordmark[0].length ? wordmark : compactWordmark.map((line) => line.slice(0, Math.max(1, width)));
+  const artWidth = Math.max(...art.map((line) => line.length));
   const pad = Math.max(0, Math.floor((width - artWidth) / 2));
-  return pad ? wordmark.map((line) => ' '.repeat(pad) + line) : wordmark;
+  return pad ? art.map((line) => ' '.repeat(pad) + line) : art;
 }
 export function bannerCells(lines, depth) {
   const width = Math.max(...lines.map((line) => line.length), 1);

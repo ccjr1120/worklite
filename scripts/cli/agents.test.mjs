@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { executionAgents, agentStateText, completedAgentLimit } from './agents.mjs';
+import { executionAgents, agentStateText, completedAgentLimit, agentDetails } from './agents.mjs';
 
 const invocation = (runId, status, name = '开发 Agent') => ({ id: `call-${runId}`, status: 'completed',
   agentInvocation: { agentId: 'developer', agentName: name, runId, status, phase: 'skill' } });
@@ -62,4 +62,13 @@ test('activity wording uses real tool detail, then progress, phase and task with
   for (const [status, text] of [['completed', '已完成'], ['succeeded', '已完成'], ['failed', '失败'], ['cancelled', '已取消'], ['paused', '已暂停']]) {
     assert.equal(agentStateText({ ...agent, status }), text);
   }
+});
+
+
+test('selected details include only recorded model and valid token totals', () => {
+  assert.deepEqual(agentDetails(null), ['当前无 coder 记录']);
+  const details = agentDetails({ name: 'Coder', status: 'running', model: 'actual-model', totalTokens: 12345, currentActivity: { phase: 'tool', toolName: 'exec_command' } });
+  assert.ok(details.includes('模型 actual-model')); assert.ok(details.includes('Token 12,345'));
+  for (const totalTokens of [undefined, null, NaN, -1, 1.5]) assert.ok(!agentDetails({ status: 'running', totalTokens }).some((line) => line.startsWith('Token ')));
+  assert.ok(agentDetails({ status: 'running', totalTokens: 0 }).includes('Token 0'));
 });

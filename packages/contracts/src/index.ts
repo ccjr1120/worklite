@@ -641,6 +641,8 @@ export type AgentRunView = {
   currentActivity?: { phase: 'model' | 'tool'; toolName?: string } | null;
   status: AgentExecutionStatus | 'paused';
   usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null } | null;
+  /** Actual model reported by a completed native model round. */
+  model?: string;
   runtime?: 'native' | 'claude' | 'codex';
   commandExecutionId?: string;
   output: string;
@@ -2456,6 +2458,10 @@ export interface ChatCoder {
   task: string;
   status: AgentExecutionStatus | 'waiting_for_recovery' | 'succeeded';
   stage?: string;
+  progress?: string;
+  /** Captured engine launch model or actual native round model; absent when unknown. */
+  model?: string;
+  totalTokens?: number;
   currentActivity?: { phase: 'model' | 'tool'; toolName?: string };
   conversationId: string | null;
   conversationTitle: string;

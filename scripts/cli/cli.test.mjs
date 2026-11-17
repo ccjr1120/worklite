@@ -318,14 +318,14 @@ test('interactive model information comes from the Chat Agent API without blocki
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
-test('background dispatch leaves the turn idle, reports once and delivers later SSE results', async (t) => {
+test('background dispatch leaves the turn idle without body progress and delivers later SSE results', async (t) => {
   const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
   const f = await fixture(t, { initial: current, disconnect: true });
-  const busy = [], notices = [], replies = []; let terminal;
+  const busy = [], notices = [], replies = [], executions = []; let terminal;
   const ui = await interactiveFixture(t, f, [], (instance) => {
     terminal = instance; instance.setBusy = (value) => busy.push(value);
     instance.print = (text) => notices.push(text); instance.updateMessage = (message) => replies.push(message);
-    instance.setExecution = () => {};
+    instance.setExecution = (view) => executions.push(view);
   });
   ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);
   assert.match(f.eventRequests[0], /follow=1/);
@@ -334,15 +334,15 @@ test('background dispatch leaves the turn idle, reports once and delivers later 
   const call = { id: 'call', status: 'completed', agentInvocation: { runId: 'run', agentName: 'Coder A', status: 'running', task: '修复输入' } };
   Object.assign(current, { status: 'completed', phase: 'model', toolCalls: [call] });
   f.emit(event(12, { kind: 'snapshot', execution: current }));
-  await waitFor(() => notices.some((text) => text.includes('Coder A')));
-  assert.equal(busy.at(-1), false); assert.deepEqual(notices.filter((text) => text.includes('已经在执行')), ['Coder A：修复输入 已经在执行']);
+  await waitFor(() => executions.some((view) => view?.toolCalls?.some((call) => call.agentInvocation?.agentName === 'Coder A')));
+  assert.equal(busy.at(-1), false); assert.deepEqual(notices.filter((text) => text.includes('已经在执行')), []);
   f.emit(event(13, { kind: 'snapshot', execution: current }));
   current.conversationStatus = 'completed';
   f.emit(event(14, { kind: 'status', status: 'completed', phase: 'model', conversationStatus: 'completed' }));
   await delay(20); // The completion notification may arrive after aggregate state settles.
   f.emit(event(15, { kind: 'agent_message', messageId: 'result', content: '任务完成', format: 'result', seq: 1, executionId: 'background' }));
   await waitFor(() => replies.some((message) => message.content === '任务完成'));
-  assert.equal(notices.filter((text) => text.includes('已经在执行')).length, 1);
+  assert.equal(notices.filter((text) => text.includes('已经在执行')).length, 0);
   assert.equal(busy.at(-1), false);
   await terminal.onLine('继续'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
   ui.line('/exit'); assert.equal(await ui.result, 0);
@@ -355,6 +355,7 @@ test('interactive launches start empty each time despite a saved session', async
     for (let launch = 0; launch < 2; launch++) {
       const callOffset = f.calls.length;
       const ui = await interactiveFixture(t, f, args);
+      await waitFor(() => f.calls.slice(callOffset).some((call) => call.path === '/api/chat/coders'));
       assert.deepEqual(f.calls.slice(callOffset).map((call) => call.path), ['/api/health', '/api/chat/coders']);
       assert.doesNotMatch(ui.text(), /previous conversation|已恢复/);
       ui.line('/history'); await waitFor(() => ui.text().includes('当前是新会话。'));
@@ -463,24 +464,24 @@ test('live result events suppress different final-text deltas and their REST rep
 });
 
 
-for (const format of ['note', 'progress']) test(`${format} delivery echoes render once while a different final reply still appears`, () => {
+for (const format of ['note', 'progress']) test(`${format} delivery follows body visibility while a different final reply still appears`, () => {
   let output = '';
   const transcript = new Transcript({ onText: (text) => { output += text; } });
   const delivered = { ...message('delivered', '已准备完成'), agentMessage: { executionId: 'chat-1', format } };
   transcript.snapshot(view('running', [delivered]));
   transcript.apply(event(1, { kind: 'message_delta', messageId: 'echo', delta: '已准备' }));
-  assert.equal(output, '已准备完成');
+  assert.equal(output, format === 'progress' ? '' : '已准备完成');
   transcript.apply(event(2, { kind: 'message_delta', messageId: 'echo', delta: '完成' }));
   transcript.snapshot(view('completed', [delivered, message('echo', '已准备完成')]));
-  assert.equal(output, '已准备完成');
-  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['delivered']);
+  assert.equal(output, format === 'progress' ? '' : '已准备完成');
+  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), format === 'progress' ? [] : ['delivered']);
   transcript.apply(event(3, { kind: 'message_delta', messageId: 'different', delta: '已准备' }));
   transcript.apply(event(4, { kind: 'message_delta', messageId: 'different', delta: '好其他内容' }));
-  assert.equal(output, '已准备完成已准备好其他内容');
+  assert.equal(output, `${format === 'progress' ? '' : '已准备完成'}已准备好其他内容`);
   // A shorter, complete reply must be released even while it is a prefix of the update.
   transcript.apply(event(5, { kind: 'message_delta', messageId: 'short', delta: '已准' }));
   transcript.snapshot(view('completed', [delivered, message('short', '已准')]));
-  assert.equal(output, '已准备完成已准备好其他内容已准');
+  assert.equal(output, `${format === 'progress' ? '' : '已准备完成'}已准备好其他内容已准`);
 });
 
 test('/history replays each role through the same renderer as resumed and live messages', async (t) => {
@@ -709,4 +710,22 @@ test('transfer here creates an empty CLI conversation before adopting a running 
   assert.ok(f.calls.some((call) => call.path === '/api/chat/conversations' && call.method === 'POST' && call.channel === 'cli'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+
+test('progress stays as evidence across SSE and history while results, questions and exception notes remain visible', () => {
+  const shown = [];
+  const transcript = new Transcript({ onText: (_text, message) => shown.push(message.id) });
+  const progressReport = { items: [{ id: 'run', runId: 'run', stage: '验证', progress: '正在测试' }] };
+  transcript.apply(event(1, { kind: 'message_delta', messageId: 'legacy', delta: '旧进度', progressReport }));
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'legacy', delta: '继续' }));
+  const progress = { ...message('progress', '正在测试'), agentMessage: { format: 'progress', executionId: 'coder', payload: progressReport } };
+  transcript.snapshot(view('completed', [progress, { ...message('legacy', '旧进度继续'), progressReport },
+    { ...message('exception', '必要异常'), agentMessage: { format: 'note', executionId: 'coder' } },
+    { ...message('question', '需要用户决定'), agentMessage: { format: 'question', executionId: 'coder' } },
+    { ...message('result', '交付结果'), agentMessage: { format: 'result', executionId: 'coder' } },
+  ]));
+  assert.deepEqual(shown, ['exception', 'question', 'result']);
+  assert.deepEqual(transcript.messages.get('progress').agentMessage.payload, progressReport);
+  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['exception', 'question', 'result']);
 });

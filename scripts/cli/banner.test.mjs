@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { PassThrough } from 'node:stream';
-import { bannerDepth, bannerLines, renderBanner } from './banner.mjs';
+import { bannerDepth, bannerLines, renderBanner, wordmark } from './banner.mjs';
 import { ChatTerminal } from './terminal.mjs';
 
 const tty = { isTTY: true };
@@ -44,4 +44,15 @@ test('linear interactive entry uses shared art and F1 reaches help with the draf
     input.emit('keypress', '', { name: 'f1' });
     assert.deepEqual(lines, ['/help']); assert.equal(terminal.rl.line, '草稿');
   } finally { terminal.close(); }
+});
+
+
+test('wider individual glyphs fit an 80-column terminal and compact art fits every smaller width', () => {
+  assert.equal(wordmark[0].length, 68);
+  assert.equal(wordmark.length, 5);
+  for (const width of [1, 6, 8, 30, 67, 68, 80, 100]) {
+    const lines = bannerLines(width);
+    assert.ok(lines.every((line) => line.length <= width));
+    if (width >= 68) assert.deepEqual(lines.map((line) => line.trimEnd().trimStart()), wordmark.map((line) => line.trimEnd().trimStart()));
+  }
 });

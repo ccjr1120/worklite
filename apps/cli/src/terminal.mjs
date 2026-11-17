@@ -6,7 +6,7 @@ import {
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
-import { agentStateText, executionAgents } from '../../../scripts/cli/agents.mjs';
+import { agentDetails, agentMetrics, agentStateText, executionAgents } from '../../../scripts/cli/agents.mjs';
 
 const palette = {
   panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -121,10 +121,19 @@ export class OpenTuiTerminal {
       marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
     });
     this.sidebar.add(new TextRenderable(r, { content: 'Running Task', fg: c.text, height: 1, flexShrink: 0 }));
+    this.agentMetrics = new TextRenderable(r, { fg: c.muted, height: 2, width: '100%', wrapMode: 'none', flexShrink: 0, visible: false });
+    this.sidebar.add(this.agentMetrics);
+    this.agentColumns = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
+    this.agentDetailScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%', paddingRight: 1, scrollbarOptions: { visible: false } });
+    this.agentDetail = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.text, width: '100%', wrapMode: 'word', flexShrink: 0 });
+    this.agentDetailScroll.add(this.agentDetail); this.agentColumns.add(this.agentDetailScroll);
+    this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
+    this.agentEmpty = new TextRenderable(r, { content: '当前无 coder 记录', fg: c.muted, height: 1, width: '100%', wrapMode: 'none' });
+    this.agentList.add(this.agentEmpty);
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.sidebar.add(this.agentScroll); this.body.add(this.sidebar);
+    this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentList); this.sidebar.add(this.agentColumns); this.body.add(this.sidebar);
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
@@ -151,8 +160,15 @@ export class OpenTuiTerminal {
   }
   resize() {
     if (this.closed) return;
-    this.sidebar.visible = this.agentRows.size > 0 && this.renderer.width >= 100;
-    const width = this.renderer.width - (this.sidebar.visible ? 33 : 0);
+    this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0) && this.renderer.width >= 100 && this.renderer.height >= 8;
+    const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
+    this.sidebarWidth = expanded ? Math.min(92, Math.floor(this.renderer.width * 0.5)) : Math.min(42, Math.floor(this.renderer.width * 0.36));
+    this.sidebar.width = this.sidebarWidth;
+    this.agentDetailScroll.visible = expanded;
+    this.agentMetrics.visible = !expanded && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
+    this.agentList.width = expanded ? 32 : this.sidebarWidth - 1;
+    this.agentList.border = expanded ? ['left'] : []; this.agentList.borderColor = this.colors.border;
+    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0);
     const art = bannerLines(width);
     const depth = bannerDepth({ ...this.bannerSettings, capabilities: this.renderer.capabilities });
     this.header.height = art.length; this.headerArt.marginLeft = 0; this.headerArt.width = width;
@@ -167,7 +183,7 @@ export class OpenTuiTerminal {
     const max = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
     // Before the first frame and during resize the editor still has its old width.
     // Account for the sidebar/divider gap and the prompt's two cells.
-    const width = this.renderer.width - (this.sidebar.visible ? 33 : 0) - 2;
+    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2;
     const lines = this.editor.plainText ? this.editor.editorView.measureForDimensions(Math.max(1, width), max)?.lineCount ?? this.editor.lineCount : 1;
     this.editor.height = Math.min(max, Math.max(1, lines));
   }
@@ -211,6 +227,13 @@ export class OpenTuiTerminal {
     if (['return', 'tab', 'up', 'down'].includes(key.name)) {
       if (this.mode === 'sessions') this.filterSessions();
       else if (!this.mode || this.mode === 'commands') this.changed();
+    }
+    if ((key.meta || key.option) && ['up', 'down'].includes(key.name) && this.sidebar.visible) {
+      stop();
+      const index = this.agents.findIndex((agent) => agent.id === this.selectedAgentId);
+      const next = this.agents[Math.max(0, Math.min(this.agents.length - 1, index + (key.name === 'up' ? -1 : 1)))];
+      if (next) this.selectAgent(next.id);
+      return;
     }
     if (key.name === 'f1') { stop(); this.onLine('/help'); return; }
     if (key.name === 'c' && (key.ctrl || key.meta || key.super)) {
@@ -392,6 +415,9 @@ export class OpenTuiTerminal {
   renderAgents(agents) {
     if (this.closed) return;
     const c = this.colors;
+    this.agents = agents;
+    if (!agents.some((agent) => agent.id === this.selectedAgentId)) this.selectedAgentId = agents[0]?.id;
+    this.agentEmpty.visible = agents.length === 0;
     const ids = new Set(agents.map((agent) => agent.id));
     for (const [id, row] of this.agentRows) {
       if (ids.has(id)) continue;
@@ -408,7 +434,7 @@ export class OpenTuiTerminal {
         const owner = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
         line.add(dot); line.add(title); box.add(line); box.add(detail); if (agent.kind) box.add(owner); this.agentScroll.add(box);
         row = { box, line, dot, title, detail, owner }; this.agentRows.set(agent.id, row);
-        line.onMouseDown = (event) => { if (event.button === 0) event.preventDefault(); };
+        box.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectAgent(agent.id); } };
       }
       const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
       row.title.content = [clean(agent.name), clean(agent.task)].filter(Boolean).join(' · ');
@@ -423,7 +449,30 @@ export class OpenTuiTerminal {
       const index = agents.indexOf(agent);
       if (this.agentScroll.getChildren()[index] !== row.box) this.agentScroll.add(row.box, index);
     }
-    this.resize();
+    this.updateAgentSelection(); this.resize();
+  }
+  selectAgent(id) {
+    if (!this.agentRows.has(id)) return;
+    this.selectedAgentId = id; this.updateAgentSelection();
+    const row = this.agentRows.get(id).box;
+    const top = row.y - this.agentScroll.y;
+    if (top < 0) this.agentScroll.scrollBy(top);
+    else if (top + row.height > this.agentScroll.height) this.agentScroll.scrollBy(top + row.height - this.agentScroll.height);
+  }
+  updateAgentSelection() {
+    for (const [id, row] of this.agentRows) {
+      const selected = id === this.selectedAgentId;
+      row.box.backgroundColor = selected ? this.colors.selected : undefined;
+      row.title.attributes = selected ? 1 : 0;
+    }
+    const agent = this.agents.find((agent) => agent.id === this.selectedAgentId);
+    const details = agentDetails(agent).map(terminalText);
+    this.agentMetrics.content = agentMetrics(agent).map(terminalText).join('\n');
+    this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
+    const content = details.join('\n\n');
+    if (this.agentDetail.content !== content) this.agentDetail.content = content;
+    if (this.detailAgentId !== this.selectedAgentId) this.agentDetailScroll.scrollTo(0);
+    this.detailAgentId = this.selectedAgentId;
   }
   showSessions(page, { onSelect, onMore }) {
     this.finish(); this.pickerDraft = this.editor.plainText; this.setText('');

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
-import { agentExecutions, agentToolCalls, agents, auditLogs, chatConversationSessions, chatProjectTasks, chatProjectTaskSubscriptions, createDb, initializeDatabase, workspaces, type Database, agentExecutionColumns } from '@worklite/db';
+import { agentExecutions, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agents, auditLogs, chatConversationSessions, chatProjectTasks, chatProjectTaskSubscriptions, createDb, initializeDatabase, workspaces, type Database, agentExecutionColumns } from '@worklite/db';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { activeChatBackgroundExecutionIds } from './chat-conversation-status';
@@ -116,7 +116,11 @@ describe('workspace coders and transfer', () => {
     db.insert(agentToolCalls).values({ id: 'legacy', workspaceId, agentId: CHAT_AGENT_ID, executionId: 'source', toolCallId: 'legacy', toolName: 'builtin', mcpToolName: 'project_task', workingDirectory: '', status: 'completed' }).run();
     db.insert(chatProjectTasks).values({ id: 'legacy', workspaceId, executionId: 'source', goal: 'Legacy task', projectDirectory: '/project', model: 'model', snapshot: {} as never, status: 'running' }).run();
     db.insert(chatProjectTaskSubscriptions).values({ id: 'old-sub', workspaceId, taskId: 'legacy', subscriberExecutionId: 'source' }).run();
-    expect(listChatCoders(db, workspaceId).find((item) => item.id === 'legacy')).toMatchObject({ kind: 'project_task', conversationId: 'source' });
+    db.update(chatProjectTasks).set({ activities: [
+      { phase: 'codex.usage', usage: { totalTokens: 120 } }, { phase: 'codex.usage', usage: { totalTokens: 120 } },
+      { phase: 'codex.item_started', itemId: 'cmd', itemType: 'commandExecution', summary: 'bun test', text: '验证中' },
+    ] }).where(eq(chatProjectTasks.id, 'legacy')).run();
+    expect(listChatCoders(db, workspaceId).find((item) => item.id === 'legacy')).toMatchObject({ kind: 'project_task', conversationId: 'source', model: 'model', totalTokens: 120, stage: 'working', progress: '验证中', currentActivity: { phase: 'tool', toolName: 'bun test' } });
     transfer('legacy', 'target', 'source', 'project_task');
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'legacy')).get()?.executionId).toBe('source');
     expect(db.select().from(chatProjectTasks).get()?.executionId).toBe('target');
@@ -125,5 +129,43 @@ describe('workspace coders and transfer', () => {
     expect(read('source').displayMessages).toHaveLength(1);
     expect(read('target').displayMessages.at(-1)?.content).toBe('Legacy finished');
     expect(await channel.send({ workspaceId, executionId: 'source', projectTaskId: 'legacy', subscriptionId: 'old-sub' }, { format: 'note', payload: { text: 'Old subscription' } })).toMatchObject({ status: 'rejected', reason: 'subscription_unavailable' });
+  });
+});
+
+
+describe('coder runtime metrics', () => {
+  it('uses the root invocation model and usage without adding children or substituting current configuration', () => {
+    expect(listChatCoders(db, workspaceId)[0]).not.toHaveProperty('model');
+    expect(listChatCoders(db, workspaceId)[0]).not.toHaveProperty('totalTokens');
+    db.insert(auditLogs).values({ id: 'root', workspaceId, action: 'agent.invocation', resource: 'coder', metadata: { id: 'root', parentRunId: null, model: 'actual-model', usage: { totalTokens: 120 } } }).run();
+    db.insert(auditLogs).values({ id: 'child', workspaceId, action: 'agent.invocation', resource: 'coder', metadata: { parentRunId: 'root', model: 'child-model', usage: { totalTokens: 900 } } }).run();
+    expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ model: 'actual-model', totalTokens: 120 });
+    db.update(agents).set({ model: 'changed-config' }).where(eq(agents.id, 'developer')).run();
+    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'coder')).run();
+    expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ model: 'actual-model', totalTokens: 120 });
+  });
+
+  it.each(['codex', 'claude'] as const)('reads %s launch and usage events with engine-specific accumulation across resumptions', (runtime) => {
+    db.insert(agentRuntimeSessions).values({ id: 'coder', workspaceId, runtime, resourceDirectory: '/unused', launch: runtime === 'codex' ? { executor: 'codex', commandArguments: [], model: 'captured-model' } : { executor: 'claude', commandArguments: [], baseUrl: '', model: 'captured-model' } }).run();
+    for (const [i, values] of [[120, runtime === 'codex' ? 120 : 60], [180]].entries()) {
+      const runId = `turn-${i}`;
+      db.insert(agentRuntimeRuns).values({ id: runId, sessionId: 'coder', status: i ? 'running' : 'completed', createdAt: new Date(i * 1000) }).run();
+      for (const [sequence, totalTokens] of values.entries()) db.insert(agentRuntimeEvents).values({ id: `${runId}-${sequence}`, runId, sequence, data: { kind: 'activity', phase: `${runtime}.usage`, usage: { inputTokens: null, outputTokens: null, totalTokens } } }).run();
+    }
+    expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ model: 'captured-model', totalTokens: runtime === 'codex' ? 180 : 360 });
+    db.update(agentRuntimeSessions).set({ launch: { executor: 'codex', commandArguments: [], model: null } }).where(eq(agentRuntimeSessions.id, 'coder')).run();
+    expect(listChatCoders(db, workspaceId)[0]).not.toHaveProperty('model');
+  });
+
+  it('keeps reported progress in the global list and preserves authoritative status and transferred ownership', async () => {
+    const channel = new ChatMessageChannelService(db);
+    await channel.send({ workspaceId, executionId: 'coder' }, { format: 'progress', payload: { items: [{ id: 'work', kind: 'coder', title: 'Fix', status: 'completed', stage: '验证', progress: '正在测试' }] } });
+    expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ status: 'running', stage: '验证', progress: '正在测试' });
+    db.insert(agentExecutions).values({ id: 'other-coder', workspaceId, agentId: 'developer', conversationId: 'source', status: 'running' }).run();
+    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'other-coder')?.progress).toBeUndefined();
+    transfer();
+    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'coder')!.progress).toBeUndefined();
+    await channel.send({ workspaceId, executionId: 'coder' }, { format: 'progress', payload: { items: [{ id: 'work', kind: 'coder', title: 'Fix', status: 'running', progress: '转交后继续' }] } });
+    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'coder')).toMatchObject({ conversationId: 'target', progress: '转交后继续' });
   });
 });

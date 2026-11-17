@@ -4,7 +4,6 @@ import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
-import { executionAgents } from './cli/agents.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
 import { launchChat } from './cli/launch.mjs';
@@ -76,7 +75,6 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let coders = [], coderSelection = [];
   let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
-  let announced = new Set(executionAgents(conversation.view).map((agent) => agent.id));
   let finish;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`错误：${readableError(error).message}`);
@@ -84,13 +82,6 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
   const showExecution = (view) => {
-    for (const agent of executionAgents(view)) {
-      if (announced.has(agent.id) || !agent.name || !agent.task || !['running', 'waiting_for_input'].includes(agent.status)) continue;
-      announced.add(agent.id);
-      const name = terminalText(agent.name).replace(/\s+/g, ' ').trim();
-      const task = Array.from(terminalText(agent.task).replace(/\s+/g, ' ').trim());
-      if (name && task.length) terminal.print(`${name}：${task.slice(0, 120).join('')}${task.length > 120 ? '…' : ''} 已经在执行`);
-    }
     if (!terminal.setCoders) terminal.setExecution?.(view); queue.reconcile(view); showQueue();
   };
   const makeTranscript = () => new Transcript({ onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
@@ -101,7 +92,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (!q) { terminal.clearQuestion?.(); return; }
     if (signature === questionSignature) return;
     questionSignature = signature;
-    const shown = [...transcript.messages.values()].find((message) => message.content?.includes(q.question));
+    const shown = [...transcript.messages.values()].find((message) => !transcript.hidden.has(message.id) && message.content?.includes(q.question));
     if (terminal.showQuestion) { terminal.showQuestion(q, { questionShown: Boolean(shown) }); return; }
     if (!shown) { terminal.chunk(q.question); terminal.finish(); }
     if (q.options?.length) {
@@ -245,14 +236,13 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           if (!id) throw new CliError('无效的会话序号。请先输入 /sessions。');
           stopWatch();
           await conversation.load(id, signal);
-          announced = new Set(executionAgents(conversation.view).map((agent) => agent.id));
           const pending = queue.pending; queue = new MessageQueue();
           for (const entry of pending) queue.entries.set(entry.id, entry);
           queuePaused = false; terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
           terminal.print('已恢复会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); watch();
         }
       } else if (command === '/new') {
-        stopWatch(); transcript.finish(); conversation.fresh(); announced.clear(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
+        stopWatch(); transcript.finish(); conversation.fresh(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('已开始新会话。旧会话保留在历史中。');
       } else if (command === '/retry') {
         if (busy) throw new CliError('当前仍在执行，请先等待或 /cancel。');
         if (conversation.failedSubmission) { const ref = await conversation.submit(conversation.failedSubmission, signal); watch(ref.afterSequence || 0); }

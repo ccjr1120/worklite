@@ -20,6 +20,8 @@ export class Transcript {
     this.onText(text, message, streaming);
   }
   render(message, final = false, streaming = false) {
+    // Keep progress as evidence for Running Task, including legacy reports, but never print it.
+    if (this.hidden.has(message.id) || message.agentMessage?.format === 'progress' || message.progressReport) { this.hidden.add(message.id); return; }
     const before = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id));
     const previous = before.at(-1);
     const ownResult = (entry) => entry?.agentMessage?.format === 'result' && entry.agentMessage.executionId === this.executionId;
@@ -71,7 +73,7 @@ export class Transcript {
     if (data.kind === 'snapshot') this.snapshot(data.execution);
     if (data.kind === 'message_delta' && !this.persisted.has(data.messageId)) {
       const old = this.messages.get(data.messageId);
-      this.messages.set(data.messageId, { id: data.messageId, role: 'assistant', content: (old?.content || '') + data.delta });
+      this.messages.set(data.messageId, { id: data.messageId, role: 'assistant', content: (old?.content || '') + data.delta, ...(data.progressReport || old?.progressReport ? { progressReport: data.progressReport || old.progressReport } : {}) });
       this.render(this.messages.get(data.messageId), false, true);
     }
     if (data.kind === 'agent_message') {

@@ -391,6 +391,7 @@ describe('Agent-selected collaboration', () => {
     await service.run('workspace_personal', 'execution', 'lead', 'Goal', new AbortController().signal);
     const runs = db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).all().map((row) => row.metadata);
     const root = runs.find((run) => run.agentId === 'lead')!;
+    expect(root.model).toBe('provider/model');
     expect(root.usage).toEqual({ inputTokens: 10, outputTokens: 5, totalTokens: 15 });
     const children = runs.filter((run) => run.agentId === 'writer');
     expect(children).toHaveLength(2);
