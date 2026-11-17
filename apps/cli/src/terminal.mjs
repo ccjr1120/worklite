@@ -10,8 +10,8 @@ import { agentDetails, agentMetrics, agentStateText, executionAgents } from '../
 import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 
 const palette = {
-  panel: '#181d25', border: '#303946', text: '#dce3ed', muted: '#8996a8',
-  inputBackground: '#203137', inputBorder: '#4c817b',
+  border: '#303946', text: '#dce3ed', muted: '#8996a8',
+  inputBorder: '#4c817b',
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -30,11 +30,11 @@ class MenuSelectRenderable extends SelectRenderable {
     const selected = this.getSelectedIndex(), c = this.rowColors;
     this.firstVisible = Math.max(0, Math.min(this.firstVisible, this.options.length - height, selected));
     if (selected >= this.firstVisible + height) this.firstVisible = selected - height + 1;
-    buffer.fillRect(x, y, width, height, c.panel);
     this.options.slice(this.firstVisible, this.firstVisible + height).forEach((option, i) => {
-      const active = this.firstVisible + i === selected, bg = active ? c.selected : c.panel;
-      buffer.fillRect(x, y + i, width, 1, bg);
-      buffer.drawTextFit(terminalText(option.name).replace(/[\r\n\t]/g, ' '), x, y + i, width, active ? c.accent : c.text, bg);
+      const active = this.firstVisible + i === selected;
+      buffer.pushScissorRect(x, y + i, width, 1);
+      buffer.drawText(terminalText(option.name).replace(/[\r\n\t]/g, ' '), x, y + i, active ? c.accent : c.text, undefined, active ? 1 : 0);
+      buffer.popScissorRect();
     });
   }
 }
@@ -96,31 +96,31 @@ export class OpenTuiTerminal {
     this.scroll.add(this.messageList);
     this.status = new TextRenderable(r, { id: 'thinking', content: '思考中…', fg: c.accent, height: 1, visible: false });
     this.scroll.add(this.status);
-    this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, backgroundColor: c.panel, paddingLeft: 0, paddingRight: 0 });
+    this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, paddingLeft: 0, paddingRight: 0 });
     this.overlayTitle = new TextRenderable(r, { fg: c.accent, attributes: 1, height: 1 }); this.overlay.add(this.overlayTitle);
     this.select = new MenuSelectRenderable(r, { id: 'selection', height: 4, width: '100%', showDescription: false, showScrollIndicator: false, showSelectionIndicator: false,
-      backgroundColor: c.panel, textColor: c.text, selectedBackgroundColor: c.selected, selectedTextColor: c.accent,
+      backgroundColor: 'transparent', focusedBackgroundColor: 'transparent', selectedBackgroundColor: 'transparent', textColor: c.text, selectedTextColor: c.accent,
       descriptionColor: c.muted, selectedDescriptionColor: c.text, wrapSelection: true,
     }, c);
-    this.overlay.add(this.select); this.root.add(this.overlay);
+    this.overlay.add(this.select); this.chat.add(this.overlay);
     this.queuePanel = new BoxRenderable(r, { id: 'message-queue', flexDirection: 'column', flexShrink: 0, visible: false });
     this.queuePanel.add(new TextRenderable(r, { content: 'Queue', fg: c.muted, height: 1, flexShrink: 0 }));
     this.queueScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.queuePanel.add(this.queueScroll); this.root.add(this.queuePanel); this.queueRows = new Map();
-    this.composer = new BoxRenderable(r, { id: 'composer', width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.inputBorder, backgroundColor: c.inputBackground,
+    this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
+    this.composer = new BoxRenderable(r, { id: 'composer', width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.inputBorder,
       paddingLeft: 0, paddingRight: 0, marginTop: 1,
     });
     this.prompt = new TextRenderable(r, { content: '› ', fg: c.accent, attributes: 1, width: 2, height: 1, flexShrink: 0 });
     this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, textColor: c.text,
-      backgroundColor: c.inputBackground, focusedBackgroundColor: c.inputBackground, focusedTextColor: c.text, cursorColor: c.accent,
+      backgroundColor: 'transparent', focusedBackgroundColor: 'transparent', focusedTextColor: c.text, cursorColor: c.accent,
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
       onContentChange: () => this.changed(),
     });
-    this.composer.add(this.prompt); this.composer.add(this.editor); this.root.add(this.composer);
+    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
-      marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.inputBorder, backgroundColor: c.panel,
+      marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.inputBorder,
     });
     this.sidebar.add(new TextRenderable(r, { content: 'Running Task', fg: c.accent, attributes: 1, height: 1, flexShrink: 0 }));
     this.agentMetrics = new TextRenderable(r, { fg: c.muted, height: 2, width: '100%', wrapMode: 'none', flexShrink: 0, visible: false });
@@ -192,8 +192,8 @@ export class OpenTuiTerminal {
     if (!this.editor || this.closed) return;
     const max = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
     // Before the first frame and during resize the editor still has its old width.
-    // The composer spans the root, independently of the sidebar; reserve only the prompt.
-    const width = this.renderer.width - 2;
+    // Chat has no horizontal padding; reserve the sidebar, its one-cell gap and prompt.
+    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2;
     const lines = this.editor.plainText ? this.editor.editorView.measureForDimensions(Math.max(1, width), max)?.lineCount ?? this.editor.lineCount : 1;
     this.editor.height = Math.min(max, Math.max(1, lines));
   }
@@ -303,7 +303,7 @@ export class OpenTuiTerminal {
   }
   createMessage(role, content = '') {
     const c = this.colors, r = this.renderer;
-    const box = new BoxRenderable(r, { id: this.id('message'), flexDirection: 'row', flexShrink: 0, width: '100%', backgroundColor: role === 'user' ? c.panel : undefined });
+    const box = new BoxRenderable(r, { id: this.id('message'), flexDirection: 'row', flexShrink: 0, width: '100%' });
     // A separate gutter keeps the source, Markdown nesting and wrapped lines intact.
     const marker = new TextRenderable(r, { content: role === 'user' ? '> ' : '• ', fg: c.accent, width: 2, flexShrink: 0 });
     const bodyOptions = { fg: c.text, selectable: true, selectionBg: c.selected, selectionFg: c.text, flexGrow: 1, flexBasis: 0, minWidth: 0 };
@@ -317,7 +317,7 @@ export class OpenTuiTerminal {
           if (block.kind !== 'code') return undefined;
           const code = context.defaultRender();
           if (!code) return undefined;
-          const panel = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, backgroundColor: c.panel, padding: 1 });
+          const panel = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, padding: 1 });
           panel.add(code); return panel;
         },
       });
@@ -475,7 +475,6 @@ export class OpenTuiTerminal {
   updateAgentSelection() {
     for (const [id, row] of this.agentRows) {
       const selected = id === this.selectedAgentId;
-      row.box.backgroundColor = selected ? this.colors.selected : undefined;
       row.title.attributes = selected ? 1 : 0;
     }
     const agent = this.agents.find((agent) => agent.id === this.selectedAgentId);

@@ -13,33 +13,71 @@ async function screen(check, dimensions = {}, settings = {}) {
   finally { ui.close(); await ui.whenClosed; }
 }
 
-test('composer fills the terminal with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
+test('composer aligns with the chat column with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
   ui.setCoders([{ id: 'one', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);
   for (const width of [160, 120, 100, 99, 80, 12, 6, 80]) {
     resize(width, 24); ui.setText('中文abcdefghijk\n第二行'); await flush();
     const rows = captureCharFrame().split('\n');
-    expect(ui.composer.x).toBe(0); expect(ui.composer.width).toBe(width);
+    const chatWidth = width - (ui.sidebar.visible ? ui.sidebarWidth + 1 : 0);
+    expect(ui.composer.x).toBe(ui.chat.x); expect(ui.composer.width).toBe(chatWidth);
+    expect(ui.composer.x).toBe(ui.messageList.x); expect(ui.composer.width).toBe(ui.messageList.width);
+    expect(ui.composer.x).toBe(ui.headerArt.x); expect(ui.composer.width).toBe(ui.headerArt.width);
+    if (ui.sidebar.visible) {
+      expect(ui.sidebar.x).toBe(0); expect(ui.sidebar.width).toBeLessThanOrEqual(Math.floor(width / 2));
+      expect(ui.sidebar.x + ui.sidebar.width + 1).toBe(ui.composer.x);
+      expect(ui.sidebar.y).toBe(ui.chat.y); expect(ui.sidebar.height).toBe(ui.chat.height);
+    }
     expect(ui.composer.y + ui.composer.height).toBe(24);
     const spans = captureSpans().lines[ui.editor.y].spans;
     expect(spans.reduce((total, span) => total + span.width, 0)).toBe(width);
-    for (const span of spans) expect(span.bg.equals(RGBA.fromHex(ui.colors.inputBackground))).toBe(true);
-    expect(rows[ui.composer.y]).toBe('─'.repeat(width));
-    expect(rows[ui.composer.y + ui.composer.height - 1]).toBe('─'.repeat(width));
-    expect(rows[ui.editor.y].startsWith('› ')).toBe(true);
-    expect(ui.editor.x).toBe(2); expect(ui.editor.width).toBe(width - 2);
-    expect(ui.editor.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
-    expect(ui.composer.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
+    for (const span of spans) expect(span.bg.a).toBe(0);
+    expect(rows[ui.composer.y].slice(ui.chat.x)).toBe('─'.repeat(chatWidth));
+    expect(rows[ui.composer.y + ui.composer.height - 1].slice(ui.chat.x)).toBe('─'.repeat(chatWidth));
+    expect(rows[ui.editor.y].slice(ui.chat.x).startsWith('› ')).toBe(true);
+    expect(ui.editor.x).toBe(ui.chat.x + 2); expect(ui.editor.width).toBe(chatWidth - 2);
+    expect(ui.editor.backgroundColor.a).toBe(0);
+    expect(ui.composer.backgroundColor.a).toBe(0);
     mockInput.pressArrow('left'); mockInput.pressBackspace(); await flush();
-    expect(captureCharFrame().split('\n')[ui.editor.y].startsWith('› ')).toBe(true);
+    expect(captureCharFrame().split('\n')[ui.editor.y].slice(ui.chat.x).startsWith('› ')).toBe(true);
   }
   for (const focused of [false, true]) {
     if (focused) ui.editor.focus(); else ui.editor.blur();
     await flush();
     expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.inputBorder));
     expect(ui.prompt.fg).toEqual(RGBA.fromHex(ui.colors.accent));
-    expect(ui.editor.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
+    expect(ui.editor.backgroundColor.a).toBe(0);
   }
 }));
+
+for (const noColor of [false, true]) test(`panels and menus keep terminal backgrounds transparent (noColor=${noColor})`, () => screen(async ({ ui, resize, flush, captureSpans, mockInput }) => {
+  ui.setCoders([{ id: 'coder', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);
+  ui.setCoderDetail('coder', { run: { activities: [{ id: 'step', kind: 'message', text: '**执行记录**' }] } });
+  ui.print('> 中文消息'); ui.chunk('**回复**\n\n```js\nconst x = 1;\n```'); ui.finish();
+  ui.setQueue([{ id: 'queued', status: 'delivered', text: '等待消费' }]);
+  const checkFrame = async () => {
+    await flush();
+    expect(captureSpans().lines.flatMap((line) => line.spans).every((span) => span.bg.a === 0)).toBe(true);
+    for (const panel of [ui.composer, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
+      expect(panel.x).toBe(ui.chat.x); expect(panel.width).toBe(ui.chat.width);
+    }
+  };
+  for (const width of [200, 140, 120, 100, 99, 38, 6]) {
+    resize(width, 24); ui.setText('草稿'); await checkFrame();
+    ui.editor.blur(); await checkFrame(); ui.editor.focus();
+    ui.setText('/'); await checkFrame();
+    const selectedSpan = () => {
+      let column = 0;
+      return captureSpans().lines[ui.select.y + ui.select.getSelectedIndex()].spans.find((span) => {
+        column += span.width; return column > ui.select.x;
+      });
+    };
+    expect(selectedSpan().attributes & 1).toBe(1);
+    mockInput.pressArrow('down'); await checkFrame(); expect(selectedSpan().attributes & 1).toBe(1);
+    ui.showQuestion({ question: '选择', options: ['苹果', '香蕉'] }); await checkFrame();
+    ui.showSessions({ items: [{ id: 'session', title: '旧会话' }] }, { onSelect() {} }); await checkFrame();
+    ui.dismissMenu();
+  }
+}, { width: 200, height: 24 }, { noColor }));
 
 test('startup information shows sanitized configured model and runtime with a fallback', () => screen(async ({ ui, flush, captureCharFrame }) => {
   await flush(); expect(captureCharFrame()).toContain('模型信息不可用');
@@ -456,8 +494,8 @@ test('wide sidebar uses real run state and progress without disturbing the draft
   const first = ui.agentRows.get('run-0'); expect(first.detail.y).toBe(first.title.y + 1);
   expect(ui.sidebar.x).toBe(0);
   expect(ui.chat.x).toBe(ui.sidebar.width + 1);
-  expect(ui.composer.x).toBe(0);
-  expect(ui.composer.width).toBe(120);
+  expect(ui.composer.x).toBe(ui.chat.x);
+  expect(ui.composer.width).toBe(ui.chat.width);
   expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   expect(ui.scroll.scrollTop).toBe(0);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); expect(ui.agentRows.get('run-0')).toBe(row);
@@ -471,7 +509,7 @@ test('sidebar hides below 100 columns and restores current state while drafts re
   const draft = ui.editor.plainText, wideHeight = ui.editor.height, cursor = ui.editor.cursorOffset;
   expect(ui.sidebar.visible).toBe(true); expect(ui.editor.height).toBeGreaterThan(1);
   resize(99, 24); await flush();
-  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('当前 Agent'); expect(ui.editor.height).toBeGreaterThanOrEqual(wideHeight);
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('当前 Agent'); expect(ui.editor.height).toBeLessThan(wideHeight);
   expect(ui.chat.width).toBe(99);
   resize(38, 12); await flush();
   expect(ui.editor.width).toBeGreaterThan(0); expect(ui.editor.plainText).toBe(draft); expect(ui.editor.cursorOffset).toBe(cursor);
@@ -527,12 +565,12 @@ test('overflowing queue scrolls independently while the composer keeps accepting
 }, { width: 38, height: 12 }));
 
 
-test('command rows touch both edges and retain full-row selection without a title or arrows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, captureSpans }) => {
+test('command rows align with chat edges and show selection using foreground without a title or arrows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, captureSpans }) => {
   ui.setExecution({ ...agentView(), status: 'running', phase: 'model' });
   await mockInput.typeText('/'); await flush();
   const frame = captureCharFrame(), row = frame.split('\n')[ui.select.y];
   expect(ui.overlayTitle.visible).toBe(false); expect(ui.select.y).toBe(ui.overlay.y);
-  expect(row.startsWith('/help')).toBe(true); expect(row).not.toMatch(/[▶›]/);
+  expect(row.slice(ui.chat.x).startsWith('/help')).toBe(true); expect(row.slice(ui.chat.x)).not.toMatch(/[▶›]/);
   expect(ui.select.x).toBe(ui.composer.x); expect(ui.select.width).toBe(ui.composer.width);
   const spans = captureSpans().lines[ui.select.y].spans;
   let column = 0;
@@ -540,16 +578,17 @@ test('command rows touch both edges and retain full-row selection without a titl
     const start = column; column += span.width;
     if (column <= ui.select.x) continue;
     if (start >= ui.select.x + ui.select.width) break;
-    expect(span.bg.equals(RGBA.fromHex(ui.colors.selected))).toBe(true);
+    expect(span.bg.a).toBe(0);
   }
-  const backgroundAtMenu = (y) => {
+  const foregroundAtMenu = (y) => {
     let column = 0;
-    return captureSpans().lines[y].spans.find((span) => { column += span.width; return column > ui.select.x; }).bg;
+    return captureSpans().lines[y].spans.find((span) => { column += span.width; return column > ui.select.x; }).fg;
   };
-  const firstBackground = backgroundAtMenu(ui.select.y);
+  const selectedForeground = RGBA.fromHex(ui.colors.accent);
+  expect(foregroundAtMenu(ui.select.y).equals(selectedForeground)).toBe(true);
   mockInput.pressArrow('down'); await flush();
-  expect(backgroundAtMenu(ui.select.y).equals(firstBackground)).toBe(false);
-  expect(backgroundAtMenu(ui.select.y + 1).equals(firstBackground)).toBe(true);
+  expect(foregroundAtMenu(ui.select.y).equals(selectedForeground)).toBe(false);
+  expect(foregroundAtMenu(ui.select.y + 1).equals(selectedForeground)).toBe(true);
   expect(ui.agentRows.has('chat')).toBe(false);
   const agent = ui.agentRows.get('run-0').box;
   expect(agent.x).toBe(ui.sidebar.x);
@@ -624,7 +663,7 @@ test('last consumed queue entry hides the panel while live Agents remain on the 
   expect(frame).not.toContain('Queue'); expect(frame).not.toContain('等待消费');
   expect(frame).toContain('● 开发 Agent 0'); expect(ui.sidebar.x).toBe(0); expect(ui.chat.x).toBe(ui.sidebar.width + 1);
   expect(ui.editor.focused).toBe(true); expect(ui.editor.cursorOffset).toBe(cursor);
-  expect(ui.editor.x).toBe(2); expect(ui.editor.width).toBe(118);
+  expect(ui.editor.x).toBe(ui.chat.x + 2); expect(ui.editor.width).toBe(ui.chat.width - 2);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); ui.setQueue([]); await flush();
   expect(ui.agentRows.get('run-0')).toBe(row);
   expect(captureCharFrame().split('开发 Agent 0').length - 1).toBe(1);
@@ -752,7 +791,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(captureCharFrame()).toContain('模型 model-0'); expect(captureCharFrame()).toContain('Token 12,345');
   await mockMouse.click(row.line.x + 3, row.line.y); await flush();
   expect(ui.selectedAgentId).toBe('coder-1'); expect(captureCharFrame()).toContain('模型 model-1');
-  expect(row.title.attributes).toBe(1); expect(row.box.backgroundColor).toEqual(RGBA.fromHex(ui.colors.selected));
+  expect(row.title.attributes).toBe(1); expect(row.box.backgroundColor.a).toBe(0);
   ui.setCoders([...coders].reverse()); await flush();
   expect(ui.selectedAgentId).toBe('coder-1'); expect(ui.agentRows.get('coder-1')).toBe(row);
   ui.keypress({ name: 'up', meta: true, preventDefault() {}, stopPropagation() {} }); await flush();
