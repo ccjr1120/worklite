@@ -13,10 +13,16 @@ async function screen(check, dimensions = {}, settings = {}) {
   finally { ui.close(); await ui.whenClosed; }
 }
 
-test('composer uses horizontal borders and a fixed prompt while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
-  for (const width of [80, 12, 6, 80]) {
+test('composer fills the terminal with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
+  ui.setCoders([{ id: 'one', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);
+  for (const width of [160, 120, 100, 99, 80, 12, 6, 80]) {
     resize(width, 24); ui.setText('中文abcdefghijk\n第二行'); await flush();
     const rows = captureCharFrame().split('\n');
+    expect(ui.composer.x).toBe(0); expect(ui.composer.width).toBe(width);
+    expect(ui.composer.y + ui.composer.height).toBe(24);
+    const spans = captureSpans().lines[ui.editor.y].spans;
+    expect(spans.reduce((total, span) => total + span.width, 0)).toBe(width);
+    for (const span of spans) expect(span.bg.equals(RGBA.fromHex(ui.colors.inputBackground))).toBe(true);
     expect(rows[ui.composer.y]).toBe('─'.repeat(width));
     expect(rows[ui.composer.y + ui.composer.height - 1]).toBe('─'.repeat(width));
     expect(rows[ui.editor.y].startsWith('› ')).toBe(true);
@@ -30,7 +36,7 @@ test('composer uses horizontal borders and a fixed prompt while editing and resi
     if (focused) ui.editor.focus(); else ui.editor.blur();
     await flush();
     expect(ui.composer.borderColor).toEqual(RGBA.fromHex(ui.colors.inputBorder));
-    expect(ui.prompt.fg).toEqual(RGBA.fromHex(ui.colors.muted));
+    expect(ui.prompt.fg).toEqual(RGBA.fromHex(ui.colors.accent));
     expect(ui.editor.backgroundColor).toEqual(RGBA.fromHex(ui.colors.inputBackground));
   }
 }));
@@ -450,8 +456,8 @@ test('wide sidebar uses real run state and progress without disturbing the draft
   const first = ui.agentRows.get('run-0'); expect(first.detail.y).toBe(first.title.y + 1);
   expect(ui.sidebar.x).toBe(0);
   expect(ui.chat.x).toBe(ui.sidebar.width + 1);
-  expect(ui.composer.x).toBe(ui.chat.x);
-  expect(ui.composer.x + ui.composer.width).toBeLessThanOrEqual(120);
+  expect(ui.composer.x).toBe(0);
+  expect(ui.composer.width).toBe(120);
   expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   expect(ui.scroll.scrollTop).toBe(0);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); expect(ui.agentRows.get('run-0')).toBe(row);
@@ -465,7 +471,7 @@ test('sidebar hides below 100 columns and restores current state while drafts re
   const draft = ui.editor.plainText, wideHeight = ui.editor.height, cursor = ui.editor.cursorOffset;
   expect(ui.sidebar.visible).toBe(true); expect(ui.editor.height).toBeGreaterThan(1);
   resize(99, 24); await flush();
-  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('当前 Agent'); expect(ui.editor.height).toBeLessThan(wideHeight);
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('当前 Agent'); expect(ui.editor.height).toBeGreaterThanOrEqual(wideHeight);
   expect(ui.chat.width).toBe(99);
   resize(38, 12); await flush();
   expect(ui.editor.width).toBeGreaterThan(0); expect(ui.editor.plainText).toBe(draft); expect(ui.editor.cursorOffset).toBe(cursor);
@@ -526,8 +532,8 @@ test('command rows touch both edges and retain full-row selection without a titl
   await mockInput.typeText('/'); await flush();
   const frame = captureCharFrame(), row = frame.split('\n')[ui.select.y];
   expect(ui.overlayTitle.visible).toBe(false); expect(ui.select.y).toBe(ui.overlay.y);
-  expect(row.slice(ui.chat.x).startsWith('/help')).toBe(true); expect(row).not.toMatch(/[▶›]/);
-  expect(ui.select.x).toBe(ui.chat.x); expect(ui.select.width).toBe(ui.chat.width);
+  expect(row.startsWith('/help')).toBe(true); expect(row).not.toMatch(/[▶›]/);
+  expect(ui.select.x).toBe(ui.composer.x); expect(ui.select.width).toBe(ui.composer.width);
   const spans = captureSpans().lines[ui.select.y].spans;
   let column = 0;
   for (const span of spans) {
@@ -618,7 +624,7 @@ test('last consumed queue entry hides the panel while live Agents remain on the 
   expect(frame).not.toContain('Queue'); expect(frame).not.toContain('等待消费');
   expect(frame).toContain('● 开发 Agent 0'); expect(ui.sidebar.x).toBe(0); expect(ui.chat.x).toBe(ui.sidebar.width + 1);
   expect(ui.editor.focused).toBe(true); expect(ui.editor.cursorOffset).toBe(cursor);
-  expect(ui.editor.x).toBeGreaterThan(ui.sidebar.x + ui.sidebar.width);
+  expect(ui.editor.x).toBe(2); expect(ui.editor.width).toBe(118);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); ui.setQueue([]); await flush();
   expect(ui.agentRows.get('run-0')).toBe(row);
   expect(captureCharFrame().split('开发 Agent 0').length - 1).toBe(1);
