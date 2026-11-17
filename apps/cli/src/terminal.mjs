@@ -11,6 +11,35 @@ const palette = {
   accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const wordmark = [
+  '█   █  ███  ████  █   █ █     █ █████ █████',
+  '█   █ █   █ █   █ █  █  █     █   █   █',
+  '█ █ █ █   █ ████  ███   █     █   █   ████',
+  '██ ██ █   █ █  █  █  █  █     █   █   █',
+  '█   █  ███  █   █ █   █ █████ █   █   █████',
+];
+
+// Select's built-in painter reserves a leading cell even with its arrow disabled.
+// Keep its selection/navigation behavior, but paint single-line choices edge to edge.
+class MenuSelectRenderable extends SelectRenderable {
+  constructor(renderer, options, colors) {
+    super(renderer, options);
+    this.rowColors = Object.fromEntries(Object.entries(colors).map(([name, color]) => [name, RGBA.fromHex(color)]));
+    this.firstVisible = 0;
+  }
+  renderSelf(buffer) {
+    const [x, y] = this._paintOrigin(buffer), width = this._paintWidth, height = this._paintHeight;
+    const selected = this.getSelectedIndex(), c = this.rowColors;
+    this.firstVisible = Math.max(0, Math.min(this.firstVisible, this.options.length - height, selected));
+    if (selected >= this.firstVisible + height) this.firstVisible = selected - height + 1;
+    buffer.fillRect(x, y, width, height, c.panel);
+    this.options.slice(this.firstVisible, this.firstVisible + height).forEach((option, i) => {
+      const active = this.firstVisible + i === selected, bg = active ? c.selected : c.panel;
+      buffer.fillRect(x, y + i, width, 1, bg);
+      buffer.drawTextFit(terminalText(option.name).replace(/[\r\n\t]/g, ' '), x, y + i, width, active ? c.accent : c.text, bg);
+    });
+  }
+}
 
 export async function createOpenTuiTerminal(settings = {}) {
   const renderer = await createCliRenderer({ stdin: settings.input, stdout: settings.output,
@@ -48,10 +77,11 @@ export class OpenTuiTerminal {
       string: { fg: RGBA.fromHex(c.warning) }, comment: { fg: RGBA.fromHex(c.muted), italic: true },
       number: { fg: RGBA.fromHex(c.code) }, function: { fg: RGBA.fromHex(c.code) },
     }, r.nativeScene);
-    this.root = new BoxRenderable(r, { id: 'worklite', width: '100%', height: '100%', flexDirection: 'column', backgroundColor: c.bg, paddingLeft: 2, paddingRight: 2 });
+    this.root = new BoxRenderable(r, { id: 'worklite', width: '100%', height: '100%', flexDirection: 'column', backgroundColor: c.bg, paddingLeft: 0, paddingRight: 0 });
     r.root.add(this.root);
-    this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, alignItems: 'center', flexDirection: 'row' });
-    this.header.add(new TextRenderable(r, { content: 'WorkLite', fg: c.text, attributes: 1 }));
+    this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, flexDirection: 'row' });
+    this.headerArt = new TextRenderable(r, { width: '100%', height: '100%', fg: c.accent, attributes: 1, wrapMode: 'none' });
+    this.header.add(this.headerArt);
     this.root.add(this.header);
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
@@ -66,12 +96,12 @@ export class OpenTuiTerminal {
     this.welcome = new TextRenderable(r, { content: '输入消息开始对话', fg: c.muted, marginTop: 1 }); this.messageList.add(this.welcome);
     this.status = new TextRenderable(r, { id: 'thinking', content: '思考中…', fg: c.muted, height: 1, visible: false });
     this.scroll.add(this.status);
-    this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, backgroundColor: c.panel, paddingLeft: 1, paddingRight: 1 });
+    this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, backgroundColor: c.panel, paddingLeft: 0, paddingRight: 0 });
     this.overlayTitle = new TextRenderable(r, { fg: c.muted, height: 1 }); this.overlay.add(this.overlayTitle);
-    this.select = new SelectRenderable(r, { id: 'selection', height: 4, width: '100%', showDescription: false, showScrollIndicator: false,
+    this.select = new MenuSelectRenderable(r, { id: 'selection', height: 4, width: '100%', showDescription: false, showScrollIndicator: false, showSelectionIndicator: false,
       backgroundColor: c.panel, textColor: c.text, selectedBackgroundColor: c.selected, selectedTextColor: c.accent,
       descriptionColor: c.muted, selectedDescriptionColor: c.text, wrapSelection: true,
-    });
+    }, c);
     this.overlay.add(this.select); this.chat.add(this.overlay);
     this.queuePanel = new BoxRenderable(r, { id: 'message-queue', flexDirection: 'column', flexShrink: 0, visible: false });
     this.queuePanel.add(new TextRenderable(r, { content: '消息队列', fg: c.muted, height: 1, flexShrink: 0 }));
@@ -80,7 +110,7 @@ export class OpenTuiTerminal {
     });
     this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
     this.composer = new BoxRenderable(r, { id: 'composer', flexDirection: 'column', flexShrink: 0, border: true, borderStyle: 'rounded', borderColor: c.border,
-      paddingLeft: 1, paddingRight: 1, marginTop: 1, backgroundColor: c.panel,
+      paddingLeft: 0, paddingRight: 0, marginTop: 1, backgroundColor: c.panel,
     });
     this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, width: '100%', textColor: c.text,
       backgroundColor: c.panel, focusedBackgroundColor: c.panel, focusedTextColor: c.text, cursorColor: c.accent,
@@ -89,7 +119,7 @@ export class OpenTuiTerminal {
     });
     this.composer.add(this.editor); this.chat.add(this.composer);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
-      marginLeft: 2, paddingLeft: 2, border: ['left'], borderColor: c.border,
+      marginLeft: 1, paddingLeft: 0, paddingRight: 0, border: ['left'], borderColor: c.border,
     });
     this.sidebar.add(new TextRenderable(r, { content: '当前 Agent', fg: c.text, height: 1, flexShrink: 0 }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
@@ -111,9 +141,10 @@ export class OpenTuiTerminal {
   }
   resize() {
     if (this.closed) return;
-    const padding = this.renderer.width < 50 ? 1 : 2;
-    this.root.paddingLeft = this.root.paddingRight = padding;
     this.sidebar.visible = this.renderer.width >= 100;
+    const width = this.renderer.width - (this.sidebar.visible ? 33 : 0);
+    const art = this.renderer.height >= 24 && width >= Math.max(...wordmark.map((line) => line.length)) ? wordmark : [width >= 12 ? '< WorkLite >' : 'WorkLite'.slice(0, width)];
+    this.header.height = art.length; this.headerArt.width = width; this.headerArt.content = art.join('\n');
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
@@ -121,8 +152,8 @@ export class OpenTuiTerminal {
     if (!this.editor || this.closed) return;
     const max = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
     // Before the first frame and during resize the editor still has its old width.
-    // Account for root padding, then the composer's two borders and two padding cells.
-    const width = this.renderer.width - 2 * (this.renderer.width < 50 ? 1 : 2) - (this.sidebar.visible ? 34 : 0) - 4;
+    // Account for the sidebar/divider gap and the composer's two border cells.
+    const width = this.renderer.width - (this.sidebar.visible ? 33 : 0) - 2;
     const lines = this.editor.plainText ? this.editor.editorView.measureForDimensions(Math.max(1, width), max)?.lineCount ?? this.editor.lineCount : 1;
     this.editor.height = Math.min(max, Math.max(1, lines));
   }
@@ -137,14 +168,14 @@ export class OpenTuiTerminal {
     if (/^\/[^\s]*$/.test(text)) {
       const options = Object.entries(COMMANDS).filter(([command, description]) => command.startsWith(text) || description.includes(text.slice(1)))
         .map(([command, description]) => ({ name: `${command.padEnd(12)} ${description}`, description: '', value: command }));
-      this.openMenu('commands', '命令', options);
+      this.openMenu('commands', '', options);
     } else if (this.mode === 'commands') this.dismissMenu();
   }
   openMenu(mode, title, options) {
     const previous = this.mode === mode ? this.select.getSelectedOption()?.value : undefined;
-    this.mode = mode; this.overlayTitle.content = title; this.select.options = options;
+    this.mode = mode; this.overlayTitle.content = title; this.overlayTitle.visible = Boolean(title); this.select.options = options;
     if (previous !== undefined) this.select.setSelectedIndex(Math.max(0, options.findIndex((option) => option.value === previous)));
-    this.overlay.visible = true; this.resizeMenu();
+    this.select.visible = options.length > 0; this.overlay.visible = Boolean(title) || options.length > 0; this.resizeMenu();
   }
   resizeMenu() {
     this.select.height = Math.min(Math.max(1, this.select.options.length), Math.max(1, Math.min(6, this.renderer.height - 12)));

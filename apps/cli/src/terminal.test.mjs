@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createTestRenderer } from '@opentui/core/testing';
+import { RGBA } from '@opentui/core';
 import { Transcript } from '../../../scripts/cli/conversation.mjs';
 import { OpenTuiTerminal } from './terminal.mjs';
 
@@ -19,7 +20,7 @@ test('native frame keeps a fixed composer below scrollable messages', () => scre
   expect(frame).not.toContain('**Markdown**'); expect(frame).not.toContain('## 流式回复');
   const rows = frame.trimEnd().split('\n'); expect(rows.at(-1)).toContain('╰');
   expect(frame).not.toContain('Enter 发送');
-  expect(frame.split('WorkLite').length - 1).toBe(2); // App header and the user's own text, no assistant heading.
+  expect(frame.split('WorkLite').length - 1).toBe(1); // Only the user's own text; the header is character art.
 }));
 
 test('native textarea preserves Unicode and multiline paste as one submission', () => screen(async ({ mockInput, ui, lines, flush }) => {
@@ -260,7 +261,7 @@ test('whitespace deltas do not create an empty assistant row', () => screen(asyn
   const event = (delta) => ({ executionId: 'chat', data: { kind: 'message_delta', messageId: 'reply', delta } });
   transcript.apply(event('\n')); await flush();
   expect(ui.messages.length).toBe(0);
-  expect(captureCharFrame().split('WorkLite').length - 1).toBe(1);
+  expect(captureCharFrame()).toContain(ui.headerArt.plainText.split('\n')[0]);
   transcript.apply(event('实际回复')); transcript.finish(); await flush();
   expect(ui.messages.length).toBe(1);
   expect(captureCharFrame().split('实际回复').length - 1).toBe(1);
@@ -369,7 +370,7 @@ test('sidebar hides below 100 columns and restores current state while drafts re
   expect(ui.sidebar.visible).toBe(true); expect(ui.editor.height).toBeGreaterThan(1);
   resize(99, 24); await flush();
   expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('当前 Agent'); expect(ui.editor.height).toBeLessThan(wideHeight);
-  expect(ui.chat.width).toBe(95);
+  expect(ui.chat.width).toBe(99);
   resize(38, 12); await flush();
   expect(ui.editor.width).toBeGreaterThan(0); expect(ui.editor.plainText).toBe(draft); expect(ui.editor.cursorOffset).toBe(cursor);
   const updated = agentView(); updated.toolCalls[0].agentInvocation.agentName = '更新后的 Agent'; ui.setExecution(updated);
@@ -419,3 +420,60 @@ test('overflowing queue scrolls independently while the composer keeps accepting
   expect(ui.history[0]).toBe('第一行👋\n第二行'); expect(ui.editor.plainText).toBe('');
   mockInput.pressArrow('up'); expect(ui.editor.plainText).toBe('第一行👋\n第二行');
 }, { width: 38, height: 12 }));
+
+
+test('command rows touch both edges and retain full-row selection without a title or arrows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, captureSpans }) => {
+  ui.setExecution({ ...agentView(), status: 'running', phase: 'model' });
+  await mockInput.typeText('/'); await flush();
+  const frame = captureCharFrame(), row = frame.split('\n')[ui.select.y];
+  expect(ui.overlayTitle.visible).toBe(false); expect(ui.select.y).toBe(ui.overlay.y);
+  expect(row.startsWith('/help')).toBe(true); expect(frame).not.toMatch(/[▶›]/);
+  expect(ui.select.x).toBe(0); expect(ui.select.width).toBe(ui.chat.width);
+  const spans = captureSpans().lines[ui.select.y].spans;
+  let column = 0;
+  for (const span of spans) {
+    if (column >= ui.select.width) break;
+    expect(span.bg.equals(RGBA.fromHex(ui.colors.selected))).toBe(true);
+    column += span.width;
+  }
+  const firstBackground = captureSpans().lines[ui.select.y].spans[0].bg;
+  mockInput.pressArrow('down'); await flush();
+  expect(captureSpans().lines[ui.select.y].spans[0].bg.equals(firstBackground)).toBe(false);
+  expect(captureSpans().lines[ui.select.y + 1].spans[0].bg.equals(firstBackground)).toBe(true);
+  expect(ui.agentRows.has('chat')).toBe(false);
+  const agent = ui.agentRows.get('run-0').box;
+  expect(agent.x).toBe(ui.sidebar.x + 1); // Only the divider cell remains.
+  expect(agent.x + agent.width).toBe(120);
+  expect(ui.editor.x).toBe(ui.composer.x + 1);
+  expect(ui.editor.width).toBe(ui.composer.width - 2);
+}, { width: 120, height: 24 }));
+
+test('empty filtered menus and Chat-only execution leave no phantom choices or Agent rows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, lines }) => {
+  ui.setExecution({ ...agentView(), status: 'running' }); await flush();
+  ui.setExecution({ id: 'chat', status: 'running', toolCalls: [] });
+  await mockInput.typeText('/zzzz'); await flush();
+  expect(ui.select.options).toHaveLength(0); expect(ui.overlay.visible).toBe(false);
+  mockInput.pressArrow('down'); mockInput.pressArrow('up'); mockInput.pressTab();
+  expect(ui.editor.plainText).toBe('/zzzz'); expect(lines).toEqual([]);
+  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).toContain('当前无执行中的 Agent');
+  ui.clearDraft(); await mockInput.typeText('/'); await flush();
+  expect(ui.overlay.visible).toBe(true); expect(ui.select.getSelectedOption().value).toBe('/help');
+  ui.showSessions({ items: [] }, { onSelect() {} }); await flush();
+  expect(captureCharFrame()).toContain('无匹配会话'); expect(ui.select.visible).toBe(false);
+}, { width: 120, height: 24 }));
+
+test('banner art aligns with chat and switches to a single line on narrow or short terminals', () => screen(async ({ ui, resize, flush, captureCharFrame, mockInput }) => {
+  await flush();
+  expect(ui.header.height).toBe(5); expect(ui.headerArt.x).toBe(ui.chat.x);
+  const art = ui.headerArt.plainText;
+  expect(art).toContain('█'); expect(ui.headerArt.width).toBe(ui.chat.width);
+  for (const [width, height] of [[30, 24], [120, 12], [8, 12], [6, 12]]) {
+    resize(width, height); await flush();
+    expect(ui.header.height).toBe(1);
+    expect(ui.headerArt.plainText.length).toBeLessThanOrEqual(ui.chat.width);
+    expect(captureCharFrame().split('\n')[0].trimEnd()).toBe(ui.headerArt.plainText);
+    expect(ui.editor.width).toBeGreaterThan(0);
+  }
+  resize(120, 24); await flush(); expect(ui.headerArt.plainText).toBe(art);
+  await mockInput.typeText('/res'); await flush(); expect(captureCharFrame()).toContain('/resume');
+}));

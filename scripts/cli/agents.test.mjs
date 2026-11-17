@@ -17,7 +17,10 @@ test('agent membership follows execution state, including background runs after 
   ]);
   assert.equal(executionAgents(view).at(-1).progress, '正在验证');
   assert.deepEqual(executionAgents(null), []);
-  assert.deepEqual(executionAgents({ id: 'chat', status: 'running', phase: 'model' }), [{ id: 'chat', name: 'Chat', status: 'running', stage: 'model' }]);
+  for (const status of ['running', 'waiting_for_input', 'waiting_for_recovery', 'paused']) {
+    assert.deepEqual(executionAgents({ id: 'chat', status, phase: 'model' }), []);
+    assert.deepEqual(executionAgents({ ...view, status }).map((agent) => agent.id), ['one', 'two', 'three', 'legacy']);
+  }
 });
 
 test('progress enriches matching run IDs without inventing agents or overriding authoritative status', () => {

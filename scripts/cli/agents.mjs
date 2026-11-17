@@ -9,9 +9,6 @@ export function executionAgents(view) {
     for (const item of report?.items || []) progress.set(item.runId || item.id, item);
   }
   const agents = new Map();
-  if (activeStatuses.has(view.status)) {
-    agents.set(view.id, { id: view.id, name: 'Chat', status: view.status, stage: view.phase });
-  }
   for (const call of view.toolCalls || []) {
     const run = call.agentInvocation;
     const task = call.projectTask;
