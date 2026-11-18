@@ -1,4 +1,4 @@
-import type { ChatAgentMessage, ModelParameters } from '@worklite/contracts';
+import type { AgentEngine, AgentRuntimeConfiguration, ChatAgentMessage, ModelParameters } from '@worklite/contracts';
 import { packedJson, packedText, packedEventJson } from '../packed-json';
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -80,9 +80,7 @@ export const wechatEvents = sqliteTable('wechat_events', {
   createdAt: timestamp('created_at'),
 }, (table) => [index('wechat_events_chat_idx').on(table.chatId), index('wechat_events_chat_created_idx').on(table.chatId, table.createdAt), index('wechat_events_chat_event_idx').on(table.chatId, table.id)]);
 
-export type StoredAgentRuntimeConfiguration =
-  | { kind: 'native' }
-  | { kind: 'claude' | 'codex'; projectDirectory: string; approvalPolicy?: 'auto' | 'ask' };
+export type StoredAgentRuntimeConfiguration = AgentRuntimeConfiguration;
 
 export type StoredAgentCollaboration = {
   subAgentIds: string[];
@@ -595,6 +593,9 @@ export const agentToolCalls = sqliteTable('agent_tool_calls', {
 // the task parameter, the Chat configuration's declared default for that executor, or the executor's own
 // local default.
 export type StoredProjectExecutorModelSource = 'task' | 'configuration' | 'executor';
+export type AntigravityLaunch = { executor: 'antigravity'; commandArguments: string[]; model: string | null };
+export type StoredAgentEngineLaunch = StoredProjectExecutorLaunch | AntigravityLaunch;
+
 export type StoredProjectExecutorLaunch =
   | { executor: 'codex'; commandArguments: string[]; model: string | null; configDirectory?: string; modelSource?: StoredProjectExecutorModelSource }
   | { executor: 'claude'; commandArguments: string[]; baseUrl: string; model: string | null; modelSource?: StoredProjectExecutorModelSource };
@@ -1104,9 +1105,9 @@ export type ChatMemory = typeof chatMemories.$inferSelect;
 export const agentRuntimeSessions = sqliteTable('agent_runtime_sessions', {
   id: text('id').primaryKey().references(() => agentExecutions.id, { onDelete: 'cascade' }),
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  runtime: text('runtime').$type<'claude' | 'codex'>().notNull(),
+  runtime: text('runtime').$type<AgentEngine>().notNull(),
   externalSessionId: text('external_session_id'),
-  launch: text('launch', { mode: 'json' }).$type<StoredProjectExecutorLaunch>().notNull(),
+  launch: text('launch', { mode: 'json' }).$type<StoredAgentEngineLaunch>().notNull(),
   resourceDirectory: text('resource_directory').notNull(),
   status: text('status').$type<'idle' | 'running' | 'interrupted' | 'closed'>().notNull().default('idle'),
   createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
@@ -1132,7 +1133,7 @@ export const agentRuntimeInteractions = sqliteTable('agent_runtime_interactions'
 export type StoredAgentRuntimeEvent =
   | { kind: 'text_delta'; delta: string }
   | { kind: 'message_stream'; messageId: string }
-  | { kind: 'activity'; phase: string; itemId?: string; itemType?: string; summary?: string; text?: string; status?: 'running' | 'completed' | 'failed'; usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null } }
+  | { kind: 'activity'; phase: string; itemId?: string; itemType?: string; summary?: string; text?: string; input?: string; output?: string; status?: 'running' | 'completed' | 'failed'; usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null } }
   | { kind: 'question'; interactionId: string }
   | { kind: 'settled'; status: string };
 

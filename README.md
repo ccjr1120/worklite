@@ -160,6 +160,14 @@ Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求�
 
 `codex/responses` Provider 反代与 Codex App Server / Claude Agent SDK 引擎运行时共存。Provider 页面可创建该协议，也可通过 Codex 账号池登录或导入 OAuth 账号；账号连接后会自动同步默认 `codex` Provider 及模型目录。反代转发 Responses、模型发现和图片生成，在上游边界把 `service_tier: "fast"` 转为 `priority`。已存在及新建的活动 Provider 不会再被启动迁移删除或强制切换运行时；旧退役身份、已完成的迁移标记和已经切换到引擎的配置继续保留。尚未完成的退役身份迁移仍修正 Chat、Agent、版本、执行快照及 Agent 文件配置；保留历史消息、工具证据及引擎支持的推理强度/服务档位；旧 Provider 请求 JSON 参数不适用于引擎，迁移时移除。拥有子 Agent 或能力工具的旧 Agent 通过受限 MCP 保留其委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
 
+### Antigravity Agent 运行时
+
+在 Agent 配置页的「运行时」选择 **Antigravity**，填写主机上的项目绝对路径，也可在派发时传入 `projectDirectory`。使用文件配置时设置 `runtime.kind: antigravity`。模型留空时使用本机 `agy` 的默认模型，也可填写 Antigravity 模型 ID（`AGENT.md` 的 `model`）。认证沿用运行 WorkLite 服务的系统用户的 CLI 登录。
+
+WorkLite 通过 `agy acp` 启动引擎，已验证版本为 `1.5.11`。可用 `WORKLITE_AGY_BIN` 指定可执行文件，默认查找 `~/.local/bin/agy`，之后由 `PATH` 解析 `agy`。继续执行会恢复原 ACP 会话。WorkLite 会传入 Agent 提示词、选中的 Skills，以及按当前工具权限筛选后的 MCP 连接。独立 Agent 可通过 `runtime.approvalPolicy: ask` 将 ACP 工具审批交给 WorkLite。Antigravity 模型来自 CLI 自身，Chat 模型仍在 WorkLite 的模型提供商中设置。
+
+设置 `WORKLITE_LIVE_AGY_SMOKE=1` 可运行 `antigravity-live.smoke.test.ts`，验证真实 MCP 调用和续跑。
+
 ### Antigravity（CLIProxyAPI）
 
 WorkLite 可以通过独立的 CLIProxyAPI 服务使用 Antigravity 模型。首次在运行 WorkLite 网关的主机上，从项目根目录执行以下命令，需要 Docker Compose。

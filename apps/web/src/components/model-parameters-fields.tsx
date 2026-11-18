@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MODEL_REASONING_EFFORTS, MODEL_SERVICE_TIERS, validateModelParameters, type ModelParameters } from '@worklite/contracts';
+import { MODEL_REASONING_EFFORTS, MODEL_SERVICE_TIERS, validateModelParameters, type ModelParameters, type AgentRuntimeConfiguration } from '@worklite/contracts';
 import { Field } from '@/components/ui/field';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -10,7 +10,7 @@ type Props = {
   onChange: (value: ModelParameters) => void;
   protocol?: string;
   inheritLabel?: string;
-  runtime?: 'native' | 'codex' | 'claude';
+  runtime?: AgentRuntimeConfiguration['kind'];
   disabled?: boolean;
   onValidityChange?: (valid: boolean) => void;
 };
@@ -25,7 +25,7 @@ export function ModelParametersFields({ value, onChange, protocol, runtime = 'na
   useEffect(() => { setJson(serialized); setError(''); onValidityChange?.(true); }, [serialized, onValidityChange]);
   const anthropic = runtime === 'claude' || protocol === 'anthropic/messages';
   const structured = runtime !== 'native' || anthropic || protocol?.startsWith('openai/') || protocol === 'codex/responses';
-  const efforts = anthropic ? MODEL_REASONING_EFFORTS.filter((item) => ['low', 'medium', 'high', 'xhigh', 'max'].includes(item)) : MODEL_REASONING_EFFORTS;
+  const efforts = anthropic || runtime === 'antigravity' ? MODEL_REASONING_EFFORTS.filter((item) => ['low', 'medium', 'high', 'xhigh', 'max'].includes(item)) : MODEL_REASONING_EFFORTS;
   const tiers = anthropic ? ['default', 'fast'] as const : runtime === 'codex' ? ['default', 'fast', 'flex'] as const : MODEL_SERVICE_TIERS;
   return <div className="space-y-3">
     {structured ? <div className="grid gap-3 sm:grid-cols-2">
@@ -34,11 +34,11 @@ export function ModelParametersFields({ value, onChange, protocol, runtime = 'na
           <SelectTrigger id={`${id}-effort`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={INHERIT}>{inheritLabel ?? t('modelParameters.inherit')}</SelectItem>{efforts.map((effort) => <SelectItem key={effort} value={effort}>{effort}</SelectItem>)}</SelectContent>
         </Select>
       </Field>
-      <Field label={t('modelParameters.serviceTier')} htmlFor={`${id}-tier`}>
+      {runtime !== 'antigravity' ? <Field label={t('modelParameters.serviceTier')} htmlFor={`${id}-tier`}>
         <Select value={value.serviceTier ?? INHERIT} disabled={disabled || Boolean(error)} onValueChange={(next) => onChange({ ...value, serviceTier: next === INHERIT ? undefined : next as ModelParameters['serviceTier'] })}>
           <SelectTrigger id={`${id}-tier`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={INHERIT}>{inheritLabel ?? t('modelParameters.inherit')}</SelectItem>{tiers.map((tier) => <SelectItem key={tier} value={tier}>{tier === 'fast' ? t('modelParameters.fast') : tier}</SelectItem>)}</SelectContent>
         </Select>
-      </Field>
+      </Field> : null}
     </div> : null}
     {runtime === 'native' ? <Field label={t('modelParameters.requestBody')} htmlFor={`${id}-json`} error={error} hint={t('modelParameters.hint')}>
       <Textarea id={`${id}-json`} className="font-mono text-xs" rows={3} value={json} disabled={disabled} onChange={(event) => {

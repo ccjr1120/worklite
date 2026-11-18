@@ -599,7 +599,7 @@ export class AgentCollaborationService {
           // Bind the command as soon as Codex starts, including failures before any
           // usage arrives. Later cumulative snapshots replace this invocation's usage.
           onEvent: (event) => {
-            if (event.usage || event.commandExecutionId) onUsage(event.usage ?? null, true, event.commandExecutionId);
+            if (event.usage || event.commandExecutionId) onUsage(event.usage ?? null, agent.runtime.kind !== 'antigravity', event.commandExecutionId);
             if (!event.usage) report(undefined, undefined, event);
           } });
         signal.throwIfAborted();

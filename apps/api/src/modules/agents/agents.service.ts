@@ -14,7 +14,7 @@ import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
 import { WorkspaceService } from '../teams/teams.service';
 
-import { validateAgentRuntime } from './agent-runtime.configuration';
+import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
 const RETIRED_CODEX_CLI_AGENT_ID = 'agt_codex_cli_chat';
@@ -89,6 +89,7 @@ export class AgentsService {
     const modelParameters = this.parameters(input.modelParameters);
     const collaboration = await this.validateCollaboration(team.id, input.collaboration ?? null, input.parentAgentId, `Agent ${JSON.stringify(name)} collaboration`);
     const runtime = await validateAgentRuntime(input.runtime);
+    if (runtime.kind === 'antigravity') requireAntigravityModel(model, providerId, collaboration?.publicModels);
     if ((!collaboration?.publicModels?.length && runtime.kind === 'native') || providerId) await this.validateModel(team.id, providerId, model);
     const validatedAssignments = await this.validateAssignments(team.id, input.skillIds, input.mcpServerIds);
     const skillIds = validatedAssignments.skillIds ?? [];
@@ -165,6 +166,7 @@ export class AgentsService {
     const modelParameters = this.parameters(input.modelParameters === undefined ? existing.modelParameters : input.modelParameters);
     const collaboration = await this.validateCollaboration(team.id, input.collaboration === undefined ? existing.collaboration : input.collaboration, agentId, `Agent ${JSON.stringify(agentId)} collaboration`);
     const runtime = await validateAgentRuntime(input.runtime === undefined ? existing.runtime : input.runtime);
+    if (runtime.kind === 'antigravity') requireAntigravityModel(model, nextProviderId, collaboration?.publicModels);
     if ((!collaboration?.publicModels?.length && runtime.kind === 'native') || nextProviderId) await this.validateModel(team.id, nextProviderId, model);
     const ownedSkillIds = new Set(agentFiles(this.db)?.get(agentId)?.skills.map((skill) => skill.id) ?? []);
     const assignments = await this.validateAssignments(team.id, input.skillIds?.filter((id) => !ownedSkillIds.has(id)), input.mcpServerIds, true);

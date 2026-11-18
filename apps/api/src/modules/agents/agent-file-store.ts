@@ -6,7 +6,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
-import { parseAgentRuntime } from './agent-runtime.configuration';
+import { parseAgentRuntime, requireAntigravityModel } from './agent-runtime.configuration';
 import { parse, stringify, YAMLParseError } from 'yaml';
 import { migrateCodexConfiguration, codexProviderMigrationState, agents, agentSkills, agentMcpServers, mcpServers, scheduledAgentTasks, skills, skillFiles, workspaces, type Database } from '@worklite/db';
 
@@ -88,6 +88,7 @@ class AgentFileStore {
         const previous = this.db.select().from(agents).where(eq(agents.id, id)).get();
         if (previous && (previous.workspaceId !== workspaceId || previous.kind !== 'custom')) throw new BadRequestException('An Agent file id conflicts with an existing workspace or system Agent.');
         const agent: AgentRow = { id, workspaceId, kind: 'custom', name: requiredString(config.name, 'Agent name'), responsibility: optionalString(config.responsibility, ''), model: optionalString(config.model, ''), modelParameters: validateModelParameters(config.modelParameters), providerId: config.providerId == null ? null : requiredString(config.providerId, 'providerId'), systemPrompt: body, runtime: runtime as AgentRow['runtime'], collaboration, createdAt: previous?.createdAt ?? new Date(), updatedAt: previous?.updatedAt ?? new Date() };
+        if (runtime.kind === 'antigravity') requireAntigravityModel(agent.model, agent.providerId, collaboration.publicModels);
         const entry = { agent, directory, parentId, skills: assignedSkills, serverIds: stringArray(config.mcpServerIds ?? [], 'mcpServerIds') };
         found.push(entry);
         visit(join(directory, 'subagents'), id, depth + 1);

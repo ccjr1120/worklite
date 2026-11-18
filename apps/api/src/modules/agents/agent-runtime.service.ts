@@ -1,3 +1,4 @@
+import type { AgentEngine } from '@worklite/contracts';
 import { ConflictException, Inject, Injectable, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
@@ -6,9 +7,10 @@ import { join } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import { agentExecutions, agentRuntimeEvents, agentRuntimeInteractions, agentRuntimeRuns, agentRuntimeSessions, type Database, type StoredAgentRuntimeEvent } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
+import { sumRuntimeUsage } from './agent-runtime-activity';
 import { ProjectExecutorService } from './project-executor.service';
 import type { ChatRuntimeQuestion } from './chat-runtime-mcp';
-import { EmptyExecutorResultError, type ProjectExecutorRequest, type ProjectExecutorSteerPort } from './project-executor.types';
+import { EmptyExecutorResultError, type ProjectExecutorActivity, type ProjectExecutorRequest, type ProjectExecutorSteerPort } from './project-executor.types';
 
 // Sent once per run when a turn ends with no text and no delivered send_chat_message result,
 // but the session can be resumed (an external session id exists). Gives the model a chance to
@@ -21,7 +23,7 @@ const DELIVERY_NUDGE_MESSAGE = 'Your last turn ended without any text output and
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type RuntimeTurnRequest = Omit<ProjectExecutorRequest, 'launch' | 'runtimeSession' | 'resourceDirectory' | 'onQuestion' | 'onApproval' | 'owner'> & {
   sessionId: string;
-  runtime: 'claude' | 'codex';
+  runtime: AgentEngine;
   messageId?: string;
   onInteraction: (id: string, question: string, details?: ChatRuntimeQuestion) => Promise<void>;
 };
@@ -38,7 +40,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     private readonly executors: ProjectExecutorService,
   ) {}
 
-  capabilities(runtime: 'claude' | 'codex') { return this.executors.capabilities(runtime); }
+  capabilities(runtime: AgentEngine) { return this.executors.capabilities(runtime); }
 
   async onModuleInit(): Promise<void> {
     // A native history can be resumed later, but a lost in-flight callback cannot be recovered.
@@ -126,8 +128,8 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     if (session?.launch.model && !request.model) throw new ConflictException('Configure an explicit model to continue this engine session.');
     if (request.model) await this.executors.requireModel(request.workspaceId, request.runtime, request.model);
     const capturedLaunch = await this.executors.captureLaunch(request.runtime, request.model);
-    // Historical Codex sessions may live under the saved command or configuration directory.
-    const launch = session?.launch.executor === 'codex'
+    // A saved CLI session may require the original executable or configuration directory.
+    const launch = session?.launch.executor === 'codex' || session?.launch.executor === 'antigravity'
       ? { ...session.launch, model: capturedLaunch.model }
       : capturedLaunch;
     request.signal.throwIfAborted();
@@ -153,6 +155,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     });
     let externalSessionId = session.externalSessionId;
     let sequence = 0;
+    let antigravityUsage: ProjectExecutorActivity['usage'];
     const event = (data: StoredAgentRuntimeEvent) => {
       this.db.insert(agentRuntimeEvents).values({ id: `are_${randomUUID()}`, runId, sequence: ++sequence, data }).run();
     };
@@ -175,8 +178,12 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
         // The owning execution stores the canonical text replay. Avoid a second copy.
         onTextDelta: async (delta) => { if (request.onTextDelta) await request.onTextDelta(delta); else event({ kind: 'text_delta', delta }); },
         onEvent: async (activity) => {
-            event({ kind: 'activity', phase: activity.phase, ...(activity.usage ? { usage: activity.usage } : {}), ...(activity.itemId ? { itemId: activity.itemId } : {}), ...(activity.itemType ? { itemType: activity.itemType } : {}),
-              ...(activity.summary ? { summary: activity.summary } : {}), ...(activity.text ? { text: activity.text } : {}), ...(activity.status ? { status: activity.status } : {}) });
+            let usage = activity.usage;
+            if (request.runtime === 'antigravity' && usage) {
+              usage = antigravityUsage = sumRuntimeUsage(antigravityUsage, usage);
+            }
+            event({ kind: 'activity', phase: activity.phase, ...(usage ? { usage } : {}), ...(activity.itemId ? { itemId: activity.itemId } : {}), ...(activity.itemType ? { itemType: activity.itemType } : {}),
+              ...(activity.summary ? { summary: activity.summary } : {}), ...(activity.text ? { text: activity.text } : {}), ...(request.runtime === 'antigravity' ? { input: activity.input, output: activity.output } : {}), ...(activity.status ? { status: activity.status } : {}) });
           await request.onEvent?.(activity);
         },
         onQuestion: (question) => this.ask(request, runId, question, event),

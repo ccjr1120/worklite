@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import type { AgentEngine } from '@worklite/contracts';
 import { agents, agentExecutions, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeInteractions, agentRuntimeEvents, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentRuntimeService } from './agent-runtime.service';
 import { EmptyExecutorResultError, type ProjectExecutorRequest } from './project-executor.types';
@@ -28,7 +29,7 @@ async function setup(execute: (request: ProjectExecutorRequest) => Promise<strin
   db.insert(agents).values({ id: 'agt_runtime', workspaceId, name: 'Test', responsibility: '', model: '' }).run();
   db.insert(agentExecutions).values({ id: sessionId, workspaceId, agentId: 'agt_runtime' }).run();
   const executor = {
-    captureLaunch: vi.fn(async (engine: 'claude' | 'codex', model: string | null) => ({ executor: engine, model, commandArguments: [] })),
+    captureLaunch: vi.fn(async (engine: AgentEngine, model: string | null) => ({ executor: engine, model, commandArguments: [] })),
     requireModel: vi.fn(async () => {}),
     execute: vi.fn(execute),
     capabilities: vi.fn(() => ({ resume: true, steer: true, liveQuestions: true })),
@@ -215,6 +216,19 @@ describe('AgentRuntimeService', () => {
     expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('completed');
     const events = db.select().from(agentRuntimeEvents).all();
     expect(events.some((event) => event.data.kind === 'activity' && event.data.phase === 'runtime.delivery_nudge')).toBe(true);
+  });
+
+  it('accumulates Antigravity usage when a single WorkLite run contains a delivery nudge', async () => {
+    await setup(async (turn) => {
+      await turn.runtimeSession!.onSession('agy-session');
+      await turn.onEvent?.({ phase: 'antigravity.usage', usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10, cacheReadTokens: 4 } });
+      if (!turn.runtimeSession?.resumeId) throw new EmptyExecutorResultError('Empty result');
+      return 'Delivered after nudge.';
+    });
+    await expect(runtime.executeTurn({ ...request(), runtime: 'antigravity' })).resolves.toBe('Delivered after nudge.');
+    expect(db.select().from(agentRuntimeRuns).get()?.usage).toEqual({
+      inputTokens: 16, outputTokens: 4, totalTokens: 20, cacheReadTokens: 8, cacheCreationTokens: null,
+    });
   });
 
   it('fails immediately on an empty result when no session was ever captured', async () => {

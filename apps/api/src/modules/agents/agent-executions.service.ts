@@ -567,7 +567,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const unresolvedToolCall = (await this.db.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).limit(1))[0];
     if (unresolvedToolCall) throw new ConflictException('请先重试本轮对话，处理尚未结束的工具调用；外部效果不会自动重跑。');
     const previousView = await this.toView(execution);
-    const priorCalls = agentId !== CHAT_AGENT_ID && execution.capabilitySnapshot?.agent.runtime?.kind !== 'codex' && execution.capabilitySnapshot?.agent.runtime?.kind !== 'claude'
+    const priorCalls = agentId !== CHAT_AGENT_ID && (execution.capabilitySnapshot?.agent.runtime?.kind ?? 'native') === 'native'
       ? this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all() : [];
     const history = normalizeAgentModelMessages(execution.modelMessages);
     const cleanedHistory = JSON.stringify(history) !== JSON.stringify(execution.modelMessages);

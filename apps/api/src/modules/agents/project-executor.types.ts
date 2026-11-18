@@ -1,6 +1,6 @@
 import type { AgentPlanStep, ModelParameters } from '@worklite/contracts';
 import { BadRequestException } from '@nestjs/common';
-import type { StoredProjectExecutor, StoredProjectExecutorLaunch } from '@worklite/db';
+import type { StoredAgentEngineLaunch, StoredProjectExecutor } from '@worklite/db';
 import type { GatewayCorrelation } from '@worklite/model-gateway';
 
 export type ProjectExecutorActivity = {
@@ -56,7 +56,7 @@ export type ProjectExecutorRequest = {
   // Present only for durable WorkLite Agent sessions. Resource paths remain stable across turns.
   runtimeSession?: { resumeId?: string; onSession: (id: string) => Promise<void> };
   resourceDirectory?: string;
-  launch: StoredProjectExecutorLaunch;
+  launch: StoredAgentEngineLaunch;
   // Public Gateway model id; null keeps the executor's own configured default.
   model: string | null;
   modelParameters?: ModelParameters;

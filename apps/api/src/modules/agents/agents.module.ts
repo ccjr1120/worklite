@@ -13,6 +13,7 @@ import { forwardRef, Module } from '@nestjs/common';
 import { WorkspaceModule } from '../teams/teams.module';
 import { SkillsModule } from '../skills/skills.module';
 import { CommandsModule } from '../commands/commands.module';
+import { AntigravityService } from './antigravity.service';
 import { AgentRuntimeService } from './agent-runtime.service';
 import { AgentsController } from './agents.controller';
 import { AgentsService } from './agents.service';
@@ -33,5 +34,5 @@ import { ChatHostCommandService } from './chat-host-command.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { LocalProjectsModule } from '../local-projects/local-projects.module';
 
-@Module({ imports: [LocalProjectsModule, ModelProvidersModule, ArtifactsModule, WorkspaceModule, SkillsModule, CommandsModule, McpServersModule, NotificationsModule, forwardRef(() => ConnectionsModule)], controllers: [ArtifactPreviewController, AgentActionsController, AgentsController, ChatAttachmentsController], providers: [ChatMessageChannelService, AgentActionsService, ChatProgressReportsService, AgentHistoryService, AgentCapabilitiesService, AgentSchedulesService, AgentCollaborationService, AgentRuntimeService, AgentsService, AgentExecutionsService, McpRuntimeService, BuiltinAgentToolsService, IsolatedAgentInvocationService, CodexAppServerService, ClaudeCodeService, ProjectExecutorService, ChatProjectTasksService, ChatMemoriesService, ChatAttachmentsService, ChatHostCommandService], exports: [AgentRuntimeService, AgentsService, AgentExecutionsService, IsolatedAgentInvocationService, ProjectExecutorService, ChatProjectTasksService, ChatMemoriesService, ChatAttachmentsService] })
+@Module({ imports: [LocalProjectsModule, ModelProvidersModule, ArtifactsModule, WorkspaceModule, SkillsModule, CommandsModule, McpServersModule, NotificationsModule, forwardRef(() => ConnectionsModule)], controllers: [ArtifactPreviewController, AgentActionsController, AgentsController, ChatAttachmentsController], providers: [ChatMessageChannelService, AgentActionsService, ChatProgressReportsService, AgentHistoryService, AgentCapabilitiesService, AgentSchedulesService, AgentCollaborationService, AgentRuntimeService, AgentsService, AgentExecutionsService, McpRuntimeService, BuiltinAgentToolsService, IsolatedAgentInvocationService, CodexAppServerService, ClaudeCodeService, AntigravityService, ProjectExecutorService, ChatProjectTasksService, ChatMemoriesService, ChatAttachmentsService, ChatHostCommandService], exports: [AgentRuntimeService, AgentsService, AgentExecutionsService, IsolatedAgentInvocationService, ProjectExecutorService, ChatProjectTasksService, ChatMemoriesService, ChatAttachmentsService] })
 export class AgentsModule {}

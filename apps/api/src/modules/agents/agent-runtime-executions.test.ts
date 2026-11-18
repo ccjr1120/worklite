@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
+import type { AgentEngine } from '@worklite/contracts';
 import { eq } from 'drizzle-orm';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -35,7 +36,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function setup(execute: (request: ProjectExecutorRequest) => Promise<string>, runtimeKind: 'codex' | 'claude' = 'codex', assignedTools = false) {
+async function setup(execute: (request: ProjectExecutorRequest) => Promise<string>, runtimeKind: AgentEngine = 'codex', assignedTools = false) {
   root = await mkdtemp(join(process.cwd(), '.worklite-agent-test-'));
   vi.stubEnv('WORKLITE_AGENT_RUNTIME_DIR', join(root, 'sessions'));
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => [] })));
@@ -108,7 +109,7 @@ describe('runtime-backed Agent execution API', () => {
     expect(adapter.execute).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['codex', 'claude'] as const)('%s interrupts a running turn, waits for cleanup and retains its session and partial reply', async (kind) => {
+  it.each(['codex', 'claude', 'antigravity'] as const)('%s interrupts a running turn, waits for cleanup and retains its session and partial reply', async (kind) => {
     let release!: () => void;
     const cleanup = new Promise<void>((resolve) => { release = resolve; });
     let stopping = false;
@@ -211,7 +212,7 @@ describe('runtime-backed Agent execution API', () => {
     expect(adapter.execute).toHaveBeenCalledOnce();
   });
 
-  it.each(['codex', 'claude'] as const)('exposes %s lead reply chunks and tool work before the turn completes', async (runtimeKind) => {
+  it.each(['codex', 'claude', 'antigravity'] as const)('exposes %s lead reply chunks and tool work before the turn completes', async (runtimeKind) => {
     const partial = '验证结果'.repeat(1000); // Large enough to exercise the packed event column.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -220,8 +221,8 @@ describe('runtime-backed Agent execution API', () => {
     const { agent } = await setup(async (request) => {
       await request.runtimeSession!.onSession('saved-thread');
       await request.onTextDelta?.('我先检查测试');
-      await request.onEvent?.({ phase: runtimeKind === 'codex' ? 'codex.item_completed' : 'claude.agent_message', itemType: runtimeKind === 'codex' ? 'agentMessage' : 'agent_message', text: '我先检查测试' });
-      await request.onEvent?.({ phase: runtimeKind === 'codex' ? 'codex.item_started' : 'claude.tool_started', itemId: 'tool', itemType: runtimeKind === 'codex' ? 'commandExecution' : 'Bash', summary: 'pnpm test' });
+      await request.onEvent?.({ phase: runtimeKind === 'codex' ? 'codex.item_completed' : `${runtimeKind}.agent_message`, itemType: runtimeKind === 'codex' ? 'agentMessage' : 'agent_message', text: '我先检查测试' });
+      await request.onEvent?.({ phase: runtimeKind === 'codex' ? 'codex.item_started' : `${runtimeKind}.tool_started`, itemId: 'tool', itemType: runtimeKind === 'codex' ? 'commandExecution' : 'Bash', summary: 'pnpm test' });
       await request.onTextDelta?.(partial);
       notify();
       await gate;

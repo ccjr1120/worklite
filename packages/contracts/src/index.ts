@@ -332,9 +332,11 @@ export type UpdateChatMemoryRequest = {
 };
 
 // Runtime selection is independent of the model provider. Native retains WorkLite's tool loop.
+export type AgentEngine = ProjectExecutor | 'antigravity';
+
 export type AgentRuntimeConfiguration =
   | { kind: 'native' }
-  | { kind: 'claude' | 'codex'; projectDirectory: string; approvalPolicy?: 'auto' | 'ask' };
+  | { kind: AgentEngine; projectDirectory: string; approvalPolicy?: 'auto' | 'ask' };
 
 export type AgentCollaboration = {
   subAgentIds: string[];
@@ -661,7 +663,7 @@ export type AgentRunView = {
   usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null } | null;
   /** Actual model reported by a completed native model round. */
   model?: string;
-  runtime?: 'native' | 'claude' | 'codex';
+  runtime?: AgentRuntimeConfiguration['kind'];
   commandExecutionId?: string;
   output: string;
   /** User-visible engine messages and tool activity, loaded for run details. */

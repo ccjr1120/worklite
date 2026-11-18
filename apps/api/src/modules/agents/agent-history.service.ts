@@ -10,7 +10,7 @@ import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
 import { nativeRunActivities } from './native-run-activity';
-import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities } from './agent-runtime-activity';
+import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities, sumRuntimeUsage } from './agent-runtime-activity';
 
 @Injectable()
 export class AgentHistoryService {
@@ -106,7 +106,7 @@ export class AgentHistoryService {
     }
     const outputs = artifactIds.size ? this.db.select({ id: artifacts.id, name: artifacts.name }).from(artifacts).where(and(eq(artifacts.workspaceId, workspaceId), inArray(artifacts.id, [...artifactIds]))).all() : [];
     const withActivity = (item: AgentRunView): AgentRunView => {
-      if (item.runtime === 'claude' || item.runtime === 'codex') {
+      if (item.runtime && item.runtime !== 'native') {
         const activities = item.activities ?? [];
         // Direct engine sessions own runtime events; delegated invocations save their summaries in the audit record.
         if (!row) {
@@ -235,9 +235,7 @@ export class AgentHistoryService {
     const usages = [...byRun.values()];
     if (session.runtime === 'codex') return usages.at(-1) ?? null;
     if (!usages.length) return null;
-    return usages.reduce((sum, usage) => ({ inputTokens: sum.inputTokens === null || usage.inputTokens === null ? null : sum.inputTokens + usage.inputTokens, outputTokens: sum.outputTokens === null || usage.outputTokens === null ? null : sum.outputTokens + usage.outputTokens, totalTokens: sum.totalTokens === null || usage.totalTokens === null ? null : sum.totalTokens + usage.totalTokens,
-      cacheReadTokens: sum.cacheReadTokens == null || usage.cacheReadTokens == null ? null : sum.cacheReadTokens + usage.cacheReadTokens,
-      cacheCreationTokens: sum.cacheCreationTokens == null || usage.cacheCreationTokens == null ? null : sum.cacheCreationTokens + usage.cacheCreationTokens }));
+    return usages.reduce(sumRuntimeUsage);
   }
 
   private execution(row: typeof agentExecutions.$inferSelect, name: string): AgentRunView {
