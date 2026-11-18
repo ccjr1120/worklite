@@ -170,7 +170,7 @@ docker compose -f infra/docker/cliproxyapi.compose.yaml up -d
 
 代理监听 `127.0.0.1:8317`。配置、客户端密钥、管理密钥和 OAuth 凭据保存在 `.data/cliproxyapi`，重复初始化会沿用已有文件。
 
-在运行 WorkLite 的电脑上打开「模型提供商 → 创建提供商 → 使用 Antigravity（CLIProxyAPI）→ 登录 Google」，在弹出的 Google 页面完成授权。WorkLite 在登录期间接收本机端口 `51121` 的回调并显示结果。授权成功后，填入 `.data/cliproxyapi/config.yaml` 中 `access.api-keys` 的客户端密钥，点击「获取模型」并保存，随后可在 Chat 选择该提供商的模型。自有的远程 CLIProxyAPI 实例可在其所在主机完成登录，并把 Base URL 填为 WorkLite 网关可访问的地址，保留 `/v1` 后缀。
+在运行 WorkLite 的电脑上打开「模型提供商 → Antigravity 账号 → 登录 Google」，在弹出的 Google 页面完成授权。WorkLite 在登录期间接收本机端口 `51121` 的回调并显示结果。授权后点击「获取模型并保存」，WorkLite 会使用本机 CLIProxyAPI 的客户端密钥，将目录中的 Antigravity 模型同步到 `antigravity` 提供商，随后可在 Chat 中选择。Codex 的登录、导入和用量管理位于「模型提供商 → Codex 账号池」。自有的远程 CLIProxyAPI 实例可在其所在主机完成登录，再从通用提供商表单创建 `openai/chat` 提供商，填写其 API 密钥和带 `/v1` 的 Base URL。
 
 Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝请求或停用该账号的 Antigravity 访问。 [CLIProxyAPI 登录文档](https://help.router-for.me/configuration/provider/antigravity) · [Google Antigravity 服务条款](https://antigravity.google/terms)
 

@@ -24,6 +24,8 @@ import { Route as CodingIndexRouteImport } from './routes/coding/index'
 import { Route as CodingCoderIdRouteImport } from './routes/coding/$coderId'
 import { Route as McpServersIndexRouteImport } from './routes/mcp-servers/index'
 import { Route as McpServersServerIdRouteImport } from './routes/mcp-servers/$serverId'
+import { Route as ModelProvidersAntigravityRouteImport } from './routes/model-providers_.antigravity'
+import { Route as ModelProvidersCodexRouteImport } from './routes/model-providers_.codex'
 import { Route as RunsRunIdRouteImport } from './routes/runs.$runId'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings/appearance'
@@ -113,6 +115,17 @@ const McpServersServerIdRoute = McpServersServerIdRouteImport.update({
   path: '/mcp-servers/$serverId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ModelProvidersAntigravityRoute =
+  ModelProvidersAntigravityRouteImport.update({
+    id: '/model-providers_/antigravity',
+    path: '/model-providers/antigravity',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ModelProvidersCodexRoute = ModelProvidersCodexRouteImport.update({
+  id: '/model-providers_/codex',
+  path: '/model-providers/codex',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RunsRunIdRoute = RunsRunIdRouteImport.update({
   id: '/runs/$runId',
   path: '/runs/$runId',
@@ -192,6 +205,8 @@ export interface FileRoutesByFullPath {
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/coding/$coderId': typeof CodingCoderIdRouteWithChildren
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
+  '/model-providers/antigravity': typeof ModelProvidersAntigravityRoute
+  '/model-providers/codex': typeof ModelProvidersCodexRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
@@ -219,6 +234,8 @@ export interface FileRoutesByTo {
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
+  '/model-providers/antigravity': typeof ModelProvidersAntigravityRoute
+  '/model-providers/codex': typeof ModelProvidersCodexRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
@@ -250,6 +267,8 @@ export interface FileRoutesById {
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/coding/$coderId': typeof CodingCoderIdRouteWithChildren
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
+  '/model-providers_/antigravity': typeof ModelProvidersAntigravityRoute
+  '/model-providers_/codex': typeof ModelProvidersCodexRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
@@ -282,6 +301,8 @@ export interface FileRouteTypes {
     | '/artifacts/$artifactId'
     | '/coding/$coderId'
     | '/mcp-servers/$serverId'
+    | '/model-providers/antigravity'
+    | '/model-providers/codex'
     | '/runs/$runId'
     | '/settings/appearance'
     | '/settings/audit-log'
@@ -309,6 +330,8 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
     | '/mcp-servers/$serverId'
+    | '/model-providers/antigravity'
+    | '/model-providers/codex'
     | '/runs/$runId'
     | '/settings/appearance'
     | '/settings/audit-log'
@@ -339,6 +362,8 @@ export interface FileRouteTypes {
     | '/artifacts/$artifactId'
     | '/coding/$coderId'
     | '/mcp-servers/$serverId'
+    | '/model-providers_/antigravity'
+    | '/model-providers_/codex'
     | '/runs/$runId'
     | '/settings/appearance'
     | '/settings/audit-log'
@@ -369,6 +394,8 @@ export interface RootRouteChildren {
   AgentsAgentIdRoute: typeof AgentsAgentIdRoute
   CodingCoderIdRoute: typeof CodingCoderIdRouteWithChildren
   McpServersServerIdRoute: typeof McpServersServerIdRoute
+  ModelProvidersAntigravityRoute: typeof ModelProvidersAntigravityRoute
+  ModelProvidersCodexRoute: typeof ModelProvidersCodexRoute
   RunsRunIdRoute: typeof RunsRunIdRoute
   SkillsSkillIdRoute: typeof SkillsSkillIdRoute
   WorkflowsWorkflowIdRoute: typeof WorkflowsWorkflowIdRouteWithChildren
@@ -485,6 +512,20 @@ declare module '@tanstack/react-router' {
       path: '/mcp-servers/$serverId'
       fullPath: '/mcp-servers/$serverId'
       preLoaderRoute: typeof McpServersServerIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/model-providers_/antigravity': {
+      id: '/model-providers_/antigravity'
+      path: '/model-providers/antigravity'
+      fullPath: '/model-providers/antigravity'
+      preLoaderRoute: typeof ModelProvidersAntigravityRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/model-providers_/codex': {
+      id: '/model-providers_/codex'
+      path: '/model-providers/codex'
+      fullPath: '/model-providers/codex'
+      preLoaderRoute: typeof ModelProvidersCodexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/runs/$runId': {
@@ -649,6 +690,8 @@ const rootRouteChildren: RootRouteChildren = {
   AgentsAgentIdRoute: AgentsAgentIdRoute,
   CodingCoderIdRoute: CodingCoderIdRouteWithChildren,
   McpServersServerIdRoute: McpServersServerIdRoute,
+  ModelProvidersAntigravityRoute: ModelProvidersAntigravityRoute,
+  ModelProvidersCodexRoute: ModelProvidersCodexRoute,
   RunsRunIdRoute: RunsRunIdRoute,
   SkillsSkillIdRoute: SkillsSkillIdRoute,
   WorkflowsWorkflowIdRoute: WorkflowsWorkflowIdRouteWithChildren,

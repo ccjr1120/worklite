@@ -121,6 +121,11 @@ export class PortkeyGatewayController {
     return this.antigravityAuth.status(sessionId);
   }
 
+  @Post('antigravity/models/sync')
+  syncAntigravityModels() {
+    return this.gateway.syncAntigravityModels();
+  }
+
   @Post('codex/accounts/import')
   codexAccountsImport(@Body() body: unknown) {
     return this.gateway.importCodexAccounts(body);

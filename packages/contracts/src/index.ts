@@ -1525,6 +1525,12 @@ export type DeleteMcpServerResult = {
 
 export type ModelProviderProtocol = 'openai/chat' | 'openai/responses' | 'anthropic/messages' | 'codex/responses' | 'typesafe/systemone';
 
+export const ANTIGRAVITY_PROXY_BASE_URL = 'http://127.0.0.1:8317/v1';
+
+export function isLocalAntigravityProxy(input: { protocol?: ModelProviderProtocol; baseURL?: string | null }): boolean {
+  return input.protocol === 'openai/chat' && input.baseURL?.trim().replace(/\/+$/, '') === ANTIGRAVITY_PROXY_BASE_URL;
+}
+
 export type ModelProviderView = {
   id: string;
   name: string;

@@ -36,8 +36,11 @@
     "search": "搜索提供商",
     "createTitle": "创建模型提供商",
     "createDescription": "配置上游接口并安全保存敏感信息。密钥和 Header 值之后不会再次显示。",
-    "useAntigravityPreset": "使用 Antigravity（CLIProxyAPI）",
     "antigravity": {
+      "title": "Antigravity 账号",
+      "description": "通过本机 CLIProxyAPI 登录 Google，并将模型同步到 antigravity 提供商。",
+      "syncModels": "获取模型并保存",
+      "modelsSynced": "已同步 {{count}} 个模型。",
       "signIn": "登录 Google",
       "openGoogle": "打开 Google 授权页",
       "starting": "正在发起 Antigravity 授权…",
@@ -151,9 +154,7 @@
     },
     "codexPool": {
       "title": "Codex 账号池",
-      "dialogTitle": "编辑 Codex 提供商",
-      "dialogDescription": "Codex 提供商通过账号池调度请求，在此添加、导入、启停、刷新或移除账号。",
-      "manage": "Codex 账号池",
+      "description": "Codex 提供商通过账号池调度请求，在此添加、导入、启停、刷新或移除账号。",
       "authMethod": "登录方式",
       "oauth": "ChatGPT 登录",
       "environment": "环境令牌",

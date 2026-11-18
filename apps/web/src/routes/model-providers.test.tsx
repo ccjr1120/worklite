@@ -5,6 +5,8 @@ import '@/i18n/config';
 import type { CodexAuthStatus, ModelProviderView } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Route } from './model-providers';
+import { Route as AntigravityRoute } from './model-providers_.antigravity';
+import { Route as CodexRoute } from './model-providers_.codex';
 
 const providers: ModelProviderView[] = [
   { id: 'p_codex', name: 'codex', baseURL: 'https://chatgpt.com', protocol: 'codex/responses', status: 'connected', apiKey: '', maskedKey: '', models: ['gpt-5'], headerNames: [] },
@@ -35,9 +37,10 @@ const startAntigravityLogin = vi.hoisted(() => vi.fn(async () => ({
   sessionId: 'antigravity-session',
 })));
 const antigravityLoginStatus = vi.hoisted(() => vi.fn(async () => ({ status: 'connected' })));
+const syncAntigravityModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
-  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels, startAntigravityLogin, antigravityLoginStatus },
+  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels, startAntigravityLogin, antigravityLoginStatus, syncAntigravityModels },
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
@@ -45,16 +48,21 @@ vi.mock('@/components/workspace/workspace-chrome', () => ({ WorkspaceChrome: () 
 vi.mock('@/features/logs/gateway-statistics', () => ({ GatewayStatistics: () => null }));
 vi.mock('@/features/logs/request-logs', () => ({ GatewayRequestLogs: () => null }));
 
+const navigate = vi.hoisted(() => vi.fn());
 vi.mock('@tanstack/react-router', () => ({
-  useNavigate: () => vi.fn(),
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a>,
+  useNavigate: () => navigate,
   createFileRoute: () => (options: { component: unknown; validateSearch: unknown }) => ({ options, useSearch: () => ({}) }),
 }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-const ModelProvidersPage = (Route as unknown as { options: { component: () => React.ReactElement } }).options.component;
+function page(route: unknown) {
+  return (route as { options: { component: () => React.ReactElement } }).options.component;
+}
 
 function renderPage() {
+  const ModelProvidersPage = page(Route);
   return render(<TooltipProvider><ModelProvidersPage /></TooltipProvider>);
 }
 
@@ -65,19 +73,27 @@ function rowOf(providerName: string): HTMLElement {
 }
 
 describe('model providers page', () => {
-  it('has no standalone Codex account pool tab', () => {
+  it('links to separate account pages and keeps account actions out of the creation form', () => {
     renderPage();
-    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
-    expect(screen.queryByText('Codex 账号池')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Codex 账号池' })).toHaveAttribute('href', '/model-providers/codex');
+    expect(screen.getByRole('link', { name: 'Antigravity 账号' })).toHaveAttribute('href', '/model-providers/antigravity');
+    fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '登录 Google' })).not.toBeInTheDocument();
   });
 
-  it('opens the Codex account pool from the Codex provider edit action', () => {
+  it('opens the dedicated page from the Codex provider edit action', () => {
     renderPage();
     fireEvent.click(within(rowOf('codex')).getByRole('button', { name: '编辑提供商' }));
-    const dialog = screen.getByRole('dialog', { name: '编辑 Codex 提供商' });
-    expect(within(dialog).getByText('pool-account@example.com')).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: /Add account/ })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: /Import JSON/ })).toBeInTheDocument();
+    expect(navigate).toHaveBeenCalledWith({ to: '/model-providers/codex' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps the Codex account pool controls on its own page', () => {
+    const CodexAccountsPage = page(CodexRoute);
+    render(<CodexAccountsPage />);
+    expect(screen.getByText('pool-account@example.com')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add account/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Import JSON/ })).toBeInTheDocument();
   });
 
   it('keeps other providers on the regular edit form without a pool entry', () => {
@@ -100,25 +116,24 @@ describe('model providers page', () => {
     await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', expect.objectContaining({ name: 'custom-codex', protocol: 'codex/responses', apiKey: undefined })));
   });
 
-  it('discovers models and saves Antigravity through the CLIProxyAPI preset', async () => {
+  it('discovers local Antigravity models without a manually entered API key', async () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
     const dialog = within(screen.getByRole('dialog'));
-    fireEvent.click(dialog.getByRole('button', { name: '使用 Antigravity（CLIProxyAPI）' }));
-
     const baseURL = 'http://127.0.0.1:8317/v1';
-    expect(dialog.getByLabelText('提供商名称')).toHaveValue('antigravity');
-    expect(dialog.getByLabelText('Base URL')).toHaveValue(baseURL);
-    expect(dialog.getByRole('combobox')).toHaveTextContent('openai/chat');
-    fireEvent.change(dialog.getByLabelText('API 密钥'), { target: { value: 'worklite-test' } });
+    fireEvent.change(dialog.getByLabelText('提供商名称'), { target: { value: 'antigravity' } });
+    fireEvent.change(dialog.getByLabelText('Base URL'), { target: { value: baseURL } });
+    fireEvent.click(dialog.getByRole('combobox'));
+    fireEvent.click(screen.getByRole('option', { name: 'openai/chat' }));
     fireEvent.click(dialog.getByRole('button', { name: '获取模型' }));
 
-    const upstream = { protocol: 'openai/chat', baseURL, apiKey: 'worklite-test' };
-    expect(discoverModels).toHaveBeenCalledWith(upstream);
+    expect(discoverModels).toHaveBeenCalledWith({ protocol: 'openai/chat', baseURL, apiKey: '' });
     await dialog.findByText('gemini-4-hydrogen');
     fireEvent.click(dialog.getByRole('button', { name: '创建提供商' }));
     await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', {
-      ...upstream,
+      protocol: 'openai/chat',
+      baseURL,
+      apiKey: undefined,
       name: 'antigravity',
       models: ['gemini-4-hydrogen'],
     }));
@@ -127,15 +142,16 @@ describe('model providers page', () => {
   it('shows a link when the Google popup is blocked and reports the authorization result', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     try {
-      renderPage();
-      fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
-      const dialog = within(screen.getByRole('dialog'));
-      fireEvent.click(dialog.getByRole('button', { name: '使用 Antigravity（CLIProxyAPI）' }));
-      fireEvent.click(dialog.getByRole('button', { name: '登录 Google' }));
-      expect(await dialog.findByRole('link', { name: '打开 Google 授权页' }))
+      const AntigravityAccountsPage = page(AntigravityRoute);
+      render(<AntigravityAccountsPage />);
+      fireEvent.click(screen.getByRole('button', { name: '登录 Google' }));
+      expect(await screen.findByRole('link', { name: '打开 Google 授权页' }))
         .toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/v2/auth');
-      await dialog.findByText('Antigravity 已授权。', {}, { timeout: 3_000 });
+      await screen.findByText('Antigravity 已授权。', {}, { timeout: 3_000 });
       expect(antigravityLoginStatus).toHaveBeenCalledWith('antigravity-session');
+      fireEvent.click(screen.getByRole('button', { name: '获取模型并保存' }));
+      await screen.findByText('已同步 1 个模型。');
+      expect(syncAntigravityModels).toHaveBeenCalledOnce();
     } finally {
       open.mockRestore();
     }
