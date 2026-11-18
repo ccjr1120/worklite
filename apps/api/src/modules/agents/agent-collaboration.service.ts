@@ -9,6 +9,7 @@ import { encodeMessageState, patchExecutionMessages, executionUpdates, agentExec
 import { AgentActionsService } from './agent-actions.service';
 import { agentFiles } from './agent-file-store';
 import { agentModelSelection, currentAgentModelSelection } from './agent-model-selection';
+import { requireAntigravityModel } from './agent-runtime.configuration';
 import { isGatewayPublicModel } from './project-executor.types';
 import { SubAgentInstance } from './sub-agent-instance';
 import { delegationOverrides, delegationOverridesSchema, DelegationFailure, TASK_OWNERSHIP_PROMPT, type DelegationOverrides } from './agent-delegation';
@@ -379,6 +380,7 @@ export class AgentCollaborationService {
       const instructions = overrides.instructions ?? agent.systemPrompt;
       if (config.outputFormat === 'text') { config.outputContract = []; config.allowEmptyOutputKeys = []; }
       const selection = modelSelection ?? agentModelSelection(agent);
+      if (agent.runtime.kind === 'antigravity') requireAntigravityModel(selection.model || null, selection.providerId, selection.publicModels);
       let models = selection.publicModels ?? [];
       if (selection.providerId) {
         const runtime = await this.resources.providerRuntime({} as Request, 'personal', selection.providerId, selection.model);

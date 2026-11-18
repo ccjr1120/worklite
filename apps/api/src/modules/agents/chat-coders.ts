@@ -8,11 +8,11 @@ import { conversationState } from './chat-conversation-lifecycle';
 import { deriveTaskStage } from './chat-project-tasks.service';
 import type { ProjectExecutorActivity } from './project-executor.types';
 
-// Codex usage is cumulative across resumed turns; Claude result usage is per call.
+// Codex usage is cumulative across resumed turns; Claude/Antigravity activity usage is per call.
 function accumulateTokens(previous: number | undefined, phase: string, total: unknown): number | undefined {
   if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return previous;
   if (phase === 'codex.usage') return Math.max(previous ?? 0, total);
-  if (phase === 'claude.usage') return (previous ?? 0) + total;
+  if (phase === 'claude.usage' || phase === 'antigravity.usage') return (previous ?? 0) + total;
   return previous;
 }
 
@@ -38,10 +38,20 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     const events = db.select({ executionId: agentRuntimeRuns.sessionId, runId: agentRuntimeRuns.id, status: agentRuntimeRuns.status, data: agentRuntimeEvents.data }).from(agentRuntimeEvents)
       .innerJoin(agentRuntimeRuns, eq(agentRuntimeEvents.runId, agentRuntimeRuns.id))
       .where(and(inArray(agentRuntimeRuns.sessionId, executionIds), or(eq(agentRuntimeRuns.status, 'running'), sql`json_extract(${agentRuntimeEvents.data}, '$.usage') is not null`))).orderBy(agentRuntimeRuns.createdAt, agentRuntimeRuns.id, agentRuntimeEvents.sequence).all();
+    const antigravityRunTotals = new Map<string, number>();
     for (const event of events) {
       if (event.data.kind !== 'activity') continue;
-      const total = accumulateTokens(totals.get(event.executionId), event.data.phase, event.data.usage?.totalTokens);
-      if (total !== undefined) totals.set(event.executionId, total);
+      const rawTotal = event.data.usage?.totalTokens;
+      if (event.data.phase === 'antigravity.usage' && typeof rawTotal === 'number' && Number.isSafeInteger(rawTotal) && rawTotal >= 0) {
+        // AgentRuntimeService records cumulative Antigravity usage within each runId and resets per resumed runId.
+        const previousRunTotal = antigravityRunTotals.get(event.runId) ?? 0;
+        const nextRunTotal = Math.max(previousRunTotal, rawTotal);
+        antigravityRunTotals.set(event.runId, nextRunTotal);
+        totals.set(event.executionId, (totals.get(event.executionId) ?? 0) - previousRunTotal + nextRunTotal);
+      } else {
+        const total = accumulateTokens(totals.get(event.executionId), event.data.phase, rawTotal);
+        if (total !== undefined) totals.set(event.executionId, total);
+      }
       if (!activeIds.includes(event.executionId) || event.status !== 'running') continue;
       const entries = activities.get(event.executionId) ?? [];
       appendRuntimeActivity(entries, event.data, event.runId); activities.set(event.executionId, entries);

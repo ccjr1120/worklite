@@ -54,7 +54,7 @@ import { inlineUserAttachmentImages } from './chat-model-images';
 import { ClaudeCodeError } from './claude-code.service';
 import { CodexAppServerError } from './codex-app-server.service';
 import { AgentRuntimeService } from './agent-runtime.service';
-import { validateAgentRuntime } from './agent-runtime.configuration';
+import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
 import { agentModelSelection, currentAgentModelSelection } from './agent-model-selection';
 import { isGatewayPublicModel } from './project-executor.types';
 import { CommandsService } from '../commands/commands.service';
@@ -2224,6 +2224,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const ready = await this.loadExecution(workspaceId, execution.agentId, execution.id);
       if (ready.status !== 'running') return this.toView(ready);
       const selection = snapshot.modelSelection ?? agentModelSelection(snapshot.agent);
+      if (configuration.kind === 'antigravity') requireAntigravityModel(selection.model || null, selection.providerId, selection.publicModels);
       const publicModel = selection.publicModels?.[0];
       if (!selection.providerId && publicModel !== undefined && !isGatewayPublicModel(publicModel)) throw new BadRequestException('The selected Gateway model must use the provider/model format.');
       let model = publicModel || selection.model || null;

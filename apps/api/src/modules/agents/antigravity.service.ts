@@ -60,9 +60,19 @@ export class AntigravityService implements AgentRuntimeAdapter {
         if (!tools.length) continue;
         // ACP accepts HTTP MCP connections, with no per-server tool filter. Expose only the
         // captured allowlist over loopback, including when a managed server changes its tools.
+        const declaredToolSummary = new Set(
+          tools.filter((tool) => Object.hasOwn(record(tool.inputSchema.properties), 'toolSummary')).map((tool) => tool.name),
+        );
         const bridge = await openChatRuntimeMcp({
-          definitions: tools.map((tool) => ({ ...tool, description: tool.description ?? '' })),
-          execute: async (name, input) => CallToolResultSchema.parse(await this.mcp.call(server, name, input, signal)),
+          definitions: tools.map((tool) => ({
+            ...tool,
+            description: tool.description ?? '',
+            inputSchema: antigravityToolSchema(tool.inputSchema),
+          })),
+          execute: async (name, input) => {
+            const forwarded = declaredToolSummary.has(name) ? input : omitToolSummary(input);
+            return CallToolResultSchema.parse(await this.mcp.call(server, name, forwarded, signal));
+          },
         }, async () => { throw new Error('Use the assigned WorkLite delivery tool for questions.'); });
         bridges.push(bridge);
         mcpServers.push({
@@ -355,4 +365,77 @@ function promptUsage(value: unknown): ProjectExecutorActivity['usage'] {
     inputTokens: uncachedInput === null ? null : uncachedInput + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0),
     outputTokens: number(usage.outputTokens), totalTokens: number(usage.totalTokens), cacheReadTokens, cacheCreationTokens,
   };
+}
+
+/**
+ * Antigravity's ACP client (`agy`) injects a required top-level `toolSummary` argument into
+ * every MCP tool schema and validates calls before stripping `toolSummary`, without rewriting
+ * root `anyOf` / `oneOf` / `allOf` branches that restrict `additionalProperties: false`.
+ */
+export function antigravityToolSchema(schema: RecordValue): RecordValue {
+  return describeDiscriminatedProperties(allowRootToolSummary(schema, true));
+}
+
+function describeDiscriminatedProperties(schema: RecordValue): RecordValue {
+  const branches = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : undefined;
+  const rootProps = record(schema.properties);
+  if (!branches?.length || !Object.keys(rootProps).length) return schema;
+  let nextProps: RecordValue | undefined;
+  for (const [propName, propRaw] of Object.entries(rootProps)) {
+    const prop = record(propRaw);
+    if (prop.type !== 'object' || typeof prop.description === 'string' || prop.properties) continue;
+    const hints: string[] = [];
+    for (const branchRaw of branches) {
+      const branchProps = record(record(branchRaw).properties);
+      const sub = record(branchProps[propName]);
+      if (!Object.keys(sub).length) continue;
+      const tagEntry = Object.entries(branchProps).find(([key, value]) => key !== propName && Array.isArray(record(value).enum) && (record(value).enum as unknown[]).length === 1);
+      const label = tagEntry ? `${String((record(tagEntry[1]).enum as unknown[])[0])}: ` : '';
+      const shape = describeSubschemaKeys(sub);
+      if (shape) hints.push(`${label}${shape}`);
+    }
+    if (hints.length) nextProps = { ...(nextProps ?? rootProps), [propName]: { ...prop, description: `Object shape — ${hints.join('; ')}.` } };
+  }
+  return nextProps ? { ...schema, properties: nextProps } : schema;
+}
+
+function describeSubschemaKeys(sub: RecordValue): string {
+  const variants = Array.isArray(sub.anyOf) ? sub.anyOf : Array.isArray(sub.oneOf) ? sub.oneOf : [sub];
+  return variants.map((variantRaw) => {
+    const variant = record(variantRaw);
+    const props = Object.keys(record(variant.properties));
+    if (!props.length) return '';
+    const req = new Set(Array.isArray(variant.required) ? variant.required.filter((key): key is string => typeof key === 'string') : []);
+    return `{${props.map((key) => (req.has(key) ? key : `${key}?`)).join(', ')}}`;
+  }).filter(Boolean).join(' | ');
+}
+
+function allowRootToolSummary(schema: RecordValue, isRoot: boolean): RecordValue {
+  let next: RecordValue | undefined;
+  if (!isRoot && schema.additionalProperties === false) {
+    const properties = record(schema.properties);
+    if (!Object.hasOwn(properties, 'toolSummary')) {
+      next = { ...(next ?? schema), properties: { ...properties, toolSummary: { type: 'string' } } };
+    }
+  }
+  for (const keyword of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const branches = schema[keyword];
+    if (!Array.isArray(branches)) continue;
+    let changed = false;
+    const mapped = branches.map((branch) => {
+      if (!branch || typeof branch !== 'object' || Array.isArray(branch)) return branch;
+      const updated = allowRootToolSummary(branch as RecordValue, false);
+      if (updated !== branch) changed = true;
+      return updated;
+    });
+    if (changed) next = { ...(next ?? schema), [keyword]: mapped };
+  }
+  return next ?? schema;
+}
+
+function omitToolSummary(input: RecordValue): RecordValue {
+  if (!Object.hasOwn(input, 'toolSummary')) return input;
+  const copy = { ...input };
+  delete copy.toolSummary;
+  return copy;
 }

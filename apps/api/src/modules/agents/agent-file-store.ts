@@ -132,27 +132,38 @@ class AgentFileStore {
     for (const [path, message] of failures) if (this.failures.get(workspaceId)?.get(path) !== message) this.logger.warn(`Agent package unavailable: ${path}: ${message}`);
     this.failures.set(workspaceId, failures);
     // Validate the whole tree before replacing any index rows. Missing files stay absent from the catalog.
-    this.db.transaction((tx) => {
-      for (const entry of found) {
-        const previous = tx.select().from(agents).where(eq(agents.id, entry.agent.id)).get();
-        const serverIds = tx.select().from(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).all().map((row) => row.mcpServerId);
-        if (JSON.stringify(serverIds.sort()) !== JSON.stringify([...entry.serverIds].sort())) {
-          tx.delete(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).run();
-          // New Agent rows are inserted below before their server assignments.
-        }
-        if (previous && signature(previous) === signature(entry.agent)) {
-          if (serverIds.length !== entry.serverIds.length || serverIds.some((id) => !entry.serverIds.includes(id))) {
-            if (entry.serverIds.length) tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
-          }
-          continue;
-        }
-        entry.agent.updatedAt = new Date();
-        tx.insert(agents).values(entry.agent).onConflictDoUpdate({ target: agents.id, set: { ...entry.agent } }).run();
-        if (serverIds.length !== entry.serverIds.length || serverIds.some((id) => !entry.serverIds.includes(id))) {
-          if (entry.serverIds.length) tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
-        }
-      }
+    const sameServers = (left: readonly string[], right: readonly string[]) =>
+      left.length === right.length && [...left].sort().every((id, index) => id === [...right].sort()[index]);
+    const needsSync = found.some((entry) => {
+      const previous = this.db.select().from(agents).where(eq(agents.id, entry.agent.id)).get();
+      if (!previous || signature(previous) !== signature(entry.agent)) return true;
+      const serverIds = this.db.select().from(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).all().map((row) => row.mcpServerId);
+      return !sameServers(serverIds, entry.serverIds);
     });
+    if (needsSync) {
+      this.db.transaction((tx) => {
+        for (const entry of found) {
+          const previous = tx.select().from(agents).where(eq(agents.id, entry.agent.id)).get();
+          const serverIds = tx.select().from(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).all().map((row) => row.mcpServerId);
+          const serversChanged = !sameServers(serverIds, entry.serverIds);
+          if (serversChanged) {
+            tx.delete(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).run();
+            // New Agent rows are inserted below before their server assignments.
+          }
+          if (previous && signature(previous) === signature(entry.agent)) {
+            if (serversChanged && entry.serverIds.length) {
+              tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
+            }
+            continue;
+          }
+          entry.agent.updatedAt = new Date();
+          tx.insert(agents).values(entry.agent).onConflictDoUpdate({ target: agents.id, set: { ...entry.agent } }).run();
+          if (serversChanged && entry.serverIds.length) {
+            tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
+          }
+        }
+      }, { behavior: 'immediate' });
+    }
     for (const [id, entry] of this.entries) if (entry.agent.workspaceId === workspaceId) this.entries.delete(id);
     for (const entry of found) this.entries.set(entry.agent.id, entry);
     return found;
@@ -183,7 +194,7 @@ class AgentFileStore {
         const indexed = this.refresh(workspaceId);
         if (indexed.length !== rows.length || rows.some((row) => !this.entries.has(row.id))) throw new BadRequestException('The published Agent catalog could not be indexed completely.');
         return result;
-      });
+      }, { behavior: 'immediate' });
     } catch (error) {
       if (published) rmSync(root, { recursive: true, force: true });
       if (backup && existsSync(backup)) renameSync(backup, root);
@@ -230,7 +241,7 @@ class AgentFileStore {
       }
       // Retain the Agent index row and every execution/session foreign key for historical evidence.
       this.refresh(workspaceId);
-    }); } catch (error) {
+    }, { behavior: 'immediate' }); } catch (error) {
       renameSync(removed, entry.directory);
       this.entries = beforeEntries;
       if (beforeFailures) this.failures.set(workspaceId, beforeFailures);

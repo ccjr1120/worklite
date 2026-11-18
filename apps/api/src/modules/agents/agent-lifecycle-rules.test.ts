@@ -240,4 +240,102 @@ describe('Agent ownership and transactional package lifecycle', () => {
     await controller.deleteChild(request, lead.id, child.id);
     expect((await controller.children(request, lead.id))).toEqual([]);
   });
+
+  it('switches a file-backed coder Agent with private tools to antigravity under WAL skill sync without SQLITE_BUSY', async () => {
+    mkdirSync('.data', { recursive: true });
+    directory = mkdtempSync(resolve('.data/test-agent-wal-'));
+    vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', undefined);
+    vi.stubEnv('WORKLITE_PLATFORM_SKILLS_DIR', join(directory, 'platform-skills'));
+    vi.stubEnv('WORKLITE_LOCAL_SKILLS_DIR', join(directory, 'local-skills'));
+    const dbPath = join(directory, 'worklite.db');
+    db = createDb(dbPath);
+    await initializeDatabase(db);
+    const root = join(directory, 'agents');
+    initializeAgentFiles(db, root);
+    const workspaceService = new WorkspaceService(db);
+    const resources = new WorkspaceResourcesService(db, workspaceService, {} as never, {} as never, {} as never);
+    const service = new AgentsService(db, workspaceService, resources);
+
+    const coder = await service.create(request, 'personal', {
+      name: 'coder',
+      responsibility: 'Top-level coding Agent',
+      systemPrompt: 'Work in the requested projectDirectory.',
+      providerId: null,
+      model: '',
+      skillIds: [],
+      mcpServerIds: [],
+      runtime: { kind: 'codex', projectDirectory: '' },
+      collaboration: {
+        subAgentIds: [],
+        capabilities: [],
+        publicModels: [],
+        privateTools: [{
+          name: 'agent_notify',
+          description: 'Send webhook notifications.',
+          inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: { action: { type: 'string' } } },
+          handler: { kind: 'command', command: 'echo ok', workingDirectory: directory },
+        }],
+      },
+    });
+
+    // Reconcile once so platform skills and legacy mappings are already materialized, matching steady-state runtime.
+    await resources.reconcileWorkspaceSkills(workspace);
+
+    // Hold a concurrent write transaction on a second WAL connection (simulating the SQLite maintenance worker)
+    // while reconcileWorkspaceSkills runs: steady-state skill sync must be read-only and must not fail with SQLITE_BUSY.
+    const peer = createDb(dbPath);
+    peer.$client.pragma('busy_timeout = 50');
+    db.$client.pragma('busy_timeout = 50');
+    try {
+      peer.$client.exec('BEGIN IMMEDIATE');
+      await expect(resources.reconcileWorkspaceSkills(workspace)).resolves.toBeUndefined();
+      peer.$client.exec('COMMIT');
+
+      // Also advance the WAL snapshot on the peer connection right before updating coder to antigravity.
+      db.$client.pragma('busy_timeout = 5000');
+      peer.$client.exec("UPDATE workspaces SET updated_at = unixepoch() WHERE id = 'workspace_personal'");
+
+      const updated = await service.update(request, 'personal', coder.id, {
+        runtime: { kind: 'antigravity', projectDirectory: '' },
+        providerId: null,
+        model: '',
+        collaboration: {
+          ...coder.collaboration!,
+          publicModels: [],
+        },
+      });
+      expect(updated.runtime).toEqual({ kind: 'antigravity', projectDirectory: '' });
+      expect(updated.collaboration?.privateTools).toHaveLength(1);
+      expect(readFileSync(join(root, 'coder', 'AGENT.md'), 'utf8')).toContain('kind: antigravity');
+      expect(existsSync(join(root, 'coder', 'tools', 'agent_notify.yaml'))).toBe(true);
+    } finally {
+      if (peer.$client.inTransaction) peer.$client.exec('ROLLBACK');
+      peer.$client.close();
+    }
+
+    const coderRow = db.select().from(agents).where(eq(agents.id, coder.id)).get()!;
+    const collaboration = new AgentCollaborationService(db, resources, {} as never, {} as never);
+    db.insert(agentExecutions).values({
+      id: 'exec_bad_agy',
+      workspaceId: workspace,
+      agentId: coder.id,
+      status: 'running',
+      capabilitySnapshot: {
+        revision: 1,
+        agent: { ...coderRow, modelParameters: coderRow.modelParameters ?? undefined },
+        skills: [],
+        mcpServers: [],
+        modelSelection: { providerId: 'prov_invalid', model: 'gateway/model', publicModels: ['gateway/model'], modelParameters: {} },
+      },
+    }).run();
+    await expect(collaboration.run(
+      workspace,
+      'exec_bad_agy',
+      coder.id,
+      'Inspect',
+      AbortSignal.timeout(5_000),
+      undefined,
+      directory,
+    )).rejects.toThrow('Antigravity requires a local agy model ID');
+  });
 });

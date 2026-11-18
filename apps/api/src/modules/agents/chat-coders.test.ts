@@ -145,14 +145,21 @@ describe('coder runtime metrics', () => {
     expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ model: 'actual-model', totalTokens: 120 });
   });
 
-  it.each(['codex', 'claude'] as const)('reads %s launch and usage events with engine-specific accumulation across resumptions', (runtime) => {
-    db.insert(agentRuntimeSessions).values({ id: 'coder', workspaceId, runtime, resourceDirectory: '/unused', launch: runtime === 'codex' ? { executor: 'codex', commandArguments: [], model: 'captured-model' } : { executor: 'claude', commandArguments: [], baseUrl: '', model: 'captured-model' } }).run();
-    for (const [i, values] of [[120, runtime === 'codex' ? 120 : 60], [180]].entries()) {
+  it.each(['codex', 'claude', 'antigravity'] as const)('reads %s launch and usage events with engine-specific accumulation across resumptions', (runtime) => {
+    const launch = runtime === 'codex'
+      ? { executor: 'codex' as const, commandArguments: [], model: 'captured-model' }
+      : runtime === 'claude'
+        ? { executor: 'claude' as const, commandArguments: [], baseUrl: '', model: 'captured-model' }
+        : { executor: 'antigravity' as const, commandArguments: [], model: 'captured-model' };
+    db.insert(agentRuntimeSessions).values({ id: 'coder', workspaceId, runtime, resourceDirectory: '/unused', launch }).run();
+    const turns = runtime === 'codex' ? [[120, 120], [180]] : runtime === 'claude' ? [[120, 60], [180]] : [[60, 120], [180]];
+    for (const [i, values] of turns.entries()) {
       const runId = `turn-${i}`;
       db.insert(agentRuntimeRuns).values({ id: runId, sessionId: 'coder', status: i ? 'running' : 'completed', createdAt: new Date(i * 1000) }).run();
       for (const [sequence, totalTokens] of values.entries()) db.insert(agentRuntimeEvents).values({ id: `${runId}-${sequence}`, runId, sequence, data: { kind: 'activity', phase: `${runtime}.usage`, usage: { inputTokens: null, outputTokens: null, totalTokens } } }).run();
     }
-    expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ model: 'captured-model', totalTokens: runtime === 'codex' ? 180 : 360 });
+    const expectedTotal = runtime === 'codex' ? 180 : runtime === 'claude' ? 360 : 300;
+    expect(listChatCoders(db, workspaceId)[0]).toMatchObject({ model: 'captured-model', totalTokens: expectedTotal });
     db.update(agentRuntimeSessions).set({ launch: { executor: 'codex', commandArguments: [], model: null } }).where(eq(agentRuntimeSessions.id, 'coder')).run();
     expect(listChatCoders(db, workspaceId)[0]).not.toHaveProperty('model');
   });

@@ -555,7 +555,7 @@ export class WorkspaceResourcesService {
               updatedAt: skillPackage.updatedAt,
             }).run();
             transaction.insert(skillFiles).values(skillPackage.files.map((file) => ({ skillId: id, ...file }))).run();
-          });
+          }, { behavior: 'immediate' });
         } else if (changed) {
           await this.db.transaction((transaction) => {
             transaction.update(skills).set({
@@ -571,7 +571,7 @@ export class WorkspaceResourcesService {
             }).where(and(eq(skills.id, id), eq(skills.workspaceId, workspaceId))).run();
             transaction.delete(skillFiles).where(eq(skillFiles.skillId, id)).run();
             transaction.insert(skillFiles).values(skillPackage.files.map((file) => ({ skillId: id, ...file }))).run();
-          });
+          }, { behavior: 'immediate' });
         }
       } else {
         const reason = item.invalidReason ?? 'The Skill package is invalid.';
@@ -608,7 +608,7 @@ export class WorkspaceResourcesService {
               updatedAt: new Date(),
             }).where(and(eq(skills.id, id), eq(skills.workspaceId, workspaceId))).run();
             transaction.delete(skillFiles).where(eq(skillFiles.skillId, id)).run();
-          });
+          }, { behavior: 'immediate' });
         }
       }
     }
@@ -629,7 +629,7 @@ export class WorkspaceResourcesService {
         : idByName.get(skillNameKey(migration.name)) ?? migration.currentId;
       mapping.set(oldId, currentId);
       aliasNames.set(oldId, migration.name);
-      deleteIds.add(oldId);
+      if (existingById.has(oldId)) deleteIds.add(oldId);
     }
     for (const row of existingRows) {
       if (row.source !== 'local' || !readableRoots.has(row.root) || desiredIds.has(row.id)) continue;
@@ -783,8 +783,45 @@ export class WorkspaceResourcesService {
     aliases: ReadonlyMap<string, { currentSkillId: string; skillName: string }>,
     deleteIds: ReadonlySet<string>,
   ): Promise<void> {
+    const oldIds = [...mapping.keys()];
+    if (aliases.size === 0 && deleteIds.size === 0) {
+      const hasAssignmentChanges = oldIds.length > 0 && this.db.select().from(agentSkills).where(inArray(agentSkills.skillId, oldIds)).all()
+        .some((assignment) => {
+          const nextId = mapping.get(assignment.skillId);
+          return Boolean(nextId && nextId !== assignment.skillId);
+        });
+      if (!hasAssignmentChanges) {
+        const [configuration] = this.db.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspaceId)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
+        const currentSkills = this.db.select({ id: skills.id, name: skills.name, instructions: skills.instructions, root: skills.root, directory: skills.directory }).from(skills).where(eq(skills.workspaceId, workspaceId)).all();
+        const platformIds = new Set(currentSkills.filter((skill) => skill.root === 'platform' && WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.directory)).map((skill) => skill.id));
+        const hasConfigurationChanges = Boolean(configuration && !sameStringList(
+          mapSkillIds(configuration.skillIds, mapping).filter((id) => id !== 'sk_worklite_platform' && !platformIds.has(id)),
+          configuration.skillIds,
+        ));
+        if (!hasConfigurationChanges) {
+          const drafts = this.db.select().from(workflowDrafts).where(eq(workflowDrafts.workspaceId, workspaceId)).all();
+          const hasDraftChanges = drafts.some((draft) => Boolean(rewriteWorkflowSkillIds(draft.definition, mapping)));
+          if (!hasDraftChanges) {
+            const teams = this.db.select().from(coders).where(eq(coders.workspaceId, workspaceId)).all();
+            let hasTeamChanges = false;
+            if (teams.length > 0) {
+              const currentFiles = currentSkills.length === 0 ? [] : this.db.select().from(skillFiles).where(inArray(skillFiles.skillId, currentSkills.map((skill) => skill.id))).orderBy(asc(skillFiles.path)).all();
+              const currentSnapshots = new Map<string, StoredAgentTeamSkillSnapshot>();
+              for (const skill of currentSkills) currentSnapshots.set(skill.id, {
+                id: skill.id,
+                name: skill.name,
+                instructions: skill.instructions,
+                files: currentFiles.filter((file) => file.skillId === skill.id).map(({ path, content }) => ({ path, content })),
+              });
+              hasTeamChanges = teams.some((team) => team.roles.some((role) => Boolean(rewriteRoleSkillIds(role, mapping, false, currentSnapshots))));
+            }
+            if (!hasTeamChanges) return;
+          }
+        }
+      }
+    }
+
     await this.db.transaction((transaction) => {
-      const oldIds = [...mapping.keys()];
       const assignments = oldIds.length > 0
         ? transaction.select().from(agentSkills).where(inArray(agentSkills.skillId, oldIds)).all()
         : [];
@@ -840,7 +877,7 @@ export class WorkspaceResourcesService {
         }).run();
       }
       if (deleteIds.size > 0) transaction.delete(skills).where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, [...deleteIds]))).run();
-    });
+    }, { behavior: 'immediate' });
   }
 
   private async removeSkillReferences(workspaceId: string, skillIds: ReadonlySet<string>, reason: 'disk_removed' | 'user_deleted'): Promise<SkillReferenceCleanup> {
@@ -894,7 +931,7 @@ export class WorkspaceResourcesService {
         resource: skillId,
         metadata: { skillId, reason, cleaned: cleanup },
       }).run();
-    });
+    }, { behavior: 'immediate' });
     return cleanup;
   }
 

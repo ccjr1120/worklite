@@ -155,7 +155,7 @@ export class AgentsService {
           skillIds: chatSkillIds ?? previous?.skillIds ?? [],
           mcpServerIds: [],
         }).run();
-      });
+      }, { behavior: 'immediate' });
       return this.get(request, workspaceSlug, agentId);
     }
 
@@ -235,7 +235,7 @@ export class AgentsService {
 
   private mutate<T>(workspaceId: string, change: (tx: AgentFileTransaction) => T, selections?: Map<string, string[]>) {
     const catalog = agentFiles(this.db);
-    return catalog ? catalog.mutate(workspaceId, change, selections) : this.db.transaction(change);
+    return catalog ? catalog.mutate(workspaceId, change, selections) : this.db.transaction(change, { behavior: 'immediate' });
   }
 
   private requireScope(workspaceId: string, agentId: string, parentAgentId?: string) {

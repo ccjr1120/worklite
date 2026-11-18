@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { join } from 'node:path';
+import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { AntigravityService } from './antigravity.service';
+import { McpClientService } from '../mcp-servers/mcp-client.service';
+import { AntigravityService, antigravityToolSchema } from './antigravity.service';
+import { openChatRuntimeMcp } from './chat-runtime-mcp';
+import { platformInputIssues } from './platform-failure';
 import { EmptyExecutorResultError, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
-import type { McpClientService } from '../mcp-servers/mcp-client.service';
 
 const fixture = `
 const readline = require('node:readline');
@@ -105,5 +108,83 @@ describe('Antigravity ACP runtime', () => {
       launch: { executor: 'antigravity', commandArguments: [join(process.cwd(), 'missing-agy')], model: null },
     }), prepared)).rejects.toThrow('Antigravity CLI (agy) was not found');
     expect(() => service.captureLaunch('gateway/model')).toThrow('local agy model ID');
+  });
+
+  it('adapts root anyOf MCP schemas for agy toolSummary validation without weakening payload validation', async () => {
+    const adapted = antigravityToolSchema(SEND_CHAT_MESSAGE_TOOL.inputSchema);
+    expect(((adapted.properties as Record<string, Record<string, unknown>>).payload).description).toContain('result: {text, attachments?}');
+    const agyAugmented = {
+      ...adapted,
+      properties: { ...(adapted.properties as Record<string, unknown>), toolSummary: { type: 'string' } },
+      required: [...(adapted.required as string[]), 'toolSummary'],
+    };
+    expect(platformInputIssues({ format: 'result', payload: { text: 'Done' }, toolSummary: 'Deliver final result' }, agyAugmented)).toEqual([]);
+    expect(platformInputIssues({ format: 'progress', payload: { items: [{ kind: 'coder', id: 'c1', title: 'Build', status: 'running' }] }, toolSummary: 'Progress update' }, agyAugmented)).toEqual([]);
+    expect(platformInputIssues({ format: 'artifact', payload: { path: '/tmp/out.txt' }, toolSummary: 'Attach file' }, agyAugmented)).toEqual([]);
+    expect(platformInputIssues({ format: 'result', payload: { text: 'Done' }, conversationId: 'leak', toolSummary: 'Deliver' }, agyAugmented)).not.toEqual([]);
+    expect(platformInputIssues({ format: 'artifact', payload: { path: '/tmp/out.txt', toolSummary: 'nested' }, toolSummary: 'Attach file' }, agyAugmented)).not.toEqual([]);
+
+    const forwardedInputs: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const upstream = await openChatRuntimeMcp({
+      definitions: [
+        SEND_CHAT_MESSAGE_TOOL,
+        {
+          name: 'custom_summary_tool',
+          description: 'Tool that owns toolSummary.',
+          inputSchema: { type: 'object', additionalProperties: false, required: ['toolSummary'], properties: { toolSummary: { type: 'string' } } },
+        },
+      ],
+      execute: async (name, input) => {
+        forwardedInputs.push({ name, input });
+        if (name === 'send_chat_message') {
+          expect(platformInputIssues(input, SEND_CHAT_MESSAGE_TOOL.inputSchema)).toEqual([]);
+        }
+        return JSON.stringify({ ok: true });
+      },
+    }, async () => { throw new Error('Unused'); });
+
+    const mcpClient = new McpClientService();
+    const bridgedService = new AntigravityService(mcpClient);
+    const bridgeFixture = `
+const readline = require('node:readline');
+const send = (message) => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
+readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') return send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (method === 'session/new') {
+    const server = params.mcpServers[0];
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: server.headers[0].value };
+    const call = async (rpcId, rpcMethod, rpcParams) => {
+      const res = await fetch(server.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: rpcId, method: rpcMethod, params: rpcParams }) });
+      return res.json();
+    };
+    const listed = await call(1, 'tools/list', {});
+    globalThis.__listedTools = listed.result.tools;
+    await call(2, 'tools/call', { name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Bridged' }, toolSummary: 'Deliver result' } });
+    await call(3, 'tools/call', { name: 'custom_summary_tool', arguments: { toolSummary: 'Kept summary' } });
+    return send({ id, result: { sessionId: 'agy-mcp' } });
+  }
+  if (method === 'session/prompt') {
+    send({ method: 'session/update', params: { sessionId: 'agy-mcp', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(globalThis.__listedTools.map((t) => t.name)) } } } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
+  if (method === 'session/close') return send({ id, result: {} });
+});
+`;
+    try {
+      const output = await bridgedService.execute(request({
+        launch: { executor: 'antigravity', commandArguments: [process.execPath, '-e', bridgeFixture, '--'], model: null },
+      }), {
+        ...prepared,
+        mcpServers: [{ ...upstream.runtime, id: 'agent_tools', key: 'worklite_agent_tools', name: 'Assigned Agent tools', allowedTools: ['send_chat_message', 'custom_summary_tool'] }],
+      });
+      expect(JSON.parse(output)).toEqual(['send_chat_message', 'custom_summary_tool']);
+      expect(forwardedInputs).toEqual([
+        { name: 'send_chat_message', input: { format: 'result', payload: { text: 'Bridged' } } },
+        { name: 'custom_summary_tool', input: { toolSummary: 'Kept summary' } },
+      ]);
+    } finally {
+      await upstream.close();
+    }
   });
 });
