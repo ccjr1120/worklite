@@ -21,7 +21,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, coders = [], transferCoder, coderDetail, attachmentError } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -38,6 +38,8 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     if (coderDetail && (request.url.includes('/history/') || request.url.startsWith('/api/chat/project-tasks/'))) return json(response, coderDetail(request.url));
     if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
     if (request.url === '/api/health') return json(response, { status: 'ok' });
+    if (request.url === '/api/portkey-gateway/providers') return json(response, providers);
+    if (request.url === '/api/agents/agt_system_helper_chat' && request.method === 'PATCH' && updateAgent) return updateAgent(JSON.parse(body), response);
     if (request.url === '/api/agents/agt_system_helper_chat' && agent) return json(response, agent);
     if (request.url === '/api/chat/conversations' && request.method === 'POST') return json(response, { id: 'chat-1' });
     if (request.url.startsWith('/api/chat/conversations?') || request.url === '/api/chat/conversations') return json(response, { items: [{ id: 'chat-1', executionId: 'chat-1', title: '你好' }], nextCursor: null });
@@ -342,6 +344,39 @@ test('interactive model information comes from the Chat Agent API without blocki
   const ui = await interactiveFixture(t, f, [], (terminal) => { terminal.setModelInfo = (value) => { received = value; }; });
   await waitFor(() => received); assert.deepEqual(received, agent);
   assert.ok(f.calls.some((call) => call.path === '/api/agents/agt_system_helper_chat'));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('/model lists the current choice and changes the shared Chat configuration without dispatching', async (t) => {
+  const agent = { providerId: 'p_old', providerName: 'old', model: 'current', chatConfiguration: { revision: 7 } };
+  const providers = [
+    { id: 'p_old', name: 'old', status: 'connected', models: ['current'] },
+    { id: 'p_new', name: 'new', status: 'connected', models: ['org/next'] },
+    { id: 'p_off', name: 'offline', status: 'unconfigured', models: ['hidden'] },
+  ];
+  const f = await fixture(t, { agent, providers, updateAgent(body, response) {
+    Object.assign(agent, { providerId: body.providerId, providerName: 'new', model: body.model, chatConfiguration: { revision: 8 } });
+    return json(response, agent);
+  } });
+  const ui = await interactiveFixture(t, f, ['--plain']);
+  await ui.terminal.onLine('/model');
+  assert.match(ui.text(), /1\. old\/current（当前）/);
+  assert.match(ui.text(), /2\. new\/org\/next/);
+  assert.doesNotMatch(ui.text(), /offline\/hidden/);
+  await ui.terminal.onLine('/model offline/hidden');
+  assert.match(ui.text(), /未找到该模型/);
+  assert.equal(f.calls.some((call) => call.method === 'PATCH'), false);
+  // A refreshed catalog can reorder providers while the numbered list is open.
+  providers.reverse();
+  await ui.terminal.onLine('/model 2');
+  assert.match(ui.text(), /Chat 模型已切换为 new\/org\/next/);
+  assert.deepEqual(f.calls.filter((call) => call.method === 'PATCH').map((call) => call.body), [
+    { providerId: 'p_new', model: 'org/next', modelParameters: {}, expectedConfigurationRevision: 7 },
+  ]);
+  await ui.terminal.onLine('/model new/org/next');
+  assert.match(ui.text(), /当前 Chat 模型为 new\/org\/next/);
+  assert.equal(f.calls.filter((call) => call.method === 'PATCH').length, 1);
+  assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 

@@ -240,7 +240,7 @@ export class OpenTuiTerminal {
     if (!this.editor || this.closed) return;
     this.resizeEditor();
     if (this.settingText) return;
-    if (this.mode === 'sessions') { this.filterSessions(); return; }
+    if (this.picker) { this.filterPicker(); return; }
     if (this.mode === 'question') return;
     const text = this.editor.plainText;
     if (text === this.dismissedCommand) return;
@@ -259,8 +259,11 @@ export class OpenTuiTerminal {
   resizeMenu() {
     this.select.height = Math.min(Math.max(1, this.select.options.length), Math.max(1, Math.min(6, this.renderer.height - 12)));
   }
-  dismissMenu() {
+  dismissMenu({ restoreDraft = true } = {}) {
+    const picker = this.picker;
+    this.picker = null;
     this.mode = null; this.overlay.visible = false; this.editor.placeholder = 'Ask anything';
+    if (picker) this.setText(restoreDraft ? picker.draft : '');
   }
   setText(text) {
     this.settingText = true;
@@ -282,7 +285,7 @@ export class OpenTuiTerminal {
     }
     // A terminal can send text, Tab and Enter in one packet, before native content callbacks run.
     if (['return', 'tab', 'up', 'down'].includes(key.name)) {
-      if (this.mode === 'sessions') this.filterSessions();
+      if (this.picker) this.filterPicker();
       else if (!this.mode || this.mode === 'commands') this.changed();
     }
     if ((key.meta || key.option) && ['up', 'down'].includes(key.name) && this.sidebar.visible) {
@@ -301,7 +304,7 @@ export class OpenTuiTerminal {
     if (key.ctrl && key.name === 'd' && !this.editor.plainText) { stop(); this.onClose(); return; }
     if (key.name === 'escape') {
       stop();
-      if (this.mode) { if (this.mode === 'commands') this.dismissedCommand = this.editor.plainText; const picker = this.mode === 'sessions'; this.dismissMenu(); if (picker) this.setText(this.pickerDraft || ''); }
+      if (this.mode) { if (this.mode === 'commands') this.dismissedCommand = this.editor.plainText; this.dismissMenu(); }
       else if (this.busy && !this.editor.plainText) this.onInterrupt();
       return;
     }
@@ -312,7 +315,15 @@ export class OpenTuiTerminal {
     if (key.name === 'tab' && this.mode === 'commands') { stop(); const option = this.select.getSelectedOption(); if (option) this.setText(`${option.value} `); this.dismissMenu(); return; }
     if (key.name === 'return') {
       stop();
-      if (this.mode === 'sessions') { const option = this.select.getSelectedOption(); if (option) { this.dismissMenu(); this.setText(''); this.onSessionSelect(option.value); } return; }
+      if (this.picker) {
+        const option = this.select.getSelectedOption();
+        if (option) {
+          const { onSelect } = this.picker;
+          this.dismissMenu({ restoreDraft: this.mode === 'models' });
+          onSelect(option.value);
+        }
+        return;
+      }
       if (this.mode === 'question' && !this.editor.plainText.trim()) {
         const option = this.select.getSelectedOption(); if (option) { this.dismissMenu(); this.print(`> ${option.name}`); this.onLine(option.value); } return;
       }
@@ -450,6 +461,7 @@ export class OpenTuiTerminal {
     if (busy && this.mode === 'question') this.dismissMenu();
   }
   showQuestion(question, { questionShown } = {}) {
+    if (this.picker) this.dismissMenu();
     this.finish();
     const optionsText = (question.options || []).map((option, i) => `${i + 1}. ${option}`).join('\n');
     const last = this.messages.findLast((message) => message.role === 'assistant');
@@ -622,17 +634,27 @@ export class OpenTuiTerminal {
     row.output.visible = Boolean(output);
   }
   showSessions(page, { onSelect, onMore }) {
-    this.finish(); this.pickerDraft = this.editor.plainText; this.setText('');
-    this.sessionItems = page.items; this.onSessionSelect = (id) => id === '__more__' ? onMore?.() : onSelect(id);
-    this.moreSessions = Boolean(onMore); this.filterSessions();
-    this.editor.placeholder = '搜索会话…';
+    const options = page.items.map((item) => ({ name: singleLine(item.title || item.id), description: '', value: item.id, searchText: `${item.title} ${item.id}` }));
+    this.showPicker('sessions', '会话', '搜索会话…', options, (id) => id === '__more__' ? onMore?.() : onSelect(id), onMore);
   }
-  filterSessions() {
+  showModels(models, onSelect) {
+    const options = models.map(({ label, current }) => ({ name: `${label}${current ? '（当前）' : ''}`, description: '', value: label, searchText: label }));
+    this.showPicker('models', 'Chat 模型', '搜索模型…', options, onSelect);
+  }
+  showPicker(mode, title, placeholder, options, onSelect, onMore) {
+    this.finish();
+    const draft = this.picker?.draft ?? this.editor.plainText;
+    this.picker = { mode, title, options, onSelect, onMore, draft };
+    this.setText('');
+    this.editor.placeholder = placeholder;
+    this.filterPicker();
+  }
+  filterPicker() {
+    const { mode, title, options, onMore } = this.picker;
     const search = this.editor.plainText.trim().toLowerCase();
-    const options = this.sessionItems.filter((item) => `${item.title} ${item.id}`.toLowerCase().includes(search))
-      .map((item) => ({ name: terminalText(item.title || item.id).replace(/\s+/g, ' '), description: '', value: item.id }));
-    if (this.moreSessions && !search) options.push({ name: '下一页…', description: '', value: '__more__' });
-    this.openMenu('sessions', options.length ? '会话' : '', options);
+    const matches = options.filter((option) => option.searchText.toLowerCase().includes(search));
+    if (onMore && !search) matches.push({ name: '下一页…', description: '', value: '__more__' });
+    this.openMenu(mode, matches.length ? title : '', matches);
   }
   resetConversation() {
     this.draftGeneration++;

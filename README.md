@@ -44,6 +44,7 @@ worklite --help
 | `/coders` | 查看全局 coder 列表、状态和所属对话（含可供转交的序号/ID） |
 | `/transfer <coder序号或ID> <会话ID\|here>` | 将运行中的 coder 转交到指定会话或当前会话；空白当前会话会自动创建 |
 | `/history` | 查看当前对话 |
+| `/model [提供商/模型或序号]` | 打开模型选择器或直接切换 Chat 模型。设置与 Web 共用，从下一轮生效 |
 | `/status` | 查看执行状态和恢复所需的会话 ID |
 | `/cancel` | 停止当前执行 |
 | `/retry` | 重连；提交未确认时使用原 submissionId 重试，避免重复执行 |

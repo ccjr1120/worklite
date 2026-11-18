@@ -10,6 +10,7 @@ import { launchChat, RELOAD_EXIT_CODE } from './cli/launch.mjs';
 import { CliError, HELP, parseArgs } from './cli/options.mjs';
 
 const stateLabel = (view) => ({ running: '正在回复', waiting_for_input: '等待回答', completed: '已完成', failed: '失败', cancelled: '已停止' })[view?.status] || '新会话';
+const chatAgentPath = `/agents/${CHAT_AGENT_ID}`;
 
 export async function readPrompt(options, input = process.stdin, signal) {
   let piped = '';
@@ -74,6 +75,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let coders = [], coderSelection = [];
+  let modelChoices = [], modelInfoUpdated = false;
   let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
   let finish, exitCode = 0;
   const done = new Promise((resolve) => { finish = resolve; });
@@ -186,6 +188,43 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     terminal.print(formatSessions(page));
     terminal.print(`用 /resume <序号或ID> 恢复；其他渠道会话可查看，发送时受渠道限制。${page.nextCursor ? ' /more 下一页。' : ''}`);
   };
+  const selectModel = async (arg) => {
+    const [agent, providers] = await Promise.all([
+      conversation.client.request(chatAgentPath, { signal }),
+      conversation.client.request('/portkey-gateway/providers', { signal }),
+    ]);
+    if (exiting) return;
+    const choices = providers.filter((provider) => provider.status === 'connected').flatMap((provider) =>
+      provider.models.map((model) => ({
+        providerId: provider.id, model, label: `${provider.name}/${model}`,
+        current: provider.id === agent.providerId && model === agent.model,
+      })));
+    modelInfoUpdated = true;
+    terminal.setModelInfo?.(agent);
+    if (!choices.length) throw new CliError('没有可用模型。请在模型提供商页面配置模型。');
+    if (!arg) {
+      modelChoices = choices;
+      if (terminal.showModels) {
+        terminal.showModels(choices, (label) => terminal.onLine(`/model ${label}`));
+      } else {
+        terminal.print(choices.map(({ label, current }, index) => `${index + 1}. ${label}${current ? '（当前）' : ''}`).join('\n'));
+        terminal.print('用 /model <序号或提供商/模型> 切换。');
+      }
+      return;
+    }
+    const choice = /^\d+$/.test(arg)
+      ? choices.find(({ label }) => label === modelChoices[Number(arg) - 1]?.label)
+      : choices.find(({ label }) => label === arg);
+    if (!choice) throw new CliError('未找到该模型。输入 /model 查看可用模型。');
+    if (choice.current) { terminal.print(`当前 Chat 模型为 ${choice.label}。`); return; }
+    const saved = await conversation.client.request(chatAgentPath, {
+      method: 'PATCH', signal,
+      body: JSON.stringify({ providerId: choice.providerId, model: choice.model, modelParameters: {}, expectedConfigurationRevision: agent.chatConfiguration?.revision }),
+    });
+    if (exiting) return;
+    terminal.setModelInfo?.(saved);
+    terminal.print(`Chat 模型已切换为 ${choice.label}，下一轮生效。`);
+  };
   terminal.onLine = async (line) => {
     const text = line.trim();
     if (!text || exiting) return;
@@ -232,6 +271,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         terminal.print(`已转交 ${coder.id} → ${receipt.conversationId}`);
         await coderPoll.refresh({ fresh: true });
       } else if (command === '/sessions') { search = arg; await showSessions(); }
+      else if (command === '/model') await selectModel(arg);
       else if (command === '/more') { if (page?.nextCursor) await showSessions(page.nextCursor); else terminal.print('没有下一页。'); }
       else if (command === '/history') {
         if (!conversation.id) terminal.print('当前是新会话。');
@@ -295,8 +335,8 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (conversation.view) { terminal.print('已恢复上次会话。'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
     terminal.start();
     if (terminal.setModelInfo) {
-      void conversation.client.request(`/agents/${CHAT_AGENT_ID}`, { signal, timeout: 5000 })
-        .then((agent) => terminal.setModelInfo(agent)).catch(() => {});
+      void conversation.client.request(chatAgentPath, { signal, timeout: 5000 })
+        .then((agent) => { if (!modelInfoUpdated && !exiting) terminal.setModelInfo(agent); }).catch(() => {});
     }
     if (conversation.id) watch();
     if (prompt) { terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }

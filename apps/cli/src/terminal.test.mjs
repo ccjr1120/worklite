@@ -176,6 +176,21 @@ test('slash menu filters commands and supports arrows, Tab and Enter', () => scr
   await mockInput.typeText('/'); mockInput.pressArrow('down'); mockInput.pressEnter(); expect(lines.at(-1)).toBe('/new');
 }));
 
+test('model picker filters by provider and model and preserves the draft on selection or Escape', () => screen(async ({ mockInput, ui, lines, flush, captureCharFrame }) => {
+  const models = [{ label: 'codex/current', current: true }, { label: 'antigravity/gemini-one' }, { label: 'antigravity/gemini-two' }];
+  const selected = [];
+  const open = () => ui.showModels(models, (model) => selected.push(model));
+  await mockInput.typeText('/mod'); mockInput.pressEnter();
+  expect(lines).toEqual(['/model']);
+  await mockInput.typeText('保留草稿');
+  open(); await flush();
+  expect(captureCharFrame()).toContain('codex/current（当前）');
+  await mockInput.typeText('antigravity'); mockInput.pressArrow('down'); mockInput.pressEnter();
+  expect(selected).toEqual(['antigravity/gemini-two']); expect(ui.editor.plainText).toBe('保留草稿');
+  open(); await mockInput.typeText('current'); mockInput.pressEscape(); await delay(80);
+  expect(ui.mode).toBeNull(); expect(ui.editor.plainText).toBe('保留草稿');
+}));
+
 test('busy Enter submits while draft Escape, empty Escape and Ctrl+D retain their behavior', () => screen(async ({ mockInput, ui, lines }) => {
   let interrupts = 0, exits = 0; ui.onInterrupt = () => interrupts++; ui.onClose = () => exits++;
   ui.setBusy(true); await mockInput.typeText('稍后发送'); mockInput.pressEnter(); expect(lines).toEqual(['稍后发送']); expect(ui.editor.plainText).toBe('');
