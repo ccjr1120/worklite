@@ -1,4 +1,3 @@
-export const completedAgentLimit = 8;
 const terminalStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
 const activeStatuses = new Set(['running', 'waiting_for_input', 'waiting_for_recovery', 'paused']);
 
@@ -26,12 +25,13 @@ export function executionAgents(view) {
         model: task.launch?.model || task.model, status: task.status, stage: task.stage, progress: task.progressText, task: task.goal, finishedAt: task.updatedAt });
     }
   }
-  const all = [...agents.values()];
-  // Snapshots contain the conversation's history. Keep active runs, then the newest
-  // eight settled runs; no timer removes the only evidence of a finished task.
-  const completed = all.filter((agent) => terminalStatuses.has(agent.status)).reverse()
-    .sort((a, b) => (Date.parse(b.finishedAt) || 0) - (Date.parse(a.finishedAt) || 0)).slice(0, completedAgentLimit);
-  return [...all.filter((agent) => activeStatuses.has(agent.status)), ...completed];
+  return [...agents.values()];
+}
+
+export function completedAgents(agents) {
+  const completionTime = (agent) => Date.parse(agent.finishedAt ?? agent.updatedAt) || 0;
+  return agents.filter((agent) => agent.status === 'completed' || agent.status === 'succeeded').reverse()
+    .sort((a, b) => completionTime(b) - completionTime(a));
 }
 
 const statuses = { running: '处理中', waiting_for_input: '等待输入', waiting_for_recovery: '等待恢复', paused: '已暂停', completed: '已完成', succeeded: '已完成', failed: '失败', cancelled: '已取消' };

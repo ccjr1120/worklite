@@ -1,12 +1,5 @@
-import { agentStateText, completedAgentLimit } from './agents.mjs';
+import { agentStateText } from './agents.mjs';
 import { terminalText } from './terminal.mjs';
-
-export function visibleCoders(items) {
-  const terminal = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
-  const active = items.filter((item) => !terminal.has(item.status));
-  const settled = items.filter((item) => terminal.has(item.status)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, completedAgentLimit);
-  return [...active, ...settled];
-}
 
 export function formatCoders(items) {
   const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();

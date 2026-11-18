@@ -6,7 +6,7 @@ import {
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
-import { agentDetails, agentMetrics, agentStateText, executionAgents } from '../../../scripts/cli/agents.mjs';
+import { agentDetails, agentMetrics, agentStateText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 
 const palette = {
@@ -19,6 +19,8 @@ const settledStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled'
 const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ │', '    │  ╰─╯  │', '    ╰───┬───╯', '      ──┴──  ✧'].join('\n');
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const maxImageBytes = 10 * 1024 * 1024;
+const maxCompletedTaskRows = 5;
+const singleLine = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
 // Keep its selection/navigation behavior, but paint single-line choices edge to edge.
@@ -139,16 +141,27 @@ export class OpenTuiTerminal {
     this.coderDetailState = new TextRenderable(r, { fg: c.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
     this.agentDetailScroll.add(this.coderDetailState);
     this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
-    this.agentEmpty = new BoxRenderable(r, { flexGrow: 1, height: '100%', alignItems: 'center', justifyContent: 'center' });
+    this.agentEmpty = new BoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' });
     this.agentEmpty.add(new TextRenderable(r, { content: coderEmptyArt, fg: c.accent, width: 15, height: 5, wrapMode: 'none', selectable: false }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.agentList.add(this.agentScroll); this.agentColumns.add(this.agentEmpty); this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
+    this.completedTasks = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, visible: false });
+    this.completedTasks.add(new TextRenderable(r, { content: 'Completed Tasks', fg: c.accent, attributes: 1, height: 1, flexShrink: 0 }));
+    this.completedTaskScroll = new ScrollBoxRenderable(r, { width: '100%', flexShrink: 0,
+      scrollbarOptions: { visible: false }, contentOptions: { flexDirection: 'column' },
+    });
+    this.completedTaskLabels = new TextRenderable(r, { width: '100%', flexShrink: 0, fg: c.muted,
+      wrapMode: 'none', selectable: false,
+    });
+    this.completedTaskScroll.add(this.completedTaskLabels);
+    this.completedTasks.add(this.completedTaskScroll);
+    this.agentList.add(this.agentScroll); this.agentList.add(this.agentEmpty); this.agentList.add(this.completedTasks);
+    this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
     this.sidebar.add(this.agentColumns); this.body.add(this.sidebar, 0);
     // The composer owns keyboard input, including menu and scroll navigation.
     // Keep mouse selection and scrolling without OpenTUI auto-focusing these views.
-    for (const view of [this.scroll, this.queueScroll, this.agentScroll, this.agentDetailScroll, this.select]) view.focusable = false;
+    for (const view of [this.scroll, this.queueScroll, this.agentScroll, this.agentDetailScroll, this.completedTaskScroll, this.select]) view.focusable = false;
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.pasteListener = (event) => {
@@ -182,15 +195,23 @@ export class OpenTuiTerminal {
   }
   resize() {
     if (this.closed) return;
-    this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0) && this.renderer.width >= 100 && this.renderer.height >= 8;
     const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
     this.sidebarWidth = expanded ? Math.min(92, Math.floor(this.renderer.width * 0.5)) : Math.min(42, Math.floor(this.renderer.width * 0.36));
     this.sidebar.width = this.sidebarWidth;
-    this.agentList.visible = !this.agentEmpty.visible;
+    this.agentScroll.visible = !this.agentEmpty.visible;
     this.agentDetailScroll.visible = expanded && !this.agentEmpty.visible;
     this.agentMetrics.visible = !expanded && Boolean(this.agentMetrics.content) && this.renderer.height >= 12;
-    this.agentList.width = expanded ? 32 : this.sidebarWidth - 1;
-    this.agentList.border = expanded ? ['right'] : []; this.agentList.borderColor = this.colors.border;
+    this.agentList.width = this.agentDetailScroll.visible ? 32 : this.sidebarWidth - 1;
+    this.agentList.border = this.agentDetailScroll.visible ? ['right'] : []; this.agentList.borderColor = this.colors.border;
+    this.completedTasks.width = expanded ? 31 : '100%';
+    const metricsHeight = this.agentMetrics.visible ? 2 : 0;
+    const runningHeight = this.agentEmpty.visible ? 1 : 3;
+    const availableHeight = this.renderer.height - metricsHeight - runningHeight - 2;
+    const completedHeight = Math.max(0, Math.min(maxCompletedTaskRows, this.completedTaskCount, availableHeight));
+    this.completedTaskScroll.height = completedHeight;
+    this.completedTasks.visible = completedHeight > 0;
+    this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
+      && this.renderer.width >= 100 && this.renderer.height >= 8;
     const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0);
     const art = bannerLines(width);
     const depth = bannerDepth({ ...this.bannerSettings, capabilities: this.renderer.capabilities });
@@ -470,8 +491,13 @@ export class OpenTuiTerminal {
   }
   renderAgents(agents) {
     if (this.closed) return;
-    // Both global coder polls and restored conversation snapshots include history.
-    // Running Task shows live work; keep historical records available to /coders.
+    const labels = completedAgents(agents).map((agent) => singleLine(agent.task) || singleLine(agent.name) || singleLine(agent.id));
+    const history = labels.join('\n');
+    this.completedTaskCount = labels.length;
+    if (this.completedTaskLabels.content !== history) {
+      this.completedTaskLabels.content = history;
+      this.completedTaskLabels.height = labels.length;
+    }
     agents = agents.filter((agent) => !settledStatuses.has(agent.status));
     const c = this.colors;
     this.agents = agents;
@@ -495,14 +521,12 @@ export class OpenTuiTerminal {
         row = { box, line, dot, title, detail, owner }; this.agentRows.set(agent.id, row);
         box.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectAgent(agent.id); } };
       }
-      const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
-      row.title.content = [clean(agent.name), clean(agent.task)].filter(Boolean).join(' · ');
-      row.detail.content = clean(agentStateText(agent));
-      row.owner.content = clean(agent.conversationTitle || agent.conversationId || '未绑定对话');
-      const color = agent.status === 'failed' ? c.error : agent.status === 'cancelled' ? c.warning
-        : ['completed', 'succeeded'].includes(agent.status) ? '#91d69a'
-          : agent.status !== 'running' ? '#d5a9eb'
-            : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
+      const task = singleLine(agent.task), progress = singleLine(agent.progress);
+      row.title.content = [singleLine(agent.name), task].filter(Boolean).join(' · ');
+      row.detail.content = singleLine(agentStateText({ ...agent, task: undefined, progress: progress === task ? undefined : progress }));
+      row.owner.content = singleLine(agent.conversationTitle || agent.conversationId || '未绑定对话');
+      const color = agent.status !== 'running' ? '#d5a9eb'
+        : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
       row.dot.fg = this.noColor ? c.text : color;
       // Reorder retained nodes in the same frame; keep their identity and input focus.
       const index = agents.indexOf(agent);

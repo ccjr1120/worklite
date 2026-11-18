@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { formatCoders, pollCoderDetail, pollCoders, visibleCoders } from './coders.mjs';
+import { formatCoders, pollCoderDetail, pollCoders } from './coders.mjs';
 
 const coder = (id, status = 'running', conversationId = 'chat-a') => ({ id, kind: 'execution', name: 'Coder', conversationId, conversationTitle: '标题', status, updatedAt: `2026-11-17T00:00:${String(id).padStart(2, '0')}Z` });
-test('workspace presentation keeps all active coders across chats and the newest eight settled records', () => {
-  const items = [coder('active-a'), coder('active-b', 'waiting_for_input', 'chat-b'), ...Array.from({ length: 12 }, (_, i) => coder(i, 'completed'))];
-  assert.deepEqual(visibleCoders(items).map((item) => item.id), ['active-a', 'active-b', 11, 10, 9, 8, 7, 6, 5, 4]);
+test('workspace coder output includes status and conversation', () => {
   assert.match(formatCoders([coder('id')]), /1\. id {2}Coder · 处理中\n {3}标题 \(chat-a\)/);
 });
 

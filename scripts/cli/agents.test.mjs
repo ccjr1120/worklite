@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { executionAgents, agentStateText, completedAgentLimit, agentDetails } from './agents.mjs';
+import { executionAgents, agentStateText, completedAgents, agentDetails } from './agents.mjs';
 
 const invocation = (runId, status, name = '开发 Agent') => ({ id: `call-${runId}`, status: 'completed',
   agentInvocation: { agentId: 'developer', agentName: name, runId, status, phase: 'skill' } });
@@ -13,13 +13,13 @@ test('agent membership follows execution state, including background runs after 
     { projectTask: { id: 'legacy', status: 'running', executor: 'codex', stage: 'working', progressText: '正在验证' } },
   ] };
   assert.deepEqual(executionAgents(view).map(({ id, status }) => ({ id, status })), [
-    { id: 'one', status: 'running' }, { id: 'two', status: 'waiting_for_input' }, { id: 'three', status: 'paused' }, { id: 'legacy', status: 'running' }, { id: 'six', status: 'cancelled' }, { id: 'five', status: 'failed' }, { id: 'four', status: 'completed' },
+    { id: 'one', status: 'running' }, { id: 'two', status: 'waiting_for_input' }, { id: 'three', status: 'paused' }, { id: 'four', status: 'completed' }, { id: 'five', status: 'failed' }, { id: 'six', status: 'cancelled' }, { id: 'legacy', status: 'running' },
   ]);
   assert.equal(executionAgents(view).find((agent) => agent.id === 'legacy').progress, '正在验证');
   assert.deepEqual(executionAgents(null), []);
   for (const status of ['running', 'waiting_for_input', 'waiting_for_recovery', 'paused']) {
     assert.deepEqual(executionAgents({ id: 'chat', status, phase: 'model' }), []);
-    assert.deepEqual(executionAgents({ ...view, status }).map((agent) => agent.id), ['one', 'two', 'three', 'legacy', 'six', 'five', 'four']);
+    assert.deepEqual(executionAgents({ ...view, status }).map((agent) => agent.id), ['one', 'two', 'three', 'four', 'five', 'six', 'legacy']);
   }
 });
 
@@ -43,15 +43,14 @@ test('legacy invocations fall back to tool state, while project tasks keep their
 });
 
 
-test('completed history is bounded, newest first, stable on repeated snapshots and never evicts active runs', () => {
+test('completed history orders all successes newest first and excludes failures', () => {
   const calls = Array.from({ length: 15 }, (_, i) => invocation(String(i), 'completed'));
-  const view = { toolCalls: [invocation('active', 'running'), ...calls] };
-  const agents = executionAgents(view);
-  assert.equal(agents.length, completedAgentLimit + 1);
-  assert.deepEqual(agents.map((agent) => agent.id), ['active', '14', '13', '12', '11', '10', '9', '8', '7']);
-  assert.deepEqual(executionAgents(view), agents);
+  const failures = Array.from({ length: 10 }, (_, i) => invocation(`failed-${i}`, 'failed'));
+  const view = { toolCalls: [invocation('active', 'running'), ...calls, ...failures] };
+  const recent = () => completedAgents(executionAgents(view)).map((agent) => agent.id);
+  assert.deepEqual(recent(), Array.from({ length: 15 }, (_, index) => String(14 - index)));
   calls[0].agentInvocation.finishedAt = '2026-11-17T03:00:00Z';
-  assert.equal(executionAgents(view)[1].id, '0');
+  assert.deepEqual(recent().slice(0, 5), ['0', '14', '13', '12', '11']);
 });
 
 test('activity wording uses real tool detail, then progress, phase and task with neutral fallback', () => {

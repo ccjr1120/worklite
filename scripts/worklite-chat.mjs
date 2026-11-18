@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { formatCoders, pollCoderDetail, pollCoders, visibleCoders } from './cli/coders.mjs';
+import { formatCoders, pollCoderDetail, pollCoders } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
@@ -136,7 +136,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     (id, detail, kind) => terminal.setCoderDetail(id, detail, kind),
     { signal, onError: (id) => terminal.setCoderDetailError?.(id) }) : null;
   terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
-  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(visibleCoders(items)); }, { signal });
+  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal });
   const exit = () => { if (exiting) return; exiting = true; coderPoll.stop(); detailPoll?.stop(); stopWatch(); terminal.close(); finish(); };
   const send = async (text, extra) => {
     queuePaused = false; setBusy(true); questionSignature = '';
