@@ -30,9 +30,14 @@ vi.mock('@/api/queries', () => ({
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
+const startAntigravityLogin = vi.hoisted(() => vi.fn(async () => ({
+  authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+  sessionId: 'antigravity-session',
+})));
+const antigravityLoginStatus = vi.hoisted(() => vi.fn(async () => ({ status: 'connected' })));
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
-  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels },
+  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels, startAntigravityLogin, antigravityLoginStatus },
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
@@ -117,6 +122,23 @@ describe('model providers page', () => {
       name: 'antigravity',
       models: ['gemini-4-hydrogen'],
     }));
+  });
+
+  it('shows a link when the Google popup is blocked and reports the authorization result', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      renderPage();
+      fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.click(dialog.getByRole('button', { name: '使用 Antigravity（CLIProxyAPI）' }));
+      fireEvent.click(dialog.getByRole('button', { name: '登录 Google' }));
+      expect(await dialog.findByRole('link', { name: '打开 Google 授权页' }))
+        .toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/v2/auth');
+      await dialog.findByText('Antigravity 已授权。', {}, { timeout: 3_000 });
+      expect(antigravityLoginStatus).toHaveBeenCalledWith('antigravity-session');
+    } finally {
+      open.mockRestore();
+    }
   });
 
 });

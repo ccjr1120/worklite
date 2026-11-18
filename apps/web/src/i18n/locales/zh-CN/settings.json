@@ -37,6 +37,15 @@
     "createTitle": "创建模型提供商",
     "createDescription": "配置上游接口并安全保存敏感信息。密钥和 Header 值之后不会再次显示。",
     "useAntigravityPreset": "使用 Antigravity（CLIProxyAPI）",
+    "antigravity": {
+      "signIn": "登录 Google",
+      "openGoogle": "打开 Google 授权页",
+      "starting": "正在发起 Antigravity 授权…",
+      "pending": "等待 Google 授权…",
+      "connected": "Antigravity 已授权。",
+      "failed": "Antigravity 授权失败，请重试。",
+      "expired": "授权已过期，请重新登录。"
+    },
     "name": "提供商名称",
     "namePlaceholder": "OpenAI",
     "protocol": "协议",

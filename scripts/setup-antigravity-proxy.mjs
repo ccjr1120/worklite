@@ -6,11 +6,20 @@ import { fileURLToPath } from 'node:url';
 const directory = fileURLToPath(new URL('../.data/cliproxyapi', import.meta.url));
 const configPath = join(directory, 'config.yaml');
 
+async function installFile(stagingDirectory, name, content) {
+  const stagedPath = join(stagingDirectory, name);
+  await writeFile(stagedPath, content, { mode: 0o600 });
+  try {
+    await link(stagedPath, join(directory, name));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+}
+
 await mkdir(join(directory, 'auth'), { recursive: true, mode: 0o700 });
 const stagingDirectory = await mkdtemp(join(directory, 'setup-'));
 try {
-  const stagedConfig = join(stagingDirectory, 'config.yaml');
-  await writeFile(stagedConfig, `config-version: 8
+  await installFile(stagingDirectory, 'config.yaml', `config-version: 8
 server:
   port: 8317
 management:
@@ -20,12 +29,8 @@ access:
     - "worklite-${randomBytes(32).toString('hex')}"
 oauth:
   auth-dir: /root/.cli-proxy-api
-`, { mode: 0o600 });
-  try {
-    await link(stagedConfig, configPath);
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-  }
+`);
+  await installFile(stagingDirectory, 'management.env', `MANAGEMENT_PASSWORD=worklite-${randomBytes(32).toString('hex')}\n`);
 } finally {
   await rm(stagingDirectory, { recursive: true });
 }

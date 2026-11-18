@@ -3,6 +3,8 @@ name: worklite-antigravity
 services:
   cli-proxy-api:
     image: eceasy/cli-proxy-api:v8.0.77
+    env_file:
+      - ../../.data/cliproxyapi/management.env
     ports:
       - '127.0.0.1:8317:8317'
     volumes:

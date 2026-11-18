@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
 import { PortkeyGatewayService } from './portkey-gateway.service';
+import { AntigravityAuthService } from './antigravity-auth.service';
 import type { CodexAccountUsageSnapshot, CodexRateLimitSnapshot, CreateModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, PortkeyGatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
@@ -47,7 +48,7 @@ function statsGroupBy(value: unknown): GatewayStatsGroupBy | undefined {
 
 @Controller('portkey-gateway')
 export class PortkeyGatewayController {
-  constructor(private readonly gateway: PortkeyGatewayService) {}
+  constructor(private readonly gateway: PortkeyGatewayService, private readonly antigravityAuth: AntigravityAuthService) {}
 
   @Get()
   get() {
@@ -108,6 +109,16 @@ export class PortkeyGatewayController {
   @Post('codex/auth/login')
   codexAuthLogin() {
     return this.gateway.startCodexLogin();
+  }
+
+  @Post('antigravity/auth/login')
+  antigravityAuthLogin() {
+    return this.antigravityAuth.startLogin();
+  }
+
+  @Get('antigravity/auth/status/:sessionId')
+  antigravityAuthStatus(@Param('sessionId') sessionId: string) {
+    return this.antigravityAuth.status(sessionId);
   }
 
   @Post('codex/accounts/import')

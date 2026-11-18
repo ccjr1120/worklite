@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
+import { AntigravityLogin } from '@/components/antigravity-login';
 import { PasswordInput } from '@/components/password-input';
 import { StatusBadge } from '@/components/status-badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -36,6 +37,7 @@ import { GatewayStatistics } from '@/features/logs/gateway-statistics';
 import { GatewayRequestLogs, type RequestLogFilters } from '@/features/logs/request-logs';
 
 type ProviderActivity = { provider: ModelProviderView; from: string; to: string; model?: string; statusClass?: RequestLogFilters['statusClass'] };
+const antigravityBaseURL = 'http://127.0.0.1:8317/v1';
 
 type ModelProvidersSearch = {
   provider?: string;
@@ -335,7 +337,7 @@ function ModelProvidersPage() {
     openCreate();
     setName('antigravity');
     setProtocol('openai/chat');
-    setBaseURL('http://127.0.0.1:8317/v1');
+    setBaseURL(antigravityBaseURL);
   }
 
   function openEdit(provider: ModelProviderView) {
@@ -624,6 +626,7 @@ function ModelProvidersPage() {
               {t('providers.useAntigravityPreset')}
             </Button>
           ) : null}
+          {dialog && protocol === 'openai/chat' && baseURL.trim().replace(/\/+$/, '') === antigravityBaseURL ? <AntigravityLogin /> : null}
           <Field label={t('providers.name')} htmlFor="provider-name"><Input id="provider-name" autoComplete="off" placeholder={t('providers.namePlaceholder')} value={name} onChange={(event) => setName(event.target.value)} disabled={providerBusy} /></Field>
           <Field label={t('providers.baseURL')} htmlFor="provider-base-url" hint={t('providers.baseURLHint')}><Input id="provider-base-url" autoComplete="off" placeholder={t('providers.baseURLPlaceholder')} value={baseURL} onChange={(event) => setBaseURL(event.target.value)} /></Field>
           <Field label={t('providers.protocol')} htmlFor="provider-protocol" error={protocolError}>
