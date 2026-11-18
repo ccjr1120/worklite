@@ -331,6 +331,13 @@ function ModelProvidersPage() {
     setDialog({ mode: 'create' });
   }
 
+  function applyAntigravityPreset() {
+    openCreate();
+    setName('antigravity');
+    setProtocol('openai/chat');
+    setBaseURL('http://127.0.0.1:8317/v1');
+  }
+
   function openEdit(provider: ModelProviderView) {
     setName(provider.name);
     setApiKey(provider.apiKey);
@@ -612,10 +619,15 @@ function ModelProvidersPage() {
             <DialogDescription>{t(dialog?.mode === 'edit' ? 'providers.editDescription' : 'providers.createDescription')}</DialogDescription>
           </DialogHeader>
           {providerError ? <p className="text-[13px] text-danger" role="alert">{providerError}</p> : null}
+          {dialog?.mode === 'create' ? (
+            <Button variant="secondary" size="compact" className="justify-self-start" onClick={applyAntigravityPreset} disabled={providerBusy || modelsBusy}>
+              {t('providers.useAntigravityPreset')}
+            </Button>
+          ) : null}
           <Field label={t('providers.name')} htmlFor="provider-name"><Input id="provider-name" autoComplete="off" placeholder={t('providers.namePlaceholder')} value={name} onChange={(event) => setName(event.target.value)} disabled={providerBusy} /></Field>
           <Field label={t('providers.baseURL')} htmlFor="provider-base-url" hint={t('providers.baseURLHint')}><Input id="provider-base-url" autoComplete="off" placeholder={t('providers.baseURLPlaceholder')} value={baseURL} onChange={(event) => setBaseURL(event.target.value)} /></Field>
           <Field label={t('providers.protocol')} htmlFor="provider-protocol" error={protocolError}>
-            <Select value={protocol || undefined} onValueChange={(value) => { setProtocol(value as ModelProviderProtocol); setProtocolError(''); }}>
+            <Select value={protocol} onValueChange={(value) => { setProtocol(value as ModelProviderProtocol); setProtocolError(''); }}>
               <SelectTrigger id="provider-protocol" aria-invalid={Boolean(protocolError)}><SelectValue placeholder={t('providers.protocolPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="openai/chat">openai/chat</SelectItem>

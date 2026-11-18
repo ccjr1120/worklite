@@ -29,7 +29,11 @@ vi.mock('@/api/queries', () => ({
 }));
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
-vi.mock('@/api/client', () => ({ ApiError: class extends Error {}, api: { saveModelProvider: createProvider } }));
+const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
+vi.mock('@/api/client', () => ({
+  ApiError: class extends Error {},
+  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels },
+}));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
 vi.mock('@/components/workspace/workspace-chrome', () => ({ WorkspaceChrome: () => null }));
@@ -89,6 +93,30 @@ describe('model providers page', () => {
     fireEvent.click(screen.getByRole('option', { name: 'codex/responses' }));
     fireEvent.click(within(dialog).getByRole('button', { name: '创建提供商' }));
     await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', expect.objectContaining({ name: 'custom-codex', protocol: 'codex/responses', apiKey: undefined })));
+  });
+
+  it('discovers models and saves Antigravity through the CLIProxyAPI preset', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: '使用 Antigravity（CLIProxyAPI）' }));
+
+    const baseURL = 'http://127.0.0.1:8317/v1';
+    expect(dialog.getByLabelText('提供商名称')).toHaveValue('antigravity');
+    expect(dialog.getByLabelText('Base URL')).toHaveValue(baseURL);
+    expect(dialog.getByRole('combobox')).toHaveTextContent('openai/chat');
+    fireEvent.change(dialog.getByLabelText('API 密钥'), { target: { value: 'worklite-test' } });
+    fireEvent.click(dialog.getByRole('button', { name: '获取模型' }));
+
+    const upstream = { protocol: 'openai/chat', baseURL, apiKey: 'worklite-test' };
+    expect(discoverModels).toHaveBeenCalledWith(upstream);
+    await dialog.findByText('gemini-4-hydrogen');
+    fireEvent.click(dialog.getByRole('button', { name: '创建提供商' }));
+    await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', {
+      ...upstream,
+      name: 'antigravity',
+      models: ['gemini-4-hydrogen'],
+    }));
   });
 
 });

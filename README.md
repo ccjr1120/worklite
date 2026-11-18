@@ -159,6 +159,24 @@ Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求�
 
 `codex/responses` Provider 反代与 Codex App Server / Claude Agent SDK 引擎运行时共存。Provider 页面可创建该协议，也可通过 Codex 账号池登录或导入 OAuth 账号；账号连接后会自动同步默认 `codex` Provider 及模型目录。反代转发 Responses、模型发现和图片生成，在上游边界把 `service_tier: "fast"` 转为 `priority`。已存在及新建的活动 Provider 不会再被启动迁移删除或强制切换运行时；旧退役身份、已完成的迁移标记和已经切换到引擎的配置继续保留。尚未完成的退役身份迁移仍修正 Chat、Agent、版本、执行快照及 Agent 文件配置；保留历史消息、工具证据及引擎支持的推理强度/服务档位；旧 Provider 请求 JSON 参数不适用于引擎，迁移时移除。拥有子 Agent 或能力工具的旧 Agent 通过受限 MCP 保留其委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
 
+### Antigravity（CLIProxyAPI）
+
+WorkLite 可以通过独立的 CLIProxyAPI 服务使用 Antigravity 模型。首次在运行 WorkLite 网关的主机上，从项目根目录执行以下命令，需要 Docker Compose。
+
+```sh
+node scripts/setup-antigravity-proxy.mjs
+docker compose -f infra/docker/cliproxyapi.compose.yaml run --rm \
+  -p 127.0.0.1:51121:51121 cli-proxy-api \
+  ./CLIProxyAPI --antigravity-login --no-browser
+docker compose -f infra/docker/cliproxyapi.compose.yaml up -d
+```
+
+登录命令会打印授权网址。用同一台机器上的浏览器完成 Google 登录，待命令退出后启动服务。代理监听 `127.0.0.1:8317`，OAuth 回调端口 `51121` 仅在登录时开放。生成的配置和 OAuth 凭据保存在 `.data/cliproxyapi`，重复执行初始化会沿用现有配置和密钥。
+
+在 WorkLite 打开「模型提供商 → 创建提供商 → 使用 Antigravity（CLIProxyAPI）」，填入 `.data/cliproxyapi/config.yaml` 中 `access.api-keys` 的客户端密钥，点击「获取模型」并保存。随后可在 Chat 选择该提供商的模型。已有 CLIProxyAPI 实例可直接使用同一预设，把 Base URL 改为 WorkLite 网关可访问的地址并保留 `/v1` 后缀。
+
+Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝请求或停用该账号的 Antigravity 访问。 [CLIProxyAPI 登录文档](https://help.router-for.me/configuration/provider/antigravity) · [Google Antigravity 服务条款](https://antigravity.google/terms)
+
 验证：`pnpm typecheck`；构建使用 `pnpm --filter @portkey-ai/gateway build`、API 的 `nest build --builder webpack --webpackPath webpack.config.js` 和 Web 的 `vite build`。可选真实引擎冒烟：设置 `WORKLITE_LIVE_CODEX_SMOKE=1` 运行 `chat-runtime-live.smoke.test.ts`；设置 `WORKLITE_LIVE_CLAUDE_MODEL=<Provider名>/<模型>` 运行 `chat-runtime-claude-live.smoke.test.ts`。两者均只调用临时 MCP 工具，不改项目代码。
 
 微信私聊在 Chat 的“渠道”中配置。公众号登录在具备 `wechat-official-account/publish` 能力的 Agent 配置页管理，公众号会话仍由工作区共享。数据库升级会将微信凭据和连接状态从旧插件表迁移到渠道表，保留公众号会话和历史记录；独立 Codex CLI Chat 已移除。

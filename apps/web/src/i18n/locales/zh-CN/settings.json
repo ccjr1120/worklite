@@ -36,6 +36,7 @@
     "search": "搜索提供商",
     "createTitle": "创建模型提供商",
     "createDescription": "配置上游接口并安全保存敏感信息。密钥和 Header 值之后不会再次显示。",
+    "useAntigravityPreset": "使用 Antigravity（CLIProxyAPI）",
     "name": "提供商名称",
     "namePlaceholder": "OpenAI",
     "protocol": "协议",
