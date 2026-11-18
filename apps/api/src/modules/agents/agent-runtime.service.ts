@@ -186,7 +186,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
               ...(activity.summary ? { summary: activity.summary } : {}), ...(activity.text ? { text: activity.text } : {}), ...(request.runtime === 'antigravity' ? { input: activity.input, output: activity.output } : {}), ...(activity.status ? { status: activity.status } : {}) });
           await request.onEvent?.(activity);
         },
-        onQuestion: (question) => this.ask(request, runId, question, event),
+        onQuestion: (question, options) => this.ask(request, runId, question, event, 'question', { options: options ?? [] }),
         onApproval: async (description) => {
           const answer = await this.ask(request, runId, `${description}\nReply approve / 同意 to allow this operation, or decline / 拒绝 to deny it.`, event, 'approval');
           return ['approve', 'yes', '同意', '确认', '允许'].includes(answer.trim().toLowerCase());

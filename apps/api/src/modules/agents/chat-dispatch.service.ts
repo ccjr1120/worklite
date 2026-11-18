@@ -109,6 +109,7 @@ export class ChatDispatchService {
         }
         else if (!current) await this.executions.create(request, 'personal', CHAT_AGENT_ID, { message: input.message }, accept);
         else if (current.status === 'waiting_for_input' && current.pendingQuestion && input.questionId === current.pendingQuestion.id) await this.executions.answer(request, 'personal', CHAT_AGENT_ID, current.id, { questionId: current.pendingQuestion.id, answer: input.message, recoveryDecision: input.recoveryDecision }, accept);
+        else if (input.questionId) throw new ConflictException('This question is no longer pending.');
         else if (current.status === 'waiting_for_input') throw new ConflictException('A pending answer required before queued messages can continue.');
         else await this.executions.continue(request, 'personal', CHAT_AGENT_ID, current.id, { message: input.message }, accept);
       }

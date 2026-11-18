@@ -1,5 +1,5 @@
 import { decryptSecret } from '../connections/connection-secrets';
-import { ChatMessageChannelService } from './chat-message-channel.service';
+import { ChatMessageChannelService, type WaitForChatQuestionSlot } from './chat-message-channel.service';
 import { chatDeliveryPolicy } from './chat-delivery-policy';
 import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
@@ -176,7 +176,7 @@ export class AgentCollaborationService {
     return [...directory.values()];
   }
 
-  async run(workspaceId: string, executionId: string, agentId: string, task: unknown, signal: AbortSignal, onTextDelta?: (delta: string) => void | Promise<void>, projectDirectory?: string, rootToolCallId?: string, preferredRootRunId?: string): Promise<string> {
+  async run(workspaceId: string, executionId: string, agentId: string, task: unknown, signal: AbortSignal, onTextDelta?: (delta: string) => void | Promise<void>, projectDirectory?: string, rootToolCallId?: string, preferredRootRunId?: string, waitForQuestionSlot?: WaitForChatQuestionSlot): Promise<string> {
     const owner = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).get();
     if (!owner) throw new NotFoundException('Agent execution not found.');
     const cleaned = normalizeAgentModelMessages(owner.modelMessages);
@@ -424,7 +424,9 @@ export class AgentCollaborationService {
       const evidence = () => [...toolActivities, ... this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all().filter((call) => object(call.input).__agentRunId === runId).map((call) => ({ callId: call.id, toolName: call.mcpToolName, status: call.status, output: call.output, commandExecutionId: call.commandExecutionId }))];
       let lastOutputAt = 0;
       const thinking = () => report({ phase: 'model' });
-      const delivery = this.chatMessages.forTurn({ workspaceId, executionId, agentName: agent.name }, signal);
+      const bridgeLifetime = new AbortController();
+      const toolSignal = AbortSignal.any([signal, bridgeLifetime.signal]);
+      const delivery = this.chatMessages.forTurn({ workspaceId, executionId, agentName: agent.name }, toolSignal, ancestors.length === 0 ? waitForQuestionSlot : undefined);
       const executeManagedTool = async (call: { toolName: string; input: unknown }): Promise<string> => {
           signal.throwIfAborted();
           if (call.toolName === 'send_chat_message') return delivery.execute(call.input);
@@ -589,7 +591,9 @@ export class AgentCollaborationService {
         const direction = resumeId && ancestors.length === 0
           ? `Continue the saved session. Treat prior exchanges as context only, follow the latest direction, and inspect saved effects before repeating any action.\n${input}`
           : input;
-        const result = await this.executors.execute({ owner: 'agent', workspaceId, hasDeliveredResult: ancestors.length === 0 && config.outputFormat !== 'json' ? delivery.hasDeliveredResult : undefined, model, modelParameters: selection.modelParametersByModel?.[model ?? ''] ?? selection.modelParameters, launch,
+        const acceptsDeliveredResult = ancestors.length === 0 && config.outputFormat !== 'json';
+        const result = await this.executors.execute({ owner: 'agent', workspaceId, hasDeliveredResult: acceptsDeliveredResult ? delivery.hasDeliveredResult : undefined,
+          onQuestion: ancestors.length === 0 && waitForQuestionSlot ? delivery.ask : undefined, model, modelParameters: selection.modelParametersByModel?.[model ?? ''] ?? selection.modelParameters, launch,
           runtimeSession: { resumeId, onSession: async (sessionId: string) => {
             if (resumeId && resumeId !== sessionId) throw new BadRequestException('The backend returned a different session. Continuation stopped.');
             state.resumeId = sessionId;
@@ -605,8 +609,11 @@ export class AgentCollaborationService {
             if (!event.usage) report(undefined, undefined, event);
           } });
         signal.throwIfAborted();
-        return validateOutput(result);
-        } finally { await bridge?.close(); }
+        return validateOutput(acceptsDeliveredResult && !result.trim() ? delivery.deliveredResultText() : result);
+        } finally {
+          bridgeLifetime.abort(new Error('Owning Agent runtime turn ended.'));
+          await bridge?.close();
+        }
       }
       if (builtinToolNames.length > 0 && !workingDirectory) throw new BadRequestException(`An existing projectDirectory is required for Agent ${agent.name}.`);
       if (!models.length) throw new BadRequestException(`Configure a model for Agent ${agent.name}.`);

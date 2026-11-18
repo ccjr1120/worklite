@@ -357,8 +357,7 @@ class CodexAppServerSession {
         const answers: Record<string, { answers: string[] }> = {};
         for (const question of params.questions as Array<{ id: string; question: string; options?: Array<{ label: string }> }>) {
           if (typeof question.id !== 'string' || typeof question.question !== 'string') throw new Error('Codex returned an invalid user question.');
-          const choices = question.options?.map((option) => option.label).join(', ');
-          const answer = await this.request.onQuestion(choices ? `${question.question}\n${choices}` : question.question);
+          const answer = await this.request.onQuestion(question.question, question.options?.map((option) => option.label));
           this.request.signal.throwIfAborted();
           if (answer === undefined) throw new Error('The Codex question was cancelled.');
           answers[question.id] = { answers: [answer] };

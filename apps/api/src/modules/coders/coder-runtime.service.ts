@@ -1404,7 +1404,7 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
             }),
             // Only Claude's AskUserQuestion reads this: the question is persisted and shown like
             // any Coder question, but the executor session stays open and receives the answer.
-            onQuestion: (question) => this.waitForLiveAnswer(request, workspaceId, attempt.id, question, signal),
+            onQuestion: (question, options) => this.waitForLiveAnswer(request, workspaceId, attempt.id, options?.length ? `${question}\n${options.join(', ')}` : question, signal),
           });
         } finally {
           if (memoryToken) this.memoryTokens.revoke(memoryToken);

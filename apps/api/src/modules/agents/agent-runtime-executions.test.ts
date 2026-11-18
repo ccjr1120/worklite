@@ -13,6 +13,8 @@ import { CodexAppServerService } from './codex-app-server.service';
 import type { CommandsService } from '../commands/commands.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
+import { ChatMessageChannelService } from './chat-message-channel.service';
+import { ChatDispatchService } from './chat-dispatch.service';
 import { AgentRuntimeService } from './agent-runtime.service';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentHistoryService } from './agent-history.service';
@@ -49,10 +51,11 @@ async function setup(execute: (request: ProjectExecutorRequest) => Promise<strin
   const agents = new AgentsService(db, workspaces, resources as never);
   const adapter = { requireModel: vi.fn(async (_workspaceId: string, _executor: string, _model: string) => {}), captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: ['codex'] }), execute: vi.fn(execute) };
   runtime = new AgentRuntimeService(db, adapter as never);
-  const collaboration = assignedTools ? new AgentCollaborationService(db, resources as never, unused, unused, adapter as never) : undefined;
-  executions = new AgentExecutionsService(db, workspaces, resources as never, unused, unused, unused, unused, unused, { list: () => [], activeForExecution: () => [] } as never, unused, unused, { notify: () => {} } as never, runtime, collaboration);
+  const channel = new ChatMessageChannelService(db);
+  const collaboration = assignedTools ? new AgentCollaborationService(db, resources as never, unused, unused, adapter as never, undefined, undefined, channel) : undefined;
+  executions = new AgentExecutionsService(db, workspaces, resources as never, unused, unused, unused, unused, unused, { list: () => [], activeForExecution: () => [] } as never, unused, unused, { notify: () => {} } as never, runtime, collaboration, channel);
   const agent = await agents.create(request, 'personal', { name: 'Runtime Agent', responsibility: '', systemPrompt: 'Original instructions', runtime: { kind: runtimeKind, projectDirectory: root }, providerId: null, model: '', skillIds: [], mcpServerIds: [] });
-  return { agents, agent, adapter };
+  return { agents, agent, adapter, workspaces };
 }
 
 async function settled(id: string) {
@@ -399,17 +402,20 @@ it('captures a runtime model candidate and its own parameters from collaboration
 
 
 // Exercise the real Codex adapter and bound MCP tools without launching a model or shell.
-async function codexTurn(turn: ProjectExecutorRequest, work: (client: Client) => Promise<void>, answer = ''): Promise<string> {
+async function codexTurn(turn: ProjectExecutorRequest, work: (client: Client) => Promise<void>, answer = '', nativeQuestion?: (response: unknown) => void): Promise<string> {
   let receive!: (event: { type: string; data: string }) => void;
   let complete!: (value: { status: string }) => void;
   const completion = new Promise<{ status: string }>((resolve) => { complete = resolve; });
   const emit = (message: unknown) => receive({ type: 'stdout', data: `${JSON.stringify(message)}\n` });
+  let answerQuestion!: (value: unknown) => void;
+  const questionResponse = new Promise<unknown>((resolve) => { answerQuestion = resolve; });
   const commands = {
     openStdioProcess: async (_args: unknown, _cwd: unknown, _env: unknown, listener: typeof receive) => {
       receive = listener;
       return { executionId: 'codex-test-command', completion,
         write: async (line: string) => {
           const rpc = JSON.parse(line);
+          if (rpc.id === 'confirm-rpc' && !rpc.method) answerQuestion(rpc.result);
           if (rpc.method === 'initialize') emit({ id: rpc.id, result: { userAgent: 'codex/0.163.0' } });
           if (rpc.method === 'thread/start' || rpc.method === 'thread/resume') emit({ id: rpc.id, result: { thread: { id: 'test-thread' }, model: rpc.params.model, modelProvider: rpc.params.modelProvider } });
           if (rpc.method === 'turn/start') {
@@ -420,6 +426,10 @@ async function codexTurn(turn: ProjectExecutorRequest, work: (client: Client) =>
               await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } } }));
               // Earlier commentary must not satisfy a missing answer.
               emit({ method: 'item/completed', params: { threadId: 'test-thread', item: { id: 'progress', type: 'agentMessage', phase: 'commentary', text: 'Investigating' } } });
+              if (nativeQuestion) {
+                emit({ id: 'confirm-rpc', method: 'item/tool/requestUserInput', params: { turnId: 'test-turn', questions: [{ id: 'confirm', question: '按方案实施？', options: [{ label: '确认' }, { label: '调整' }] }] } });
+                nativeQuestion(await questionResponse);
+              }
               await work(client);
               if (answer) emit({ method: 'item/completed', params: { threadId: 'test-thread', item: { id: 'answer', type: 'agentMessage', phase: 'final_answer', text: answer } } });
               emit({ method: 'item/completed', params: { threadId: 'test-thread', item: { id: 'closing', type: 'agentMessage', phase: 'final_answer', text: '' } } });
@@ -456,13 +466,78 @@ describe('Codex empty closing messages through Agent settlement', () => {
     });
     const result = await settled(execution.id);
     expect(result).toMatchObject({ status: 'completed', error: null, errorCode: null });
+    expect((await executions.get(request, 'personal', agent.id, execution.id)).messages.at(-1)?.content).toBe('Verified report');
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.displayMessages.map((message) => message.content)).toEqual(['Verified report']);
     if (assignedTools) {
-      expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).get()!.metadata).toMatchObject({ status: 'completed', output: '', error: null });
+      expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).get()!.metadata).toMatchObject({ status: 'completed', output: 'Verified report', error: null });
     } else expect(db.select().from(agentRuntimeRuns).all()).toEqual([expect.objectContaining({ status: 'completed', error: null })]);
     // A subsequent turn cannot inherit that result, even when it repeats its dedupe key.
     await executions.continue(request, 'personal', agent.id, execution.id, { message: 'Another investigation' });
     expect((await settled(execution.id)).status).toBe('failed');
+  });
+
+  it('routes a native Codex question through Chat and accepts only its bound answer', async () => {
+    const received = vi.fn();
+    const { agent, adapter, workspaces } = await setup((turn) => codexTurn(turn, async (client) => {
+      await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: '已按方案实施' } } });
+    }, '', received), 'codex', true);
+    enableAssignedTools(agent.id);
+    vi.unstubAllGlobals();
+    const conversation = await executions.createConversation(request, 'personal');
+    db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, conversation.id)).run();
+    const execution = await executions.create(request, 'personal', agent.id, { message: 'Investigate' }, (tx, id) => {
+      tx.update(agentExecutions).set({ conversationId: conversation.id }).where(eq(agentExecutions.id, id)).run();
+      tx.insert(auditLogs).values({ id: 'delivery-binding', workspaceId: 'workspace_personal', resource: id, action: 'chat_agent.dispatched', metadata: { conversationId: conversation.id } }).run();
+    });
+    const chat = () => executions.get(request, 'personal', conversation.agentId, conversation.id);
+    await vi.waitFor(() => expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.rejected')).get()?.metadata.reason).toBe('conversation_busy'));
+    expect((await chat()).pendingQuestion).toBeNull();
+    expect(received).not.toHaveBeenCalled();
+    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, conversation.id)).run();
+    await executions.publishSnapshotForExecution('workspace_personal', conversation.id);
+    await vi.waitFor(async () => expect((await chat()).pendingQuestion).toMatchObject({ question: '按方案实施？', options: ['确认', '调整'], chatMessageExecutionId: execution.id }));
+    const questionId = (await chat()).pendingQuestion!.id;
+    expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion?.id).toBe(questionId);
+    const dispatch = new ChatDispatchService(db, workspaces, executions);
+    await expect(dispatch.receive(request, conversation.id, { id: 'unbound', kind: 'message', text: '确认' })).rejects.toThrow('pending answer required');
+    expect(received).not.toHaveBeenCalled();
+    await dispatch.receive(request, conversation.id, { id: 'bound', kind: 'answer', text: '确认', questionId });
+    await vi.waitFor(() => expect(received).toHaveBeenCalledWith({ answers: { confirm: { answers: ['确认'] } } }));
+    expect((await settled(execution.id))).toMatchObject({ status: 'completed', pendingQuestion: null });
+    expect((await chat()).pendingQuestion).toBeNull();
+    expect((await chat()).messages.filter((message) => message.agentMessage?.format === 'result').map((message) => message.content)).toEqual(['已按方案实施']);
+    await expect(dispatch.receive(request, conversation.id, { id: 'stale', kind: 'answer', text: '确认', questionId })).rejects.toThrow('no longer pending');
+    expect(adapter.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('clears a delivery question if its engine exits before the answer (assigned tools=%s)', async (assignedTools) => {
+    let releaseEngine!: () => void;
+    const engineExit = new Promise<void>((resolve) => { releaseEngine = resolve; });
+    const client = new Client({ name: 'unfinished-question-test', version: '1' });
+    const { agent } = await setup(async (turn) => {
+      const bridge = turn.mcpServers.find((server) => server.allowedTools.includes('send_chat_message'))!;
+      await client.connect(new StreamableHTTPClientTransport(new URL(bridge.endpoint), { requestInit: { headers: { Authorization: `Bearer ${bridge.authToken}` } } }));
+      void client.callTool({ name: 'send_chat_message', arguments: { format: 'question', payload: { question: '是否继续？' } } }).catch(() => undefined);
+      await engineExit;
+      return 'Engine stopped';
+    }, 'codex', assignedTools);
+    if (assignedTools) enableAssignedTools(agent.id);
+    vi.unstubAllGlobals();
+    const conversation = await executions.createConversation(request, 'personal');
+    const execution = await executions.create(request, 'personal', agent.id, { message: 'Investigate' }, (tx, id) => {
+      tx.update(agentExecutions).set({ conversationId: conversation.id }).where(eq(agentExecutions.id, id)).run();
+      tx.insert(auditLogs).values({ id: 'delivery-binding', workspaceId: 'workspace_personal', resource: id, action: 'chat_agent.dispatched', metadata: { conversationId: conversation.id } }).run();
+    });
+    const chat = () => executions.get(request, 'personal', conversation.agentId, conversation.id);
+    try {
+      await vi.waitFor(async () => expect((await chat()).pendingQuestion?.question).toBe('是否继续？'));
+      releaseEngine();
+      expect(await settled(execution.id)).toMatchObject({ status: 'failed', pendingQuestion: null });
+      expect((await chat()).pendingQuestion).toBeNull();
+    } finally {
+      releaseEngine();
+      await client.close();
+    }
   });
 
   it.each(['note', 'store_result', 'rejected-result', 'contract-result', 'answer'] as const)('handles %s followed by an empty closing message', async (scenario) => {

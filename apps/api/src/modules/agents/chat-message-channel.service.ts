@@ -15,7 +15,9 @@ function contentHash(value: unknown): string {
     ? Object.fromEntries(Object.entries(item).sort(([left], [right]) => left.localeCompare(right))) : item);
   return createHash('sha256').update(canonical ?? '').digest('hex');
 }
+type DeliveryOptions = { onAccepted: (event: AgentExecutionEvent) => void; questionScope: string };
 type Receipt = { status: 'accepted' | 'rejected'; seq: number; reason?: string; messageId?: string; merged?: boolean };
+export type WaitForChatQuestionSlot = (signal: AbortSignal) => Promise<void>;
 type ChatMessageSource = { workspaceId: string; executionId: string; backgroundTaskId?: string; agentName?: string; seq?: number; projectTaskId?: string; subscriptionId?: string };
 /** A server-bound port. Caller input can never select a workspace, execution or conversation. */
 @Injectable()
@@ -29,16 +31,16 @@ export class ChatMessageChannelService {
   private emit(event: AgentExecutionEvent) { for (const listener of this.listeners) { try { listener(event); } catch (error) { this.logger.warn(`Chat subscriber failed: ${String(error)}`); } } }
 
   private readonly sends = new Map<string, Promise<Receipt>>();
-  send(source: ChatMessageSource, raw: unknown): Promise<Receipt> {
+  send(source: ChatMessageSource, raw: unknown, options?: DeliveryOptions): Promise<Receipt> {
     const key = `${source.workspaceId}:${source.executionId}`;
     const previous = this.sends.get(key) ?? Promise.resolve({ status: 'accepted' as const, seq: 0 });
-    const next = previous.catch(() => undefined).then(() => this.accept(source, raw));
+    const next = previous.catch(() => undefined).then(() => this.accept(source, raw, options));
     this.sends.set(key, next);
     void next.finally(() => { if (this.sends.get(key) === next) this.sends.delete(key); }).catch(() => undefined);
     return next;
   }
 
-  private async accept(source: ChatMessageSource, raw: unknown): Promise<Receipt> {
+  private async accept(source: ChatMessageSource, raw: unknown, options?: DeliveryOptions): Promise<Receipt> {
     const hash = contentHash(raw);
     const rejected = (reason: string, seq = 0): Receipt => {
       this.db.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: source.workspaceId, action: 'chat_message.rejected', resource: source.executionId, metadata: { reason, seq, hash } }).run();
@@ -49,7 +51,9 @@ export class ChatMessageChannelService {
     const strings = (value: unknown): string[] => typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
     if (strings(input).some((value) => Buffer.byteLength(value, 'utf8') > CHAT_MESSAGE_MAX_BYTES)) return rejected('message_too_large');
     const key = input.dedupeKey ?? contentHash({ format: input.format, payload: input.payload });
-    const receiptId = `chat_message:${createHash('sha256').update(`${source.workspaceId}:${source.backgroundTaskId ?? source.executionId}:${key}`).digest('hex')}`;
+    // A question in a new turn must require a new answer, even if the tool reused its wording or key.
+    const receiptKey = input.format === 'question' && options ? `${options.questionScope}:${key}` : key;
+    const receiptId = `chat_message:${createHash('sha256').update(`${source.workspaceId}:${source.backgroundTaskId ?? source.executionId}:${receiptKey}`).digest('hex')}`;
     const prior = this.db.select().from(auditLogs).where(eq(auditLogs.id, receiptId)).get();
     if (prior) return prior.metadata.receipt as Receipt;
     const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
@@ -117,6 +121,7 @@ export class ChatMessageChannelService {
         content += `\n\n${artifact.format === 'image' ? '!' : ''}[${name}](/api/artifacts/${artifact.id}/content?download=true)`;
       }
       if (input.format === 'artifact' && input.payload.caption) content = `${input.payload.caption}\n${content.trim()}`;
+      if ((input.format === 'result' && !content.trim()) || (input.format === 'question' && !input.payload.question.trim())) return rejected('invalid_schema');
       if (input.format === 'question' && Buffer.byteLength(content) > CHAT_MESSAGE_MAX_BYTES) return rejected('message_too_large');
       const agentName = source.agentName ?? tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
       const previousId = merged ? lastProgress!.metadata.messageId as string : undefined;
@@ -139,33 +144,51 @@ export class ChatMessageChannelService {
       tx.insert(auditLogs).values({ id: receiptId, createdAt: new Date(), workspaceId: source.workspaceId, action: 'chat_message.sent', resource: execution.id, metadata: { ...(source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, format: input.format, dedupeKey: key, messageId, conversationId, previousStatus: conversation.status, receipt: result, late, publishedAt: merged ? lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime() : Date.now() } }).run();
       return result;
     }, { behavior: 'immediate' });
-    if (emitted) this.emit(emitted);
+    if (emitted) {
+      options?.onAccepted(emitted);
+      this.emit(emitted);
+    }
     return receipt;
   }
 
   /** Track only result receipts accepted through this invocation's bound port. */
-  forTurn(source: ChatMessageSource, signal: AbortSignal) {
-    const baseline = this.db.select({ seq: sql<number>`coalesce(max(json_extract(${auditLogs.metadata}, '$.seq')), 0)` }).from(auditLogs)
-      .where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, 'chat_message.sent'))).get()!.seq;
-    let delivered = false;
-    return {
-      hasDeliveredResult: () => delivered,
-      execute: async (input: unknown): Promise<string> => {
-        const output = await this.execute(source, input, signal);
+  forTurn(source: ChatMessageSource, signal: AbortSignal, waitForQuestionSlot?: WaitForChatQuestionSlot) {
+    let deliveredResult = '';
+    const options: DeliveryOptions = {
+      questionScope: randomUUID(),
+      onAccepted: ({ data }) => {
+        // A deduplicated receipt has no new committed message for this turn.
+        if (data.kind === 'agent_message' && data.format === 'result') deliveredResult = data.content;
+      },
+    };
+    const execute = async (input: unknown): Promise<string> => {
+      const message = input as ChatMessageInput;
+      for (;;) {
+        const output = await this.execute(source, input, signal, options);
         const receipt = JSON.parse(output) as Receipt;
-        // A deduplicated receipt from a previous turn is not a new delivery.
-        if ((input as ChatMessageInput)?.format === 'result' && receipt.status === 'accepted' && receipt.seq > baseline) delivered = true;
-        return output;
+        if (message?.format !== 'question' || !waitForQuestionSlot || receipt.status !== 'rejected'
+          || !['conversation_busy', 'question_already_pending'].includes(receipt.reason ?? '')) return output;
+        await waitForQuestionSlot(signal);
+      }
+    };
+    return {
+      hasDeliveredResult: () => !!deliveredResult,
+      deliveredResultText: () => deliveredResult,
+      execute,
+      ask: async (question: string, options?: string[]): Promise<string> => {
+        const reply = JSON.parse(await execute({ format: 'question', payload: { question, ...(options ? { options } : {}) }, dedupeKey: randomUUID() })) as Receipt & { answer?: string };
+        if (reply.status !== 'accepted' || reply.answer === undefined) throw new Error(`Unable to deliver the engine question: ${reply.reason ?? 'answer unavailable'}.`);
+        return reply.answer;
       },
     };
   }
 
-  async execute(source: ChatMessageSource, input: unknown, signal: AbortSignal): Promise<string> {
+  async execute(source: ChatMessageSource, input: unknown, signal: AbortSignal, options?: DeliveryOptions): Promise<string> {
     signal.throwIfAborted();
     const asking = (input as ChatMessageInput)?.format === 'question';
     if (asking) this.asking.add(source.executionId);
     let receipt: Receipt;
-    try { receipt = await this.send(source, input); } finally { if (asking) this.asking.delete(source.executionId); }
+    try { receipt = await this.send(source, input, options); } finally { if (asking) this.asking.delete(source.executionId); }
     if (receipt.status !== 'accepted' || (input as ChatMessageInput).format !== 'question') return JSON.stringify(receipt);
     const savedAnswer = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, 'chat_message.answered'), sql`json_extract(${auditLogs.metadata}, '$.questionId') = ${receipt.messageId!}`)).get();
     if (savedAnswer) return JSON.stringify({ ...receipt, answer: savedAnswer.metadata.answer });

@@ -417,7 +417,7 @@ describe('background Agent dispatch from Chat', () => {
     await internal.reportBackgroundAgent(binding.id);
     expect(schedule).not.toHaveBeenCalled();
     const chat = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!;
-    expect(chat.displayMessages.at(-1)).toMatchObject({ role: 'assistant', content: '完成（无结果输出）' });
+    expect(chat.displayMessages.at(-1)).toMatchObject({ role: 'assistant', content: 'Investigation complete' });
     expect(chat.modelMessages.some((message) => typeof message.content === 'string' && message.content.includes('Investigation complete'))).toBe(false);
     expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).toHaveProperty('reportedStatus', 'completed');
   });

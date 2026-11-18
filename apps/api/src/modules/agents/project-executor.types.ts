@@ -87,7 +87,7 @@ export type ProjectExecutorRequest = {
    * `{"status":"waiting_for_input","pendingInput":{"question":...}}` text result,
    * and a new attempt re-runs the whole task with the answer appended to its input.
    */
-  onQuestion?: (question: string) => Promise<string | undefined>;
+  onQuestion?: (question: string, options?: string[]) => Promise<string | undefined>;
   approvalPolicy?: 'auto' | 'ask';
   onApproval?: (description: string) => Promise<boolean>;
 };

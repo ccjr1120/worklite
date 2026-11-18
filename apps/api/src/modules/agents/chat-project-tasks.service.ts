@@ -227,10 +227,10 @@ export class ChatProjectTasksService {
   // (through `answer()` finding this in `liveQuestions`) instead of ending the round; aborting
   // `signal` (cancel, or the executor's own teardown) resolves the wait with no answer so the
   // question never stays parked past the task's own lifetime.
-  private createLiveQuestionHandler(task: Task, signal: AbortSignal): (question: string) => Promise<string | undefined> {
-    return (question: string) => {
+  private createLiveQuestionHandler(task: Task, signal: AbortSignal): (question: string, options?: string[]) => Promise<string | undefined> {
+    return (question, options = []) => {
       const questionId = `question_${randomUUID()}`;
-      const waiting = this.update(task.id, { status: 'waiting_for_input', reportedAt: null, pendingQuestion: { id: questionId, projectTaskId: task.id, question, options: [], createdAt: new Date().toISOString() } });
+      const waiting = this.update(task.id, { status: 'waiting_for_input', reportedAt: null, pendingQuestion: { id: questionId, projectTaskId: task.id, question, options, createdAt: new Date().toISOString() } });
       this.active.get(task.id)?.onWaiting?.(waiting);
       return new Promise<string | undefined>((resolve) => {
         const onAbort = () => { this.liveQuestions.delete(task.id); resolve(undefined); };

@@ -210,6 +210,23 @@ describe('invocation-scoped result delivery', () => {
     expect(service.forTurn(source, controller.signal).hasDeliveredResult()).toBe(false);
   });
 
+  it('requires a fresh answer in a new invocation even when the question reuses its dedupe key', async () => {
+    const input = { format: 'question', payload: { question: '继续？' }, dedupeKey: 'confirm' };
+    let answer = '确认';
+    service.subscribe(({ data }) => {
+      if (data.kind === 'agent_message' && data.format === 'question') service.answer(source.workspaceId, 'chat', data.messageId, answer);
+    });
+    const signal = new AbortController().signal;
+    const first = service.forTurn(source, signal);
+    const confirmed = JSON.parse(await first.execute(input));
+    expect(confirmed.answer).toBe('确认');
+    expect(JSON.parse(await first.execute(input))).toEqual(confirmed);
+    answer = '暂缓';
+    const second = JSON.parse(await service.forTurn(source, signal).execute(input));
+    expect(second.answer).toBe('暂缓');
+    expect(second.messageId).not.toBe(confirmed.messageId);
+  });
+
   it('does not count a rejected result as delivery', async () => {
     const turn = service.forTurn({ ...source, executionId: 'missing' }, new AbortController().signal);
     expect(JSON.parse(await turn.execute({ format: 'result', payload: { text: 'Report' } }))).toMatchObject({ status: 'rejected' });

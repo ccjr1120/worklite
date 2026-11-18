@@ -886,8 +886,9 @@ export class AgentExecutionsService implements OnModuleInit {
       return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
     }
     if (execution.pendingQuestion.chatMessageExecutionId) {
-      this.chatMessages.answer(workspace.id, executionId, input.questionId, answer, accept ? (tx) => accept(tx, executionId) : undefined);
-      await this.publishSnapshotForExecution(workspace.id, executionId);
+      const conversationId = execution.conversationId ?? executionId;
+      this.chatMessages.answer(workspace.id, conversationId, input.questionId, answer, accept ? (tx) => accept(tx, executionId) : undefined);
+      await this.publishSnapshotForExecution(workspace.id, execution.pendingQuestion.chatMessageExecutionId);
       return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
     }
     if (execution.pendingQuestion.runtimeInteractionId) {
@@ -1684,9 +1685,12 @@ export class AgentExecutionsService implements OnModuleInit {
     const reportKey = task.status === 'waiting_for_input' ? `${task.status}:${task.pendingQuestion?.id ?? task.updatedAt.toISOString()}` : task.status;
     if (meta.reportedKey === reportKey) return;
     const delivered = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, binding.workspaceId), eq(auditLogs.resource, task.id), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.format') = 'result'`)).all();
-    const since = task.displayMessages.filter((message) => message.role === 'user').at(-1)?.createdAt ?? task.createdAt.toISOString();
+    const latestUser = task.displayMessages.filter((message) => message.role === 'user').at(-1);
+    const since = latestUser?.createdAt ?? task.createdAt.toISOString();
     if (!task.pendingQuestion?.chatMessageExecutionId && !(task.status === 'completed' && delivered.some((row) => row.createdAt.toISOString() >= since))) {
-      const text = task.status === 'waiting_for_input' ? task.pendingQuestion?.question ?? '等待输入' : chatTerminalSummary(task.status, task.errorCode);
+      const reply = task.status === 'completed' ? task.displayMessages.slice(latestUser ? task.displayMessages.lastIndexOf(latestUser) + 1 : 0)
+        .filter((message) => message.role === 'assistant' && message.content.trim()).at(-1)?.content : undefined;
+      const text = task.status === 'waiting_for_input' ? task.pendingQuestion?.question ?? '等待输入' : reply ?? chatTerminalSummary(task.status, task.errorCode);
       for (const [index, part] of splitChatMessageText(text).entries()) {
         const result = await this.chatMessages.send({ workspaceId: binding.workspaceId, executionId: task.id }, { format: 'note', payload: { text: part }, dedupeKey: `platform:${reportKey}:${since}:${index}` });
         if (result.status !== 'accepted') return;
@@ -2151,10 +2155,13 @@ export class AgentExecutionsService implements OnModuleInit {
         ? this.db.select({ id: auditLogs.id }).from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, execution.id), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${execution.agentId}`)).orderBy(desc(auditLogs.createdAt)).get()
         : undefined;
       const invocationId = asRecord(binding?.metadata)?.invocationId ?? savedRoot?.id;
-      const text = await this.collaboration!.run(workspaceId, execution.id, execution.agentId, { conversation: execution.displayMessages }, controller.signal, (delta) => { partialText += delta; return this.persistEvent(execution.id, { kind: 'message_delta', messageId, delta }); }, execution.projectDirectory ?? undefined, undefined, typeof invocationId === 'string' ? invocationId : undefined);
+      const text = await this.collaboration!.run(workspaceId, execution.id, execution.agentId, { conversation: execution.displayMessages }, controller.signal, (delta) => { partialText += delta; return this.persistEvent(execution.id, { kind: 'message_delta', messageId, delta }); }, execution.projectDirectory ?? undefined, undefined, typeof invocationId === 'string' ? invocationId : undefined,
+        execution.conversationId ? (signal) => this.waitForConversationQuestionSlot(workspaceId, execution.conversationId!, signal) : undefined);
       controller.signal.throwIfAborted();
+      const current = await this.loadExecution(workspaceId, execution.agentId, execution.id);
+      if (current.status === 'waiting_for_input' && current.pendingQuestion?.chatMessageExecutionId === execution.id) throw new Error('The Agent runtime ended while waiting for a Chat answer.');
       const message = { id: messageId, role: 'assistant' as const, content: text, createdAt: new Date().toISOString() };
-      const checkpoint = (await this.loadExecution(workspaceId, execution.agentId, execution.id)).modelMessages;
+      const checkpoint = current.modelMessages;
       const messages = checkpoint.at(-1)?.role === 'assistant' ? checkpoint : [...checkpoint, { role: 'assistant' as const, content: [{ type: 'text' as const, text }] }];
       await this.db.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', phase: 'model', error: null, errorCode: null, displayMessages: appendExecutionMessages(execution.id, 'display', [message]), modelMessages: messages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.status, 'running')));
     } catch (error) {
@@ -2163,7 +2170,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const failure = error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
           ? { message: error.message, code: 'invalid_request' as const, phase: 'model' as const }
           : executionFailure(error);
-        await this.markExecutionFailed(workspaceId, execution.id, failure);
+        await this.markExecutionFailed(workspaceId, execution.id, failure, true);
       }
     } finally {
       if (this.activeModelRequests.get(execution.id) === controller) this.activeModelRequests.delete(execution.id);
@@ -2214,7 +2221,9 @@ export class AgentExecutionsService implements OnModuleInit {
     this.activeModelRequests.set(execution.id, controller);
     const messageId = `msg_${randomUUID()}`;
     let partialText = '';
-    const delivery = this.chatMessages.forTurn({ workspaceId, executionId: execution.id }, controller.signal);
+    const conversationId = execution.conversationId;
+    const delivery = this.chatMessages.forTurn({ workspaceId, executionId: execution.id }, controller.signal,
+      conversationId ? (signal) => this.waitForConversationQuestionSlot(workspaceId, conversationId, signal) : undefined);
     const bridge = await openChatRuntimeMcp({ definitions: [SEND_CHAT_MESSAGE_TOOL], execute: (name, input) => {
       if (name !== 'send_chat_message') throw new BadRequestException('Unavailable delivery tool.');
       return delivery.execute(input);
@@ -2233,7 +2242,7 @@ export class AgentExecutionsService implements OnModuleInit {
         model = `${runtime.provider.gatewayProviderName}/${runtime.model}`;
       }
       const modelParameters = (!selection.providerId && publicModel ? selection.modelParametersByModel?.[publicModel] : undefined) ?? selection.modelParameters;
-      const output = await this.agentRuntime.executeTurn({
+      const runtimeOutput = await this.agentRuntime.executeTurn({
         hasDeliveredResult: delivery.hasDeliveredResult,
         sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters,
         projectDirectory: configuration.projectDirectory, systemPrompt: `${snapshot.agent.systemPrompt}\n\n${chatDeliveryPolicy(snapshot.skills)}`,
@@ -2247,7 +2256,6 @@ export class AgentExecutionsService implements OnModuleInit {
         onInteraction: async (id, question, details) => {
           // The engine waits here until Chat can accept a question. Commit both visible
           // locks together, so the execution never exposes an unbound pending question.
-          const conversationId = execution.conversationId;
           while (true) {
             controller.signal.throwIfAborted();
             if (conversationId) await this.waitForConversationQuestionSlot(workspaceId, conversationId, controller.signal);
@@ -2267,6 +2275,9 @@ export class AgentExecutionsService implements OnModuleInit {
           await this.publishSnapshotForExecution(workspaceId, execution.id);
         },
       });
+      const current = await this.loadExecution(workspaceId, execution.agentId, execution.id);
+      if (current.status === 'waiting_for_input' && current.pendingQuestion?.chatMessageExecutionId === execution.id) throw new Error('The Agent runtime ended while waiting for a Chat answer.');
+      const output = runtimeOutput.trim() ? runtimeOutput : delivery.deliveredResultText();
       if (!output.trim() && !delivery.hasDeliveredResult()) throw new Error('The Agent runtime returned no reply.');
       this.db.transaction((transaction) => {
         transaction.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', pendingQuestion: null, error: null, errorCode: null,
@@ -2286,6 +2297,7 @@ export class AgentExecutionsService implements OnModuleInit {
       await this.publishSnapshotForExecution(workspaceId, execution.id);
       throw error;
     } finally {
+      controller.abort(new Error('Owning Agent runtime turn ended.'));
       await bridge.close();
       this.activeModelRequests.delete(execution.id);
     }
@@ -2373,10 +2385,11 @@ export class AgentExecutionsService implements OnModuleInit {
     }
   }
 
-  private async markExecutionFailed(workspaceId: string, executionId: string, failure: ExecutionFailure): Promise<void> {
+  private async markExecutionFailed(workspaceId: string, executionId: string, failure: ExecutionFailure, includeDeliveryQuestion = false): Promise<void> {
     const now = new Date();
     this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set({ status: 'failed', phase: failure.phase, errorCode: failure.code, error: failure.message, updatedAt: now }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
+      const ownDeliveryQuestion = includeDeliveryQuestion ? and(eq(agentExecutions.status, 'waiting_for_input'), sql`json_extract(${agentExecutions.pendingQuestion}, '$.chatMessageExecutionId') = ${executionId}`) : undefined;
+      const updated = transaction.update(agentExecutions).set({ status: 'failed', phase: failure.phase, errorCode: failure.code, error: failure.message, pendingQuestion: null, updatedAt: now }).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'running'), ownDeliveryQuestion))).run();
       if (updated.changes === 0) return;
       for (const call of transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.status, 'running'))).all()) {
         if (!isProtectedPlatformSkillId(workspaceId, call.skillId)) continue;
