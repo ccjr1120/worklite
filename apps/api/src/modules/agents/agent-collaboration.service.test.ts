@@ -30,7 +30,7 @@ async function setup() {
   const capability = vi.fn<AgentCapabilitiesService['execute']>();
   const resources = { resolveSkillIds: async (_workspace: string, ids: string[]) => ids, workflowMcpRuntimes: async () => [] } as unknown as WorkspaceResourcesService;
   const executeEngine = vi.fn<ProjectExecutorService['execute']>(async () => 'Engine result');
-  const executors = { captureLaunch: async () => ({ executor: 'codex', model: 'provider/model', commandArguments: [] }), execute: executeEngine } as unknown as ProjectExecutorService;
+  const executors = { requireModel: async () => {}, captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: [] }), execute: executeEngine } as unknown as ProjectExecutorService;
   const builtinTools = { start: vi.fn(async () => ({ id: 'command-private' })), wait: vi.fn(async () => ({ execution: { exitCode: 0 }, output: 'Saved' })), cancel: vi.fn(async () => ({})) };
   const executeAssignedTool = vi.fn<IsolatedAgentInvocationService['executeAssignedTool']>(async () => ({ type: 'text', value: 'Existing evidence' }));
   const actions = new AgentActionsService(db, { hasSession: () => true, hasLoginBrowser: () => true } as unknown as WechatOfficialAccountService, { create: async () => ({ id: 'att_qr', markdown: '![公众号授权二维码](/api/chat/attachments/att_qr)', expiresAt: new Date(Date.now() + 120_000).toISOString() }) } as unknown as ChatAttachmentsService, new ConfigService({ WORKLITE_PUBLIC_URL: 'https://worklite.example' }));
@@ -609,6 +609,7 @@ describe('Agent-selected collaboration', () => {
         return 'Waiting for writer';
       }
       expect(request.correlation?.agentRunId).toBe(rootRunId);
+      expect(request.publicModelId).toEqual(['other-provider/changed-model']);
       expect(JSON.stringify(request.initialMessages)).toContain('Original goal');
       expect(JSON.stringify(request.initialMessages)).toContain('Cancel your writer');
       expect(JSON.parse(await request.executeManagedTool!(tool('cancel_sub_agent', { runId: childRunId })))).toMatchObject({ result: { status: 'cancelled' } });
@@ -618,9 +619,47 @@ describe('Agent-selected collaboration', () => {
     const work = service.run('workspace_personal', 'execution', 'lead', 'Original goal', controller.signal);
     try {
       await vi.waitFor(() => expect(childRunId).not.toBe(''));
+      const config = db.select().from(agents).where(eq(agents.id, 'lead')).get()!.collaboration!;
+      db.update(agents).set({ collaboration: { ...config, publicModels: ['other-provider/changed-model'] } }).where(eq(agents.id, 'lead')).run();
       service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer', 'after-model');
       expect(await work).toBe('Writer cancelled');
       expect(leadCalls).toBe(2);
+    } finally { controller.abort(); await Promise.allSettled([work]); }
+  });
+
+  it('resumes an engine lead with the current model when a message opens the next turn', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() } }).where(eq(agents.id, 'lead')).run();
+    execute.mockImplementation(async ({ signal }) => new Promise<string>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+    let childRunId: string | undefined;
+    executeEngine.mockImplementation(async (request) => {
+      const server = request.mcpServers.find((server) => server.id === 'agent_tools')!;
+      const client = new Client({ name: 'message-test', version: '1' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { authorization: `Bearer ${server.authToken}` } } }));
+      try {
+        if (!request.runtimeSession?.resumeId) {
+          expect(request.model).toBe('provider/model');
+          await request.runtimeSession!.onSession('saved-thread');
+          const result = await client.callTool({ name: 'run_sub_agent', arguments: { agentId: 'writer', task: 'Work', background: true } });
+          childRunId = JSON.parse((result.content as Array<{ text: string }>)[0]!.text).result.runId;
+          return 'Waiting for writer';
+        }
+        expect(request).toMatchObject({ model: 'new-provider/new-model', launch: { model: 'new-provider/new-model' }, runtimeSession: { resumeId: 'saved-thread' } });
+        expect(request.input).toContain('Cancel your writer');
+        await request.runtimeSession.onSession('saved-thread');
+        await client.callTool({ name: 'cancel_sub_agent', arguments: { runId: childRunId } });
+        return 'Writer cancelled';
+      } finally { await client.close(); }
+    });
+    const controller = new AbortController();
+    const work = service.run('workspace_personal', 'execution', 'lead', 'Work', controller.signal);
+    try {
+      await vi.waitFor(() => expect(childRunId).toBeDefined());
+      const config = db.select().from(agents).where(eq(agents.id, 'lead')).get()!.collaboration!;
+      db.update(agents).set({ collaboration: { ...config, publicModels: ['new-provider/new-model'] } }).where(eq(agents.id, 'lead')).run();
+      service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer', 'new-engine-turn');
+      await expect(work).resolves.toBe('Writer cancelled');
+      expect(executeEngine).toHaveBeenCalledTimes(2);
     } finally { controller.abort(); await Promise.allSettled([work]); }
   });
 

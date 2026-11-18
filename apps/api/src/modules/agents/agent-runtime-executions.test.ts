@@ -16,6 +16,8 @@ import { AgentRuntimeService } from './agent-runtime.service';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentHistoryService } from './agent-history.service';
 import { WorkspaceService } from '../teams/teams.service';
+import { WorkspaceResourcesService } from '../teams/team-resources.service';
+import { BadRequestException } from '@nestjs/common';
 import type { ProjectExecutorRequest } from './project-executor.types';
 
 const request = {} as Request;
@@ -40,11 +42,12 @@ async function setup(execute: (request: ProjectExecutorRequest) => Promise<strin
   db = createDb(':memory:');
   await initializeDatabase(db);
   const workspaces = new WorkspaceService(db);
-  const resources = { reconcileWorkspaceSkills: async () => {}, agentMcpRuntimes: async () => [], workflowMcpRuntimes: async () => [], resolveSkillIds: async (_workspace: string, ids: string[]) => ids };
-  const agents = new AgentsService(db, workspaces, resources as never);
-  const adapter = { requireModel: async () => {}, captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: ['codex'] }), execute: vi.fn(execute) };
-  runtime = new AgentRuntimeService(db, adapter as never);
   const unused = {} as never;
+  const providers = new WorkspaceResourcesService(db, workspaces, unused, unused, unused);
+  const resources = { reconcileWorkspaceSkills: async () => {}, agentMcpRuntimes: async () => [], workflowMcpRuntimes: async () => [], resolveSkillIds: async (_workspace: string, ids: string[]) => ids, providerRuntime: providers.providerRuntime.bind(providers) };
+  const agents = new AgentsService(db, workspaces, resources as never);
+  const adapter = { requireModel: vi.fn(async (_workspaceId: string, _executor: string, _model: string) => {}), captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: ['codex'] }), execute: vi.fn(execute) };
+  runtime = new AgentRuntimeService(db, adapter as never);
   const collaboration = assignedTools ? new AgentCollaborationService(db, resources as never, unused, unused, adapter as never) : undefined;
   executions = new AgentExecutionsService(db, workspaces, resources as never, unused, unused, unused, unused, unused, { list: () => [], activeForExecution: () => [] } as never, unused, unused, { notify: () => {} } as never, runtime, collaboration);
   const agent = await agents.create(request, 'personal', { name: 'Runtime Agent', responsibility: '', systemPrompt: 'Original instructions', runtime: { kind: runtimeKind, projectDirectory: root }, providerId: null, model: '', skillIds: [], mcpServerIds: [] });
@@ -73,13 +76,15 @@ describe('runtime-backed Agent execution API', () => {
     expect(adapter.execute).toHaveBeenCalledOnce();
   });
 
-  it.each(['codex', 'claude'] as const)('continues a migrated %s lead with assigned tools in its original root engine session', async (kind) => {
+  it.each(['codex', 'claude'] as const)('switches the Gateway model of a migrated %s lead with assigned tools in its original root session', async (kind) => {
     let ready = false;
     let turns = 0;
     const { agent, adapter } = await setup(async (turn) => {
       if (++turns > 1) {
         expect(turn.runtimeSession?.resumeId).toBe('saved-root-session');
+        expect(turn).toMatchObject({ model: 'new-provider/new-model', launch: { model: 'new-provider/new-model' }, modelParameters: { reasoningEffort: 'low' } });
         expect(turn.input).toContain('New direction');
+        await turn.runtimeSession!.onSession('saved-root-session');
         return 'New root result';
       }
       await turn.runtimeSession!.onSession('saved-root-session');
@@ -88,14 +93,18 @@ describe('runtime-backed Agent execution API', () => {
       return new Promise<string>((_resolve, reject) => turn.signal.addEventListener('abort', () => reject(turn.signal.reason), { once: true }));
     }, kind, true);
     db.insert(agentDefinitions).values({ id: 'private-child', workspaceId: 'workspace_personal', name: 'Private child', responsibility: 'Assist', systemPrompt: 'Assist', kind: 'custom', model: 'provider/model' }).run();
-    db.update(agentDefinitions).set({ collaboration: { subAgentIds: ['private-child'], capabilities: [], publicModels: [] } }).where(eq(agentDefinitions.id, agent.id)).run();
+    const collaboration = { subAgentIds: ['private-child'], capabilities: [], publicModels: ['old-provider/old-model'] };
+    db.update(agentDefinitions).set({ collaboration }).where(eq(agentDefinitions.id, agent.id)).run();
     const first = await executions.create(request, 'personal', agent.id, { message: 'Original direction' });
     await vi.waitFor(() => expect(ready).toBe(true));
+    db.update(agentDefinitions).set({ collaboration: { ...collaboration, publicModels: ['new-provider/new-model'], modelParameters: { 'new-provider/new-model': { reasoningEffort: 'low' } } } }).where(eq(agentDefinitions.id, agent.id)).run();
     await executions.continue(request, 'personal', agent.id, first.id, { message: 'New direction' });
     const result = await settled(first.id);
     expect(result.status).toBe('completed');
     expect(result.displayMessages.map((message) => message.content)).toEqual(['Original direction', 'Saved root output', 'New direction', 'New root result']);
-    expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).all()).toHaveLength(1);
+    const runs = db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).all();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.metadata?.model).toBe('new-provider/new-model');
     expect(adapter.execute).toHaveBeenCalledTimes(2);
   });
 
@@ -325,6 +334,15 @@ describe('runtime-backed Agent execution API', () => {
     expect(adapter.execute).toHaveBeenCalledOnce();
   });
 
+  it('fails an explicit continuation when the original engine session was never saved', async () => {
+    const { agent, adapter } = await setup(async () => { throw new Error('Startup could not confirm the session'); });
+    const first = await executions.create(request, 'personal', agent.id, { message: 'Work' });
+    expect((await settled(first.id)).status).toBe('failed');
+    await executions.continue(request, 'personal', agent.id, first.id, { message: 'Continue' });
+    expect(await settled(first.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('The original engine session was not saved') });
+    expect(adapter.execute).toHaveBeenCalledOnce();
+  });
+
   it('retains public text streamed before a backend failure', async () => {
     const { agent } = await setup(async (request) => {
       await request.onTextDelta?.('已经检查了配置，准备运行测试');
@@ -338,23 +356,35 @@ describe('runtime-backed Agent execution API', () => {
   });
 });
 
-it('captures the selected model parameters for a runtime invocation and its continuation', async () => {
+it('resolves the new Provider and model parameters on a runtime continuation and retains the saved session', async () => {
   const { agents, agent, adapter } = await setup(async (request) => {
     await request.runtimeSession!.onSession('saved-thread');
     return 'Done';
   });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    ok: true, json: async () => url.endsWith('/old-id')
+      ? { name: 'old-provider', protocol: 'openai/responses', models: ['old-model'] }
+      : url.endsWith('/new-id') ? { name: 'new-provider', protocol: 'openai/responses', models: ['new-model'] } : [],
+  })));
   const modelParameters = { reasoningEffort: 'high' as const, serviceTier: 'fast' as const };
-  await agents.update(request, 'personal', agent.id, { modelParameters });
+  await agents.update(request, 'personal', agent.id, { providerId: 'old-id', model: 'old-model', modelParameters });
   const execution = await executions.create(request, 'personal', agent.id, { message: 'Work' });
   expect((await settled(execution.id)).status).toBe('completed');
-  expect(adapter.execute.mock.calls[0]?.[0].modelParameters).toEqual(modelParameters);
-  await agents.update(request, 'personal', agent.id, { modelParameters: { reasoningEffort: 'low' } });
+  expect(adapter.execute.mock.calls[0]?.[0]).toMatchObject({ model: 'old-provider/old-model', modelParameters });
+  await agents.update(request, 'personal', agent.id, { providerId: 'new-id', model: 'new-model', modelParameters: { reasoningEffort: 'low' } });
+
+  adapter.requireModel.mockRejectedValueOnce(new BadRequestException('The new Provider cannot serve this engine.'));
   await executions.continue(request, 'personal', agent.id, execution.id, { message: 'Continue' });
+  expect(await settled(execution.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('The new Provider cannot serve this engine') });
+  expect(adapter.execute).toHaveBeenCalledOnce();
+
+  await executions.continue(request, 'personal', agent.id, execution.id, { message: 'Continue after the Provider is restored' });
   expect((await settled(execution.id)).status).toBe('completed');
-  expect(adapter.execute.mock.calls[1]?.[0].modelParameters).toEqual(modelParameters);
-  const next = await executions.create(request, 'personal', agent.id, { message: 'New task' });
-  expect((await settled(next.id)).status).toBe('completed');
-  expect(adapter.execute.mock.calls[2]?.[0].modelParameters).toEqual({ reasoningEffort: 'low' });
+  expect(adapter.execute.mock.calls[1]?.[0]).toMatchObject({
+    model: 'new-provider/new-model', launch: { model: 'new-provider/new-model' },
+    modelParameters: { reasoningEffort: 'low' }, runtimeSession: { resumeId: 'saved-thread' },
+  });
+  expect(adapter.requireModel).toHaveBeenLastCalledWith('workspace_personal', 'codex', 'new-provider/new-model');
 });
 
 it('captures a runtime model candidate and its own parameters from collaboration settings', async () => {
@@ -380,7 +410,7 @@ async function codexTurn(turn: ProjectExecutorRequest, work: (client: Client) =>
         write: async (line: string) => {
           const rpc = JSON.parse(line);
           if (rpc.method === 'initialize') emit({ id: rpc.id, result: { userAgent: 'codex/0.163.0' } });
-          if (rpc.method === 'thread/start' || rpc.method === 'thread/resume') emit({ id: rpc.id, result: { thread: { id: 'test-thread' } } });
+          if (rpc.method === 'thread/start' || rpc.method === 'thread/resume') emit({ id: rpc.id, result: { thread: { id: 'test-thread' }, model: rpc.params.model, modelProvider: rpc.params.modelProvider } });
           if (rpc.method === 'turn/start') {
             emit({ id: rpc.id, result: { turn: { id: 'test-turn' } } });
             const server = turn.mcpServers.find((server) => server.allowedTools.includes('send_chat_message'))!;

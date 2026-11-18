@@ -35,7 +35,7 @@ import type { Request } from 'express';
 import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentRunActivityView, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
 import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 
-import { createModelGateway, estimateModelCost, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
+import { createModelGateway, estimateModelCost, ModelGatewayError, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
 import type { AgentExecutionUsage } from '@worklite/contracts';
 import type { StoredAgentExecutionUsage } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
@@ -55,6 +55,8 @@ import { ClaudeCodeError } from './claude-code.service';
 import { CodexAppServerError } from './codex-app-server.service';
 import { AgentRuntimeService } from './agent-runtime.service';
 import { validateAgentRuntime } from './agent-runtime.configuration';
+import { agentModelSelection, currentAgentModelSelection } from './agent-model-selection';
+import { isGatewayPublicModel } from './project-executor.types';
 import { CommandsService } from '../commands/commands.service';
 import { executionFailure, executionFailureSource, type ExecutionFailure } from './agent-execution-failure';
 import { ChatHostCommandService, type ChatHostCommandResult } from './chat-host-command.service';
@@ -570,16 +572,16 @@ export class AgentExecutionsService implements OnModuleInit {
     const history = normalizeAgentModelMessages(execution.modelMessages);
     const cleanedHistory = JSON.stringify(history) !== JSON.stringify(execution.modelMessages);
     const historyRef = cleanedHistory ? `acr_${randomUUID()}` : null;
+    const modelSelection = agentId === CHAT_AGENT_ID ? undefined : currentAgentModelSelection(this.db, workspace.id, agentId);
     signal.throwIfAborted();
     let accepted = false;
     this.db.transaction((transaction) => {
       assertConversationActive(transaction, workspace.id, executionId);
-      const chatSnapshot = agentId === CHAT_AGENT_ID ? this.captureCapabilities(transaction, workspace.id, agentId)! : undefined;
+      const snapshot = agentId === CHAT_AGENT_ID
+        ? this.captureCapabilities(transaction, workspace.id, agentId)
+        : execution.capabilitySnapshot ?? this.captureCapabilities(transaction, workspace.id, agentId);
       const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
-        capabilitySnapshot: chatSnapshot
-          ? chatSnapshot
-          : execution.capabilitySnapshot
-            ? execution.capabilitySnapshot : this.captureCapabilities(transaction, workspace.id, agentId),
+        capabilitySnapshot: snapshot && modelSelection ? { ...snapshot, modelSelection } : snapshot,
         executionAuthorization: null,
         status: 'running',
         phase: 'model',
@@ -1140,7 +1142,19 @@ export class AgentExecutionsService implements OnModuleInit {
       await this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running')));
       const readyExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
       if (readyExecution.status !== 'running') return this.toView(readyExecution);
-      const runtime = await this.resources.providerRuntime(request, workspaceSlug, agent.providerId!, agent.model);
+      const selection = execution.capabilitySnapshot?.modelSelection;
+      const providerId = selection ? selection.providerId : agent.providerId;
+      const publicModel = !providerId ? selection?.publicModels?.[0] : undefined;
+      if (selection && !providerId && !publicModel) throw new ModelGatewayError('INVALID_REQUEST', 'Configure a model provider and model before running this Agent.');
+      const runtime = await (publicModel
+        ? this.resources.publicModelRuntime(workspace.id, publicModel)
+        : this.resources.providerRuntime(request, workspaceSlug, providerId!, selection?.model ?? agent.model)).catch((error) => {
+        if (selection && (error instanceof BadRequestException || error instanceof NotFoundException)) throw new ModelGatewayError('INVALID_REQUEST', error.message);
+        throw error;
+      });
+      const modelParameters = selection
+        ? (publicModel ? selection.modelParametersByModel?.[publicModel] : undefined) ?? selection.modelParameters
+        : agent.modelParameters ?? undefined;
       const streamedMessageId = `msg_${randomUUID()}`;
       const streamedMessageCreatedAt = new Date().toISOString();
       const deliveries = turnChatDeliveries(readyExecution, task?.id);
@@ -1165,7 +1179,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const correlation = agent.id === CHAT_AGENT_ID
         ? { surface: 'chat' as const, conversationId: executionId }
         : { surface: 'agent' as const, agentRunId: executionId, agentExecutionId: executionId };
-      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters: agent.modelParameters ?? undefined }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: availableSkillScripts, builtinTools: builtinToolDefinitions, mcpTools: availableMcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
+      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: availableSkillScripts, builtinTools: builtinToolDefinitions, mcpTools: availableMcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
         // Keeps an OpenAI-compatible provider's own prompt cache keyed to this conversation,
         // so the stable system/tool prefix above stays warm across turns.
         promptCacheKey: agent.id === CHAT_AGENT_ID ? executionId : undefined,
@@ -2145,7 +2159,12 @@ export class AgentExecutionsService implements OnModuleInit {
       await this.db.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', phase: 'model', error: null, errorCode: null, displayMessages: appendExecutionMessages(execution.id, 'display', [message]), modelMessages: messages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.status, 'running')));
     } catch (error) {
       if (controller.signal.aborted && partialText) this.retainInterruptedReply(execution.id, messageId, partialText);
-      if (!controller.signal.aborted) await this.markExecutionFailed(workspaceId, execution.id, executionFailure(error));
+      if (!controller.signal.aborted) {
+        const failure = error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
+          ? { message: error.message, code: 'invalid_request' as const, phase: 'model' as const }
+          : executionFailure(error);
+        await this.markExecutionFailed(workspaceId, execution.id, failure);
+      }
     } finally {
       if (this.activeModelRequests.get(execution.id) === controller) this.activeModelRequests.delete(execution.id);
       await this.publishSnapshotForExecution(workspaceId, execution.id);
@@ -2181,11 +2200,6 @@ export class AgentExecutionsService implements OnModuleInit {
     if (configuration.kind === 'native') throw new ConflictException('A native Agent cannot enter an external runtime.');
     if (!configuration.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_agent.');
     const existing = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, execution.id), eq(agentRuntimeSessions.workspaceId, workspaceId))).get();
-    let model = existing ? existing.launch.model : snapshot.agent.model || null;
-    if (!existing && snapshot.agent.providerId) {
-      const runtime = await this.resources.providerRuntime(request, workspaceSlug, snapshot.agent.providerId, snapshot.agent.model);
-      model = `${runtime.provider.gatewayProviderName}/${runtime.model}`;
-    }
     const input = [...execution.modelMessages].reverse().find((message) => message.role === 'user');
     if (!input || input.role !== 'user') throw new ConflictException('An Agent runtime turn requires user input.');
     // Several directions can be accepted before the engine starts another turn. Preserve those
@@ -2209,9 +2223,18 @@ export class AgentExecutionsService implements OnModuleInit {
       // Recheck after async setup: cancellation may already have settled the conversation.
       const ready = await this.loadExecution(workspaceId, execution.agentId, execution.id);
       if (ready.status !== 'running') return this.toView(ready);
+      const selection = snapshot.modelSelection ?? agentModelSelection(snapshot.agent);
+      const publicModel = selection.publicModels?.[0];
+      if (!selection.providerId && publicModel !== undefined && !isGatewayPublicModel(publicModel)) throw new BadRequestException('The selected Gateway model must use the provider/model format.');
+      let model = publicModel || selection.model || null;
+      if (selection.providerId) {
+        const runtime = await this.resources.providerRuntime(request, workspaceSlug, selection.providerId, selection.model);
+        model = `${runtime.provider.gatewayProviderName}/${runtime.model}`;
+      }
+      const modelParameters = (!selection.providerId && publicModel ? selection.modelParametersByModel?.[publicModel] : undefined) ?? selection.modelParameters;
       const output = await this.agentRuntime.executeTurn({
         hasDeliveredResult: delivery.hasDeliveredResult,
-        sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters: snapshot.agent.modelParameters,
+        sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters,
         projectDirectory: configuration.projectDirectory, systemPrompt: `${snapshot.agent.systemPrompt}\n\n${chatDeliveryPolicy(snapshot.skills)}`,
         input: !existing?.externalSessionId && execution.modelMessages.length > 1 ? `Conversation history (context only; do not replay past operations):\n${JSON.stringify(execution.modelMessages.slice(0, -1))}\n\nCurrent user message:\n${input.content}` : runtimeInput, skills: snapshot.skills,
         mcpServers: [...await this.executionMcpRuntimes(request, workspaceSlug, execution), { ...bridge.runtime, id: 'chat_delivery', name: 'Chat delivery' }],

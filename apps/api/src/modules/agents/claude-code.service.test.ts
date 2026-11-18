@@ -81,8 +81,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function systemInit(sessionId = 'session_fake'): SDKMessage {
-  return { type: 'system', subtype: 'init', session_id: sessionId, claude_code_version: '2.1.316', apiKeySource: 'none', cwd: '/', tools: [], mcp_servers: [], model: 'claude-sonnet-5', permissionMode: 'bypassPermissions', slash_commands: [], output_style: 'default', skills: [], plugins: [], uuid: 'u1' } as unknown as SDKMessage;
+function systemInit(sessionId = 'session_fake', model = 'claude-sonnet-5'): SDKMessage {
+  return { type: 'system', subtype: 'init', session_id: sessionId, claude_code_version: '2.1.316', apiKeySource: 'none', cwd: '/', tools: [], mcp_servers: [], model, permissionMode: 'bypassPermissions', slash_commands: [], output_style: 'default', skills: [], plugins: [], uuid: 'u1' } as unknown as SDKMessage;
 }
 
 function assistantText(text: string): SDKMessage {
@@ -407,13 +407,22 @@ describe('ClaudeCodeService', () => {
 });
 
 describe('Claude durable runtime sessions', () => {
-  it('persists and resumes a session through SDK options and captures the native id', async () => {
-    fakeQuery.impl = () => new FakeQuery([systemInit('saved-session'), resultSuccess('continued')]);
+  it('resumes a saved session with the selected Gateway model and captures the original session ID', async () => {
+    const model = 'new-provider/claude-sonnet-5';
+    fakeQuery.impl = () => new FakeQuery([systemInit('saved-session', model), resultSuccess('continued')]);
     const onSession = vi.fn(async (_id: string) => {});
-    const { request, prepared } = buildRequest({ owner: 'agent', runtimeSession: { resumeId: 'saved-session', onSession } });
+    const { request, prepared } = buildRequest({ owner: 'agent', model, runtimeSession: { resumeId: 'saved-session', onSession } });
     await expect(service().execute(request, prepared)).resolves.toBe('continued');
-    expect(captured.lastOptions).toMatchObject({ persistSession: true, resume: 'saved-session' });
+    expect(captured.lastOptions).toMatchObject({ persistSession: true, resume: 'saved-session', model });
     expect(onSession).toHaveBeenCalledWith('saved-session');
+  });
+
+  it('fails a resumed Agent turn if Claude reports the old Gateway model', async () => {
+    fakeQuery.impl = () => new FakeQuery([systemInit('saved-session', 'old-provider/claude-sonnet-5'), resultSuccess('continued')]);
+    const onSession = vi.fn(async () => {});
+    const { request, prepared } = buildRequest({ owner: 'agent', model: 'new-provider/claude-sonnet-5', runtimeSession: { resumeId: 'saved-session', onSession } });
+    await expect(service().execute(request, prepared)).rejects.toThrow('Claude Code did not apply the configured Gateway model');
+    expect(onSession).not.toHaveBeenCalled();
   });
 });
 

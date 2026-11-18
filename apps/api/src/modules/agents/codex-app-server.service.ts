@@ -104,6 +104,10 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
         ...(!request.runtimeSession?.resumeId ? { ephemeral: !request.runtimeSession } : {}),
         developerInstructions: prepared.systemPrompt,
       });
+      if (request.owner === 'agent' && request.runtimeSession?.resumeId && gatewayModel
+        && (started.model !== model || started.modelProvider !== GATEWAY_MODEL_PROVIDER)) {
+        throw new BadRequestException('Codex did not apply the configured Gateway model to the saved session.');
+      }
       session.threadId = started.thread.id;
       await request.runtimeSession?.onSession(started.thread.id);
       await session.activity('codex.thread_started');

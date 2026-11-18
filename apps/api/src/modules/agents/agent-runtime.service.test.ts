@@ -60,7 +60,7 @@ describe('AgentRuntimeService', () => {
     expect(second.runtimeSession?.resumeId).toBe('native-thread-1');
     expect(second.resourceDirectory).toBe(first.resourceDirectory);
     expect(second.input).toBe('second message');
-    expect(executor.captureLaunch).toHaveBeenCalledOnce();
+    expect(executor.captureLaunch).toHaveBeenCalledTimes(2);
     expect(db.select().from(agentRuntimeRuns).all().map((run) => run.status)).toEqual(['completed', 'completed']);
     const events = db.select().from(agentRuntimeEvents).all();
     expect(events.filter((event) => event.data.kind === 'settled')).toHaveLength(2);

@@ -131,7 +131,7 @@ collaboration:
 
 渠道通过 `ChatDispatchService.registerChannel(instanceId)` 获取自己的 Chat 端口，提供创建、入站、派发、终止与统一输出订阅。Web 默认使用 `web`；微信使用 `wechat`，开新对话前先终止旧会话，关闭提示由微信自己发送。`POST /api/chat/conversations/:id/input` 接受 Chat 定义的入站信封：`message`（文本和附件引用）、`answer`、`authorization_result`、`reconnect_result`。回答和恢复结果必须绑定原 `questionId`。原 `/api/chat/dispatch` 继续兼容；渠道负责渲染、传输与重试，订阅异常不会阻断其他订阅者。
 
-Agent 的完整定义、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获；继续原执行保留快照，新执行使用最新定义。Chat 自身每轮重新装配共享配置。Agent 提问时执行和母会话同步挂起，用户从会话回答后原执行继续；取消单执行只撤回它所属的问题，终止整会话则撤回所有问题并停止后续投递。
+Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获。继续同一执行开启新一轮时，使用 Agent 当前配置的模型、Provider 和模型参数。引擎会话沿用原引擎和会话 ID，无法恢复会话或使用所选模型时会报错。投递给正在运行轮次的消息沿用该轮模型。Chat 自身每轮重新装配共享配置。Agent 提问时执行和母会话同步挂起，用户从会话回答后原执行继续；取消单执行只撤回它所属的问题，终止整会话则撤回所有问题并停止后续投递。
 
 ## Agent → Chat 投递
 

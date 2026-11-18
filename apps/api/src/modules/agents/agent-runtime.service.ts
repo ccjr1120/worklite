@@ -120,10 +120,18 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     let session = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, request.sessionId), eq(agentRuntimeSessions.workspaceId, request.workspaceId))).get();
     if (session?.status === 'closed') throw new ConflictException('This Agent session is closed. Start a new conversation.');
     if (session && session.runtime !== request.runtime) throw new ConflictException('A conversation cannot switch runtimes. Start a new conversation.');
+    if (session && !session.externalSessionId && this.db.select({ id: agentRuntimeRuns.id }).from(agentRuntimeRuns).where(eq(agentRuntimeRuns.sessionId, session.id)).get()) {
+      throw new ConflictException('The original engine session was not saved. Continuation cannot resume its context.');
+    }
+    if (session?.launch.model && !request.model) throw new ConflictException('Configure an explicit model to continue this engine session.');
+    if (request.model) await this.executors.requireModel(request.workspaceId, request.runtime, request.model);
+    const capturedLaunch = await this.executors.captureLaunch(request.runtime, request.model);
+    // Historical Codex sessions may live under the saved command or configuration directory.
+    const launch = session?.launch.executor === 'codex'
+      ? { ...session.launch, model: capturedLaunch.model }
+      : capturedLaunch;
+    request.signal.throwIfAborted();
     if (!session) {
-      if (request.model) await this.executors.requireModel(request.workspaceId, request.runtime, request.model);
-      const launch = await this.executors.captureLaunch(request.runtime, request.model);
-      request.signal.throwIfAborted();
       const root = process.env.WORKLITE_AGENT_RUNTIME_DIR ?? join(homedir(), '.worklite', 'agent-sessions');
       await mkdir(root, { recursive: true, mode: 0o700 });
       const resourceDirectory = await mkdtemp(join(root, 'session-'));
@@ -136,9 +144,10 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     } else if (!(await stat(session.resourceDirectory).catch(() => null))?.isDirectory()) {
       throw new ConflictException('Agent session resources are missing. Start a new conversation.');
     }
+    request.signal.throwIfAborted();
     const runId = `arun_${randomUUID()}`;
     this.db.transaction((tx) => {
-      const acquired = tx.update(agentRuntimeSessions).set({ status: 'running', updatedAt: new Date() }).where(and(eq(agentRuntimeSessions.id, session!.id), inArray(agentRuntimeSessions.status, ['idle', 'interrupted']))).run();
+      const acquired = tx.update(agentRuntimeSessions).set({ status: 'running', launch, updatedAt: new Date() }).where(and(eq(agentRuntimeSessions.id, session!.id), inArray(agentRuntimeSessions.status, ['idle', 'interrupted']))).run();
       if (!acquired.changes) throw new ConflictException('This Agent session is unavailable.');
       tx.insert(agentRuntimeRuns).values({ id: runId, sessionId: session!.id, status: 'running' }).run();
     });
@@ -152,7 +161,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
       // Link to the owning execution's canonical text stream without duplicating its chunks.
       if (request.messageId) event({ kind: 'message_stream', messageId: request.messageId });
       const execute = (input: string) => this.executors.execute({
-        ...request, model: session.launch.model, owner: 'agent', launch: session.launch, resourceDirectory: session.resourceDirectory,
+        ...request, owner: 'agent', launch, resourceDirectory: session.resourceDirectory,
         input,
         mcpServers: request.mcpServers,
         runtimeSession: {

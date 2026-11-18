@@ -10,7 +10,7 @@ describe('CodexAppServerService.captureLaunch', () => {
 });
 
 // A JSON-RPC peer exercises the real adapter without launching a model-backed process.
-function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean; closingText?: string } = {}) {
+function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean; closingText?: string; resumedModel?: string; resumedProvider?: string } = {}) {
   const sent: Array<{ id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown }> = [];
   let receive!: (event: { type: string; data: string }) => void;
   let complete!: (value: { status: string }) => void;
@@ -32,7 +32,13 @@ function rpcPeer(control?: { method: string; params: Record<string, unknown> }, 
           sent.push(message);
           queueMicrotask(() => {
             if (message.method === 'initialize') emit({ id: message.id, result: { userAgent: 'codex/0.163.0' } });
-            if (message.method === 'thread/start' || message.method === 'thread/resume') emit({ id: message.id, result: { thread: { id: 'thread-1' } } });
+            if (message.method === 'thread/start' || message.method === 'thread/resume') {
+              emit({ id: message.id, result: {
+                thread: { id: 'thread-1' },
+                model: options.resumedModel ?? message.params.model,
+                modelProvider: options.resumedProvider ?? message.params.modelProvider,
+              } });
+            }
             if (message.method === 'turn/start') {
               emit({ id: message.id, result: { turn: { id: 'turn-1' } } });
               for (const notification of notifications) emit(notification);
@@ -149,6 +155,15 @@ describe('Codex app-server durable sessions', () => {
     await second.service.execute({ ...runtimeRequest(), runtimeSession: { resumeId: saved, onSession: async () => {} } }, prepared);
     expect(second.sent.find((message) => message.method === 'thread/resume')?.params?.threadId).toBe(saved);
     expect(second.sent.some((message) => message.method === 'thread/start')).toBe(false);
+  });
+
+  it('rejects a saved-thread model mismatch before sending the new user input', async () => {
+    const peer = rpcPeer(undefined, [], 'completed', { resumedModel: 'old-provider/model', resumedProvider: 'worklite' });
+    const onSession = vi.fn(async () => {});
+    await expect(peer.service.execute({ ...runtimeRequest(), model: 'new-provider/model', runtimeSession: { resumeId: 'thread-1', onSession } }, prepared)).rejects.toThrow('Codex did not apply the configured Gateway model');
+    expect(peer.sent.find((message) => message.method === 'thread/resume')?.params).toMatchObject({ threadId: 'thread-1', model: 'new-provider/model', modelProvider: 'worklite' });
+    expect(peer.sent.some((message) => message.method === 'turn/start' || message.method === 'thread/start')).toBe(false);
+    expect(onSession).not.toHaveBeenCalled();
   });
 
   it('answers each native question in the same turn instead of interrupting it', async () => {

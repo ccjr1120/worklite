@@ -351,6 +351,10 @@ class ClaudeCodeSession {
 
   private async receive(message: SDKMessage): Promise<void> {
     if (message.type === 'system' && message.subtype === 'init') {
+      const model = this.request.model ?? this.request.launch.model;
+      if (this.request.owner === 'agent' && this.request.runtimeSession?.resumeId && isGatewayPublicModel(model) && message.model !== model) {
+        throw new BadRequestException('Claude Code did not apply the configured Gateway model to the saved session.');
+      }
       await this.request.runtimeSession?.onSession(message.session_id);
       this.queueActivity('claude.session_started', { sessionId: message.session_id });
       return;

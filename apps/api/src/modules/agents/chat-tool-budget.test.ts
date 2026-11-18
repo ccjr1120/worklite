@@ -140,7 +140,7 @@ describe('Chat tool execution', () => {
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
     expect(CHAT_RULES.agents.content).toContain('cancellation does not delete the instance');
-    expect(CHAT_RULES.agents.content).toContain('Native Agent continuation reads the latest saved configuration');
+    expect(CHAT_RULES.agents.content).toContain('the same execution reads the current Agent model and Provider settings');
   });
 
   it.each([11, 12, 30])('keeps accepting tools after %i prior calls', async (count) => {

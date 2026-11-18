@@ -438,8 +438,17 @@ export type StoredWorkliteScriptResult =
 
 export type StoredProjectExecutor = 'codex' | 'claude';
 
+export type StoredAgentModelSelection = {
+  providerId: string | null;
+  model: string;
+  modelParameters?: ModelParameters;
+  publicModels?: string[];
+  modelParametersByModel?: Record<string, ModelParameters>;
+};
+
 export type StoredChatCapabilities = {
   revision: number;
+  modelSelection?: StoredAgentModelSelection;
   agent: { id: string; providerId: string | null; model: string; modelParameters?: ModelParameters; systemPrompt: string; runtime?: StoredAgentRuntimeConfiguration; collaboration?: StoredAgentCollaboration | null };
   skills: Array<{ id: string; name: string; instructions: string; files: Array<{ path: string; content: string }> }>;
   mcpServers: Array<{ id: string; name: string; endpoint: string; authSecret: string | null; allowedTools: string[] }>;
