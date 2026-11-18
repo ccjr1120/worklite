@@ -166,7 +166,7 @@ export class OpenTuiTerminal {
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.completedTasks = new BoxRenderable(r, { flexDirection: 'column', flexShrink: 0, visible: false });
+    this.completedTasks = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, visible: false });
     this.completedTasks.add(new TextRenderable(r, { ...heading, content: 'Completed Tasks' }));
     this.completedTaskScroll = new ScrollBoxRenderable(r, { width: '100%', flexShrink: 0,
       scrollbarOptions: { visible: false }, contentOptions: { flexDirection: 'column' },
@@ -177,9 +177,9 @@ export class OpenTuiTerminal {
     this.completedTaskScroll.add(this.completedTaskLabels);
     this.completedTasks.add(this.completedTaskScroll);
     this.runningTasks.add(this.agentScroll); this.runningTasks.add(this.agentEmpty);
-    this.agentList.add(this.runningTasks); this.agentList.add(this.completedTasks);
+    this.agentList.add(this.runningTasks);
     this.agentColumns.add(this.agentList); this.agentColumns.add(this.agentDetailScroll);
-    this.sidebar.add(this.agentColumns); this.body.add(this.sidebar, 0);
+    this.sidebar.add(this.agentColumns); this.sidebar.add(this.completedTasks); this.body.add(this.sidebar, 0);
     // The composer owns keyboard input, including menu and scroll navigation.
     // Keep mouse selection and scrolling without OpenTUI auto-focusing these views.
     for (const view of [this.scroll, this.queueScroll, this.agentScroll, this.agentDetailScroll, this.completedTaskScroll, this.select]) view.focusable = false;
@@ -218,16 +218,16 @@ export class OpenTuiTerminal {
     if (this.closed) return;
     const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
     const showTaskDetails = expanded && !this.agentEmpty.visible;
-    this.sidebarWidth = expanded ? Math.min(92, Math.floor(this.renderer.width * 0.5)) : Math.min(42, Math.floor(this.renderer.width * 0.36));
+    this.sidebarWidth = Math.floor((this.renderer.width * 3) / 10);
     const sidebarContentWidth = Math.max(0, this.sidebarWidth - 1);
-    const listWidth = expanded ? wideTaskListWidth : sidebarContentWidth;
+    const listWidth = showTaskDetails ? Math.min(wideTaskListWidth, Math.floor(sidebarContentWidth / 2)) : sidebarContentWidth;
     this.sidebar.width = this.sidebarWidth;
     this.agentScroll.visible = !this.agentEmpty.visible;
     this.agentDetailScroll.visible = showTaskDetails;
     this.agentList.width = showTaskDetails ? listWidth + 1 : sidebarContentWidth;
     this.agentList.border = showTaskDetails ? ['right'] : []; this.agentList.borderColor = this.colors.border;
-    this.completedTasks.width = listWidth;
-    this.updateTaskLabels(listWidth);
+    this.completedTasks.width = sidebarContentWidth;
+    this.updateTaskLabels(listWidth, sidebarContentWidth);
     this.resizeTaskPanels();
     this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
       && this.renderer.width >= 100 && this.renderer.height >= 8;
@@ -241,15 +241,16 @@ export class OpenTuiTerminal {
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
-  updateTaskLabels(listWidth) {
-    const textWidth = Math.max(0, listWidth - 2);
+  updateTaskLabels(listWidth, completedWidth) {
+    const listTextWidth = Math.max(0, listWidth - 2);
     for (const row of this.agentRows.values()) {
-      const title = truncateEnd(row.rawTitle, textWidth);
-      const detail = truncateEnd(row.rawDetail, textWidth);
+      const title = truncateEnd(row.rawTitle, listTextWidth);
+      const detail = truncateEnd(row.rawDetail, listTextWidth);
       if (row.title.plainText !== title) row.title.content = title;
       if (row.detail.plainText !== detail) row.detail.content = detail;
     }
-    const completedLines = (this.completedTitles || []).map((title) => truncateEnd(title, textWidth));
+    const completedTextWidth = Math.max(0, completedWidth - 2);
+    const completedLines = (this.completedTitles || []).map((title) => truncateEnd(title, completedTextWidth));
     const completedKey = `${completedLines.length}:${completedLines.join('\n')}`;
     if (this.completedRenderedKey !== completedKey) {
       this.completedRenderedKey = completedKey;
