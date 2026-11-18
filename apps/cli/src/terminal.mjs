@@ -218,7 +218,7 @@ export class OpenTuiTerminal {
     if (this.closed) return;
     const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
     const showTaskDetails = expanded && !this.agentEmpty.visible;
-    this.sidebarWidth = Math.floor((this.renderer.width * 3) / 10);
+    this.sidebarWidth = Math.floor((this.renderer.width * 4) / 10);
     const sidebarContentWidth = Math.max(0, this.sidebarWidth - 1);
     const listWidth = showTaskDetails ? Math.min(wideTaskListWidth, Math.floor(sidebarContentWidth / 2)) : sidebarContentWidth;
     this.sidebar.width = this.sidebarWidth;

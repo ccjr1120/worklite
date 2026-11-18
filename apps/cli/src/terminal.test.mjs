@@ -25,7 +25,7 @@ test('composer aligns with the chat column with or without the sidebar while edi
     expect(ui.composer.x).toBe(ui.messageList.x); expect(ui.composer.width).toBe(ui.messageList.width);
     expect(ui.composer.x).toBe(ui.headerArt.x); expect(ui.composer.width).toBe(ui.headerArt.width);
     if (ui.sidebar.visible) {
-      expect(ui.sidebar.x).toBe(0); expect(ui.sidebar.width).toBe(Math.floor((width * 3) / 10));
+      expect(ui.sidebar.x).toBe(0); expect(ui.sidebar.width).toBe(Math.floor((width * 4) / 10));
       expect(ui.sidebar.x + ui.sidebar.width + 1).toBe(ui.composer.x);
       expect(ui.sidebar.y).toBe(ui.chat.y); expect(ui.sidebar.height).toBe(ui.chat.height);
     }
@@ -133,7 +133,7 @@ test('agents keep task and progress on two clipped lines through clicks, updates
   for (const width of [120, 100, 140, 200]) {
     resize(width, 24); ui.setExecution(view); await flush();
     const rows = taskColumn(captureCharFrame());
-    expect(rows[row.title.y]).toStartWith(width === 140 ? '● 开发 Agent 0:' : '● 开发 Agent 0: 很长的任务');
+    expect(rows[row.title.y]).toStartWith(width === 140 ? '● 开发 Agent 0: 很长的任' : '● 开发 Agent 0: 很长的任务');
     expect(rows[row.title.y]).toEndWith('...');
     expect(rows[row.title.y]).not.toContain('进度内容');
     expect(rows[row.detail.y]).toStartWith('  进度内容'); expect(rows[row.detail.y]).toEndWith('...');
@@ -692,7 +692,7 @@ test('last consumed queue entry hides the panel while live Agents remain on the 
   resize(99, 16); await flush(); expect(ui.chat.x).toBe(0); expect(ui.sidebar.visible).toBe(false);
   expect(ui.headerArt.x).toBe(ui.chat.x); expect(ui.editor.plainText).toBe('草稿👋');
   resize(100, 16); await flush(); frame = captureCharFrame();
-  expect(ui.sidebar.visible).toBe(true); expect(ui.chat.x).toBe(31); expect(ui.sidebar.x).toBe(0);
+  expect(ui.sidebar.visible).toBe(true); expect(ui.chat.x).toBe(41); expect(ui.sidebar.x).toBe(0);
   expect(ui.headerArt.x).toBe(ui.chat.x); expect(frame).toContain('● 开发 Agent 0');
   expect(frame).not.toContain('Queue'); expect(ui.editor.cursorOffset).toBe(cursor);
 }, { width: 120, height: 24 }));
@@ -809,8 +809,8 @@ test('wide global panel selects on the left, places details beside chat and pres
   const coders = Array.from({ length: 18 }, (_, i) => ({ id: `coder-${i}`, kind: 'execution', name: `Coder ${i}`, task: `任务 ${i}`, status: 'running', stage: 'skill', progress: '正在验证', model: `model-${i}`, totalTokens: 12345 + i, currentActivity: { phase: 'tool', toolName: 'exec_command' }, conversationTitle: '所属对话' }));
   ui.setCoders(coders); ui.setText('中文草稿👋'); mockInput.pressArrow('left'); await flush();
   const cursor = ui.editor.cursorOffset, row = ui.agentRows.get('coder-1');
-  expect(ui.chat.width).toBe(125);
-  expect(ui.sidebar.x).toBe(0); expect(ui.sidebar.width).toBe(54); expect(ui.agentList.x).toBe(0); expect(ui.agentList.width).toBe(27);
+  expect(ui.chat.width).toBe(107);
+  expect(ui.sidebar.x).toBe(0); expect(ui.sidebar.width).toBe(72); expect(ui.agentList.x).toBe(0); expect(ui.agentList.width).toBe(32);
   expect(ui.agentList.x + ui.agentList.width).toBeLessThanOrEqual(ui.agentDetailScroll.x);
   expect(ui.agentDetailScroll.x + ui.agentDetailScroll.width).toBeLessThan(ui.chat.x);
   for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
@@ -828,7 +828,8 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(captureCharFrame()).toContain('模型 model-2'); expect(captureCharFrame()).toContain('Token 12,347');
   resize(99, 12); await flush(); expect(ui.sidebar.visible).toBe(false);
   resize(180, 7); await flush(); expect(ui.sidebar.visible).toBe(false); expect(ui.editor.height).toBeGreaterThan(0);
-  resize(240, 28); await flush(); expect(ui.sidebar.width).toBe(72); expect(ui.agentList.width).toBe(32);
+  resize(140, 28); await flush(); expect(ui.sidebar.width).toBe(56); expect(ui.agentList.width).toBe(28);
+  resize(240, 28); await flush(); expect(ui.sidebar.width).toBe(96); expect(ui.agentList.width).toBe(32);
   resize(180, 28); await flush(); expect(ui.agentDetailScroll.visible).toBe(true); expect(ui.selectedAgentId).toBe('coder-2');
   ui.resetConversation(); await flush(); expect(ui.agentRows.size).toBe(18); expect(ui.selectedAgentId).toBe('coder-2');
   expect(ui.editor.plainText).toBe('中文草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
@@ -836,7 +837,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   ui.setCoders([]); await flush(); expect(captureCharFrame()).not.toContain('当前无 coder 记录'); expect(captureCharFrame()).toContain('◉   ◉'); expect(ui.agentRows.size).toBe(0);
 }, { width: 180, height: 28 }));
 
-test('task sidebar uses a 3:7 split and stacks full-width completed tasks below running list and details', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame, captureSpans }) => {
+test('task sidebar uses a 4:6 split and stacks full-width completed tasks below running list and details', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame, captureSpans }) => {
   const active = { id: 'live', kind: 'execution', name: 'agent-name-xxx', task: '运行任务', status: 'running', stage: 'model', progress: '你好\n正在验证', model: 'model-x' };
   const completed = Array.from({ length: 20 }, (_, index) => ({
     id: `done-${index}`, status: index % 2 ? 'completed' : 'succeeded', kind: 'execution', name: `done-${index}`,
@@ -847,7 +848,7 @@ test('task sidebar uses a 3:7 split and stacks full-width completed tasks below 
     resize(width, height); await flush();
     const { runningTasks, completedTasks, agentScroll, completedTaskScroll } = ui;
     const frame = taskColumn(captureCharFrame());
-    expect(ui.sidebar.width).toBe(Math.floor((width * 3) / 10));
+    expect(ui.sidebar.width).toBe(Math.floor((width * 4) / 10));
     expect(ui.chat.width).toBe(width - ui.sidebar.width - 1);
     expect(runningTasks.x).toBe(completedTasks.x);
     expect(completedTasks.width).toBe(ui.sidebar.width - 1);
@@ -869,11 +870,7 @@ test('task sidebar uses a 3:7 split and stacks full-width completed tasks below 
     expect(completedTasks.y + completedTasks.height).toBe(height);
     expect(agentScroll.y).toBe(runningTasks.y + 1);
     expect(completedTaskScroll.y).toBe(completedTasks.y + 1);
-    expect(frame.slice(runningTasks.y, agentScroll.y + 2)).toEqual([
-      'Running Task',
-      runningTasks.width >= 26 ? '● agent-name-xxx: 运行任务' : '● agent-name-xxx: 运...',
-      '  你好 正在验证',
-    ]);
+    expect(frame.slice(runningTasks.y, agentScroll.y + 2)).toEqual(['Running Task', '● agent-name-xxx: 运行任务', '  你好 正在验证']);
     expect(frame.slice(completedTasks.y, completedTaskScroll.y)).toEqual(['Completed Tasks']);
     const firstCompletedSpans = captureSpans().lines[completedTaskScroll.y].spans;
     expect(firstCompletedSpans[0].text).toBe('✓ ');
@@ -900,7 +897,7 @@ test('task sidebar uses a 3:7 split and stacks full-width completed tasks below 
   resize(160, 7); await flush(); expect(ui.sidebar.visible).toBe(false);
 }, { width: 160, height: 16 }));
 
-test('completed task width and truncation stay stable across the full 3:7 sidebar as running details appear, grow and disappear', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+test('completed task width and truncation stay stable across the full 4:6 sidebar as running details appear, grow and disappear', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
   const completed = { id: 'done', name: 'Coder', task: '已完成的任务'.repeat(20), status: 'completed' };
   const active = { id: 'live', kind: 'execution', name: 'Coder', task: '修复布局', status: 'running' };
   const completedLayout = () => ({
@@ -911,7 +908,7 @@ test('completed task width and truncation stay stable across the full 3:7 sideba
   ui.setCoders([completed]); await flush();
   expect(ui.agentDetailScroll.visible).toBe(false);
   const wide = completedLayout();
-  expect(wide.width).toBe(47);
+  expect(wide.width).toBe(63);
   expect(wide.row).toStartWith('✓ Coder: 已完成的任务');
   expect(wide.row).toEndWith('...');
 
@@ -931,7 +928,7 @@ test('completed task width and truncation stay stable across the full 3:7 sideba
 
   resize(120, 24); await flush();
   const compact = completedLayout();
-  expect(compact.width).toBe(35);
+  expect(compact.width).toBe(47);
   expect(compact.width).toBeLessThan(wide.width);
 
   ui.setCoders([active, completed]); await flush();
