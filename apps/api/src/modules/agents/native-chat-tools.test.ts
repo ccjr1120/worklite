@@ -107,6 +107,11 @@ describe('native Chat tool discovery', () => {
     expect(read.readOnly).toBe(true);
     expect(read.skill.inputSchema).toBe(definition.inputSchema);
     expect(read.skill.instructions).toContain('Captured Agent rules.');
+    const description = chatAgentSkillCatalog(all)[0].description;
+    expect(description).toContain('Use mode=new for a new independent deliverable, even if it concerns the same project or topic or references prior results.');
+    expect(description).toContain('Use mode=continue with the original executionId only when the user asks to continue, correct, or supplement that task.');
+    expect(read.skill.instructions).toContain('Implementing a new component using a previous architecture investigation as context is a new task.');
+    expect(read.skill.instructions).toContain(CHAT_RULES.terminal.content);
     const input = { agentId: 'exact-id', mode: 'message' };
     const action = resolveChatAgentSkill(all, { name: 'run_agent', input });
     expect(action.definition).toBe(definition);
