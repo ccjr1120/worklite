@@ -20,6 +20,7 @@ const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ �
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const maxImageBytes = 10 * 1024 * 1024;
 const taskHeadingRows = 1;
+const wideTaskListWidth = 31;
 const segmenter = new Intl.Segmenter();
 const singleLine = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
 const taskTitle = (agent) => [singleLine(agent.name), singleLine(agent.task)].filter(Boolean).join(': ') || singleLine(agent.id);
@@ -156,7 +157,7 @@ export class OpenTuiTerminal {
     this.coderEntryRows = new Map();
     this.coderDetailState = new TextRenderable(r, { fg: c.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
     this.agentDetailScroll.add(this.coderDetailState);
-    this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
+    this.agentList = new BoxRenderable(r, { flexDirection: 'column', height: '100%', flexShrink: 0, minWidth: 0 });
     const heading = { width: '100%', fg: c.accent, attributes: 1, height: 1, flexShrink: 0 };
     this.runningTasks = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 0 });
     this.runningTasks.add(new TextRenderable(r, { ...heading, content: 'Running Task' }));
@@ -165,7 +166,7 @@ export class OpenTuiTerminal {
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
-    this.completedTasks = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, visible: false });
+    this.completedTasks = new BoxRenderable(r, { flexDirection: 'column', flexShrink: 0, visible: false });
     this.completedTasks.add(new TextRenderable(r, { ...heading, content: 'Completed Tasks' }));
     this.completedTaskScroll = new ScrollBoxRenderable(r, { width: '100%', flexShrink: 0,
       scrollbarOptions: { visible: false }, contentOptions: { flexDirection: 'column' },
@@ -216,13 +217,17 @@ export class OpenTuiTerminal {
   resize() {
     if (this.closed) return;
     const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
+    const showTaskDetails = expanded && !this.agentEmpty.visible;
     this.sidebarWidth = expanded ? Math.min(92, Math.floor(this.renderer.width * 0.5)) : Math.min(42, Math.floor(this.renderer.width * 0.36));
+    const sidebarContentWidth = Math.max(0, this.sidebarWidth - 1);
+    const listWidth = expanded ? wideTaskListWidth : sidebarContentWidth;
     this.sidebar.width = this.sidebarWidth;
     this.agentScroll.visible = !this.agentEmpty.visible;
-    this.agentDetailScroll.visible = expanded && !this.agentEmpty.visible;
-    this.agentList.width = this.agentDetailScroll.visible ? 32 : this.sidebarWidth - 1;
-    this.agentList.border = this.agentDetailScroll.visible ? ['right'] : []; this.agentList.borderColor = this.colors.border;
-    this.updateTaskLabels();
+    this.agentDetailScroll.visible = showTaskDetails;
+    this.agentList.width = showTaskDetails ? listWidth + 1 : sidebarContentWidth;
+    this.agentList.border = showTaskDetails ? ['right'] : []; this.agentList.borderColor = this.colors.border;
+    this.completedTasks.width = listWidth;
+    this.updateTaskLabels(listWidth);
     this.resizeTaskPanels();
     this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
       && this.renderer.width >= 100 && this.renderer.height >= 8;
@@ -236,8 +241,7 @@ export class OpenTuiTerminal {
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
-  updateTaskLabels() {
-    const listWidth = this.agentDetailScroll.visible ? 31 : Math.max(0, this.sidebarWidth - 1);
+  updateTaskLabels(listWidth) {
     const textWidth = Math.max(0, listWidth - 2);
     for (const row of this.agentRows.values()) {
       const title = truncateEnd(row.rawTitle, textWidth);

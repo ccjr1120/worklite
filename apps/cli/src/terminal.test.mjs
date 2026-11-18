@@ -881,6 +881,46 @@ test('task panels have equal widths and spacing and completed rows use two fifth
   resize(160, 7); await flush(); expect(ui.sidebar.visible).toBe(false);
 }, { width: 160, height: 16 }));
 
+test('completed task width and truncation stay stable as running details appear, grow and disappear', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  const completed = { id: 'done', name: 'Coder', task: '已完成的任务'.repeat(20), status: 'completed' };
+  const active = { id: 'live', kind: 'execution', name: 'Coder', task: '修复布局', status: 'running' };
+  const completedLayout = () => ({
+    width: ui.completedTasks.width,
+    row: taskColumn(captureCharFrame())[ui.completedTaskScroll.y],
+  });
+
+  ui.setCoders([completed]); await flush();
+  expect(ui.agentDetailScroll.visible).toBe(false);
+  const wide = completedLayout();
+  expect(wide.row).toStartWith('✓ Coder: 已完成的任务');
+  expect(wide.row).toEndWith('...');
+
+  ui.setCoders([active, completed]); await flush();
+  expect(ui.agentDetailScroll.visible).toBe(true);
+  expect(completedLayout()).toEqual(wide);
+
+  ui.setCoders([{ ...active, progress: '正在验证'.repeat(100) }, completed]);
+  ui.setCoderDetail(active.id, { run: { activities: [{ id: 'output', kind: 'message', text: `**执行记录** ${'x'.repeat(500)}` }] } });
+  await flush();
+  expect(ui.coderEntryRows.has('output')).toBe(true);
+  expect(completedLayout()).toEqual(wide);
+
+  ui.setCoders([completed]); await flush();
+  expect(ui.agentDetailScroll.visible).toBe(false);
+  expect(completedLayout()).toEqual(wide);
+
+  resize(120, 24); await flush();
+  const compact = completedLayout();
+  expect(compact.width).toBeGreaterThan(wide.width);
+
+  ui.setCoders([active, completed]); await flush();
+  expect(ui.agentDetailScroll.visible).toBe(false);
+  expect(completedLayout()).toEqual(compact);
+  resize(160, 24); await flush();
+  expect(ui.agentDetailScroll.visible).toBe(true);
+  expect(completedLayout()).toEqual(wide);
+}, { width: 160, height: 24 }));
+
 test('selected metrics omit unknown values and details scroll separately without changing input focus', () => screen(async ({ ui, mockInput, mockMouse, flush, captureCharFrame }) => {
   ui.setCoders([{ id: 'coder', kind: 'execution', name: 'Coder', status: 'running', task: '长任务内容'.repeat(100), model: '', totalTokens: null }]);
   ui.setText('草稿'); await flush(); const frame = captureCharFrame();
