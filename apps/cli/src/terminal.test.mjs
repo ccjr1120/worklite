@@ -133,8 +133,10 @@ test('agents keep task and progress on two clipped lines through clicks, updates
   for (const width of [120, 100, 140]) {
     resize(width, 24); ui.setExecution(view); await flush();
     const rows = taskColumn(captureCharFrame());
-    expect(rows[row.title.y]).toContain('开发 Agent 0'); expect(rows[row.title.y]).not.toContain('进度内容');
-    expect(rows[row.detail.y]).toStartWith('  进度内容'); expect(rows[row.detail.y]).toContain('...');
+    expect(rows[row.title.y]).toStartWith('● 开发 Agent 0: 很长的任务'); expect(rows[row.title.y]).toEndWith('...');
+    expect(rows[row.title.y]).not.toContain('进度内容');
+    expect(rows[row.detail.y]).toStartWith('  进度内容'); expect(rows[row.detail.y]).toEndWith('...');
+    expect(rows[row.detail.y]).not.toContain('不应另起一行');
     expect(row.detail.y).toBe(row.title.y + 1);
     expect(rows[row.detail.y + 1]).toBe('● 开发 Agent 1');
     for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
@@ -667,7 +669,7 @@ test('settled agents leave selection and successful tasks appear in the footer',
   resize(120, 30); await flush(); expect(captureCharFrame()).toContain('开发 Agent 1');
   view.toolCalls[1].agentInvocation.status = 'completed'; ui.setExecution(view); await flush();
   expect(ui.agentRows.size).toBe(0); expect(ui.selectedAgentId).toBeUndefined(); expect(ui.sidebar.visible).toBe(true);
-  expect(captureCharFrame()).toContain('Completed Tasks'); expect(captureCharFrame()).toContain('开发 Agent 1');
+  expect(captureCharFrame()).toContain('Completed Tasks'); expect(captureCharFrame()).toContain('✓ 开发 Agent 1');
   ui.resetConversation(); await flush(); expect(ui.agentRows.size).toBe(0); expect(ui.sidebar.visible).toBe(false);
 }, { width: 120, height: 30 }));
 
@@ -832,11 +834,11 @@ test('wide global panel selects on the left, places details beside chat and pres
   ui.setCoders([]); await flush(); expect(captureCharFrame()).not.toContain('当前无 coder 记录'); expect(captureCharFrame()).toContain('◉   ◉'); expect(ui.agentRows.size).toBe(0);
 }, { width: 180, height: 28 }));
 
-test('task panels have equal widths and spacing and completed rows use two fifths of the available height', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame }) => {
-  const active = { id: 'live', kind: 'execution', name: 'agent-name-xxx', status: 'running', stage: 'model', progress: '你好\n正在验证', model: 'model-x' };
+test('task panels have equal widths and spacing and completed rows use two fifths of the available height', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame, captureSpans }) => {
+  const active = { id: 'live', kind: 'execution', name: 'agent-name-xxx', task: '运行任务', status: 'running', stage: 'model', progress: '你好\n正在验证', model: 'model-x' };
   const completed = Array.from({ length: 20 }, (_, index) => ({
     id: `done-${index}`, status: index % 2 ? 'completed' : 'succeeded', kind: 'execution', name: `done-${index}`,
-    task: `完成\n${'长标题'.repeat(20)}`, updatedAt: `2026-11-17T00:00:${String(index).padStart(2, '0')}Z`, conversationTitle: '历史对话',
+    task: `完成\n${'长标题'.repeat(20)}尾部标记`, updatedAt: `2026-11-17T00:00:${String(index).padStart(2, '0')}Z`, conversationTitle: '历史对话',
   }));
   ui.setCoders([active, ...completed, { id: 'failed', name: '失败任务', status: 'failed' }]);
   for (const [width, height, available, completedHeight] of [[100, 8, 8, 3], [120, 12, 10, 4], [160, 16, 16, 6], [120, 20, 18, 7], [160, 31, 31, 12], [140, 11, 11, 4]]) {
@@ -849,18 +851,23 @@ test('task panels have equal widths and spacing and completed rows use two fifth
     expect(ui.agentColumns.height).toBe(available);
     expect(runningTasks.height).toBe(available - completedHeight);
     expect(completedTasks.height).toBe(completedHeight);
-    expect(completedTaskScroll.height).toBe(completedHeight - 2);
+    expect(completedTaskScroll.height).toBe(completedHeight - 1);
     expect(completedTasks.y + completedTasks.height).toBe(height);
-    expect(agentScroll.y).toBe(runningTasks.y + 2);
-    expect(completedTaskScroll.y).toBe(completedTasks.y + 2);
-    expect(frame.slice(runningTasks.y, agentScroll.y + 2)).toEqual(['Running Task', '', '● agent-name-xxx', '  你好 正在验证']);
-    expect(frame.slice(completedTasks.y, completedTaskScroll.y)).toEqual(['Completed Tasks', '']);
+    expect(agentScroll.y).toBe(runningTasks.y + 1);
+    expect(completedTaskScroll.y).toBe(completedTasks.y + 1);
+    expect(frame.slice(runningTasks.y, agentScroll.y + 2)).toEqual(['Running Task', '● agent-name-xxx: 运行任务', '  你好 正在验证']);
+    expect(frame.slice(completedTasks.y, completedTaskScroll.y)).toEqual(['Completed Tasks']);
+    const firstCompletedSpans = captureSpans().lines[completedTaskScroll.y].spans;
+    expect(firstCompletedSpans[0].text).toBe('✓ ');
+    expect(firstCompletedSpans[0].fg.equals(RGBA.fromHex(ui.colors.success))).toBe(true);
+    expect(firstCompletedSpans[1].fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
     for (let index = 0; index < completedTaskScroll.height; index++) {
       const line = frame[completedTaskScroll.y + index];
-      expect(line).toStartWith(`● done-${19 - index} · `);
-      expect(line).toContain('...');
+      expect(line).toStartWith(`✓ done-${19 - index}: 完成 长标题`);
+      expect(line).toEndWith('...');
+      expect(line).not.toContain('尾部标记');
     }
-    expect(frame.filter((line) => line.startsWith('● done-'))).toHaveLength(completedHeight - 2);
+    expect(frame.filter((line) => line.startsWith('✓ done-'))).toHaveLength(completedHeight - 1);
     expect(frame.join('\n')).not.toContain('历史对话');
     expect(frame.join('\n')).not.toContain('失败任务');
   }

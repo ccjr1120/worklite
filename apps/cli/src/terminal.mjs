@@ -12,16 +12,32 @@ import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-tran
 const palette = {
   border: '#303946', text: '#dce3ed', muted: '#8996a8',
   inputBorder: '#4c817b',
-  accent: '#82c8bb', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
+  accent: '#82c8bb', success: '#91d69a', selected: '#253b40', error: '#ed9393', warning: '#e7c586', code: '#a7c7ef',
 };
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const settledStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
 const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ │', '    │  ╰─╯  │', '    ╰───┬───╯', '      ──┴──  ✧'].join('\n');
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const maxImageBytes = 10 * 1024 * 1024;
-const taskHeadingRows = 2; // Title and one blank line.
+const taskHeadingRows = 1;
+const segmenter = new Intl.Segmenter();
 const singleLine = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
-const taskTitle = (agent) => [singleLine(agent.name), singleLine(agent.task)].filter(Boolean).join(' · ') || singleLine(agent.id);
+const taskTitle = (agent) => [singleLine(agent.name), singleLine(agent.task)].filter(Boolean).join(': ') || singleLine(agent.id);
+const stringWidth = (value) => globalThis.Bun.stringWidth(value);
+
+function truncateEnd(value, width) {
+  if (width <= 0 || !value) return '';
+  if (stringWidth(value) <= width) return value;
+  if (width <= 3) return '.'.repeat(width);
+  const limit = width - 3;
+  let head = '', used = 0;
+  for (const { segment } of segmenter.segment(value)) {
+    const step = stringWidth(segment);
+    if (used + step > limit) break;
+    head += segment; used += step;
+  }
+  return `${head.trimEnd()}...`;
+}
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
 // Keep its selection/navigation behavior, but paint single-line choices edge to edge.
@@ -60,7 +76,7 @@ export class OpenTuiTerminal {
     this.noColor = noColor || 'NO_COLOR' in env;
     this.bannerSettings = { noColor, env, output };
     this.clipboard = clipboard;
-    this.colors = this.noColor ? { ...palette, accent: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
+    this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = '';
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
@@ -141,7 +157,7 @@ export class OpenTuiTerminal {
     this.coderDetailState = new TextRenderable(r, { fg: c.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
     this.agentDetailScroll.add(this.coderDetailState);
     this.agentList = new BoxRenderable(r, { flexDirection: 'column', width: 32, height: '100%', flexShrink: 0, minWidth: 0 });
-    const heading = { width: '100%', fg: c.accent, attributes: 1, height: 1, marginBottom: taskHeadingRows - 1, flexShrink: 0 };
+    const heading = { width: '100%', fg: c.accent, attributes: 1, height: 1, flexShrink: 0 };
     this.runningTasks = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 0 });
     this.runningTasks.add(new TextRenderable(r, { ...heading, content: 'Running Task' }));
     this.agentEmpty = new BoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' });
@@ -155,7 +171,7 @@ export class OpenTuiTerminal {
       scrollbarOptions: { visible: false }, contentOptions: { flexDirection: 'column' },
     });
     this.completedTaskLabels = new TextRenderable(r, { width: '100%', flexShrink: 0, fg: c.muted,
-      wrapMode: 'none', truncate: true, selectable: false,
+      wrapMode: 'none', selectable: false,
     });
     this.completedTaskScroll.add(this.completedTaskLabels);
     this.completedTasks.add(this.completedTaskScroll);
@@ -206,6 +222,7 @@ export class OpenTuiTerminal {
     this.agentDetailScroll.visible = expanded && !this.agentEmpty.visible;
     this.agentList.width = this.agentDetailScroll.visible ? 32 : this.sidebarWidth - 1;
     this.agentList.border = this.agentDetailScroll.visible ? ['right'] : []; this.agentList.borderColor = this.colors.border;
+    this.updateTaskLabels();
     this.resizeTaskPanels();
     this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
       && this.renderer.width >= 100 && this.renderer.height >= 8;
@@ -218,6 +235,28 @@ export class OpenTuiTerminal {
     }))) : art.join('\n');
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
+  }
+  updateTaskLabels() {
+    const listWidth = this.agentDetailScroll.visible ? 31 : Math.max(0, this.sidebarWidth - 1);
+    const textWidth = Math.max(0, listWidth - 2);
+    for (const row of this.agentRows.values()) {
+      const title = truncateEnd(row.rawTitle, textWidth);
+      const detail = truncateEnd(row.rawDetail, textWidth);
+      if (row.title.plainText !== title) row.title.content = title;
+      if (row.detail.plainText !== detail) row.detail.content = detail;
+    }
+    const completedLines = (this.completedTitles || []).map((title) => truncateEnd(title, textWidth));
+    const completedKey = `${completedLines.length}:${completedLines.join('\n')}`;
+    if (this.completedRenderedKey !== completedKey) {
+      this.completedRenderedKey = completedKey;
+      const markFg = RGBA.fromHex(this.colors.success), textFg = RGBA.fromHex(this.colors.muted);
+      const chunks = completedLines.flatMap((line, index) => [
+        { __isChunk: true, text: '✓ ', fg: markFg },
+        { __isChunk: true, text: index < completedLines.length - 1 ? `${line}\n` : line, fg: textFg },
+      ]);
+      this.completedTaskLabels.content = chunks.length ? new StyledText(chunks) : '';
+      this.completedTaskLabels.height = completedLines.length;
+    }
   }
   resizeTaskPanels() {
     this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.plainText) && this.renderer.height >= 12;
@@ -508,13 +547,8 @@ export class OpenTuiTerminal {
   }
   renderAgents(agents) {
     if (this.closed) return;
-    const labels = completedAgents(agents).map((agent) => `● ${taskTitle(agent)}`);
-    const history = labels.join('\n');
-    this.completedTaskCount = labels.length;
-    if (this.completedTaskLabels.plainText !== history) {
-      this.completedTaskLabels.content = history;
-      this.completedTaskLabels.height = labels.length;
-    }
+    this.completedTitles = completedAgents(agents).map(taskTitle);
+    this.completedTaskCount = this.completedTitles.length;
     agents = agents.filter((agent) => !settledStatuses.has(agent.status));
     const c = this.colors;
     this.agents = agents;
@@ -531,15 +565,15 @@ export class OpenTuiTerminal {
         const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: 2 });
         const line = new BoxRenderable(this.renderer, { flexDirection: 'row', width: '100%', height: 1, flexShrink: 0 });
         const dot = new TextRenderable(this.renderer, { content: '● ', width: 2, height: 1, flexShrink: 0, selectable: false });
-        const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', truncate: true, height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
-        const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', truncate: true, width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
+        const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
+        const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
         line.add(dot); line.add(title); box.add(line); box.add(detail); this.agentScroll.add(box);
-        row = { box, line, dot, title, detail }; this.agentRows.set(agent.id, row);
+        row = { box, line, dot, title, detail, rawTitle: '', rawDetail: '' }; this.agentRows.set(agent.id, row);
         box.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectAgent(agent.id); } };
       }
       const tool = agent.currentActivity?.phase === 'tool' && singleLine(agent.currentActivity.toolName);
-      row.title.content = taskTitle(agent);
-      row.detail.content = singleLine(agent.progress) || (tool ? `调用 ${tool}` : '');
+      row.rawTitle = taskTitle(agent);
+      row.rawDetail = singleLine(agent.progress) || (tool ? `调用 ${tool}` : '');
       const color = agent.status !== 'running' ? '#d5a9eb'
         : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
       row.dot.fg = this.noColor ? c.text : color;
