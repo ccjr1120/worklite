@@ -167,6 +167,7 @@ export const api = {
   codexAccountUsages: () => apiGet<CodexAccountUsageSnapshot>('/api/portkey-gateway/codex/accounts/usage'),
   startCodexLogin: () => apiPost<{ authorizationUrl: string; sessionId: string }>('/api/portkey-gateway/codex/auth/login'),
   startAntigravityLogin: () => apiPost<{ authorizationUrl: string; sessionId: string }>('/api/portkey-gateway/antigravity/auth/login'),
+  antigravityAuthStatus: () => apiGet<{ status: 'connected' | 'disconnected' }>('/api/portkey-gateway/antigravity/auth/status'),
   antigravityLoginStatus: (sessionId: string) => apiGet<{ status: 'pending' | 'connected' | 'failed' | 'expired' }>(`/api/portkey-gateway/antigravity/auth/status/${encodeURIComponent(sessionId)}`),
   syncAntigravityModels: () => apiPost<DiscoverModelProviderResult>('/api/portkey-gateway/antigravity/models/sync'),
   importCodexAccounts: (input: unknown) => apiPost<CodexAuthStatus>('/api/portkey-gateway/codex/accounts/import', input),

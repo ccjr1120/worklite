@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { LogIn } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,13 +6,22 @@ import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 
 type LoginState =
-  | { status: 'idle' | 'starting' | 'connected' | 'failed' | 'expired' }
+  | { status: 'idle' | 'starting' | 'failed' | 'expired' }
   | { status: 'pending'; sessionId: string; authorizationUrl: string };
 
 export function AntigravityLogin() {
   const { t } = useTranslation('settings', { keyPrefix: 'providers.antigravity' });
   const [login, setLogin] = useState<LoginState>({ status: 'idle' });
   const [error, setError] = useState('');
+  const { data, isError, refetch } = useQuery({
+    queryKey: ['antigravity-auth'],
+    queryFn: api.antigravityAuthStatus,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => query.state.data?.status === 'disconnected' ? 5_000 : false,
+    retry: false,
+  });
+  const accountStatus = isError ? 'statusUnavailable' : data?.status ?? 'checking';
 
   useEffect(() => {
     if (login.status !== 'pending') return;
@@ -21,8 +31,14 @@ export function AntigravityLogin() {
       try {
         const { status } = await api.antigravityLoginStatus(login.sessionId);
         if (cancelled) return;
-        if (status !== 'pending') setLogin({ status });
-        else timer = window.setTimeout(poll, 1_500);
+        if (status === 'connected') {
+          await refetch();
+          if (!cancelled) setLogin({ status: 'idle' });
+        } else if (status === 'pending') {
+          timer = window.setTimeout(poll, 1_500);
+        } else {
+          setLogin({ status });
+        }
       } catch (err) {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : t('failed'));
@@ -34,7 +50,7 @@ export function AntigravityLogin() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [login, t]);
+  }, [login, refetch, t]);
 
   async function start() {
     setError('');
@@ -64,9 +80,9 @@ export function AntigravityLogin() {
           {t('signIn')}
         </Button>
       )}
-      {login.status !== 'idle' ? (
-        <span className="text-sm text-muted-foreground" role="status">{error || t(login.status)}</span>
-      ) : null}
+      <span className="text-sm text-muted-foreground" role="status">
+        {login.status === 'idle' ? t(accountStatus) : error || t(login.status)}
+      </span>
     </div>
   );
 }

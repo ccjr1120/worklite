@@ -45,7 +45,10 @@
       "openGoogle": "打开 Google 授权页",
       "starting": "正在发起 Antigravity 授权…",
       "pending": "等待 Google 授权…",
-      "connected": "Antigravity 已授权。",
+      "checking": "正在检查 Antigravity 登录状态…",
+      "connected": "Antigravity 已登录。",
+      "disconnected": "Antigravity 未登录。",
+      "statusUnavailable": "暂时无法获取 Antigravity 登录状态。",
       "failed": "Antigravity 授权失败，请重试。",
       "expired": "授权已过期，请重新登录。"
     },

@@ -1,6 +1,6 @@
 import { ModelParametersFields } from '@/components/model-parameters-fields';
 import { isLocalAntigravityProxy, type ModelParameters } from '@worklite/contracts';
-import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { BarChart3, Bot, ChevronDown, Copy, GripVertical, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, ScrollText, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -19,7 +19,6 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { ProviderNavigation } from '@/components/provider-navigation';
 import { PasswordInput } from '@/components/password-input';
 import { StatusBadge } from '@/components/status-badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -412,12 +411,19 @@ function ModelProvidersPage() {
     <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-6 md:py-8">
       <WorkspaceChrome crumbs={[{ label: t('providers.title') }]} />
       <PageHeading title={t('providers.title')} description={t('providers.description')} />
-      <ProviderNavigation className="mt-4" />
       <GatewayPanel
         gateway={gatewayQuery.data}
         providers={modelProviders}
         t={(key) => t(key as never)}
       />
+      <div className="my-4 flex flex-wrap gap-2">
+        <Button asChild variant="secondary">
+          <Link to="/model-providers/codex">{t('providers.codexPool.title')}</Link>
+        </Button>
+        <Button asChild variant="secondary">
+          <Link to="/model-providers/antigravity">{t('providers.antigravity.title')}</Link>
+        </Button>
+      </div>
       <section aria-labelledby="model-providers-section-title">
         <div className="flex items-center justify-between gap-4">
           <h2 id="model-providers-section-title" className="text-base font-semibold">{t('providers.views.providers')}</h2>

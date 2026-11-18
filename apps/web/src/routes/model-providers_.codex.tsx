@@ -9,7 +9,6 @@ import { useCodexAccountUsagesQuery, useCodexAuthQuery } from '@/api/queries';
 import { EmptyState } from '@/components/empty-state';
 import { useLocale } from '@/components/locale-provider';
 import { PageContainer, PageHeading } from '@/components/page-heading';
-import { ProviderNavigation } from '@/components/provider-navigation';
 import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -96,7 +95,6 @@ function CodexAccountsPage() {
   return (
     <PageContainer>
       <WorkspaceChrome crumbs={[{ label: t('providers.title'), to: '/model-providers' }, { label: t('providers.codexPool.title') }]} />
-      <ProviderNavigation />
       <PageHeading title={t('providers.codexPool.title')} description={t('providers.codexPool.description')} />
       <CodexAccountPool auth={codexAuthQuery.data} usage={codexUsageQuery.data} usageLoading={codexUsageQuery.isLoading} usageError={codexUsageQuery.isError} authBusy={codexAuthBusy} busyAccountIds={busyCodexAccountIds} accountErrors={codexAccountErrors} onLogin={() => void startCodexAuth()} importRef={codexImportRef} onImport={(file) => void importCodexAccounts(file)} onToggleAccount={(accountId, enabled) => void setCodexAccountEnabled(accountId, enabled)} onRefreshAccount={(accountId) => void refreshCodexAccount(accountId)} onDeleteAccount={(accountId) => void deleteCodexAccount(accountId)} locale={locale} t={(key) => t(key as never)} />
     </PageContainer>

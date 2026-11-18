@@ -116,8 +116,13 @@ export class PortkeyGatewayController {
     return this.antigravityAuth.startLogin();
   }
 
+  @Get('antigravity/auth/status')
+  antigravityAuthStatus() {
+    return this.antigravityAuth.accountStatus();
+  }
+
   @Get('antigravity/auth/status/:sessionId')
-  antigravityAuthStatus(@Param('sessionId') sessionId: string) {
+  antigravityLoginStatus(@Param('sessionId') sessionId: string) {
     return this.antigravityAuth.status(sessionId);
   }
 

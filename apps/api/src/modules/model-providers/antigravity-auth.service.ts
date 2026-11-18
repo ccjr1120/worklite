@@ -27,6 +27,17 @@ export class AntigravityAuthService implements OnModuleDestroy {
     return this.starting;
   }
 
+  async accountStatus(): Promise<{ status: 'connected' | 'disconnected' }> {
+    const key = await this.managementKey();
+    const { files } = await this.managementRequest(key, '/credentials');
+    if (!Array.isArray(files)) {
+      throw new ServiceUnavailableException('无法读取 CLIProxyAPI 授权状态。');
+    }
+    const authorized = files.some((file) => file?.provider === 'antigravity'
+      && file.source === 'file' && file.disabled === false);
+    return { status: authorized ? 'connected' : 'disconnected' };
+  }
+
   async status(sessionId: string): Promise<{ status: LoginStatus }> {
     const session = this.session;
     if (!session || session.sessionId !== sessionId) return { status: 'expired' };

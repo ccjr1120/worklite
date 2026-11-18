@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
 import type { CodexAuthStatus, ModelProviderView } from '@worklite/contracts';
@@ -37,10 +38,11 @@ const startAntigravityLogin = vi.hoisted(() => vi.fn(async () => ({
   sessionId: 'antigravity-session',
 })));
 const antigravityLoginStatus = vi.hoisted(() => vi.fn(async () => ({ status: 'connected' })));
+const antigravityAuthStatus = vi.hoisted(() => vi.fn<() => Promise<{ status: 'connected' | 'disconnected' }>>());
 const syncAntigravityModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
-  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels, startAntigravityLogin, antigravityLoginStatus, syncAntigravityModels },
+  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels, startAntigravityLogin, antigravityLoginStatus, antigravityAuthStatus, syncAntigravityModels },
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
@@ -66,6 +68,11 @@ function renderPage() {
   return render(<TooltipProvider><ModelProvidersPage /></TooltipProvider>);
 }
 
+function renderAntigravityPage() {
+  const AntigravityAccountsPage = page(AntigravityRoute);
+  return render(<QueryClientProvider client={new QueryClient()}><AntigravityAccountsPage /></QueryClientProvider>);
+}
+
 function rowOf(providerName: string): HTMLElement {
   const row = screen.getByRole('button', { name: new RegExp(providerName) }).parentElement;
   if (!row) throw new Error(`row for ${providerName} not found`);
@@ -73,10 +80,13 @@ function rowOf(providerName: string): HTMLElement {
 }
 
 describe('model providers page', () => {
-  it('links to separate account pages and keeps account actions out of the creation form', () => {
+  it('links to the account pages below Portkey Gateway and keeps account actions out of the creation form', () => {
     renderPage();
-    expect(screen.getByRole('link', { name: 'Codex 账号池' })).toHaveAttribute('href', '/model-providers/codex');
-    expect(screen.getByRole('link', { name: 'Antigravity 账号' })).toHaveAttribute('href', '/model-providers/antigravity');
+    const gateway = screen.getByRole('heading', { name: 'Portkey Gateway' }).closest('section');
+    const accountLinks = gateway?.nextElementSibling;
+    expect(accountLinks).toBeInstanceOf(HTMLElement);
+    expect(within(accountLinks as HTMLElement).getByRole('link', { name: 'Codex 账号池' })).toHaveAttribute('href', '/model-providers/codex');
+    expect(within(accountLinks as HTMLElement).getByRole('link', { name: 'Antigravity 账号' })).toHaveAttribute('href', '/model-providers/antigravity');
     fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
     expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '登录 Google' })).not.toBeInTheDocument();
   });
@@ -141,14 +151,18 @@ describe('model providers page', () => {
 
   it('shows a link when the Google popup is blocked and reports the authorization result', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    antigravityAuthStatus
+      .mockResolvedValueOnce({ status: 'disconnected' })
+      .mockResolvedValueOnce({ status: 'connected' });
     try {
-      const AntigravityAccountsPage = page(AntigravityRoute);
-      render(<AntigravityAccountsPage />);
+      renderAntigravityPage();
+      await screen.findByText('Antigravity 未登录。');
       fireEvent.click(screen.getByRole('button', { name: '登录 Google' }));
       expect(await screen.findByRole('link', { name: '打开 Google 授权页' }))
         .toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/v2/auth');
-      await screen.findByText('Antigravity 已授权。', {}, { timeout: 3_000 });
+      await screen.findByText('Antigravity 已登录。', {}, { timeout: 3_000 });
       expect(antigravityLoginStatus).toHaveBeenCalledWith('antigravity-session');
+      expect(antigravityAuthStatus).toHaveBeenCalledTimes(2);
       fireEvent.click(screen.getByRole('button', { name: '获取模型并保存' }));
       await screen.findByText('已同步 1 个模型。');
       expect(syncAntigravityModels).toHaveBeenCalledOnce();
@@ -157,4 +171,11 @@ describe('model providers page', () => {
     }
   });
 
+  it('shows the saved Antigravity login status on a fresh page without an OAuth session', async () => {
+    antigravityAuthStatus.mockResolvedValueOnce({ status: 'connected' });
+    renderAntigravityPage();
+    await screen.findByText('Antigravity 已登录。');
+    expect(startAntigravityLogin).not.toHaveBeenCalled();
+    expect(antigravityLoginStatus).not.toHaveBeenCalled();
+  });
 });

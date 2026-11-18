@@ -7,7 +7,6 @@ import { api } from '@/api/client';
 import { useModelProvidersQuery } from '@/api/queries';
 import { AntigravityLogin } from '@/components/antigravity-login';
 import { PageContainer, PageHeading } from '@/components/page-heading';
-import { ProviderNavigation } from '@/components/provider-navigation';
 import { Button } from '@/components/ui/button';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
 import { queryClient } from '@/lib/query-client';
@@ -38,7 +37,6 @@ function AntigravityAccountsPage() {
   return (
     <PageContainer>
       <WorkspaceChrome crumbs={[{ label: t('providers.title'), to: '/model-providers' }, { label: t('providers.antigravity.title') }]} />
-      <ProviderNavigation />
       <PageHeading title={t('providers.antigravity.title')} description={t('providers.antigravity.description')} />
       <AntigravityLogin />
       <section aria-labelledby="antigravity-models" className="space-y-3">
