@@ -102,5 +102,5 @@ test('queue renderers remove consumed receipts and retain delivered messages wit
   f.terminal.setQueue([waiting, { id: 'done', status: 'consumed', text: '旧消息' }]);
   assert.deepEqual([...f.terminal.queueRows.keys()], ['wait']);
   assert.equal(f.rendered(), rendered);
-  assert.doesNotMatch(f.rendered(), /已被消费/);
+  assert.doesNotMatch(f.rendered(), /Consumed/);
 });

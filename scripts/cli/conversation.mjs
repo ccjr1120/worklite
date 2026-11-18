@@ -88,11 +88,11 @@ export class Transcript {
 
 export class Conversation {
   constructor(client, store, { onWarning = () => {} } = {}) { this.client = client; this.store = store; this.onWarning = onWarning; this.id = null; this.view = null; this.failedSubmission = null; this.sequence = 0; }
-  remember() { try { this.store.save(this.id); } catch { this.onWarning('会话已连接，但无法保存本地恢复记录。可用 /status 查看会话 ID。'); } }
+  remember() { try { this.store.save(this.id); } catch { this.onWarning('Connected, but could not save local session state. Run /status to view session ID.'); } }
   async load(id, signal) {
     const result = await this.client.request(conversationPath(id), { signal });
-    if (!result.execution) throw new CliError('该记录不是 Chat 会话，请选择其他会话。');
-    if (result.conversation?.state && result.conversation.state !== 'active') throw new CliError('该会话已结束。请用 --new 或 /new 新建会话。');
+    if (!result.execution) throw new CliError('Record is not a Chat session. Choose another session.');
+    if (result.conversation?.state && result.conversation.state !== 'active') throw new CliError('Session has ended. Start a new session with --new or /new.');
     this.sequence = 0; this.id = id; this.view = result.execution; this.remember(); return this.view;
   }
   fresh() { this.sequence = 0; this.id = null; this.view = null; this.failedSubmission = null; this.remember(); }
@@ -114,12 +114,12 @@ export class Conversation {
   }
   async submit(body, signal) {
     const result = await this.client.dispatch(body, signal);
-    if (result.reference?.kind !== 'conversation' || !result.reference.executionId) throw new CliError('服务未返回有效会话。');
+    if (result.reference?.kind !== 'conversation' || !result.reference.executionId) throw new CliError('Server did not return a valid session.');
     this.sequence = result.reference.afterSequence || 0; this.failedSubmission = null; this.id = result.reference.executionId; this.view = null; this.remember();
     return result.reference;
   }
   async queue(entry, signal) {
-    if (!this.id) throw new CliError('等待首条消息返回会话后再投递。');
+    if (!this.id) throw new CliError('Waiting for first message to create a session before queuing.');
     // Native Chat steering is persisted and consumed FIFO at a safe model boundary.
     // /messages also accepts completed turns, covering settlement during transport.
     return this.client.request(`${executionPath(this.id)}/messages`, { method: 'POST', signal,
@@ -136,7 +136,7 @@ export class Conversation {
     const observing = () => isBusy(this.view) || observeWhileWaiting;
     const reconcile = async () => {
       await this.refresh(signal);
-      if (!this.view) throw new CliError('会话已不存在。');
+      if (!this.view) throw new CliError('Session no longer exists.');
       transcript.snapshot(this.view); if (!isBusy(this.view)) transcript.finish(); onState(this.view);
     };
     await reconcile();
@@ -168,7 +168,7 @@ export class Conversation {
       }
       await reconcile();
       if (!observing()) break;
-      if (++eofFailures > 5) throw new CliError('事件流反复中断。可用 /retry 重连，不会重新提交任务。');
+      if (++eofFailures > 5) throw new CliError('Event stream repeatedly disconnected. Run /retry to reconnect without resubmitting.');
       onReconnect(eofFailures, 1000);
       await delay(1000, undefined, { signal });
     }

@@ -27,11 +27,11 @@ export function apiBaseUrl(override, env = process.env, currentPath = deployment
   const explicit = override ?? env.WORKLITE_API_URL;
   let value = explicit;
   if (!value) {
-    if (!existsSync(currentPath)) throw new CliError('未找到本地部署。请先运行 worklite start；连接其他服务可用 --api-url URL。');
+    if (!existsSync(currentPath)) throw new CliError('No local deployment found. Run worklite start first, or pass --api-url URL.');
     let state;
-    try { state = JSON.parse(readFileSync(currentPath, 'utf8')); } catch { throw new CliError('部署状态文件无法读取。请运行 worklite start 修复。'); }
+    try { state = JSON.parse(readFileSync(currentPath, 'utf8')); } catch { throw new CliError('Cannot read deployment state. Run worklite start to repair.'); }
     const port = state.ports?.[1];
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new CliError('部署状态中缺少有效 API 端口。请运行 worklite start。');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new CliError('Deployment state is missing a valid API port. Run worklite start.');
     value = `http://127.0.0.1:${port}/api`;
   }
   try {
@@ -39,7 +39,7 @@ export function apiBaseUrl(override, env = process.env, currentPath = deployment
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
     url.pathname = url.pathname.replace(/\/+$/, '') || '/api';
     return url.toString().replace(/\/$/, '');
-  } catch { throw new CliError('--api-url / WORKLITE_API_URL 需要有效的 HTTP(S) 地址，例如 http://127.0.0.1:23391/api。', 2); }
+  } catch { throw new CliError('--api-url / WORKLITE_API_URL must be a valid HTTP(S) URL, e.g. http://127.0.0.1:23391/api.', 2); }
 }
 
 export class SessionStore {
@@ -66,9 +66,9 @@ export class SessionStore {
 
 export function readableError(error) {
   if (error instanceof CliError) return error;
-  if (error?.name === 'AbortError') return new CliError('操作已中断。', 130);
-  if (error?.name === 'TimeoutError') return new CliError('请求超时，请检查服务连接后重试。', 124);
-  if (error instanceof TypeError && /fetch|network/i.test(error.message)) return new CliError('无法连接 WorkLite。请运行 worklite start，或检查 --api-url 指定的地址。');
+  if (error?.name === 'AbortError') return new CliError('Operation interrupted.', 130);
+  if (error?.name === 'TimeoutError') return new CliError('Request timed out. Check the service connection and retry.', 124);
+  if (error instanceof TypeError && /fetch|network/i.test(error.message)) return new CliError('Cannot connect to WorkLite. Run worklite start or check --api-url.');
   return new CliError(error?.message || String(error));
 }
 
@@ -82,9 +82,9 @@ export class ApiClient {
         signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
       });
       if (!response.ok) {
-        let message = `请求失败（HTTP ${response.status}）。`;
-        try { const body = await response.json(); if (body.message) message = Array.isArray(body.message) ? body.message.join('；') : String(body.message); } catch { /* Preserve HTTP status for non-JSON errors. */ }
-        if (/belongs to another Chat instance/.test(message)) message = '该会话属于其他渠道，不能从 CLI 发送消息。请用 /new 新建 CLI 会话。';
+        let message = `Request failed (HTTP ${response.status}).`;
+        try { const body = await response.json(); if (body.message) message = Array.isArray(body.message) ? body.message.join('; ') : String(body.message); } catch { /* Preserve HTTP status for non-JSON errors. */ }
+        if (/belongs to another Chat instance/.test(message)) message = 'This session belongs to another channel and cannot receive CLI messages. Run /new to start a CLI session.';
         throw new CliError(message, 1, response.status);
       }
       return response;
@@ -93,7 +93,7 @@ export class ApiClient {
   async request(path, init = {}) {
     const response = await this.response(path, init);
     try { return response.status === 204 ? undefined : await response.json(); }
-    catch (error) { if (init.signal?.aborted) throw init.signal.reason; if (error.name === 'TimeoutError' || error.name === 'AbortError') throw readableError(error); throw new CliError(`服务返回了无效响应：${error.message}`); }
+    catch (error) { if (init.signal?.aborted) throw init.signal.reason; if (error.name === 'TimeoutError' || error.name === 'AbortError') throw readableError(error); throw new CliError(`Invalid response from server: ${error.message}`); }
   }
   async dispatch(body, signal) {
     // The server's submissionId makes retrying an ambiguous network failure idempotent.
@@ -130,9 +130,9 @@ export async function* sseFrames(body) {
           if (field === 'data') data.push(value);
           if (field === 'event') event = value;
         }
-        if (buffer.length > 4 * 1024 * 1024) throw new CliError('事件流帧过大。');
+        if (buffer.length > 4 * 1024 * 1024) throw new CliError('Event stream frame exceeds size limit.');
       }
-      if (buffer.length > 4 * 1024 * 1024 || data.reduce((sum, line) => sum + line.length, 0) > 4 * 1024 * 1024) throw new CliError('事件流帧过大。');
+      if (buffer.length > 4 * 1024 * 1024 || data.reduce((sum, line) => sum + line.length, 0) > 4 * 1024 * 1024) throw new CliError('Event stream frame exceeds size limit.');
       if (done) break;
     }
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
@@ -143,21 +143,21 @@ export async function* executionEvents(client, id, { afterSequence = 0, signal, 
   while (!signal?.aborted) {
     const connection = new AbortController();
     let watchdog;
-    const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => connection.abort(new CliError('事件流长时间没有响应。')), idleTimeout); };
+    const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => connection.abort(new CliError('Event stream idle timeout.')), idleTimeout); };
     try {
-      watchdog = setTimeout(() => connection.abort(new CliError('连接事件流超时。')), 15000);
+      watchdog = setTimeout(() => connection.abort(new CliError('Timed out connecting to event stream.')), 15000);
       const response = await client.response(`${executionPath(id)}/events?afterSequence=${cursor}${follow ? '&follow=1' : ''}`, {
         signal: AbortSignal.any([connection.signal, ...(signal ? [signal] : [])]), timeout: 86400000,
         headers: { Accept: 'text/event-stream' },
       });
-      if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new CliError('服务未返回有效的 Chat 事件流。');
+      if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new CliError('Server did not return a valid Chat event stream.');
       arm();
       for await (const frame of sseFrames(response.body)) {
         arm();
         if (frame.event === 'ping') { failures = 0; continue; }
         let event;
-        try { event = JSON.parse(frame.data); } catch { throw new CliError('Chat 事件格式无效。'); }
-        if (event.executionId !== id || !Number.isSafeInteger(event.sequence) || event.sequence < 0 || typeof event.data?.kind !== 'string') throw new CliError('Chat 事件内容无效。');
+        try { event = JSON.parse(frame.data); } catch { throw new CliError('Invalid Chat event format.'); }
+        if (event.executionId !== id || !Number.isSafeInteger(event.sequence) || event.sequence < 0 || typeof event.data?.kind !== 'string') throw new CliError('Invalid Chat event payload.');
         if (event.sequence > 0 && event.sequence <= cursor) continue;
         yield event;
         // The consumer applies an event before the cursor advances.
@@ -169,7 +169,7 @@ export async function* executionEvents(client, id, { afterSequence = 0, signal, 
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (error.status && error.status < 500 && error.status !== 429) throw error;
-      if (failures >= retryDelays.length) throw new CliError('Chat 连接已断开。可用 /retry 重连，或 --resume 恢复会话。');
+      if (failures >= retryDelays.length) throw new CliError('Chat connection lost. Run /retry to reconnect, or use --resume.');
       const wait = retryDelays[failures++];
       onReconnect(failures, wait);
       clearTimeout(watchdog);

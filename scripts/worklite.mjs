@@ -20,15 +20,15 @@ async function main() {
   if (options.command === 'status') {
     await client.request('/health');
     const status = { status: 'ok', apiUrl: client.baseUrl };
-    console.log(options.json ? JSON.stringify(status) : `WorkLite 服务可用 · ${client.baseUrl}`);
+    console.log(options.json ? JSON.stringify(status) : `WorkLite available · ${client.baseUrl}`);
   } else if (options.command === 'sessions') {
     const page = await listSessions(client, options);
     console.log(options.json ? JSON.stringify(page) : formatSessions(page));
-    if (!options.json && page.nextCursor) console.log(`下一页：worklite sessions --cursor ${page.nextCursor}`);
+    if (!options.json && page.nextCursor) console.log(`Next page: worklite sessions --cursor ${page.nextCursor}`);
   }
   return 0;
 }
 
 process.stdout.on('error', (error) => { if (error.code === 'EPIPE') process.exit(0); else throw error; });
 try { process.exitCode = await main(); }
-catch (error) { const failure = readableError(error); console.error(`错误：${terminalText(failure.message)}`); process.exitCode = failure.exitCode; }
+catch (error) { const failure = readableError(error); console.error(`Error: ${terminalText(failure.message)}`); process.exitCode = failure.exitCode; }

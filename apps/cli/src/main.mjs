@@ -8,6 +8,6 @@ try {
   process.exitCode = await run(options, { terminalFactory: createOpenTuiTerminal });
 } catch (error) {
   const failure = readableError(error);
-  console.error(`错误：${terminalText(failure.message)}`);
+  console.error(`Error: ${terminalText(failure.message)}`);
   process.exitCode = failure.exitCode;
 }

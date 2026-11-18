@@ -34,32 +34,32 @@ export function completedAgents(agents) {
     .sort((a, b) => completionTime(b) - completionTime(a));
 }
 
-const statuses = { running: '处理中', waiting_for_input: '等待输入', waiting_for_recovery: '等待恢复', paused: '已暂停', completed: '已完成', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
-const stages = { tool: '调用工具', model: '处理任务', skill: '调用工具', recovery: '恢复中', starting: '启动中', working: '处理任务', responding: '回复中', waiting: '等待中' };
+const statuses = { running: 'Running', waiting_for_input: 'Waiting for input', waiting_for_recovery: 'Waiting for recovery', paused: 'Paused', completed: 'Completed', succeeded: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
+const stages = { tool: 'Running tool', model: 'Thinking', skill: 'Running tool', recovery: 'Recovering', starting: 'Starting', working: 'Working', responding: 'Replying', waiting: 'Waiting' };
 
 export function agentStateText(agent) {
-  const status = statuses[agent.status] || '状态未知';
+  const status = statuses[agent.status] || 'Unknown';
   if (agent.status !== 'running') return status;
   const tool = agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName?.trim();
-  const detail = tool ? `调用 ${tool}` : agent.progress?.trim() || stages[agent.stage] || agent.stage || agent.task?.trim();
+  const detail = tool ? `Running ${tool}` : agent.progress?.trim() || stages[agent.stage] || agent.stage || agent.task?.trim();
   return detail ? `${status} · ${detail}` : status;
 }
 
 /** Selected coder details share the list's authoritative snapshot. Unknown metrics stay absent. */
 export function agentDetails(agent) {
-  if (!agent) return ['当前无 coder 记录'];
+  if (!agent) return ['No coder selected'];
   const stage = agent.stage || agent.currentActivity?.phase;
-  return [agent.name, statuses[agent.status] || '状态未知',
-    stage && `阶段 ${stages[stage] || stage}`,
+  return [agent.name, statuses[agent.status] || 'Unknown',
+    stage && `Stage ${stages[stage] || stage}`,
     ...agentMetrics(agent),
-    agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName && `工具 ${agent.currentActivity.toolName}`,
+    agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName && `Tool ${agent.currentActivity.toolName}`,
     agent.progress, agent.task, agent.conversationTitle || agent.conversationId,
   ].filter(Boolean);
 }
 
 export function agentMetrics(agent) {
   const model = typeof agent?.model === 'string' ? agent.model.trim() : '';
-  return [model && `模型 ${model}`,
+  return [model && `Model ${model}`,
     Number.isSafeInteger(agent?.totalTokens) && agent.totalTokens >= 0 ? `Token ${agent.totalTokens.toLocaleString('en-US')}` : '',
   ].filter(Boolean);
 }

@@ -5,7 +5,7 @@ import { formatCoders, pollCoderDetail, pollCoders } from './coders.mjs';
 
 const coder = (id, status = 'running', conversationId = 'chat-a') => ({ id, kind: 'execution', name: 'Coder', conversationId, conversationTitle: '标题', status, updatedAt: `2026-11-17T00:00:${String(id).padStart(2, '0')}Z` });
 test('workspace coder output includes status and conversation', () => {
-  assert.match(formatCoders([coder('id')]), /1\. id {2}Coder · 处理中\n {3}标题 \(chat-a\)/);
+  assert.match(formatCoders([coder('id')]), /1\. id {2}Coder · Running\n {3}标题 \(chat-a\)/);
 });
 
 test('selected detail poll serializes, aborts switches and ignores stale responses and failures', async () => {

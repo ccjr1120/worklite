@@ -109,9 +109,9 @@ function toolStepSummary(entry) {
 }
 
 export function toolTranscript(entry) {
-  const statuses = { running: '执行中', completed: '完成', failed: '失败', interrupted: '已中断', cancelled: '已中断' };
+  const statuses = { running: 'Running', completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' };
   return {
-    title: `● ${entry.toolName} · ${statuses[entry.status] || entry.status || '执行中'}`,
+    title: `● ${entry.toolName} · ${statuses[entry.status] || entry.status || 'Running'}`,
     summary: toolStepSummary(entry),
   };
 }

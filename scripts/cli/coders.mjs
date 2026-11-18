@@ -3,7 +3,7 @@ import { terminalText } from './terminal.mjs';
 
 export function formatCoders(items) {
   const clean = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
-  return items.length ? items.map((item, index) => `${index + 1}. ${item.id}  ${clean(item.name)} · ${clean(agentStateText(item))}\n   ${clean(item.conversationTitle) || item.conversationId || '未绑定对话'}${item.conversationTitle && item.conversationId ? ` (${item.conversationId})` : ''}`).join('\n') : '没有 coder。';
+  return items.length ? items.map((item, index) => `${index + 1}. ${item.id}  ${clean(item.name)} · ${clean(agentStateText(item))}\n   ${clean(item.conversationTitle) || item.conversationId || 'Unassigned'}${item.conversationTitle && item.conversationId ? ` (${item.conversationId})` : ''}`).join('\n') : 'No coders.';
 }
 
 /** One workspace poll survives conversation switches, including an unsent new Chat. */

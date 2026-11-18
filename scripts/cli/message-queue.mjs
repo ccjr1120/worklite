@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-export const queueStatus = { queued: '排队中', delivered: '已投递', consumed: '已被消费', cancelled: '已停止' };
+export const queueStatus = { queued: 'Queued', delivered: 'Delivered', consumed: 'Consumed', cancelled: 'Cancelled' };
 
 // Keep consumed receipts internally to prevent stale snapshots or retries resurrecting them.
 export const visibleQueueEntries = (entries) => entries.filter((entry) => entry.status !== 'consumed');

@@ -42,7 +42,7 @@ test('engine starts and completions form one concise tool step without retaining
 test('tool step shows concise command or target and status without exposing output or raw JSON payload', () => {
   const tool = { toolName: 'exec_command', status: 'failed', input: '{"cmd":"pnpm test","workdir":"/project"}', output: '1\n2\n3\n4\n5\n6' };
   const view = toolTranscript(tool);
-  assert.match(view.title, /exec_command · 失败/);
+  assert.match(view.title, /exec_command · Failed/);
   assert.equal(view.summary, 'pnpm test');
   assert.equal('output' in view, false);
 

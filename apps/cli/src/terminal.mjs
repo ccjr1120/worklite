@@ -81,7 +81,7 @@ export class OpenTuiTerminal {
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = '';
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
-    this.onPasteImage = async () => { throw new Error('图片上传尚未就绪，请稍后重试。'); };
+    this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
     this.draftGeneration = 0;
     this.build();
   }
@@ -107,7 +107,8 @@ export class OpenTuiTerminal {
     this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, flexDirection: 'row' });
     this.headerArt = new TextRenderable(r, { width: '100%', height: '100%', fg: c.accent, attributes: 1, wrapMode: 'none' });
     this.header.add(this.headerArt);
-    this.info = new TextRenderable(r, { content: '模型信息不可用', fg: c.code, height: 1, width: '100%', flexShrink: 0, wrapMode: 'none' });
+    this.rawInfo = 'Model unavailable';
+    this.info = new TextRenderable(r, { content: this.rawInfo, fg: c.muted, height: 1, width: '100%', paddingLeft: 1, paddingRight: 1, flexShrink: 0, wrapMode: 'none' });
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
     this.chat = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%' });
@@ -116,10 +117,10 @@ export class OpenTuiTerminal {
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
     this.chat.add(this.scroll);
-    this.scroll.add(this.header); this.scroll.add(this.info);
+    this.scroll.add(this.header);
     this.messageList = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexShrink: 0, gap: 1 });
     this.scroll.add(this.messageList);
-    this.status = new TextRenderable(r, { id: 'thinking', content: '思考中…', fg: c.accent, height: 1, visible: false });
+    this.status = new TextRenderable(r, { id: 'thinking', content: 'Thinking…', fg: c.accent, height: 1, visible: false });
     this.scroll.add(this.status);
     this.overlay = new BoxRenderable(r, { id: 'choices', flexDirection: 'column', flexShrink: 0, visible: false, paddingLeft: 0, paddingRight: 0 });
     this.overlayTitle = new TextRenderable(r, { fg: c.accent, attributes: 1, height: 1 }); this.overlay.add(this.overlayTitle);
@@ -143,7 +144,7 @@ export class OpenTuiTerminal {
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
       onContentChange: () => this.changed(),
     });
-    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer);
+    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer); this.chat.add(this.info);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.inputBorder,
     });
@@ -212,7 +213,12 @@ export class OpenTuiTerminal {
     if (this.closed) return;
     const clean = (value) => terminalText(typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim();
     const model = clean(agent?.model), provider = clean(agent?.providerName), runtime = clean(agent?.runtime?.kind);
-    this.info.content = [model ? `模型 ${model}` : '模型未配置', provider && `Provider ${provider}`, runtime && `运行时 ${runtime}`].filter(Boolean).join(' · ');
+    this.rawInfo = [model ? `Model ${model}` : 'Model unconfigured', provider && `Provider ${provider}`, runtime && `Runtime ${runtime}`].filter(Boolean).join(' · ');
+    this.updateInfoLabel();
+  }
+  updateInfoLabel() {
+    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2;
+    this.info.content = truncateEnd(this.rawInfo, Math.max(0, width));
   }
   resize() {
     if (this.closed) return;
@@ -238,6 +244,7 @@ export class OpenTuiTerminal {
     this.headerArt.content = depth ? new StyledText(bannerCells(art, depth).map(({ text, rgb, index }) => ({
       __isChunk: true, text, fg: depth === 24 ? RGBA.fromInts(...rgb) : RGBA.fromIndex(index),
     }))) : art.join('\n');
+    this.updateInfoLabel();
     this.resizeQueue(); this.resizeEditor();
     if (this.mode) this.resizeMenu();
   }
@@ -323,7 +330,7 @@ export class OpenTuiTerminal {
       stop(); this.beginPaste(async () => {
         const result = await this.getClipboard().read({ preferredTypes: [...imageTypes, 'text/plain'] });
         if (result.status === 'empty') return null;
-        if (result.status !== 'read') throw new Error(result.status === 'limit-exceeded' ? '图片不能超过 10 MB。' : '无法读取剪贴板，请在本机终端使用 Ctrl+V 粘贴图片。');
+        if (result.status !== 'read') throw new Error(result.status === 'limit-exceeded' ? 'Image exceeds 10 MB.' : 'Cannot read clipboard. Use Ctrl+V in a local terminal to paste images.');
         return { bytes: result.representation.bytes, metadata: { mimeType: result.representation.mimeType } };
       }); return;
     }
@@ -396,16 +403,16 @@ export class OpenTuiTerminal {
         const mimeType = paste.metadata?.mimeType?.split(';')[0];
         let text;
         if (imageTypes.includes(mimeType)) {
-          if (!paste.bytes.length) throw new Error('图片内容为空。');
-          if (paste.bytes.length > maxImageBytes) throw new Error('图片不能超过 10 MB。');
+          if (!paste.bytes.length) throw new Error('Clipboard image is empty.');
+          if (paste.bytes.length > maxImageBytes) throw new Error('Image exceeds 10 MB.');
           const attachment = await this.onPasteImage({ bytes: paste.bytes, mimeType });
           text = `\n${attachment.markdown}\n`;
         } else if (mimeType === 'text/plain') {
           text = new TextDecoder().decode(paste.bytes).replace(/\r\n?/g, '\n');
-        } else throw new Error('仅支持 PNG、JPEG、GIF 或 WebP 图片。');
+        } else throw new Error('Only PNG, JPEG, GIF, and WebP images are supported.');
         if (!this.closed && generation === this.draftGeneration) this.editor.insertText(text);
       } catch (error) {
-        if (!this.closed && generation === this.draftGeneration) this.print(`粘贴失败：${terminalText(error.message)}`);
+        if (!this.closed && generation === this.draftGeneration) this.print(`Paste failed: ${terminalText(error.message)}`);
       } finally { this.pastePending = false; }
     })();
   }
@@ -416,7 +423,7 @@ export class OpenTuiTerminal {
         throw new Error(result.host.status === 'failed' ? result.host.error.message : result.host.status);
       }
     } catch (error) {
-      if (!this.closed) this.print(`复制失败：${terminalText(error.message)}`);
+      if (!this.closed) this.print(`Copy failed: ${terminalText(error.message)}`);
     }
   }
   submit() {
@@ -457,7 +464,7 @@ export class OpenTuiTerminal {
     if (text.startsWith('WorkLite · /help')) return;
     this.finish();
     if (text.startsWith('> ')) { this.createMessage('user', text.slice(2)); this.scroll.scrollTo(Infinity); return; }
-    this.messageList.add(new TextRenderable(this.renderer, { id: this.id('notice'), content: text, fg: text.startsWith('错误：') || text.startsWith('失败：') ? this.colors.error : this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 }));
+    this.messageList.add(new TextRenderable(this.renderer, { id: this.id('notice'), content: text, fg: /^(?:Error:|Failed:|错误：|失败：)/.test(text) ? this.colors.error : this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 }));
   }
   // A final snapshot can revise an earlier stream. Keep one native node per message ID,
   // including interleaved Agent updates, instead of appending the full replacement text.
@@ -472,13 +479,13 @@ export class OpenTuiTerminal {
     }
     this.active = item;
     item.body.content = content;
-    if (this.busy && streaming) this.setStatus('回复中…');
+    if (this.busy && streaming) this.setStatus('Replying…');
   }
   chunk(text) {
     if (this.closed || !text) return;
     this.active ??= this.createMessage('assistant');
     this.active.body.content += terminalText(text);
-    if (this.busy) this.setStatus('回复中…');
+    if (this.busy) this.setStatus('Replying…');
   }
   finish() { if (this.active) { this.active.body.streaming = false; this.active = null; } }
   setStatus(text) {
@@ -494,7 +501,7 @@ export class OpenTuiTerminal {
     this.busy = busy; this.status.visible = busy;
     if (busy) {
       if (!this.spinnerTimer) this.spinnerFrame = 0;
-      if (!wasBusy) this.setStatus('思考中…');
+      if (!wasBusy) this.setStatus('Thinking…');
       // Mutate only the status node; OpenTUI diffs terminal cells and preserves input focus/cursor.
       this.spinnerTimer ??= setInterval(() => {
         this.spinnerFrame = (this.spinnerFrame + 1) % spinnerFrames.length;
@@ -512,11 +519,11 @@ export class OpenTuiTerminal {
     if (optionsText && last?.body.content === `${question.question}\n${optionsText}`) last.body.content = question.question;
     if (!questionShown) this.createMessage('assistant', terminalText(question.question)).body.streaming = false;
     const options = (question.options || []).map((option, i) => ({ name: option, description: '', value: String(i + 1) }));
-    if (question.action === 'new_conversation') options.unshift({ name: '开始新会话', description: '', value: '/answer new' });
-    if (question.recovery?.commandExecutionId) options.push({ name: '接管执行', description: '', value: '/answer adopt' });
-    if (question.recovery) options.push({ name: '标记失败', description: '', value: '/answer fail' });
-    if (options.length) this.openMenu('question', '选择回答', options);
-    this.editor.placeholder = '回答问题…';
+    if (question.action === 'new_conversation') options.unshift({ name: 'Start new session', description: '', value: '/answer new' });
+    if (question.recovery?.commandExecutionId) options.push({ name: 'Adopt execution', description: '', value: '/answer adopt' });
+    if (question.recovery) options.push({ name: 'Mark failed', description: '', value: '/answer fail' });
+    if (options.length) this.openMenu('question', 'Select Answer', options);
+    this.editor.placeholder = 'Answer question…';
   }
   clearQuestion() { if (this.mode === 'question') this.dismissMenu(); }
   resizeQueue() {
@@ -537,7 +544,7 @@ export class OpenTuiTerminal {
         this.queueScroll.add(row); this.queueRows.set(entry.id, row);
       }
       const marker = entry.status === 'delivered' ? '>' : `[${queueStatus[entry.status]}]`;
-      row.content = terminalText(`${marker} ${entry.text}${entry.error ? ` · ${entry.error}（/retry 重试）` : ''}`);
+      row.content = terminalText(`${marker} ${entry.text}${entry.error ? ` · ${entry.error} (/retry)` : ''}`);
     }
     this.queuePanel.visible = entries.length > 0; this.resizeQueue();
   }
@@ -578,7 +585,7 @@ export class OpenTuiTerminal {
       }
       const tool = agent.currentActivity?.phase === 'tool' && singleLine(agent.currentActivity.toolName);
       row.rawTitle = taskTitle(agent);
-      row.rawDetail = singleLine(agent.progress) || (tool ? `调用 ${tool}` : '');
+      row.rawDetail = singleLine(agent.progress) || (tool ? `Running ${tool}` : '');
       const color = agent.status !== 'running' ? '#d5a9eb'
         : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
       row.dot.fg = this.noColor ? c.text : color;
@@ -616,8 +623,8 @@ export class OpenTuiTerminal {
     const content = details.join('\n\n');
     if (this.agentDetail.content !== terminalText(content)) this.agentDetail.content = terminalText(content);
     const activity = this.coderDetail?.run?.currentActivity || agent?.currentActivity;
-    this.coderDetailState.content = !agent ? '' : this.coderDetailError ? '执行记录暂时无法刷新，正在重试…'
-      : this.coderDetail ? (agent.status === 'running' && activity?.phase === 'model' ? '思考中…' : this.coderEntryRows.size ? '' : '暂无执行记录') : '正在加载执行记录…';
+    this.coderDetailState.content = !agent ? '' : this.coderDetailError ? 'Failed to refresh activity, retrying…'
+      : this.coderDetail ? (agent.status === 'running' && activity?.phase === 'model' ? 'Thinking…' : this.coderEntryRows.size ? '' : 'No activity yet') : 'Loading activity…';
     this.coderDetailState.visible = Boolean(this.coderDetailState.content);
   }
   clearCoderEntries() {
@@ -657,7 +664,7 @@ export class OpenTuiTerminal {
   renderCoderEntry(row) {
     const entry = row.entry, c = this.colors;
     const tool = entry.kind === 'tool' ? toolTranscript(entry) : null;
-    const title = tool?.title || (entry.kind === 'reasoning' ? '· 思考摘要' : entry.kind === 'error' ? '● 失败' : '●');
+    const title = tool?.title || (entry.kind === 'reasoning' ? '· Reasoning' : entry.kind === 'error' ? '● Failed' : '●');
     const body = tool ? tool.summary : entry.text;
     row.title.content = terminalText(title); row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
     row.body.fg = entry.kind === 'reasoning' || tool ? c.muted : c.text;
@@ -666,11 +673,11 @@ export class OpenTuiTerminal {
   }
   showSessions(page, { onSelect, onMore }) {
     const options = page.items.map((item) => ({ name: singleLine(item.title || item.id), description: '', value: item.id, searchText: `${item.title} ${item.id}` }));
-    this.showPicker('sessions', '会话', '搜索会话…', options, (id) => id === '__more__' ? onMore?.() : onSelect(id), onMore);
+    this.showPicker('sessions', 'Sessions', 'Search sessions…', options, (id) => id === '__more__' ? onMore?.() : onSelect(id), onMore);
   }
   showModels(models, onSelect) {
-    const options = models.map(({ label, current }) => ({ name: `${label}${current ? '（当前）' : ''}`, description: '', value: label, searchText: label }));
-    this.showPicker('models', 'Chat 模型', '搜索模型…', options, onSelect);
+    const options = models.map(({ label, current }) => ({ name: `${label}${current ? ' (current)' : ''}`, description: '', value: label, searchText: label }));
+    this.showPicker('models', 'Chat Model', 'Search models…', options, onSelect);
   }
   showPicker(mode, title, placeholder, options, onSelect, onMore) {
     this.finish();
@@ -684,7 +691,7 @@ export class OpenTuiTerminal {
     const { mode, title, options, onMore } = this.picker;
     const search = this.editor.plainText.trim().toLowerCase();
     const matches = options.filter((option) => option.searchText.toLowerCase().includes(search));
-    if (onMore && !search) matches.push({ name: '下一页…', description: '', value: '__more__' });
+    if (onMore && !search) matches.push({ name: 'Load more…', description: '', value: '__more__' });
     this.openMenu(mode, matches.length ? title : '', matches);
   }
   resetConversation() {

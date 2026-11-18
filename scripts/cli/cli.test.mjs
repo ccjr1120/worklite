@@ -137,7 +137,7 @@ test('a stalled stream is aborted and retries are bounded', async () => {
     attempts++;
     return new Response(new ReadableStream({ start(controller) { signal.addEventListener('abort', () => controller.error(signal.reason)); } }), { headers: { 'Content-Type': 'text/event-stream' } });
   } };
-  await assert.rejects(async () => { for await (const item of executionEvents(client, 'chat-1', { idleTimeout: 10, retryDelays: [1] })) { assert.fail(`Unexpected frame: ${item.sequence}`); } }, /断开/);
+  await assert.rejects(async () => { for await (const item of executionEvents(client, 'chat-1', { idleTimeout: 10, retryDelays: [1] })) { assert.fail(`Unexpected frame: ${item.sequence}`); } }, /connection lost/i);
   assert.equal(attempts, 2);
 });
 
@@ -211,7 +211,7 @@ test('EOF reconciles final messages instead of reconnecting completed work', asy
 test('HTTP conflicts are actionable failures and never silently start a different conversation', async (t) => {
   const f = await fixture(t, { dispatchError: 'This conversation belongs to another Chat instance.' });
   const result = await f.execute(['chat', '--resume', 'chat-1', '-p', 'hello']);
-  assert.equal(result.code, 1); assert.match(result.stderr, /其他渠道/); assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
+  assert.equal(result.code, 1); assert.match(result.stderr, /another channel/); assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
 });
 
 test('explicit missing session fails without dispatching', async (t) => {
@@ -252,7 +252,7 @@ test('stdin waits are abortable and oversized input is rejected', async (t) => {
 });
 
 test('empty batch input fails quickly with usage guidance', async (t) => {
-  const f = await fixture(t); const result = await f.execute(['chat', '-p']); assert.equal(result.code, 2); assert.match(result.stderr, /请提供消息/); assert.equal(f.calls.length, 0);
+  const f = await fixture(t); const result = await f.execute(['chat', '-p']); assert.equal(result.code, 2); assert.match(result.stderr, /Provide a prompt/); assert.equal(f.calls.length, 0);
 });
 
 test('help, status and sessions are usable without entering chat', async (t) => {
@@ -360,21 +360,21 @@ test('/model lists the current choice and changes the shared Chat configuration 
   } });
   const ui = await interactiveFixture(t, f, ['--plain']);
   await ui.terminal.onLine('/model');
-  assert.match(ui.text(), /1\. old\/current（当前）/);
+  assert.match(ui.text(), /1\. old\/current \(current\)/);
   assert.match(ui.text(), /2\. new\/org\/next/);
   assert.doesNotMatch(ui.text(), /offline\/hidden/);
   await ui.terminal.onLine('/model offline/hidden');
-  assert.match(ui.text(), /未找到该模型/);
+  assert.match(ui.text(), /Model not found/);
   assert.equal(f.calls.some((call) => call.method === 'PATCH'), false);
   // A refreshed catalog can reorder providers while the numbered list is open.
   providers.reverse();
   await ui.terminal.onLine('/model 2');
-  assert.match(ui.text(), /Chat 模型已切换为 new\/org\/next/);
+  assert.match(ui.text(), /Chat model switched to new\/org\/next/);
   assert.deepEqual(f.calls.filter((call) => call.method === 'PATCH').map((call) => call.body), [
     { providerId: 'p_new', model: 'org/next', modelParameters: {}, expectedConfigurationRevision: 7 },
   ]);
   await ui.terminal.onLine('/model new/org/next');
-  assert.match(ui.text(), /当前 Chat 模型为 new\/org\/next/);
+  assert.match(ui.text(), /Current Chat model: new\/org\/next/);
   assert.equal(f.calls.filter((call) => call.method === 'PATCH').length, 1);
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
@@ -419,8 +419,8 @@ test('interactive launches start empty each time despite a saved session', async
       const ui = await interactiveFixture(t, f, args);
       await waitFor(() => f.calls.slice(callOffset).some((call) => call.path === '/api/chat/coders'));
       assert.deepEqual(f.calls.slice(callOffset).map((call) => call.path), ['/api/health', '/api/chat/coders']);
-      assert.doesNotMatch(ui.text(), /previous conversation|已恢复/);
-      ui.line('/history'); await waitFor(() => ui.text().includes('当前是新会话。'));
+      assert.doesNotMatch(ui.text(), /previous conversation|Resumed/);
+      ui.line('/history'); await waitFor(() => ui.text().includes('Current session is new.'));
       ui.line('fresh message'); await waitFor(() => ui.text().includes('previous conversation'));
       assert.equal(f.calls.slice(callOffset).find((call) => call.path.endsWith('/dispatch')).body.executionId, null);
       assert.equal(store.load(), 'chat-1');
@@ -446,7 +446,7 @@ test('opening and leaving a blank conversation preserves the explicit continue r
   const f = await fixture(t, { getError: 404 });
   const store = new SessionStore(f.baseUrl, f.directory); store.save('chat-1');
   const ui = await interactiveFixture(t, f);
-  ui.line('/history'); await waitFor(() => ui.text().includes('当前是新会话。'));
+  ui.line('/history'); await waitFor(() => ui.text().includes('Current session is new.'));
   ui.line('/exit'); assert.equal(await ui.result, 0);
   assert.equal(store.load(), 'chat-1');
   const result = await f.execute(['chat', '--continue', '-p', 'continue']);
@@ -477,7 +477,7 @@ test('interactive Ctrl+C during dispatch stops the accepted execution after its 
   await waitFor(() => f.calls.some((call) => call.path.endsWith('/dispatch')));
   ui.key('\x03', 'c', { ctrl: true });
   await waitFor(() => f.calls.some((call) => call.path.endsWith('/cancel')));
-  await waitFor(() => ui.text().includes('已停止。'));
+  await waitFor(() => ui.text().includes('Stopped.'));
   ui.line('/exit'); assert.equal(await ui.result, 0); assert.equal(ui.input.isRaw, false);
 });
 
@@ -485,13 +485,13 @@ test('interactive questions accept numbered choices; unknown commands never disp
   const q = { id: 'q1', question: '选哪个？', options: ['A', 'B'] };
   const f = await fixture(t, { initial: view('waiting_for_input', [message('q1', '选哪个？')], { pendingQuestion: q }) });
   const ui = await interactiveFixture(t, f);
-  ui.line('/missing'); await waitFor(() => ui.text().includes('未知命令'));
+  ui.line('/missing'); await waitFor(() => ui.text().includes('Unknown command'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
-  ui.line('hello'); await waitFor(() => ui.text().includes('输入序号或直接回答。'));
+  ui.line('hello'); await waitFor(() => ui.text().includes('Enter an option number or type a reply.'));
   ui.line('2'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body.message, 'B');
   assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body.questionId, 'q1');
-  await waitFor(() => ui.text().split('输入序号或直接回答。').length === 3);
+  await waitFor(() => ui.text().split('Enter an option number or type a reply.').length === 3);
   ui.line('/cancel'); await waitFor(() => f.calls.some((call) => call.path.endsWith('/cancel')));
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
@@ -634,7 +634,7 @@ test('interactive transport buffers during the first dispatch and queue delivery
   await waitFor(() => typeof release === 'function');
   ui.line('fourth'); release();
   await waitFor(() => f.calls.filter((call) => call.path.endsWith('/messages')).length === 3);
-  await waitFor(() => ui.text().includes('[已投递] fourth'));
+  await waitFor(() => ui.text().includes('[Delivered] fourth'));
   const queued = f.calls.filter((call) => call.path.endsWith('/messages'));
   assert.deepEqual(queued.map((call) => call.body.message), ['second', 'third', 'fourth']);
   assert.ok(queued.every((call) => call.body.mode === 'steering' && call.channel === 'cli'));
@@ -646,10 +646,10 @@ test('interactive transport buffers during the first dispatch and queue delivery
   initial.messages.push(message(consumed.id, consumed.message, 'user'));
   f.emit(event(11, { kind: 'snapshot', execution: initial }));
   await waitFor(() => !ui.terminal.queueRows.has(consumed.id));
-  assert.ok([...ui.terminal.queueRows.values()].some((row) => row.includes('[已投递] third')));
-  assert.doesNotMatch(ui.text(), /已被消费/);
+  assert.ok([...ui.terminal.queueRows.values()].some((row) => row.includes('[Delivered] third')));
+  assert.doesNotMatch(ui.text(), /Consumed/);
   ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.includes('afterSequence=11')));
-  assert.doesNotMatch(ui.text(), /正在处理上一条命令|正在回复。可用/);
+  assert.doesNotMatch(ui.text(), /Previous command is still running|Replying/);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
@@ -665,7 +665,7 @@ test('failed queue transport holds later inputs and /retry reuses the same messa
   ui.line('two'); await delay(25);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
   fail = false; ui.line('/retry');
-  await waitFor(() => ui.text().includes('[已投递] two'));
+  await waitFor(() => ui.text().includes('[Delivered] two'));
   const requests = f.calls.filter((call) => call.path.endsWith('/messages'));
   assert.deepEqual(requests.map((call) => call.body.message), ['one', 'one', 'two']);
   assert.equal(requests[0].body.messageId, requests[1].body.messageId);
@@ -682,7 +682,7 @@ test('an ambiguous queue response reconciles accepted state before allowing anot
   const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
   ui.line('accepted despite disconnect');
   await waitFor(() => f.calls.filter((call) => call.path === '/api/chat/conversations/chat-1').length >= 2 && ui.terminal.queueRows?.size === 0);
-  assert.doesNotMatch(ui.text(), /已被消费/);
+  assert.doesNotMatch(ui.text(), /Consumed/);
   ui.line('/retry'); await delay(25);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
   ui.line('/exit'); assert.equal(await ui.result, 0);
@@ -694,7 +694,7 @@ test('pending questions hold queued transport and a numbered answer still binds 
   const f = await fixture(t, { initial, dispatchDelay: 60 });
   const ui = await interactiveFixture(t, f);
   ui.line('first'); ui.line('queued before question');
-  await waitFor(() => ui.text().includes('输入序号或直接回答。'));
+  await waitFor(() => ui.text().includes('Enter an option number or type a reply.'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/messages')), false);
   ui.line('2'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
   const answer = f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body;
@@ -712,12 +712,12 @@ test('cancelling during queue delivery stops unsent entries instead of dispatchi
   } });
   const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
   ui.line('one'); await waitFor(() => typeof release === 'function'); ui.line('two');
-  ui.line('/cancel'); await waitFor(() => ui.text().includes('已停止。'));
+  ui.line('/cancel'); await waitFor(() => ui.text().includes('Stopped.'));
   release(); await delay(25);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
-  assert.match(ui.text(), /\[已停止\] two/);
-  ui.line('/new'); await waitFor(() => ui.text().includes('已开始新会话'));
+  assert.match(ui.text(), /\[Cancelled\] two/);
+  ui.line('/new'); await waitFor(() => ui.text().includes('Started a new session.'));
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
@@ -730,7 +730,7 @@ test('completed-turn queue hides consumption even when the server consumed befor
   const ui = await interactiveFixture(t, f);
   ui.line('first'); ui.line('fast follow up');
   await waitFor(() => f.calls.some((call) => call.path.endsWith('/messages')) && ui.terminal.queueRows?.size === 0);
-  assert.doesNotMatch(ui.text(), /已被消费/);
+  assert.doesNotMatch(ui.text(), /Consumed/);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/messages')).length, 1);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
@@ -756,7 +756,7 @@ test('global sidebar and transfer work across /new and /resume with stable numbe
   await terminal.onLine('/resume chat-1');
   await terminal.onLine('/transfer 1 chat-2');
   assert.equal(updates.at(-1)[0].conversationId, 'chat-2');
-  assert.ok(printed.some((text) => text.includes('已转交 coder-1 → chat-2')));
+  assert.ok(printed.some((text) => text.includes('Transferred coder-1 → chat-2')));
   await terminal.onLine('/exit'); assert.equal(await result, 0);
 });
 
@@ -768,7 +768,7 @@ test('transfer here creates an empty CLI conversation before adopting a running 
   });
   const ui = await interactiveFixture(t, f);
   ui.line('/coders'); await waitFor(() => ui.text().includes('1. coder-1'));
-  ui.line('/transfer 1 here'); await waitFor(() => ui.text().includes('已转交 coder-1'));
+  ui.line('/transfer 1 here'); await waitFor(() => ui.text().includes('Transferred coder-1'));
   assert.ok(f.calls.some((call) => call.path === '/api/chat/conversations' && call.method === 'POST' && call.channel === 'cli'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);

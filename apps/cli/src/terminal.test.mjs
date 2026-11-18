@@ -29,7 +29,9 @@ test('composer aligns with the chat column with or without the sidebar while edi
       expect(ui.sidebar.x + ui.sidebar.width + 1).toBe(ui.composer.x);
       expect(ui.sidebar.y).toBe(ui.chat.y); expect(ui.sidebar.height).toBe(ui.chat.height);
     }
-    expect(ui.composer.y + ui.composer.height).toBe(24);
+    expect(ui.composer.y + ui.composer.height).toBe(ui.info.y);
+    expect(ui.info.y + ui.info.height).toBe(24);
+    expect(ui.info.x).toBe(ui.chat.x); expect(ui.info.width).toBe(chatWidth);
     const spans = captureSpans().lines[ui.editor.y].spans;
     expect(spans.reduce((total, span) => total + span.width, 0)).toBe(width);
     for (const span of spans) expect(span.bg.a).toBe(0);
@@ -59,7 +61,7 @@ for (const noColor of [false, true]) test(`panels and menus keep terminal backgr
   const checkFrame = async () => {
     await flush();
     expect(captureSpans().lines.flatMap((line) => line.spans).every((span) => span.bg.a === 0)).toBe(true);
-    for (const panel of [ui.composer, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
+    for (const panel of [ui.composer, ui.info, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
       expect(panel.x).toBe(ui.chat.x); expect(panel.width).toBe(ui.chat.width);
     }
   };
@@ -81,12 +83,18 @@ for (const noColor of [false, true]) test(`panels and menus keep terminal backgr
   }
 }, { width: 200, height: 24 }, { noColor }));
 
-test('startup information shows sanitized configured model and runtime with a fallback', () => screen(async ({ ui, flush, captureCharFrame }) => {
-  await flush(); expect(captureCharFrame()).toContain('模型信息不可用');
-  ui.setModelInfo({ model: 'model-x', providerName: 'provider-y', runtime: { kind: 'native' } }); await flush();
-  expect(captureCharFrame()).toContain('模型 model-x · Provider provider-y · 运行时 native');
+test('model information renders muted below the composer with sanitized fields and fallback', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
+  await flush();
+  expect(ui.info.y).toBe(ui.composer.y + ui.composer.height);
+  expect(ui.info.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
+  expect(captureCharFrame()).toContain('Model unavailable');
+  expect(captureCharFrame()).not.toContain('模型');
+  ui.setModelInfo({ model: 'gemini-4-hydrogen-xhigh', providerName: 'antigravity', runtime: { kind: 'native' } }); await flush();
+  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity · Runtime native');
+  const infoSpan = captureSpans().lines[ui.info.y].spans.find((span) => span.text.includes('Model'));
+  expect(infoSpan.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
   ui.setModelInfo({ model: '', runtime: { kind: 'native' } }); await flush();
-  expect(captureCharFrame()).toContain('模型未配置 · 运行时 native');
+  expect(captureCharFrame()).toContain('Model unconfigured · Runtime native');
 }));
 
 test('terminal focus restores input with menus and another component focused, preserving draft and cursor', () => screen(async ({ ui, renderer, mockInput, flush }) => {
@@ -109,14 +117,18 @@ test('terminal focus restores input with menus and another component focused, pr
   ui.dismissMenu(); ui.editor.blur(); report('blur'); report('focus'); expect(ui.editor.focused).toBe(true);
 }));
 
-test('banner and model information scroll with the conversation and return at the top', () => screen(async ({ ui, flush, captureCharFrame }) => {
+test('banner scrolls with the conversation while model information stays pinned below the composer', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  ui.setModelInfo({ model: 'gemini-4-hydrogen-xhigh', providerName: 'antigravity' });
   await flush(); const firstLine = ui.headerArt.plainText.split('\n')[0];
-  expect(captureCharFrame()).toContain(firstLine); expect(captureCharFrame()).toContain('模型信息不可用');
+  expect(captureCharFrame()).toContain(firstLine);
+  expect(ui.info.y).toBeGreaterThan(ui.composer.y);
+  expect(captureCharFrame().split('\n')[ui.header.y + ui.header.height]).not.toContain('Model');
+  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity');
   ui.chunk(Array.from({ length: 60 }, (_, i) => `history-${i}`).join('\n')); ui.finish(); await flush();
   expect(ui.scroll.scrollTop).toBeGreaterThan(0); expect(captureCharFrame()).not.toContain(firstLine);
-  expect(captureCharFrame()).not.toContain('模型信息不可用');
+  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity');
   ui.scroll.scrollTo(0); await flush(); expect(captureCharFrame()).toContain(firstLine);
-  expect(captureCharFrame()).toContain('模型信息不可用');
+  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity');
 }));
 
 test('agents keep task and progress on two clipped lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
@@ -151,7 +163,8 @@ test('native frame keeps a fixed composer below scrollable messages', () => scre
   await flush(); const frame = captureCharFrame();
   expect(frame).toContain('你好，WorkLite'); expect(frame).toContain('流式回复'); expect(frame).toContain('Markdown');
   expect(frame).not.toContain('**Markdown**'); expect(frame).not.toContain('## 流式回复');
-  const rows = frame.trimEnd().split('\n'); expect(rows.at(-1)).toContain('─');
+  const rows = frame.split('\n'); expect(rows[ui.composer.y + ui.composer.height - 1]).toContain('─');
+  expect(rows[ui.info.y]).toContain('Model unavailable');
   expect(frame).not.toContain('Enter 发送');
   expect(frame.split('WorkLite').length - 1).toBe(1); // Only the user's own text; the header is character art.
 }));
@@ -187,7 +200,7 @@ test('model picker filters by provider and model and preserves the draft on sele
   expect(lines).toEqual(['/model']);
   await mockInput.typeText('保留草稿');
   open(); await flush();
-  expect(captureCharFrame()).toContain('codex/current（当前）');
+  expect(captureCharFrame()).toContain('codex/current (current)');
   await mockInput.typeText('antigravity'); mockInput.pressArrow('down'); mockInput.pressEnter();
   expect(selected).toEqual(['antigravity/gemini-two']); expect(ui.editor.plainText).toBe('保留草稿');
   open(); await mockInput.typeText('current'); mockInput.pressEscape(); await delay(80);
@@ -223,25 +236,25 @@ test('busy frames animate thinking and replies without moving the draft cursor a
   ui.setBusy(true); expect(ui.spinnerTimer).toBe(timer);
   ui.chunk('正在输出'); const reply = ui.status.plainText;
   await delay(100); await flush();
-  expect(ui.status.plainText).toContain('回复中'); expect(ui.status.plainText).not.toBe(reply);
+  expect(ui.status.plainText).toContain('Replying'); expect(ui.status.plainText).not.toBe(reply);
   expect(captureCharFrame()).toContain(ui.status.plainText);
   expect(ui.editor.cursorOffset).toBe(cursor);
   ui.finish(); ui.setBusy(false); const stopped = ui.status.plainText;
   expect(ui.spinnerTimer).toBeUndefined(); await delay(100); await flush();
-  expect(ui.status.plainText).toBe(stopped); expect(captureCharFrame()).not.toContain('回复中');
-  ui.setBusy(true); expect(ui.status.plainText).toContain('思考中');
+  expect(ui.status.plainText).toBe(stopped); expect(captureCharFrame()).not.toContain('Replying');
+  ui.setBusy(true); expect(ui.status.plainText).toContain('Thinking');
   ui.close(); expect(ui.spinnerTimer).toBeUndefined(); await ui.whenClosed;
 }));
 
 test('only live model deltas switch the current turn to replying', () => screen(async ({ ui, flush }) => {
   ui.setBusy(true); ui.updateMessage({ id: 'old', content: '已有消息' });
-  expect(ui.status.plainText).toContain('思考中');
+  expect(ui.status.plainText).toContain('Thinking');
   ui.updateMessage({ id: 'live', content: '新回复' }, { streaming: true });
-  expect(ui.status.plainText).toContain('回复中');
+  expect(ui.status.plainText).toContain('Replying');
   ui.setBusy(false); await flush(); expect(ui.status.visible).toBe(false);
   ui.updateMessage({ id: 'result', content: '后台结果' });
   expect(ui.status.visible).toBe(false);
-  ui.setBusy(true); expect(ui.status.plainText).toContain('思考中');
+  ui.setBusy(true); expect(ui.status.plainText).toContain('Thinking');
 }));
 
 test('native renderer destruction clears a running spinner', () => screen(async ({ ui, renderer }) => {
@@ -400,19 +413,19 @@ test('empty drafts use one row and multiline input grows, shrinks and reflows on
 test('thinking stays below the messages and never occupies the header or footer', () => screen(async ({ ui, flush, captureCharFrame, mockInput }) => {
   ui.print('> 你好'); ui.setBusy(true); await flush();
   let frame = captureCharFrame();
-  expect(frame).toContain('思考中');
-  expect(frame.indexOf('思考中')).toBeGreaterThan(frame.indexOf('你好'));
+  expect(frame).toContain('Thinking');
+  expect(frame.indexOf('Thinking')).toBeGreaterThan(frame.indexOf('你好'));
   expect(ui.status.y).toBeGreaterThan(ui.header.y + ui.header.height - 1);
   expect(ui.status.y).toBeLessThan(ui.composer.y);
-  expect(frame.split('\n')[0]).not.toContain('思考中');
+  expect(frame.split('\n')[0]).not.toContain('Thinking');
   await mockInput.typeText('保留草稿'); await flush();
   expect(ui.editor.plainText).toBe('保留草稿');
   expect(ui.status.y).toBeLessThan(ui.composer.y);
   ui.chunk('正在输出'); await flush();
-  frame = captureCharFrame(); expect(frame.indexOf('回复中')).toBeGreaterThan(frame.indexOf('正在输出'));
+  frame = captureCharFrame(); expect(frame.indexOf('Replying')).toBeGreaterThan(frame.indexOf('正在输出'));
   ui.finish(); ui.setBusy(false); await flush(); frame = captureCharFrame();
-  expect(frame).not.toContain('思考中'); expect(frame).not.toContain('回复中');
-  ui.clear(); ui.setBusy(true); await flush(); expect(captureCharFrame()).toContain('思考中');
+  expect(frame).not.toContain('Thinking'); expect(frame).not.toContain('Replying');
+  ui.clear(); ui.setBusy(true); await flush(); expect(captureCharFrame()).toContain('Thinking');
 }));
 
 test('whitespace deltas do not create an empty assistant row', () => screen(async ({ ui, flush, captureCharFrame }) => {
@@ -559,16 +572,16 @@ test('queue receipts update in place without changing draft, cursor, menus or th
   const rows = [{ id: 'one', text: '第一条', status: 'queued' }, { id: 'two', text: '第二条', status: 'delivered' }];
   ui.setQueue(rows); await flush();
   expect(captureCharFrame()).toContain('Queue'); expect(captureCharFrame()).not.toContain('消息队列');
-  expect(captureCharFrame()).toContain('[排队中] 第一条'); expect(captureCharFrame()).toContain('> 第二条');
-  expect(captureCharFrame()).not.toContain('已投递'); expect(ui.queueRows.get('two').plainText).toBe('> 第二条');
+  expect(captureCharFrame()).toContain('[Queued] 第一条'); expect(captureCharFrame()).toContain('> 第二条');
+  expect(captureCharFrame()).not.toContain('Delivered'); expect(ui.queueRows.get('two').plainText).toBe('> 第二条');
   const waiting = ui.queueRows.get('two');
   ui.setQueue([{ ...rows[0], status: 'consumed' }, rows[1]]); await flush();
   expect(ui.queueRows.has('one')).toBe(false); expect(ui.queueRows.get('two')).toBe(waiting);
-  expect(captureCharFrame()).not.toContain('第一条'); expect(captureCharFrame()).not.toContain('已被消费');
+  expect(captureCharFrame()).not.toContain('第一条'); expect(captureCharFrame()).not.toContain('Consumed');
   expect(ui.editor.plainText).toBe('草稿👋'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   expect(captureCharFrame()).toContain('开发 Agent 0');
   resize(38, 12); await flush();
-  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('已被消费'); expect(captureCharFrame()).toContain('第二条'); expect(captureCharFrame()).toContain('─');
+  expect(ui.sidebar.visible).toBe(false); expect(captureCharFrame()).not.toContain('Consumed'); expect(captureCharFrame()).toContain('第二条'); expect(captureCharFrame()).toContain('─');
   expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.queuePanel.height).toBeLessThanOrEqual(3);
   ui.setText('/res'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
   ui.resetConversation(); await flush(); expect(ui.queueRows.size).toBe(0); expect(ui.queuePanel.visible).toBe(false);
@@ -786,7 +799,7 @@ test('copy failure is reported without interrupting the run or clearing the sele
   ui.setText('selected draft'); ui.editor.selectAll();
   mockInput.pressKey('c', { ctrl: true }); await ui.copying; await flush();
   expect(interrupts).toBe(0); expect(ui.editor.plainText).toBe('selected draft');
-  expect(captureCharFrame()).toContain('复制失败');
+  expect(captureCharFrame()).toContain('Copy failed');
 }, {}, { clipboard: { async writeText() { return { host: { status: 'unsupported' }, terminal: { status: 'not-attempted' } }; } } }));
 
 test('global coders retain progress across conversation reset and show owners in the wide detail panel', () => screen(async ({ ui, mockInput, resize, flush, captureCharFrame }) => {
@@ -815,9 +828,9 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(ui.agentDetailScroll.x + ui.agentDetailScroll.width).toBeLessThan(ui.chat.x);
   for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
   expect(taskColumn(captureCharFrame())[row.detail.y]).toBe('  正在验证');
-  expect(captureCharFrame()).toContain('模型 model-0'); expect(captureCharFrame()).toContain('Token 12,345');
+  expect(captureCharFrame()).toContain('Model model-0'); expect(captureCharFrame()).toContain('Token 12,345');
   await mockMouse.click(row.line.x + 3, row.line.y); await flush();
-  expect(ui.selectedAgentId).toBe('coder-1'); expect(captureCharFrame()).toContain('模型 model-1');
+  expect(ui.selectedAgentId).toBe('coder-1'); expect(captureCharFrame()).toContain('Model model-1');
   expect(row.title.attributes).toBe(1); expect(row.box.backgroundColor.a).toBe(0);
   ui.setCoders([...coders].reverse()); await flush();
   expect(ui.selectedAgentId).toBe('coder-1'); expect(ui.agentRows.get('coder-1')).toBe(row);
@@ -825,7 +838,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(ui.selectedAgentId).toBe('coder-2'); expect(ui.agentScroll.scrollTop).toBeGreaterThan(0);
   resize(120, 24); await flush();
   expect(ui.agentDetailScroll.visible).toBe(false); expect(ui.agentMetrics.visible).toBe(true);
-  expect(captureCharFrame()).toContain('模型 model-2'); expect(captureCharFrame()).toContain('Token 12,347');
+  expect(captureCharFrame()).toContain('Model model-2'); expect(captureCharFrame()).toContain('Token 12,347');
   resize(99, 12); await flush(); expect(ui.sidebar.visible).toBe(false);
   resize(180, 7); await flush(); expect(ui.sidebar.visible).toBe(false); expect(ui.editor.height).toBeGreaterThan(0);
   resize(140, 28); await flush(); expect(ui.sidebar.width).toBe(56); expect(ui.agentList.width).toBe(28);
@@ -942,7 +955,7 @@ test('completed task width and truncation stay stable across the full 4:6 sideba
 test('selected metrics omit unknown values and details scroll separately without changing input focus', () => screen(async ({ ui, mockInput, mockMouse, flush, captureCharFrame }) => {
   ui.setCoders([{ id: 'coder', kind: 'execution', name: 'Coder', status: 'running', task: '长任务内容'.repeat(100), model: '', totalTokens: null }]);
   ui.setText('草稿'); await flush(); const frame = captureCharFrame();
-  expect(frame).not.toContain('模型 '); expect(frame).not.toContain('Token ');
+  expect(taskColumn(frame).join('\n')).not.toContain('Model '); expect(frame).not.toContain('Token ');
   await mockMouse.scroll(ui.agentDetailScroll.x + 2, ui.agentDetailScroll.y + 2, 'down'); await flush();
   expect(ui.agentDetailScroll.scrollTop).toBeGreaterThan(0); expect(ui.agentScroll.scrollTop).toBe(0);
   expect(ui.editor.focused).toBe(true); await mockInput.typeText('继续'); expect(ui.editor.plainText).toBe('草稿继续');
@@ -960,10 +973,10 @@ test('coder detail renders concise step actions and sanitized Markdown without e
   ] } };
   ui.setCoderDetail('coder', detail); await flush();
   const frame = captureCharFrame();
-  expect(frame).toContain('思考摘要'); expect(frame).toContain('先检查入口');
+  expect(frame).toContain('Reasoning'); expect(frame).toContain('先检查入口');
   expect(frame).not.toContain('内部推理长段细节不应展示');
   expect(frame).toContain('开始检查'); expect(frame).not.toContain('**开始检查**'); expect(frame).not.toContain('\u001b');
-  expect(frame).toContain('Bash · 执行中'); expect(frame).toContain('pnpm test');
+  expect(frame).toContain('Bash · Running'); expect(frame).toContain('pnpm test');
   expect(frame).not.toContain('first'); expect(frame).not.toContain('fifth'); expect(frame).not.toContain('workdir'); expect(frame).not.toContain('点击展开');
   const rows = [...ui.coderEntryRows.values()];
   expect(rows[0].box.y).toBeLessThan(rows[1].box.y); expect(rows[1].box.y).toBeLessThan(rows[2].box.y);
@@ -971,10 +984,10 @@ test('coder detail renders concise step actions and sanitized Markdown without e
   detail.run.activities[2] = { ...detail.run.activities[2], status: 'completed' };
   ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);
   ui.setCoderDetail('coder', detail); await flush();
-  expect(ui.coderEntryRows.get('tool')).toBe(tool); expect(tool.title.plainText).toContain('完成');
+  expect(ui.coderEntryRows.get('tool')).toBe(tool); expect(tool.title.plainText).toContain('Completed');
   expect(captureCharFrame()).not.toContain('first');
   expect(selected).toEqual(['coder']); expect(ui.editor.plainText).toBe('保留草稿'); expect(ui.editor.focused).toBe(true);
-  ui.setCoderDetailError('coder'); await flush(); expect(ui.coderDetailState.plainText).toContain('正在重试');
+  ui.setCoderDetailError('coder'); await flush(); expect(ui.coderDetailState.plainText).toContain('retrying');
   expect(ui.coderEntryRows.get('tool')).toBe(tool);
   ui.setCoders([{ id: 'other', agentId: 'developer', kind: 'execution', name: 'Other', status: 'running' }]);
   ui.setCoderDetail('coder', detail); await flush();
@@ -1051,9 +1064,9 @@ test('failed and oversized image pastes preserve the draft and report errors', (
   renderer.keyInput.processPaste(Uint8Array.of(1), { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
   expect(captureCharFrame()).toContain('上传失败'); expect(ui.editor.plainText).toBe('保留草稿');
   renderer.keyInput.processPaste(new Uint8Array(10 * 1024 * 1024 + 1), { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
-  expect(captureCharFrame()).toContain('图片不能超过 10 MB'); expect(uploads).toBe(1);
+  expect(captureCharFrame()).toContain('Image exceeds 10 MB'); expect(uploads).toBe(1);
   mockInput.pressKey('v', { ctrl: true }); await ui.pasting; await flush();
-  expect(captureCharFrame()).toContain('无法读取剪贴板'); expect(ui.editor.plainText).toBe('保留草稿');
+  expect(captureCharFrame()).toContain('Cannot read clipboard'); expect(ui.editor.plainText).toBe('保留草稿');
 }, {}, { clipboard: { async read() { return { status: 'unsupported' }; } } }));
 
 for (const action of ['clearDraft', 'resetConversation', 'close']) test(`image upload completing after ${action} cannot alter the new draft`, () => screen(async ({ ui, renderer }) => {

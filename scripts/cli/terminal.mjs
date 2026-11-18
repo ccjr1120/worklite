@@ -5,13 +5,13 @@ import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 
 export const COMMANDS = {
-  '/help': '查看命令与快捷键', '/new': '开始新会话（保留旧会话）', '/sessions': '列出历史会话；可加搜索词',
-  '/coders': '查看全局 coder 列表', '/transfer': '转交 coder：/transfer <coder序号或ID> <会话ID|here>',
-  '/resume': '恢复会话：/resume <ID 或列表序号>', '/more': '历史会话下一页', '/history': '查看当前对话',
-  '/model': '切换 Chat 模型：/model [提供商/模型或序号]',
-  '/answer': '处理恢复问题：/answer new|adopt|fail',
-  '/cancel': '停止当前执行', '/retry': '重连当前对话或重试未确认的提交', '/status': '查看当前状态',
-  '/clear': '清屏，保留会话', '/reload': '重新启动 CLI，保留服务端任务', '/exit': '退出 CLI，保留服务端任务',
+  '/help': 'Show commands and shortcuts', '/new': 'Start a new session (keeps history)', '/sessions': 'List or search sessions',
+  '/coders': 'List workspace coders', '/transfer': 'Transfer coder: /transfer <index|id> <sessionId|here>',
+  '/resume': 'Resume session: /resume <id|index>', '/more': 'Next page of sessions', '/history': 'Reload current conversation',
+  '/model': 'Switch Chat model: /model [provider/model|index]',
+  '/answer': 'Answer recovery prompt: /answer new|adopt|fail',
+  '/cancel': 'Stop active run', '/retry': 'Reconnect or retry pending delivery', '/status': 'Show session status',
+  '/clear': 'Clear screen (keeps session)', '/reload': 'Reload CLI (keeps server tasks)', '/exit': 'Exit CLI (keeps server tasks)',
 };
 
 // Untrusted model/user strings must never inject terminal escape sequences.
@@ -75,7 +75,7 @@ export class ChatTerminal {
     else if (suffix) this.output.write(suffix);
     this.flush(); this.erase();
     if (this.tail) { this.output.write(`${this.tail}\n`); this.tail = ''; }
-    if (text === 'WorkLite · /help 查看命令 · /exit 退出') {
+    if (text.startsWith('WorkLite · /help')) {
       this.output.write(`${renderBanner({ ...this.bannerSettings, width: this.output.columns || 80, height: this.output.rows || 24 })}\n`);
       this.redraw(); return;
     }
@@ -113,7 +113,7 @@ export class ChatTerminal {
     const ids = new Set(entries.map((entry) => entry.id));
     for (const id of this.queueRows.keys()) if (!ids.has(id)) this.queueRows.delete(id);
     for (const entry of entries) {
-      const row = `[${queueStatus[entry.status]}] ${entry.text}${entry.error ? ` · ${entry.error}（/retry 重试）` : ''}`;
+      const row = `[${queueStatus[entry.status]}] ${entry.text}${entry.error ? ` · ${entry.error} (/retry)` : ''}`;
       if (this.queueRows.get(entry.id) !== row) { this.queueRows.set(entry.id, row); this.print(row); }
     }
   }
