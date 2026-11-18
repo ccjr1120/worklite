@@ -951,30 +951,31 @@ test('selected metrics omit unknown values and details scroll separately without
   expect(ui.editor.focused).toBe(true); await mockInput.typeText('继续'); expect(ui.editor.plainText).toBe('草稿继续');
 }, { width: 160, height: 16 }));
 
-test('coder detail renders an ordered CLI transcript with expandable tools and sanitized Markdown', () => screen(async ({ ui, mockMouse, flush, captureCharFrame }) => {
+test('coder detail renders concise step actions and sanitized Markdown without exposing command output', () => screen(async ({ ui, flush, captureCharFrame }) => {
   const selected = [];
   ui.onAgentSelect = (coder) => selected.push(coder?.id);
   ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);
   ui.setText('保留草稿');
   const detail = { run: { activities: [
-    { id: 'reasoning', kind: 'reasoning', text: '先检查入口' },
+    { id: 'reasoning', kind: 'reasoning', text: '**先检查入口**\n内部推理长段细节不应展示' },
     { id: 'message', kind: 'message', text: '**开始检查**\u001b[2J' },
-    { id: 'tool', kind: 'tool', toolName: 'Bash', input: '{"cmd":"pnpm test"}', output: 'first\nsecond\nthird\nfourth\nfifth\nsixth', status: 'running' },
+    { id: 'tool', kind: 'tool', toolName: 'Bash', input: '{"cmd":"pnpm test","workdir":"/project"}', output: 'first\nsecond\nthird\nfourth\nfifth\nsixth', status: 'running' },
   ] } };
   ui.setCoderDetail('coder', detail); await flush();
   const frame = captureCharFrame();
   expect(frame).toContain('思考摘要'); expect(frame).toContain('先检查入口');
+  expect(frame).not.toContain('内部推理长段细节不应展示');
   expect(frame).toContain('开始检查'); expect(frame).not.toContain('**开始检查**'); expect(frame).not.toContain('\u001b');
-  expect(frame).toContain('Bash · 执行中'); expect(frame).toContain('pnpm test'); expect(frame).toContain('另 2 行');
+  expect(frame).toContain('Bash · 执行中'); expect(frame).toContain('pnpm test');
+  expect(frame).not.toContain('first'); expect(frame).not.toContain('fifth'); expect(frame).not.toContain('workdir'); expect(frame).not.toContain('点击展开');
   const rows = [...ui.coderEntryRows.values()];
   expect(rows[0].box.y).toBeLessThan(rows[1].box.y); expect(rows[1].box.y).toBeLessThan(rows[2].box.y);
   const tool = rows[2];
-  await mockMouse.click(tool.title.x + 1, tool.title.y); await flush();
-  expect(tool.expanded).toBe(true); expect(tool.output.plainText).toContain('fifth'); expect(tool.output.plainText).not.toContain('点击展开');
   detail.run.activities[2] = { ...detail.run.activities[2], status: 'completed' };
   ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);
   ui.setCoderDetail('coder', detail); await flush();
-  expect(ui.coderEntryRows.get('tool')).toBe(tool); expect(tool.expanded).toBe(true); expect(tool.title.plainText).toContain('完成');
+  expect(ui.coderEntryRows.get('tool')).toBe(tool); expect(tool.title.plainText).toContain('完成');
+  expect(captureCharFrame()).not.toContain('first');
   expect(selected).toEqual(['coder']); expect(ui.editor.plainText).toBe('保留草稿'); expect(ui.editor.focused).toBe(true);
   ui.setCoderDetailError('coder'); await flush(); expect(ui.coderDetailState.plainText).toContain('正在重试');
   expect(ui.coderEntryRows.get('tool')).toBe(tool);

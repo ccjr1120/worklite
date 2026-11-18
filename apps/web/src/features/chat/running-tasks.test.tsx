@@ -51,34 +51,52 @@ describe('running task list', () => {
     expect(row.children[1]).not.toHaveTextContent('完整检查说明');
   });
 
-  it('renders reasoning, messages, tool arguments and output in execution order, updates live, and avoids repeated results', async () => {
+  it('renders step actions and concise commands in execution order without exposing tool output or raw arguments', async () => {
     const run = { status: 'running', output: '', error: null, activities: [
-      { id: 'reasoning', kind: 'reasoning', text: '先确认列表状态的来源' },
+      { id: 'reasoning', kind: 'reasoning', text: '**先确认列表状态的来源**\n内部详细推理正文不应展示' },
       { id: 'message', kind: 'message', text: '我正在读取组件' },
-      { id: 'read', kind: 'tool', toolName: 'read_file', summary: 'running-tasks.tsx', input: '{"path":"running-tasks.tsx"}', output: '组件内容', status: 'completed' },
-      { id: 'test', kind: 'tool', toolName: 'bash', summary: 'pnpm test', status: 'running' },
+      { id: 'read', kind: 'tool', toolName: 'read_file', input: '{"Path":"running-tasks.tsx","Content":"大段文件内容"}', output: '组件内容输出不应展示', status: 'completed' },
+      { id: 'test', kind: 'tool', toolName: 'bash', summary: 'pnpm test', input: '{"command":"pnpm test","cwd":"/repo"}', output: 'PASS 100 tests', status: 'running' },
     ] };
     vi.mocked(api.agentRun).mockResolvedValue({ run } as AgentRunDetailView);
     const { client } = mount();
     fireEvent.click(await screen.findByRole('button', { name: /修复任务列表/ }));
     const dialog = await screen.findByRole('dialog');
     const log = within(dialog).getByRole('log', { name: '执行过程' });
-    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*read_file.*running-tasks.tsx.*组件内容.*bash.*pnpm test/);
-    fireEvent.click(within(log).getByText('参数'));
-    expect(within(log).getByText('{"path":"running-tasks.tsx"}')).toBeVisible();
+    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*read_file.*running-tasks\.tsx.*bash.*pnpm test/);
+    expect(log).not.toHaveTextContent('内部详细推理正文不应展示');
+    expect(log).not.toHaveTextContent('组件内容输出不应展示');
+    expect(log).not.toHaveTextContent('PASS 100 tests');
+    expect(log).not.toHaveTextContent('大段文件内容');
+    expect(within(log).queryByText('参数')).not.toBeInTheDocument();
+    expect(within(log).queryByText('工具输出')).not.toBeInTheDocument();
     act(() => client.setQueryData(['agent-run', 'lead', 'air_original'], { run: { ...run, status: 'completed', output: '修复已验证', activities: [...run.activities, { id: 'result', kind: 'message', text: '修复已验证' }] } }));
     expect(await within(log).findAllByText('修复已验证')).toHaveLength(1);
     expect(within(dialog).queryByText('你')).not.toBeInTheDocument();
   });
 
-  it('loads the full project activity log in order and shows a load error without losing recorded steps', async () => {
-    const task = { id: 'project', status: 'running', goal: '修复项目', activities: [{ phase: 'codex.item_completed', text: '已读取项目' }], progressText: '正在验证' } as unknown as ChatProjectTaskView;
+  it('loads the full project activity log in order, merges tool steps without command output, and shows a load error without losing recorded steps', async () => {
+    const task = {
+      id: 'project',
+      status: 'running',
+      goal: '修复项目',
+      activities: [
+        { phase: 'codex.started' },
+        { phase: 'codex.item_completed', text: '已读取项目' },
+        { phase: 'codex.item_started', itemId: 'cmd-1', itemType: 'commandExecution', input: 'pnpm build' },
+        { phase: 'codex.item_completed', itemId: 'cmd-1', itemType: 'commandExecution', output: '构建详细日志不应展示', status: 'completed' },
+      ],
+      progressText: '正在验证',
+    } as unknown as ChatProjectTaskView;
     vi.mocked(api.chatProjectTask).mockRejectedValue(new Error('offline'));
     mount([{ id: 'project', kind: 'project', task }]);
     fireEvent.click(await screen.findByRole('button', { name: /修复项目/ }));
     const dialog = await screen.findByRole('dialog');
     expect(api.chatProjectTask).toHaveBeenCalledWith('project', 'full');
-    expect(within(dialog).getByRole('log')).toHaveTextContent('已读取项目');
+    const log = within(dialog).getByRole('log');
+    expect(log).toHaveTextContent(/已读取项目.*commandExecution.*pnpm build/);
+    expect(log).not.toHaveTextContent('构建详细日志不应展示');
+    expect(log).not.toHaveTextContent('codex.started');
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('无法加载关联任务');
   });
 

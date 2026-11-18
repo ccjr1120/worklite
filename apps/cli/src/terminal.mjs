@@ -645,13 +645,8 @@ export class OpenTuiTerminal {
         const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: 'word', flexShrink: 0 });
         const body = message ? new MarkdownRenderable(this.renderer, { flexGrow: 1, flexBasis: 0, minWidth: 0, flexShrink: 0, content: '', syntaxStyle: this.syntax, conceal: true })
           : new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2 });
-        const output = new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2, fg: this.colors.muted });
-        box.add(title); box.add(body); box.add(output);
-        row = { box, title, body, output, expanded: false }; this.coderEntryRows.set(entry.id, row);
-        box.onMouseDown = (event) => {
-          if (event.button !== 0 || row.entry.kind !== 'tool') return;
-          event.preventDefault(); row.expanded = !row.expanded; this.renderCoderEntry(row);
-        };
+        box.add(title); box.add(body);
+        row = { box, title, body }; this.coderEntryRows.set(entry.id, row);
       }
       row.entry = entry; this.renderCoderEntry(row);
       if (this.agentDetailScroll.getChildren()[index + 1] !== row.box) this.agentDetailScroll.add(row.box, index + 1);
@@ -661,16 +656,13 @@ export class OpenTuiTerminal {
   }
   renderCoderEntry(row) {
     const entry = row.entry, c = this.colors;
-    const tool = entry.kind === 'tool' ? toolTranscript(entry, row.expanded) : null;
+    const tool = entry.kind === 'tool' ? toolTranscript(entry) : null;
     const title = tool?.title || (entry.kind === 'reasoning' ? '· 思考摘要' : entry.kind === 'error' ? '● 失败' : '●');
-    const body = tool ? tool.input : entry.text;
-    const output = tool?.output || '';
+    const body = tool ? tool.summary : entry.text;
     row.title.content = terminalText(title); row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
-    row.body.fg = entry.kind === 'reasoning' ? c.muted : c.text;
+    row.body.fg = entry.kind === 'reasoning' || tool ? c.muted : c.text;
     if (row.body.content !== terminalText(body || '')) row.body.content = terminalText(body || '');
     row.body.visible = Boolean(body);
-    if (row.output.content !== terminalText(output)) row.output.content = terminalText(output);
-    row.output.visible = Boolean(output);
   }
   showSessions(page, { onSelect, onMore }) {
     const options = page.items.map((item) => ({ name: singleLine(item.title || item.id), description: '', value: item.id, searchText: `${item.title} ${item.id}` }));
