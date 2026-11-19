@@ -598,7 +598,7 @@ test('overflowing queue scrolls independently while the composer keeps accepting
   expect(ui.queueScroll.scrollTop).toBeLessThan(19);
   ui.queueScroll.scrollTo(0); await flush(); expect(captureCharFrame()).toContain('queued-line-0');
   await mockInput.pasteBracketedText('第一行👋\n第二行'); mockInput.pressEnter();
-  expect(ui.history[0]).toBe('第一行👋\n第二行'); expect(ui.editor.plainText).toBe('');
+  expect(ui.history[0].message).toBe('第一行👋\n第二行'); expect(ui.editor.plainText).toBe('');
   mockInput.pressArrow('up'); expect(ui.editor.plainText).toBe('第一行👋\n第二行');
 }, { width: 38, height: 12 }));
 
@@ -1043,26 +1043,47 @@ test('Ctrl+V uploads clipboard images once and waits before allowing an image-on
     mockInput.pressKey('v', { ctrl: true }); mockInput.pressEnter();
     expect(uploads).toEqual([{ bytes, mimeType: 'image/png' }]); expect(lines).toEqual([]);
     resolveUpload({ markdown: '![clipboard.png](/api/chat/attachments/att_test)' }); await ui.pasting;
-    expect(ui.editor.plainText).toContain('![clipboard.png](/api/chat/attachments/att_test)');
+    expect(ui.editor.plainText).toBe('[Image #1]');
     await flush();
     expect(ui.imagePreviews.visible).toBe(true);
     expect(captureCharFrame().split('\n').slice(ui.imagePreviews.y, ui.composer.y).join('')).toMatch(/[▀▄█]/);
     mockInput.pressEnter();
-    expect(lines).toHaveLength(1); expect(lines[0]).toContain('/api/chat/attachments/att_test');
+    expect(lines).toEqual(['\n![clipboard.png](/api/chat/attachments/att_test)\n']);
     expect(ui.editor.plainText).toBe(''); expect(ui.imagePreviews.visible).toBe(false);
   }, {}, { clipboard: { async read() { return { status: 'read', representation: { mimeType: 'image/png', bytes } }; } } });
 });
 
-test('binary image paste uploads and text clipboard paste preserves multiline editing', () => screen(async ({ ui, renderer, mockInput, lines }) => {
+test('binary image paste uploads and text clipboard paste preserves multiline editing', () => screen(async ({ ui, renderer, mockInput, lines, flush, captureSpans }) => {
   const uploads = [];
   ui.onPasteImage = async (image) => { uploads.push(image); return { markdown: '![image](/api/chat/attachments/att_binary)' }; };
-  ui.setText('前后'); mockInput.pressArrow('left');
+  ui.setText('前👋\t后'); mockInput.pressArrow('left');
   renderer.keyInput.processPaste(pngBytes, { kind: 'binary', mimeType: 'image/png' });
   await ui.pasting;
-  expect(uploads).toHaveLength(1); expect(ui.editor.plainText).toBe('前\n![image](/api/chat/attachments/att_binary)\n后');
-  expect(lines).toEqual([]);
+  expect(uploads).toHaveLength(1); expect(ui.editor.plainText).toBe('前👋\t[Image #1]后');
+  await flush();
+  const spans = captureSpans().lines[ui.editor.y].spans;
+  const marker = spans.find(({ text }) => text === '[Image #1]');
+  expect(marker?.fg).toEqual(RGBA.fromHex(ui.colors.accent));
+  expect(marker?.bg).toEqual(RGBA.fromHex(ui.colors.selected));
+  expect(spans.find(({ text }) => text.includes('后'))?.fg).toEqual(RGBA.fromHex(ui.colors.text));
+  const end = ui.editor.cursorOffset;
+  expect(end).toBe(ui.editor.editBuffer.stringIndexToCellOffset('前👋\t[Image #1]'.length));
+  mockInput.pressArrow('left');
+  expect(ui.editor.editBuffer.cellOffsetToStringIndex(ui.editor.cursorOffset)).toBe('前👋\t'.length);
+  mockInput.pressArrow('right'); expect(ui.editor.cursorOffset).toBe(end);
+  mockInput.pressBackspace();
+  expect(ui.editor.plainText).toBe('前👋\t后');
+  ui.editor.undo();
+  ui.showModels([{ label: 'model' }], () => {}); mockInput.pressEscape(); await delay(80);
+  expect(ui.editor.plainText).toBe('前👋\t[Image #1]后');
+  expect(ui.imagePreviews.visible).toBe(true);
+  mockInput.pressEnter();
+  expect(lines).toEqual(['前👋\t\n![image](/api/chat/attachments/att_binary)\n后']);
+  mockInput.pressArrow('up');
+  expect(ui.editor.plainText).toBe('前👋\t[Image #1]后');
+  mockInput.pressEnter(); expect(lines).toHaveLength(2); expect(lines[1]).toBe(lines[0]);
   ui.clearDraft(); mockInput.pressKey('v', { ctrl: true }); await ui.pasting;
-  expect(ui.editor.plainText).toBe('第一行\n第二行'); expect(lines).toEqual([]);
+  expect(ui.editor.plainText).toBe('第一行\n第二行'); expect(lines).toHaveLength(2);
 }, {}, { clipboard: { async read() { return { status: 'read', representation: { mimeType: 'text/plain;charset=utf-8', bytes: new TextEncoder().encode('第一行\r\n第二行') } }; } } }));
 
 test('failed and oversized image pastes preserve the draft and report errors', () => screen(async ({ ui, renderer, mockInput, flush, captureCharFrame }) => {
@@ -1093,11 +1114,11 @@ test('bracketed file drops attach local images and the previews follow edits to 
     const first = join(directory, 'first shot.PNG');
     const second = join(directory, '截图.png');
     await Promise.all([writeFile(first, pngBytes), writeFile(second, pngBytes)]);
-    await screen(async ({ ui, mockInput, lines, flush }) => {
+    await screen(async ({ ui, mockInput, lines, flush, renderer }) => {
       const uploads = [];
       ui.onPasteImage = async (image) => {
         uploads.push(image);
-        return { markdown: `![${image.fileName}](/api/chat/attachments/att_${uploads.length})` };
+        return { markdown: `![${image.fileName ?? 'clipboard.png'}](/api/chat/attachments/att_${uploads.length})` };
       };
       ui.setText('看看');
       await mockInput.pasteBracketedText(first.replace(' ', '\\ ') + ' ' + pathToFileURL(second).href);
@@ -1109,13 +1130,25 @@ test('bracketed file drops attach local images and the previews follow edits to 
       ]);
       const previews = ui.imagePreviews.getChildren();
       expect(previews.map((preview) => preview.visible)).toEqual([true, true]);
-      ui.editor.gotoLine(1); ui.editor.deleteLine(); await flush();
+      expect(ui.editor.plainText).toBe('看看[Image #1][Image #2]');
+      mockInput.pressArrow('left'); mockInput.pressBackspace(); await flush();
+      expect(ui.editor.plainText).toBe('看看[Image #2]');
       expect(previews.map((preview) => preview.visible)).toEqual([false, true]);
+      ui.editor.undo(); await flush();
+      expect(ui.editor.plainText).toBe('看看[Image #1][Image #2]');
+      expect(previews.map((preview) => preview.visible)).toEqual([true, true]);
+      ui.editor.redo(); await flush();
+      expect(previews.map((preview) => preview.visible)).toEqual([false, true]);
+      ui.editor.gotoBufferEnd();
+      renderer.keyInput.processPaste(pngBytes, { kind: 'binary', mimeType: 'image/png' }); await ui.pasting;
+      expect(ui.editor.plainText).toBe('看看[Image #2][Image #3]');
+      ui.editor.undo(); await flush();
+      expect(ui.editor.plainText).toBe('看看[Image #2]');
+      expect(ui.imagePreviews.getChildren()[2].visible).toBe(false);
+      ui.editor.redo(); await flush();
+      expect(ui.imagePreviews.getChildren()[2].visible).toBe(true);
       mockInput.pressEnter();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain('看看');
-      expect(lines[0]).toContain('/api/chat/attachments/att_2');
-      expect(lines[0]).not.toContain('/api/chat/attachments/att_1');
+      expect(lines).toEqual(['看看\n![截图.png](/api/chat/attachments/att_2)\n\n![clipboard.png](/api/chat/attachments/att_3)\n']);
       expect(ui.imagePreviews.visible).toBe(false);
     });
   } finally {
@@ -1123,11 +1156,18 @@ test('bracketed file drops attach local images and the previews follow edits to 
   }
 });
 
-test('empty bracketed paste reads the system image clipboard', () => screen(async ({ ui, mockInput }) => {
+test('empty bracketed paste reads the system image clipboard and keeps markers monochrome with noColor', () => screen(async ({ ui, mockInput, flush, captureSpans, lines }) => {
   ui.onPasteImage = async () => ({ markdown: '![image](/api/chat/attachments/att_native)' });
+  ui.setText('[Image #1] ');
   await mockInput.pasteBracketedText('');
   await ui.pasting;
-  expect(ui.editor.plainText).toContain('/api/chat/attachments/att_native');
-}, {}, { clipboard: { async read() {
+  expect(ui.editor.plainText).toBe('[Image #1] [Image #1]');
+  await flush();
+  const span = captureSpans().lines[ui.editor.y].spans.find(({ text }) => text.includes('[Image #1]'));
+  expect(span?.fg).toEqual(RGBA.fromHex(ui.colors.text));
+  expect(span?.bg.a).toBe(0);
+  mockInput.pressEnter();
+  expect(lines).toEqual(['[Image #1] \n![image](/api/chat/attachments/att_native)\n']);
+}, {}, { noColor: true, clipboard: { async read() {
   return { status: 'read', representation: { mimeType: 'image/png', bytes: pngBytes } };
 } } }));

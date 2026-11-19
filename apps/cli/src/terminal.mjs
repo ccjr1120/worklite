@@ -78,10 +78,10 @@ export class OpenTuiTerminal {
     this.clipboard = clipboard;
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
-    this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = '';
+    this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
-    this.draftGeneration = 0; this.draftImages = new Map();
+    this.draftGeneration = 0; this.draftImages = new Map(); this.nextImageNumber = 1;
     this.build();
   }
   get rl() { return { line: this.editor.plainText }; }
@@ -101,6 +101,8 @@ export class OpenTuiTerminal {
       string: { fg: RGBA.fromHex(c.warning) }, comment: { fg: RGBA.fromHex(c.muted), italic: true },
       number: { fg: RGBA.fromHex(c.code) }, function: { fg: RGBA.fromHex(c.code) },
     }, r.nativeScene);
+    // Pair the accent with a palette background so it has the same contrast on light and dark terminals.
+    this.imageMarkerStyle = this.syntax.registerStyle('draft.image', this.noColor ? {} : { fg: c.accent, bg: c.selected });
     this.root = new BoxRenderable(r, { id: 'worklite', width: '100%', height: '100%', flexDirection: 'column', paddingLeft: 0, paddingRight: 0 });
     r.root.add(this.root);
     this.header = new BoxRenderable(r, { height: 1, flexShrink: 0, flexDirection: 'row' });
@@ -147,7 +149,7 @@ export class OpenTuiTerminal {
     this.prompt = new TextRenderable(r, { content: '› ', fg: c.accent, attributes: 1, width: 2, height: 1, flexShrink: 0 });
     this.editor = new TextareaRenderable(r, { id: 'message-input', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, textColor: c.text,
       backgroundColor: 'transparent', focusedBackgroundColor: 'transparent', focusedTextColor: c.text, cursorColor: c.accent,
-      placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word',
+      placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word', syntaxStyle: this.syntax,
       onContentChange: () => this.changed(),
     });
     this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer); this.chat.add(this.info);
@@ -325,11 +327,24 @@ export class OpenTuiTerminal {
     const picker = this.picker;
     this.picker = null;
     this.mode = null; this.overlay.visible = false; this.editor.placeholder = 'Ask anything';
-    if (picker) this.setText(restoreDraft ? picker.draft : '');
+    if (picker) this.setText(restoreDraft ? picker.draft.text : '', restoreDraft ? picker.draft.images : []);
   }
-  setText(text) {
+  editorDraft() {
+    return { text: this.editor.plainText, images: this.editor.extmarks.getAll() };
+  }
+  markImage(start, end, image) {
+    this.editor.extmarks.create({ start, end, virtual: true, styleId: this.imageMarkerStyle, data: image });
+  }
+  setText(text, images = []) {
     this.settingText = true;
-    try { this.editor.setText(text); this.editor.gotoBufferEnd(); }
+    try {
+      this.editor.setText(text);
+      for (const { start, end, data } of images) {
+        this.markImage(start, end, data);
+        this.nextImageNumber = Math.max(this.nextImageNumber, data.number + 1);
+      }
+      this.editor.gotoBufferEnd();
+    }
     finally { this.settingText = false; }
     this.resizeEditor(); this.updateImagePreviews();
   }
@@ -339,6 +354,7 @@ export class OpenTuiTerminal {
       this.imagePreviews.remove(preview); preview.destroy();
     }
     this.draftImages.clear();
+    this.nextImageNumber = 1;
     this.imagePreviews.visible = false;
     this.setText('');
     if (this.mode === 'commands') this.dismissMenu();
@@ -355,8 +371,8 @@ export class OpenTuiTerminal {
   }
   updateImagePreviews() {
     if (!this.draftImages.size) return;
-    const text = this.editor.plainText;
-    for (const [markdown, preview] of this.draftImages) preview.visible = !this.picker && text.includes(markdown);
+    const attached = new Set(this.editor.extmarks.getAll().map(({ data }) => data));
+    for (const [image, preview] of this.draftImages) preview.visible = !this.picker && attached.has(image);
     this.resizeImagePreviews();
   }
   keypress(key) {
@@ -364,6 +380,15 @@ export class OpenTuiTerminal {
     const stop = () => { key.preventDefault(); key.stopPropagation(); };
     if (key.name === 'v' && (key.ctrl || key.meta || key.super)) {
       stop(); this.beginPaste(() => this.readClipboard()); return;
+    }
+    if (['left', 'right'].includes(key.name) && !key.ctrl && !key.shift && !key.meta && !key.option && !key.super && !this.editor.hasSelection()) {
+      const left = key.name === 'left';
+      const offset = this.editor.cursorOffset;
+      const image = this.editor.extmarks.getAll().find(({ start, end }) => offset === (left ? end : start));
+      if (image) {
+        // Set the exact boundary so a tab next to the marker keeps its own cursor stop.
+        stop(); this.editor.cursorOffset = left ? image.start : image.end; return;
+      }
     }
     // A terminal can send text, Tab and Enter in one packet, before native content callbacks run.
     if (['return', 'tab', 'up', 'down'].includes(key.name)) {
@@ -410,14 +435,19 @@ export class OpenTuiTerminal {
         const option = this.select.getSelectedOption(); if (option) { this.dismissMenu(); this.print(`> ${option.name}`); this.onLine(option.value); } return;
       }
       if (this.mode === 'commands') { const option = this.select.getSelectedOption(); if (option) this.setText(option.value); this.dismissMenu(); }
-      if (this.editor.plainText.endsWith('\\')) { this.setText(this.editor.plainText.slice(0, -1) + '\n'); return; }
+      if (this.editor.plainText.endsWith('\\')) {
+        const { text, images } = this.editorDraft();
+        this.setText(text.slice(0, -1) + '\n', images);
+        return;
+      }
       this.submit(); return;
     }
     if (['up', 'down'].includes(key.name) && !this.mode && !this.editor.plainText.includes('\n') && (!this.editor.plainText || this.historyIndex >= 0)) {
       stop();
-      if (this.historyIndex < 0) this.historyDraft = this.editor.plainText;
+      if (this.historyIndex < 0) this.historyDraft = this.editorDraft();
       this.historyIndex = key.name === 'up' ? Math.min(this.history.length - 1, this.historyIndex + 1) : Math.max(-1, this.historyIndex - 1);
-      this.setText(this.historyIndex < 0 ? this.historyDraft : this.history[this.historyIndex]);
+      const { text, images } = this.historyIndex < 0 ? this.historyDraft : this.history[this.historyIndex];
+      this.setText(text, images);
     }
   }
   getClipboard() {
@@ -443,8 +473,12 @@ export class OpenTuiTerminal {
         if (!isCurrent()) return;
         const preview = new ImageRenderable(this.renderer, { source: thumbnail, flexShrink: 0 });
         this.imagePreviews.add(preview);
-        this.draftImages.set(markdown, preview);
-        this.editor.insertText(`\n${markdown}\n`);
+        const attachment = { markdown, number: this.nextImageNumber++ };
+        const label = `[Image #${attachment.number}]`;
+        this.editor.insertText(label);
+        const end = this.editor.cursorOffset;
+        this.markImage(end - label.length, end, attachment);
+        this.draftImages.set(attachment, preview);
         this.updateImagePreviews();
       } finally {
         thumbnail.dispose();
@@ -488,9 +522,17 @@ export class OpenTuiTerminal {
   }
   submit() {
     if (this.pastePending) return;
-    const text = this.editor.plainText;
-    if (!text.trim()) return;
-    this.history = [text, ...this.history.filter((entry) => entry !== text)].slice(0, 200); this.historyIndex = -1;
+    const draft = this.editorDraft();
+    if (!draft.text.trim()) return;
+    let text = draft.text;
+    // Replace from right to left, using the buffer's cell-to-string mapping for Unicode and tabs.
+    for (const { start, end, data } of [...draft.images].sort((a, b) => b.start - a.start)) {
+      const from = this.editor.editBuffer.cellOffsetToStringIndex(start);
+      const to = this.editor.editBuffer.cellOffsetToStringIndex(end);
+      text = `${text.slice(0, from)}\n${data.markdown}\n${text.slice(to)}`;
+    }
+    this.history = [{ ...draft, message: text }, ...this.history.filter((entry) => entry.message !== text)].slice(0, 200);
+    this.historyIndex = -1;
     this.dismissMenu(); this.clearDraft();
     if (!text.trimStart().startsWith('/')) this.print(`> ${text}`);
     this.onLine(text);
@@ -741,7 +783,7 @@ export class OpenTuiTerminal {
   }
   showPicker(mode, title, placeholder, options, onSelect, onMore) {
     this.finish();
-    const draft = this.picker?.draft ?? this.editor.plainText;
+    const draft = this.picker?.draft ?? this.editorDraft();
     this.picker = { mode, title, options, onSelect, onMore, draft };
     this.setText('');
     this.editor.placeholder = placeholder;
