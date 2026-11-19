@@ -4,6 +4,7 @@ import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { agentExecutions, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agents, auditLogs, chatConversationSessions, chatProjectTasks, chatProjectTaskSubscriptions, createDb, initializeDatabase, workspaces, type Database, agentExecutionColumns } from '@worklite/db';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import { ChatMessageChannelService } from './chat-message-channel.service';
+import { listChatBackgroundTasks } from './chat-background-tasks';
 import { activeChatBackgroundExecutionIds } from './chat-conversation-status';
 
 let db: Database;
@@ -41,6 +42,8 @@ describe('workspace coders and transfer', () => {
     expect(transfer()).toMatchObject({ previousConversationId: 'source', conversationId: 'target' });
     expect(read('coder')).toEqual({ ...execution, conversationId: 'target' });
     expect(await activeChatBackgroundExecutionIds(db, workspaceId, ['source', 'target'])).toEqual(new Set(['target']));
+    expect(listChatBackgroundTasks(db, workspaceId, 'source').items).toEqual([]);
+    expect(listChatBackgroundTasks(db, workspaceId, 'target').items).toMatchObject([{ kind: 'agent', id: 'coder', conversationId: 'target', status: 'running' }]);
     const progress = await channel.send(source, { format: 'progress', payload: { items: [{ id: 'after', kind: 'coder', title: 'After', status: 'running' }] } });
     expect(progress).toMatchObject({ status: 'accepted' });
     expect(progress.merged).toBeUndefined();

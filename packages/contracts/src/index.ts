@@ -605,11 +605,9 @@ export type ChatContextCompactionProgress = {
   total: number;
 };
 
-/** One background invocation of Chat. Conversation history outlives these tasks. */
-export type ChatBackgroundTask = {
+type BackgroundTaskState = {
   id: string;
   executionId: string;
-  userMessageId: string;
   status: 'queued' | AgentExecutionStatus;
   phase: AgentExecutionPhase;
   errorCode: AgentExecutionErrorCode | null;
@@ -620,8 +618,24 @@ export type ChatBackgroundTask = {
   finishedAt: string | null;
 };
 
+/** One invocation of Chat in a conversation. */
+export type ChatTurnBackgroundTask = BackgroundTaskState & {
+  kind: 'chat';
+  userMessageId: string;
+};
+
+/** A top-level Agent execution associated with a Chat conversation. */
+export type ChatAgentBackgroundTask = BackgroundTaskState & {
+  kind: 'agent';
+  conversationId: string;
+  agentId: string;
+  status: AgentExecutionStatus;
+};
+
+export type ChatBackgroundTask = ChatTurnBackgroundTask | ChatAgentBackgroundTask;
+
 export type AgentExecutionView = {
-  backgroundTask?: ChatBackgroundTask;
+  backgroundTask?: ChatTurnBackgroundTask;
   contextCompaction?: ChatContextCompactionProgress;
   queuedMessages?: QueuedAgentMessage[];
   executionAuthorization: ChatExecutionAuthorization | null;

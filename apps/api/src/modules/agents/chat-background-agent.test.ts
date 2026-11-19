@@ -72,6 +72,9 @@ describe('background Agent dispatch from Chat', () => {
     bindChannel('wechat');
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     expect(db.select().from(chatConversationSessions).where(eq(chatConversationSessions.id, 'chat')).get()?.instanceId).toBe('wechat');
+    const output = () => JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output);
+    const executionId = output().executionId;
+    expect(output()).toMatchObject({ backgroundTaskId: executionId });
     const [notice] = db.select().from(chatSubmissions).all();
     expect(notice).toMatchObject({ id: 'dispatch_dispatch:bound-chat', chatId: 'bound-chat', settled: false, reference: { kind: 'conversation', completionStatus: 'completed', dispatchNotice: '已派 @qcoder：Investigate，正在执行' } });
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!).toMatchObject({ status: 'completed', displayMessages: [] });
@@ -84,6 +87,7 @@ describe('background Agent dispatch from Chat', () => {
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     expect(db.select(agentExecutionColumns).from(agentExecutions).all()).toHaveLength(2);
     expect(db.select().from(chatSubmissions).all()).toEqual([{ ...notice, settled: true }]);
+    expect(output()).toMatchObject({ executionId, backgroundTaskId: executionId });
   });
 
   it.each(['web', 'foreign-workspace'] as const)('does not enqueue a WeChat notice for %s', async (channel) => {
@@ -217,6 +221,12 @@ describe('background Agent dispatch from Chat', () => {
     const events = await service.events({} as never, 'personal', CHAT_AGENT_ID, 'chat');
     expect(events.filter((event) => event.data.kind === 'snapshot').at(-1)?.data).toMatchObject({ execution: { status: 'completed', conversationStatus: expected } });
     expect(events.filter((event) => event.data.kind === 'status').at(-1)?.data).toMatchObject({ status: 'completed', conversationStatus: expected });
+    const task = { kind: 'agent', id: 'saved', executionId: 'saved', conversationId: 'chat', agentId: 'lead', status,
+      startedAt: expect.any(String), finishedAt: expected === 'running' ? null : expect.any(String) };
+    expect((await conversations.backgroundTasks({} as never, 'chat')).items).toEqual([expect.objectContaining(task)]);
+    expect(events.filter((event) => event.data.kind === 'background_task')).toEqual([
+      expect.objectContaining({ executionId: 'chat', data: { kind: 'background_task', task: expect.objectContaining(task) } }),
+    ]);
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
@@ -254,6 +264,8 @@ describe('background Agent dispatch from Chat', () => {
     db.insert(agentExecutions).values({ id: 'unrelated', workspaceId: 'workspace_personal', agentId: 'lead', status: 'running' }).run();
     db.insert(auditLogs).values({ id: 'missing-binding', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'missing', metadata: { conversationId: 'chat' } }).run();
     expect((await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat')).conversationStatus).toBe('completed');
+    const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
+    expect((await conversations.backgroundTasks({} as never, 'chat')).items).toEqual([]);
   });
 
   it.each(['failed', 'completed', 'cancelled', 'running'] as const)('wakes the same %s instance and retains its history and saved tools', async (status) => {

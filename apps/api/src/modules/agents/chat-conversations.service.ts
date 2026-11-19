@@ -1,5 +1,4 @@
-import { chatBackgroundTaskView } from './chat-background-tasks';
-import { chatBackgroundTasks } from '@worklite/db';
+import { listChatBackgroundTasks } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
 import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
 
@@ -13,7 +12,7 @@ import { channelReceipts, channelReceiptCount, submissionViews } from '../connec
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
-import { AgentExecutionsService } from './agent-executions.service';
+import { AgentExecutionsService, toExecutionEvent } from './agent-executions.service';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
 
 @Injectable()
@@ -162,7 +161,7 @@ export class ChatConversationsService {
       if (!execution) return { items: [], nextCursor: null };
       const [snapshot] = await this.db.select({ sequence: agentExecutionEvents.sequence }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), eq(agentExecutionEvents.kind, 'snapshot'))).orderBy(desc(agentExecutionEvents.sequence)).limit(1);
       const rows = await this.db.select().from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), before === undefined ? undefined : lt(agentExecutionEvents.sequence, Number(before)), or(sql`${agentExecutionEvents.kind} <> 'snapshot'`, eq(agentExecutionEvents.sequence, snapshot?.sequence ?? -1)))).orderBy(desc(agentExecutionEvents.sequence)).limit(limit + 1);
-      return page(rows.map((row) => ({ executionId: row.executionId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), data: row.data as AgentExecutionEventData })), (row) => row.sequence);
+      return page(rows.map(toExecutionEvent), (row) => row.sequence);
     }
     if (section === 'submissions') {
       const rows = await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), standalone ? eq(chatSubmissions.id, standalone.id) : eq(chatSubmissions.executionId, execution!.id), beforeAt ? or(lt(chatSubmissions.createdAt, beforeAt), and(eq(chatSubmissions.createdAt, beforeAt), lt(chatSubmissions.id, String(before)))) : undefined)).orderBy(desc(chatSubmissions.createdAt), desc(chatSubmissions.id)).limit(limit + 1);
@@ -181,21 +180,7 @@ export class ChatConversationsService {
     const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
       .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
     if (!conversation) throw new NotFoundException('Chat conversation not found.');
-    let before: number | undefined;
-    if (cursor !== undefined) {
-      try {
-        const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-        if (parsed.id !== id || !Number.isSafeInteger(parsed.before) || parsed.before <= 0) throw new Error();
-        before = parsed.before;
-      } catch { throw new BadRequestException('Invalid background task cursor.'); }
-    }
-    const rowid = sql<number>`${chatBackgroundTasks}.rowid`;
-    const rows = this.db.select({ task: chatBackgroundTasks, rowid }).from(chatBackgroundTasks)
-      .where(and(eq(chatBackgroundTasks.workspaceId, workspace.id), eq(chatBackgroundTasks.executionId, id), before === undefined ? undefined : lt(rowid, before)))
-      .orderBy(desc(rowid)).limit(51).all();
-    const page = rows.slice(0, 50);
-    return { items: page.map((row) => chatBackgroundTaskView(row.task)), nextCursor: rows.length > 50
-      ? Buffer.from(JSON.stringify({ id, before: page.at(-1)!.rowid })).toString('base64url') : null };
+    return listChatBackgroundTasks(this.db, workspace.id, id, cursor);
   }
 
   async summarize(request: Request, id: string): Promise<AgentExecutionView> {

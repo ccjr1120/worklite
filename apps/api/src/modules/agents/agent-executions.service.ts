@@ -1,5 +1,5 @@
 import { chatBackgroundTasks } from '@worklite/db';
-import { checkpointChatBackgroundTask, latestChatBackgroundTask } from './chat-background-tasks';
+import { checkpointChatBackgroundTask, findChatAgentBackgroundTask, latestChatBackgroundTask, restartedChatAgentBackgroundExecutions } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
@@ -219,8 +219,9 @@ export class AgentExecutionsService implements OnModuleInit {
     }
     this.chatMessages.subscribe((event) => {
       for (const listener of this.listeners) { try { listener(event); } catch (error) { this.logger.warn(`Chat subscriber failed: ${String(error)}`); } }
-      const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, event.executionId)).get();
-      if (owner) void this.publishSnapshotForExecution(owner.workspaceId, event.executionId).catch((error) => this.logger.warn(String(error)));
+      const executionId = event.data.kind === 'agent_message' && event.data.format === 'question' ? event.data.executionId : event.executionId;
+      const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get();
+      if (owner) void this.publishSnapshotForExecution(owner.workspaceId, executionId).catch((error) => this.logger.warn(String(error)));
     });
     // Recovery settles jobs in the database without replaying model/tool operations.
     // Publish their saved state so reconnecting clients observe the recovered outcome.
@@ -231,7 +232,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const retired = await this.db.select({ executionId: auditLogs.resource, workspaceId: auditLogs.workspaceId }).from(auditLogs)
       .where(eq(auditLogs.action, 'chat_execution.question_retired')).groupBy(auditLogs.resource, auditLogs.workspaceId);
     const interrupted = this.db.select({ executionId: agentRuntimeSessions.id, workspaceId: agentRuntimeSessions.workspaceId }).from(agentRuntimeSessions).where(eq(agentRuntimeSessions.status, 'interrupted')).all();
-    for (const entry of [...retired, ...interrupted]) {
+    for (const entry of [...retired, ...interrupted, ...restartedChatAgentBackgroundExecutions(this.db)]) {
       const [execution] = await this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, entry.executionId), eq(agentExecutions.workspaceId, entry.workspaceId))).limit(1);
       if (!execution) continue;
       const [latest] = await this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
@@ -438,6 +439,10 @@ export class AgentExecutionsService implements OnModuleInit {
   async transferCoder(request: Request, workspaceSlug: string, id: string, input: TransferChatCoderRequest) {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     const receipt = transferChatCoder(this.db, workspace.id, id, input);
+    if (receipt.kind === 'execution') {
+      const task = findChatAgentBackgroundTask(this.db, workspace.id, id);
+      if (task) await this.persistEvent(task.conversationId, { kind: 'background_task', task });
+    }
     for (const conversationId of new Set([receipt.previousConversationId, receipt.conversationId])) {
       if (conversationId) await this.publishSnapshotForExecution(workspace.id, conversationId);
     }
@@ -1595,7 +1600,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const accepted = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), sql`coalesce(json_extract(${auditLogs.metadata}, '$.dispatchConversationId'), json_extract(${auditLogs.metadata}, '$.conversationId')) = ${conversationId}`, sql`json_extract(${auditLogs.metadata}, '$.toolCallId') = ${call.id}`)).get();
     if (accepted) {
       const metadata = asRecord(accepted.metadata)!;
-      return JSON.stringify({ status: 'running', executionId: accepted.resource, agentId: metadata.agentId, agentName: metadata.agentName, runId: metadata.invocationId, background: true, ...(input.mode === 'continue' ? { continued: true } : {}), message: 'Agent 派发已受理，结果会自动汇报。' });
+      return JSON.stringify({ status: 'running', executionId: accepted.resource, backgroundTaskId: accepted.resource, agentId: metadata.agentId, agentName: metadata.agentName, runId: metadata.invocationId, background: true, ...(input.mode === 'continue' ? { continued: true } : {}), message: 'Agent 派发已受理，结果会自动汇报。' });
     }
     const agent = this.collaboration!.list(workspaceId).find((item) => item.id === agentId);
     if (!agent) throw new BadRequestException('Select an available top-level Agent.');
@@ -1635,7 +1640,7 @@ export class AgentExecutionsService implements OnModuleInit {
         else tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: targetExecutionId, metadata }).run();
         queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
       });
-      return JSON.stringify({ status: 'running', executionId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, continued: true, message: '原 Agent 实例已继续执行，结果会自动汇报。' });
+      return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, continued: true, message: '原 Agent 实例已继续执行，结果会自动汇报。' });
     }
     let invocationId = selected.runtime.kind === 'native' && selected.collaboration
       ? mention && decodeURIComponent(mention[1]!) === agentId ? mention[2]! : `air_${randomUUID()}`
@@ -1651,7 +1656,7 @@ export class AgentExecutionsService implements OnModuleInit {
       tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId } }).run();
       queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
     });
-    return JSON.stringify({ status: 'running', executionId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，完成或失败后会自动汇报；不要等待或轮询，不要将启动成功当作任务完成。' });
+    return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，完成或失败后会自动汇报；不要等待或轮询，不要将启动成功当作任务完成。' });
   }
 
   private readonly backgroundAgentReportTimers = new Map<string, NodeJS.Timeout>();
@@ -2412,12 +2417,7 @@ export class AgentExecutionsService implements OnModuleInit {
     }
     if (['completed', 'failed', 'cancelled'].includes(execution.status)) this.chatMessages.retireQuestion(workspaceId, executionId);
     const task = checkpointChatBackgroundTask(this.db, workspaceId, executionId);
-    if (task) {
-      const latest = this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
-        .where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, 'background_task'))).orderBy(desc(agentExecutionEvents.sequence)).get();
-      const data: AgentExecutionEventData = { kind: 'background_task', task };
-      if (JSON.stringify(latest?.data) !== JSON.stringify(data)) await this.persistEvent(executionId, data);
-    }
+    if (task) await this.persistEvent(executionId, { kind: 'background_task', task });
     const view = await this.toView(execution);
     const status: AgentExecutionEventData = { kind: 'status', status: view.status, ...(view.conversationStatus ? { conversationStatus: view.conversationStatus } : {}), phase: view.phase, errorCode: view.errorCode, error: view.error };
     const [latestStatus] = await this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
@@ -2434,13 +2434,13 @@ export class AgentExecutionsService implements OnModuleInit {
     // Refresh aggregate state when an independent Agent settles, waits or resumes,
     // without waking the Chat model or changing its turn status.
     if (execution.agentId !== CHAT_AGENT_ID) {
-      const bindings = await this.db.select({ metadata: auditLogs.metadata }).from(auditLogs)
-        .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, executionId)));
-      const conversationIds = new Set(bindings.map((binding) => asRecord(binding.metadata)?.conversationId).filter((id): id is string => typeof id === 'string' && id !== executionId));
-      for (const id of conversationIds) {
-        const [conversation] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions)
-          .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
-        if (conversation) await this.publishSnapshotForExecution(workspaceId, id);
+      const task = findChatAgentBackgroundTask(this.db, workspaceId, executionId);
+      if (!task) return;
+      const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, task.conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
+      if (conversation) {
+        await this.persistEvent(conversation.id, { kind: 'background_task', task });
+        await this.publishSnapshotForExecution(workspaceId, conversation.id);
       }
     }
   }
@@ -2521,8 +2521,14 @@ export class AgentExecutionsService implements OnModuleInit {
       // Reserve the writer before reading: WAL read-to-write promotion can fail with
       // SQLITE_BUSY_SNAPSHOT if maintenance commits meanwhile, bypassing busy_timeout.
       const row = this.db.transaction((transaction) => {
+        if (data.kind === 'background_task' && data.task.kind === 'agent'
+          && (!owner || findChatAgentBackgroundTask(transaction, owner.workspaceId, data.task.executionId)?.conversationId !== executionId)) return undefined;
         if (data.kind === 'snapshot' || data.kind === 'background_task') {
-          const previous = transaction.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, data.kind))).orderBy(desc(agentExecutionEvents.sequence)).get();
+          const taskId = data.kind === 'background_task' ? data.task.id : undefined;
+          const previous = transaction.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
+            .where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, data.kind),
+              taskId === undefined ? undefined : sql`json_extract(${agentExecutionEvents.data}, '$.task.id') = ${taskId}`))
+            .orderBy(desc(agentExecutionEvents.sequence)).get();
           if (JSON.stringify(previous?.data) === JSON.stringify(data)) return undefined;
         }
         const inserted = transaction.insert(agentExecutionEvents).values({
@@ -2699,11 +2705,15 @@ function toToolCallView(call: typeof agentToolCalls.$inferSelect): AgentToolCall
   return { ...(call.shell ? { shell: call.shell } : {}), ...(question ? { question } : {}), id: call.id, workingDirectory: call.workingDirectory, skillId: call.skillId, skillName: call.skillName, scriptPath: call.scriptPath, mcpServerId: call.mcpServerId, mcpToolName: call.mcpToolName, arguments: call.arguments, status: call.status, output: call.output, exitCode: call.exitCode, commandExecutionId: call.commandExecutionId, result: call.result, createdAt: call.createdAt.toISOString(), finishedAt: call.finishedAt?.toISOString() ?? null };
 }
 
-function toExecutionEvent(row: typeof agentExecutionEvents.$inferSelect): AgentExecutionEvent {
+export function toExecutionEvent(row: typeof agentExecutionEvents.$inferSelect): AgentExecutionEvent {
+  const data = row.data as AgentExecutionEventData;
+  // Persisted Chat events and snapshots predate the task kind.
+  const task = data.kind === 'background_task' ? data.task : data.kind === 'snapshot' ? data.execution.backgroundTask : undefined;
+  if (task && !task.kind) Object.assign(task, { kind: 'chat' });
   return {
     sequence: row.sequence,
     executionId: row.executionId,
-    data: row.data as AgentExecutionEventData,
+    data,
     createdAt: row.createdAt?.toISOString() ?? new Date().toISOString(),
   };
 }

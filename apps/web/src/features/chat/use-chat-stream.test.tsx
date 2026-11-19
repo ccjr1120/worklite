@@ -143,10 +143,12 @@ describe('Chat background task status events', () => {
   it('updates the persisted task state without appending a chat message', () => {
     const current: AgentExecutionView = { id: 'chat', agentId: 'agt_system_helper_chat', status: 'running', phase: 'model', executionAuthorization: null,
       errorCode: null, error: null, messages: [], toolCalls: [], plan: [], pendingQuestion: null, contextDropped: 0, createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z' };
-    const task = { id: 'cbt_task', executionId: 'chat', userMessageId: 'user', status: 'waiting_for_input' as const, phase: 'skill' as const,
+    const task = { kind: 'chat' as const, id: 'cbt_task', executionId: 'chat', userMessageId: 'user', status: 'waiting_for_input' as const, phase: 'skill' as const,
       errorCode: null, error: null, createdAt: current.createdAt, updatedAt: current.updatedAt, startedAt: current.createdAt, finishedAt: null };
     const event: AgentExecutionEvent = { sequence: 1, executionId: 'chat', createdAt: current.createdAt, data: { kind: 'background_task', task } };
     expect(applyChatStreamEvent(current, event, new Set())).toEqual({ ...current, backgroundTask: task });
     expect(applyChatStreamEvent(current, { ...event, data: { kind: 'background_task', task: { ...task, executionId: 'other' } } }, new Set())).toBe(current);
+    expect(applyChatStreamEvent(current, { ...event, data: { kind: 'background_task',
+      task: { ...task, kind: 'agent', id: 'aex_agent', executionId: 'aex_agent', conversationId: 'chat', agentId: 'agent' } } }, new Set())).toBe(current);
   });
 });

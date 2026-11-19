@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type AgentExecutionEvent } from '@worklite/contracts';
-import { agents, agentExecutions, agentExecutionEvents, agentToolCalls, chatBackgroundTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, agentExecutions, agentExecutionEvents, agentToolCalls, auditLogs, chatBackgroundTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -71,7 +71,7 @@ describe('Chat background task lifecycle', () => {
     expect(gateway.generateAgentStep).toHaveBeenCalledOnce();
     release!();
     const done = await settled(executionId);
-    expect(done.backgroundTask).toMatchObject({ id: backgroundTaskId, status: 'completed', finishedAt: expect.any(String) });
+    expect(done.backgroundTask).toMatchObject({ kind: 'chat', id: backgroundTaskId, status: 'completed', finishedAt: expect.any(String) });
     expect(events.filter((event) => event.data.kind === 'background_task').map((event) => event.data.kind === 'background_task' && event.data.task.status)).toEqual(['queued', 'running', 'completed']);
     expect(events.some((event) => event.data.kind === 'native_activity' && event.data.taskId === backgroundTaskId)).toBe(true);
     const count = events.filter((event) => event.data.kind === 'background_task').length;
@@ -201,13 +201,37 @@ describe('Chat background task lifecycle', () => {
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
+  it('publishes an interrupted Agent task from saved state without restarting it', async () => {
+    const chat = await executions.createConversation(request, 'personal');
+    db.insert(agents).values({ id: 'agent', workspaceId, name: 'Agent', responsibility: '', systemPrompt: '', model: 'model' }).run();
+    db.insert(agentExecutions).values({ id: 'aex_agent', workspaceId, conversationId: chat.id, agentId: 'agent', status: 'running' }).run();
+    db.insert(auditLogs).values({ id: 'agent_binding', workspaceId, action: 'chat_agent.dispatched', resource: 'aex_agent',
+      metadata: { conversationId: chat.id, reportedStatus: 'failed' } }).run();
+    await executions.publishSnapshotForExecution(workspaceId, 'aex_agent');
+    await initializeDatabase(db);
+    await executions.onModuleInit();
+    const expected = { kind: 'agent', id: 'aex_agent', status: 'failed', errorCode: 'restarted' };
+    expect((await conversations.backgroundTasks(request, chat.id)).items).toMatchObject([expected]);
+    expect(events.filter((event) => event.executionId === chat.id && event.data.kind === 'background_task').at(-1)?.data).toMatchObject({ task: expected });
+    expect((await get(chat.id)).conversationStatus).toBe('completed');
+    expect(gateway.generateAgentStep).not.toHaveBeenCalled();
+  });
+
   it('pages task history with equal timestamps and validates conversation scope', async () => {
     const first = await executions.createConversation(request, 'personal');
     expect(first.backgroundTask).toBeUndefined();
     for (let index = 0; index < 52; index++) db.insert(chatBackgroundTasks).values({ id: `job_${index}`, workspaceId, executionId: first.id, userMessageId: 'user', status: 'completed', createdAt: new Date(0) }).run();
+    db.insert(agents).values({ id: 'agent', workspaceId, name: 'Agent', responsibility: '', systemPrompt: '', model: 'model' }).run();
+    db.insert(agentExecutions).values({ id: 'aex_agent', workspaceId, conversationId: first.id, agentId: 'agent', status: 'running', createdAt: new Date(0) }).run();
+    db.insert(auditLogs).values({ id: 'agent_binding', workspaceId, action: 'chat_agent.dispatched', resource: 'aex_agent', metadata: { conversationId: first.id } }).run();
     const page = await conversations.backgroundTasks(request, first.id);
     expect(page.items).toHaveLength(50);
-    expect((await conversations.backgroundTasks(request, first.id, page.nextCursor!)).items.map((task) => task.id)).toEqual(['job_1', 'job_0']);
+    const next = await conversations.backgroundTasks(request, first.id, page.nextCursor!);
+    expect(next.items.map((task) => task.id)).toEqual(['job_1', 'aex_agent', 'job_0']);
+    expect(next.items[1]).toMatchObject({ kind: 'agent', status: 'running', conversationId: first.id });
+    expect(next.nextCursor).toBeNull();
+    const previousCursor = Buffer.from(JSON.stringify({ id: first.id, before: 3 })).toString('base64url');
+    expect(await conversations.backgroundTasks(request, first.id, previousCursor)).toEqual(next);
     await expect(conversations.backgroundTasks(request, 'missing')).rejects.toThrow('Chat conversation not found');
     const foreign = Buffer.from(JSON.stringify({ id: 'other', before: 10 })).toString('base64url');
     await expect(conversations.backgroundTasks(request, first.id, foreign)).rejects.toThrow('Invalid background task cursor');
