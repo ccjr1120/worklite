@@ -51,19 +51,26 @@ describe('running task list', () => {
     expect(row.children[1]).not.toHaveTextContent('完整检查说明');
   });
 
-  it('renders step actions and concise commands in execution order without exposing tool output or raw arguments', async () => {
+  it('groups adjacent tool calls, keeps the current command and preserves the surrounding text', async () => {
     const run = { status: 'running', output: '', error: null, activities: [
       { id: 'reasoning', kind: 'reasoning', text: '**先确认列表状态的来源**\n内部详细推理正文不应展示' },
       { id: 'message', kind: 'message', text: '我正在读取组件' },
       { id: 'read', kind: 'tool', toolName: 'read_file', input: '{"Path":"running-tasks.tsx","Content":"大段文件内容"}', output: '组件内容输出不应展示', status: 'completed' },
-      { id: 'test', kind: 'tool', toolName: 'bash', summary: 'pnpm test', input: '{"command":"pnpm test","cwd":"/repo"}', output: 'PASS 100 tests', status: 'running' },
+      { id: 'test', kind: 'tool', toolName: 'commandExecution', summary: 'pnpm test', input: '{"command":"pnpm test","cwd":"/repo"}', output: 'PASS 100 tests', status: 'running' },
     ] };
     vi.mocked(api.agentRun).mockResolvedValue({ run } as AgentRunDetailView);
     const { client } = mount();
     fireEvent.click(await screen.findByRole('button', { name: /修复任务列表/ }));
     const dialog = await screen.findByRole('dialog');
     const log = within(dialog).getByRole('log', { name: '执行过程' });
-    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*read_file.*running-tasks\.tsx.*bash.*pnpm test/);
+    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*commandExecution · 执行中.*pnpm test.*2 tools/);
+    const [tool] = within(log).getAllByRole('article');
+    expect(within(log).getAllByRole('article')).toHaveLength(1);
+    expect(tool.children).toHaveLength(2);
+    expect(tool.children[1].children[0]).toHaveClass('line-clamp-2');
+    expect(tool.children[1].lastElementChild).toHaveTextContent('2 tools');
+    expect(log).not.toHaveTextContent('read_file');
+    expect(log).not.toHaveTextContent('running-tasks.tsx');
     expect(log).not.toHaveTextContent('内部详细推理正文不应展示');
     expect(log).not.toHaveTextContent('组件内容输出不应展示');
     expect(log).not.toHaveTextContent('PASS 100 tests');

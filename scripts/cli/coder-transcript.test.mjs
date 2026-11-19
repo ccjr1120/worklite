@@ -11,7 +11,7 @@ test('recorded steps retain execution order, summarize reasoning, strip tool out
   const entries = coderTranscript({ run: { activities, output: '已检查入口' } });
   assert.deepEqual(entries, [
     { id: 'r', kind: 'reasoning', text: '先查看入口' },
-    { id: 't', kind: 'tool', toolName: 'exec_command', input: '{"cmd":"pwd"}', status: 'completed' },
+    { id: 't', kind: 'tool', toolName: 'exec_command', input: '{"cmd":"pwd"}', status: 'completed', count: 1 },
     { id: 'm', kind: 'message', text: '已检查入口' },
   ]);
   assert.equal('output' in entries[1], false);
@@ -19,6 +19,24 @@ test('recorded steps retain execution order, summarize reasoning, strip tool out
   assert.deepEqual(coderTranscript({ run: { output: '唯一结果' } }), [{ id: 'result', kind: 'message', text: '唯一结果' }]);
   assert.deepEqual(coderTranscript({}), []);
   assert.equal(coderTranscript({ run: { activities: [{ id: 'a', kind: 'message', text: '一' }, { id: 'b', kind: 'message', text: '二' }], output: '一\n\n二' } }).length, 2);
+});
+
+test('adjacent calls share one entry, preferring the latest running call and keeping text boundaries', () => {
+  const activities = [
+    { id: 'old', kind: 'tool', toolName: 'Read', status: 'completed' },
+    { id: 'active', kind: 'tool', toolName: 'commandExecution', status: 'running' },
+    { id: 'parallel', kind: 'tool', toolName: 'Search', status: 'completed' },
+    { id: 'message', kind: 'message', text: '下一步\n原有文案' },
+    { id: 'next', kind: 'tool', toolName: 'Read', status: 'completed' },
+  ];
+  const detail = { run: { activities } };
+  assert.deepEqual(coderTranscript(detail), [
+    { ...activities[1], id: 'old', count: 3 },
+    activities[3],
+    { ...activities[4], count: 1 },
+  ]);
+  activities[1].status = 'completed';
+  assert.deepEqual(coderTranscript(detail)[0], { ...activities[2], id: 'old', count: 3 });
 });
 
 test('engine starts and completions form one concise tool step without retaining command output', () => {

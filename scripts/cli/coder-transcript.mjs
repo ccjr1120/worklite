@@ -36,10 +36,25 @@ export function coderTranscript(detail, kind = 'execution') {
     }
     return entry.text?.trim() ? [entry] : [];
   });
+  const transcript = kind === 'project_task' ? entries : groupToolCalls(entries);
   const output = (kind === 'project_task' ? run.result : run.output)?.trim();
-  const messages = entries.filter((entry) => entry.kind === 'message').map((entry) => entry.text.trim());
-  if (output && !messages.includes(output) && messages.join('\n\n') !== output) entries.push({ id: 'result', kind: 'message', text: output });
-  if (run.error) entries.push({ id: 'error', kind: 'error', text: run.error });
+  const messages = transcript.filter((entry) => entry.kind === 'message').map((entry) => entry.text.trim());
+  if (output && !messages.includes(output) && messages.join('\n\n') !== output) transcript.push({ id: 'result', kind: 'message', text: output });
+  if (run.error) transcript.push({ id: 'error', kind: 'error', text: run.error });
+  return transcript;
+}
+
+function groupToolCalls(activities) {
+  const entries = [];
+  for (const activity of activities) {
+    const previous = entries.at(-1);
+    if (activity.kind !== 'tool' || previous?.kind !== 'tool') {
+      entries.push(activity.kind === 'tool' ? { ...activity, count: 1 } : activity);
+      continue;
+    }
+    const current = activity.status === 'running' || previous.status !== 'running' ? activity : previous;
+    entries[entries.length - 1] = { ...current, id: previous.id, count: previous.count + 1 };
+  }
   return entries;
 }
 
@@ -110,8 +125,10 @@ function toolStepSummary(entry) {
 
 export function toolTranscript(entry) {
   const statuses = { running: 'Running', completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' };
+  const status = statuses[entry.status] || entry.status || 'Running';
   return {
-    title: `● ${entry.toolName} · ${statuses[entry.status] || entry.status || 'Running'}`,
+    title: `● ${entry.toolName} · ${status}`,
+    status,
     summary: toolStepSummary(entry),
   };
 }

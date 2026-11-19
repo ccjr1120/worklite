@@ -4,6 +4,23 @@ import { useTranslation } from 'react-i18next';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { StatusBadge, toStatusKey } from '@/components/status-badge';
 
+type ToolActivity = Extract<AgentRunActivityView, { kind: 'tool' }>;
+type TranscriptActivity = Exclude<AgentRunActivityView, ToolActivity> | (ToolActivity & { count?: number });
+
+function groupToolCalls(activities: AgentRunActivityView[]): TranscriptActivity[] {
+  const entries: TranscriptActivity[] = [];
+  for (const activity of activities) {
+    const previous = entries.at(-1);
+    if (activity.kind !== 'tool' || previous?.kind !== 'tool') {
+      entries.push(activity.kind === 'tool' ? { ...activity, count: 1 } : activity);
+      continue;
+    }
+    const current = activity.status === 'running' || previous.status !== 'running' ? activity : previous;
+    entries[entries.length - 1] = { ...current, id: previous.id, count: (previous.count ?? 1) + 1 };
+  }
+  return entries;
+}
+
 const SUMMARY_KEYS = [
   'cmd', 'command', 'CommandLine', 'file_path', 'path', 'Path', 'notebook_path',
   'pattern', 'Pattern', 'query', 'Query', 'url', 'Url', 'SearchPath', 'Directory',
@@ -81,10 +98,24 @@ export function AgentRunTranscript({
   const resolvedError = run ? run.error : error;
   const messages = resolvedActivities.flatMap((activity) => activity.kind === 'message' && activity.text.trim() ? [activity.text.trim()] : []);
   const outputRecorded = output && (messages.includes(output) || messages.join('\n\n') === output);
+  const entries: TranscriptActivity[] = run ? groupToolCalls(resolvedActivities) : resolvedActivities;
   return <div className="min-w-0 space-y-2.5" role="log" aria-label={t('runningTasks.activity')}>
-    {resolvedActivities.map((activity) => {
+    {entries.map((activity) => {
       if (activity.kind === 'tool') {
         const summary = toolStepSummary(activity);
+        if (activity.count !== undefined) {
+          const status = activity.status === 'interrupted' ? 'cancelled' : activity.status;
+          return <article key={activity.id} className="min-w-0 rounded-lg border border-border px-3 py-2">
+            <p className="flex min-w-0 text-[13px] font-medium">
+              <span className="truncate"><span aria-hidden="true">●</span>{' '}{activity.toolName}</span>
+              <span className="shrink-0 whitespace-pre">{' · '}{t(`status.${status}`)}</span>
+            </p>
+            <div className="flex h-8 min-w-0 items-end gap-2 text-xs leading-4 text-muted-foreground">
+              <p className="line-clamp-2 h-full min-w-0 flex-1 break-all font-mono">{summary}</p>
+              <span className="shrink-0 whitespace-nowrap">{activity.count} {activity.count === 1 ? 'tool' : 'tools'}</span>
+            </div>
+          </article>;
+        }
         return <article key={activity.id} className="min-w-0 rounded-lg border border-border px-3 py-2">
           <div className="flex min-w-0 items-center gap-3">
             <p className="min-w-0 flex-1 break-words text-[13px] font-medium">{activity.toolName}</p>

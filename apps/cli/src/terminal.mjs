@@ -27,18 +27,29 @@ const singleLine = (value) => terminalText(value || '').replace(/\s+/g, ' ').tri
 const taskTitle = (agent) => [singleLine(agent.name), singleLine(agent.task)].filter(Boolean).join(': ') || singleLine(agent.id);
 const stringWidth = (value) => globalThis.Bun.stringWidth(value);
 
+function takeCells(value, width) {
+  let head = '', used = 0;
+  for (const { segment } of segmenter.segment(value)) {
+    const step = stringWidth(segment);
+    if (used + step > width) break;
+    head += segment; used += step;
+  }
+  return head;
+}
+
 function truncateEnd(value, width) {
   if (width <= 0 || !value) return '';
   if (stringWidth(value) <= width) return value;
   if (width <= 3) return '.'.repeat(width);
-  const limit = width - 3;
-  let head = '', used = 0;
-  for (const { segment } of segmenter.segment(value)) {
-    const step = stringWidth(segment);
-    if (used + step > limit) break;
-    head += segment; used += step;
-  }
-  return `${head.trimEnd()}...`;
+  return `${takeCells(value, width - 3).trimEnd()}...`;
+}
+
+function toolSummaryLines(summary, count, width) {
+  const label = `${count} ${count === 1 ? 'tool' : 'tools'}`;
+  const first = takeCells(summary, width);
+  const second = truncateEnd(summary.slice(first.length).trimStart(), width - stringWidth(label) - 1);
+  const gap = Math.max(0, width - stringWidth(second) - stringWidth(label));
+  return `${first}\n${second}${' '.repeat(gap)}${label}`;
 }
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
@@ -255,6 +266,15 @@ export class OpenTuiTerminal {
     this.agentList.width = showTaskDetails ? listWidth + 1 : sidebarContentWidth;
     this.agentList.border = showTaskDetails ? ['right'] : []; this.agentList.borderColor = this.colors.border;
     this.completedTasks.width = sidebarContentWidth;
+    if (showTaskDetails) {
+      const detailWidth = sidebarContentWidth - listWidth - 3;
+      if (this.coderDetailWidth !== detailWidth) {
+        this.coderDetailWidth = detailWidth;
+        for (const row of this.coderEntryRows.values()) {
+          if (row.entry.count) this.renderCoderEntry(row);
+        }
+      }
+    }
     this.updateTaskLabels(listWidth, sidebarContentWidth);
     this.resizeTaskPanels();
     this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
@@ -807,9 +827,10 @@ export class OpenTuiTerminal {
       if (!row) {
         const message = entry.kind === 'message';
         const box = new BoxRenderable(this.renderer, { flexDirection: message ? 'row' : 'column', width: '100%', flexShrink: 0 });
-        const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: 'word', flexShrink: 0 });
+        const grouped = Boolean(entry.count);
+        const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: grouped ? 'none' : 'word', height: grouped ? 1 : undefined, flexShrink: 0 });
         const body = message ? this.markdown({ width: '100%', flexShrink: 0 })
-          : new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2 });
+          : new TextRenderable(this.renderer, { width: '100%', wrapMode: grouped ? 'none' : 'word', height: grouped ? 2 : undefined, flexShrink: 0, paddingLeft: 2 });
         const previews = message ? new SvgPreviews(this.renderer, this.apiBase) : null;
         box.add(title);
         if (previews) {
@@ -829,14 +850,19 @@ export class OpenTuiTerminal {
     const tool = entry.kind === 'tool' ? toolTranscript(entry) : null;
     const title = tool?.title || (entry.kind === 'reasoning' ? '· Reasoning' : entry.kind === 'error' ? '● Failed' : '●');
     const body = tool ? tool.summary : entry.text;
-    row.title.content = terminalText(title); row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
+    const width = this.coderDetailWidth ?? 0;
+    if (tool && entry.count) {
+      const status = ` · ${singleLine(tool.status)}`;
+      row.title.content = `${truncateEnd(singleLine(`● ${entry.toolName}`), width - stringWidth(status))}${status}`;
+    } else row.title.content = terminalText(title);
+    row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
     row.body.fg = entry.kind === 'reasoning' || tool ? c.muted : c.text;
-    const content = terminalText(body || '');
+    const content = entry.count ? toolSummaryLines(singleLine(body), entry.count, width - 2) : terminalText(body || '');
     if (row.body.content !== content) {
       row.body.content = content;
       row.previews?.update(markdownLinks(content));
     }
-    row.body.visible = Boolean(body);
+    row.body.visible = Boolean(content);
   }
   showSessions(page, { onSelect, onMore }) {
     const options = page.items.map((item) => ({ name: singleLine(item.title || item.id), description: '', value: item.id, searchText: `${item.title} ${item.id}` }));
