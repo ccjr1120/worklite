@@ -5,7 +5,7 @@
   "scripts": {
     "test": "bun test src/*.test.mjs",
     "preview": "bun src/preview.mjs",
-    "build": "bun build --no-bundle --target=bun --outdir=dist --entry-naming=[name].mjs src/main.mjs src/terminal.mjs"
+    "build": "bun build --no-bundle --target=bun --outdir=dist --entry-naming=[name].mjs src/main.mjs src/terminal.mjs src/image-paste.mjs"
   },
   "dependencies": {
     "@opentui/core": "0.9.0",

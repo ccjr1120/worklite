@@ -1,13 +1,14 @@
 import {
-  BoxRenderable, CodeRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable,
+  BoxRenderable, CodeRenderable, ImageRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable,
   SyntaxStyle, StyledText, TextareaRenderable, TextRenderable, createCliRenderer,
-  createClipboard, createHostClipboard, createRendererClipboardAdapter,
+  createClipboard, createHostClipboard, createRendererClipboardAdapter, decodePasteBytes, stripAnsiSequences,
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
+import { droppedImagePaths, imageThumbnail, imageTypes, maxImageBytes, readDroppedImage } from './image-paste.mjs';
 
 const palette = {
   border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -17,8 +18,6 @@ const palette = {
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const settledStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
 const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ │', '    │  ╰─╯  │', '    ╰───┬───╯', '      ──┴──  ✧'].join('\n');
-const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const maxImageBytes = 10 * 1024 * 1024;
 const taskHeadingRows = 1;
 const wideTaskListWidth = 31;
 const segmenter = new Intl.Segmenter();
@@ -82,7 +81,7 @@ export class OpenTuiTerminal {
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = '';
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
-    this.draftGeneration = 0;
+    this.draftGeneration = 0; this.draftImages = new Map();
     this.build();
   }
   get rl() { return { line: this.editor.plainText }; }
@@ -135,6 +134,13 @@ export class OpenTuiTerminal {
       contentOptions: { flexDirection: 'column' }, scrollbarOptions: { visible: false },
     });
     this.queuePanel.add(this.queueScroll); this.chat.add(this.queuePanel); this.queueRows = new Map();
+    this.imagePreviews = new ScrollBoxRenderable(r, { id: 'draft-images', width: '100%', flexShrink: 0, visible: false,
+      scrollX: true, scrollY: false, stickyScroll: true, stickyStart: 'right',
+      contentOptions: { flexDirection: 'row', gap: 1, paddingLeft: 1, paddingRight: 1 },
+      verticalScrollbarOptions: { visible: false },
+    });
+    this.imagePreviews.focusable = false;
+    this.chat.add(this.imagePreviews);
     this.composer = new BoxRenderable(r, { id: 'composer', width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'], borderColor: c.inputBorder,
       paddingLeft: 1, paddingRight: 1, marginTop: 1,
     });
@@ -187,10 +193,15 @@ export class OpenTuiTerminal {
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.pasteListener = (event) => {
-      if (imageTypes.includes(event.metadata?.mimeType)) {
-        event.preventDefault(); event.stopPropagation();
-        this.beginPaste(() => event);
-      }
+      const mimeType = event.metadata?.mimeType?.split(';')[0];
+      const isImage = imageTypes.includes(mimeType);
+      const isText = !this.picker && !isImage && event.metadata?.kind !== 'binary';
+      const paths = isText ? droppedImagePaths(stripAnsiSequences(decodePasteBytes(event.bytes))) : [];
+      // Some terminals signal a native paste with an empty bracketed paste when there is only an image.
+      const readClipboard = isText && event.bytes.length === 0;
+      if (!isImage && !paths.length && !readClipboard) return;
+      event.preventDefault(); event.stopPropagation();
+      if (!this.picker) this.beginPaste(() => readClipboard ? this.readClipboard() : paths.length ? { paths } : event);
     };
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
@@ -245,7 +256,7 @@ export class OpenTuiTerminal {
       __isChunk: true, text, fg: depth === 24 ? RGBA.fromInts(...rgb) : RGBA.fromIndex(index),
     }))) : art.join('\n');
     this.updateInfoLabel();
-    this.resizeQueue(); this.resizeEditor();
+    this.resizeQueue(); this.resizeEditor(); this.resizeImagePreviews();
     if (this.mode) this.resizeMenu();
   }
   updateTaskLabels(listWidth, completedWidth) {
@@ -289,7 +300,7 @@ export class OpenTuiTerminal {
   }
   changed() {
     if (!this.editor || this.closed) return;
-    this.resizeEditor();
+    this.resizeEditor(); this.updateImagePreviews();
     if (this.settingText) return;
     if (this.picker) { this.filterPicker(); return; }
     if (this.mode === 'question') return;
@@ -320,19 +331,39 @@ export class OpenTuiTerminal {
     this.settingText = true;
     try { this.editor.setText(text); this.editor.gotoBufferEnd(); }
     finally { this.settingText = false; }
-    this.resizeEditor();
+    this.resizeEditor(); this.updateImagePreviews();
   }
-  clearDraft() { this.draftGeneration++; this.setText(''); if (this.mode === 'commands') this.dismissMenu(); }
+  clearDraft() {
+    this.draftGeneration++;
+    for (const preview of this.draftImages.values()) {
+      this.imagePreviews.remove(preview); preview.destroy();
+    }
+    this.draftImages.clear();
+    this.imagePreviews.visible = false;
+    this.setText('');
+    if (this.mode === 'commands') this.dismissMenu();
+  }
+  resizeImagePreviews() {
+    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0);
+    const height = Math.max(1, Math.min(6, Math.floor(this.renderer.height / 4)));
+    this.imagePreviews.height = height + 1;
+    this.imagePreviews.visible = this.renderer.height >= 6 && [...this.draftImages.values()].some((preview) => preview.visible);
+    for (const preview of this.draftImages.values()) {
+      preview.width = Math.max(1, Math.min(24, width - 2));
+      preview.height = height;
+    }
+  }
+  updateImagePreviews() {
+    if (!this.draftImages.size) return;
+    const text = this.editor.plainText;
+    for (const [markdown, preview] of this.draftImages) preview.visible = !this.picker && text.includes(markdown);
+    this.resizeImagePreviews();
+  }
   keypress(key) {
     if (this.closed) return;
     const stop = () => { key.preventDefault(); key.stopPropagation(); };
     if (key.name === 'v' && (key.ctrl || key.meta || key.super)) {
-      stop(); this.beginPaste(async () => {
-        const result = await this.getClipboard().read({ preferredTypes: [...imageTypes, 'text/plain'] });
-        if (result.status === 'empty') return null;
-        if (result.status !== 'read') throw new Error(result.status === 'limit-exceeded' ? 'Image exceeds 10 MB.' : 'Cannot read clipboard. Use Ctrl+V in a local terminal to paste images.');
-        return { bytes: result.representation.bytes, metadata: { mimeType: result.representation.mimeType } };
-      }); return;
+      stop(); this.beginPaste(() => this.readClipboard()); return;
     }
     // A terminal can send text, Tab and Enter in one packet, before native content callbacks run.
     if (['return', 'tab', 'up', 'down'].includes(key.name)) {
@@ -392,28 +423,57 @@ export class OpenTuiTerminal {
   getClipboard() {
     return this.clipboard ??= createClipboard({ host: createHostClipboard({ maxReadBytes: maxImageBytes }), terminal: createRendererClipboardAdapter(this.renderer) });
   }
+  async readClipboard() {
+    const result = await this.getClipboard().read({ preferredTypes: [...imageTypes, 'text/plain'] });
+    if (result.status === 'empty') return null;
+    if (result.status !== 'read') throw new Error(result.status === 'limit-exceeded' ? 'Image exceeds 10 MB.' : 'Cannot read clipboard. Use Ctrl+V in a local terminal to paste images.');
+    return { bytes: result.representation.bytes, metadata: { mimeType: result.representation.mimeType } };
+  }
   beginPaste(read) {
     if (this.pastePending || this.closed) return;
-    const generation = this.draftGeneration;
+    const generation = this.draftGeneration, picker = this.picker;
+    const isCurrent = () => !this.closed && generation === this.draftGeneration && picker === this.picker;
+    const showError = (error) => {
+      if (isCurrent()) this.print(`Paste failed: ${terminalText(error.message)}`);
+    };
+    const insertImage = async (image) => {
+      const thumbnail = imageThumbnail(image);
+      try {
+        const { markdown } = await this.onPasteImage(image);
+        if (!isCurrent()) return;
+        const preview = new ImageRenderable(this.renderer, { source: thumbnail, flexShrink: 0 });
+        this.imagePreviews.add(preview);
+        this.draftImages.set(markdown, preview);
+        this.editor.insertText(`\n${markdown}\n`);
+        this.updateImagePreviews();
+      } finally {
+        thumbnail.dispose();
+      }
+    };
     this.pastePending = true;
     this.pasting = (async () => {
       try {
         const paste = await read();
-        if (!paste || this.closed || generation !== this.draftGeneration) return;
+        if (!paste || !isCurrent()) return;
         const mimeType = paste.metadata?.mimeType?.split(';')[0];
-        let text;
         if (imageTypes.includes(mimeType)) {
-          if (!paste.bytes.length) throw new Error('Clipboard image is empty.');
-          if (paste.bytes.length > maxImageBytes) throw new Error('Image exceeds 10 MB.');
-          const attachment = await this.onPasteImage({ bytes: paste.bytes, mimeType });
-          text = `\n${attachment.markdown}\n`;
-        } else if (mimeType === 'text/plain') {
-          text = new TextDecoder().decode(paste.bytes).replace(/\r\n?/g, '\n');
-        } else throw new Error('Only PNG, JPEG, GIF, and WebP images are supported.');
-        if (!this.closed && generation === this.draftGeneration) this.editor.insertText(text);
-      } catch (error) {
-        if (!this.closed && generation === this.draftGeneration) this.print(`Paste failed: ${terminalText(error.message)}`);
-      } finally { this.pastePending = false; }
+          if (!picker) await insertImage({ bytes: paste.bytes, mimeType });
+          return;
+        }
+        if (!paste.paths && mimeType !== 'text/plain') throw new Error('Only PNG, JPEG, GIF, and WebP images are supported.');
+        const text = paste.paths ? '' : stripAnsiSequences(decodePasteBytes(paste.bytes)).replace(/\r\n?/g, '\n');
+        const paths = paste.paths ?? (picker ? [] : droppedImagePaths(text));
+        if (!paths.length) { this.editor.insertText(text); return; }
+        for (const path of paths) {
+          try {
+            const image = await readDroppedImage(path);
+            if (!isCurrent()) break;
+            await insertImage(image);
+          } catch (error) { showError(error); }
+          if (!isCurrent()) break;
+        }
+      } catch (error) { showError(error); }
+      finally { this.pastePending = false; }
     })();
   }
   async copySelection(text) {
@@ -431,7 +491,7 @@ export class OpenTuiTerminal {
     const text = this.editor.plainText;
     if (!text.trim()) return;
     this.history = [text, ...this.history.filter((entry) => entry !== text)].slice(0, 200); this.historyIndex = -1;
-    this.dismissMenu(); this.setText('');
+    this.dismissMenu(); this.clearDraft();
     if (!text.trimStart().startsWith('/')) this.print(`> ${text}`);
     this.onLine(text);
   }

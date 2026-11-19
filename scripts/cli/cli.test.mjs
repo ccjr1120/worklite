@@ -822,11 +822,13 @@ test('interactive image upload sends raw bytes with CLI identity and image-only 
     const f = await fixture(t, { initial: view('completed'), final: view('completed') });
     const ui = await interactiveFixture(t, f, restored ? ['--resume', 'chat-1'] : []);
     const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC7sAAAAASUVORK5CYII=', 'base64');
-    const attachment = await ui.terminal.onPasteImage({ bytes, mimeType: 'image/png' });
+    const fileName = restored ? '截图 01.png' : undefined;
+    const attachment = await ui.terminal.onPasteImage({ bytes, mimeType: 'image/png', fileName });
     const upload = f.calls.find((call) => call.path.startsWith('/api/chat/attachments?'));
     assert.deepEqual(upload.body, bytes); assert.equal(upload.contentType, 'image/png'); assert.equal(upload.channel, 'cli');
     const params = new URL(upload.path, f.baseUrl).searchParams;
-    assert.match(params.get('fileName'), /^clipboard-\d+\.png$/);
+    if (fileName) assert.equal(params.get('fileName'), fileName);
+    else assert.match(params.get('fileName'), /^clipboard-\d+\.png$/);
     assert.equal(params.get('conversationId'), restored ? 'chat-1' : null);
     ui.line(attachment.markdown);
     await waitFor(() => f.calls.some((call) => call.path === '/api/chat/dispatch'));

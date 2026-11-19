@@ -1,4 +1,7 @@
 import { test, expect } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createTestRenderer } from '@opentui/core/testing';
 import { RGBA, createClipboard, createRendererClipboardAdapter } from '@opentui/core';
@@ -1028,9 +1031,11 @@ test('empty coder illustration replaces both empty notices across sidebar sizes'
   }
 }, { width: 180, height: 24 }));
 
+const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEUlEQVR4nGP4z8DA8B+MgBgAHfAD/dPQfSYAAAAASUVORK5CYII=', 'base64');
+
 test('Ctrl+V uploads clipboard images once and waits before allowing an image-only send', () => {
-  const bytes = Uint8Array.of(137, 80, 78, 71), uploads = [];
-  return screen(async ({ ui, mockInput, lines }) => {
+  const bytes = pngBytes, uploads = [];
+  return screen(async ({ ui, mockInput, lines, flush, captureCharFrame }) => {
     let resolveUpload;
     ui.onPasteImage = (image) => { uploads.push(image); return new Promise((resolve) => { resolveUpload = resolve; }); };
     mockInput.pressKey('v', { ctrl: true });
@@ -1039,9 +1044,12 @@ test('Ctrl+V uploads clipboard images once and waits before allowing an image-on
     expect(uploads).toEqual([{ bytes, mimeType: 'image/png' }]); expect(lines).toEqual([]);
     resolveUpload({ markdown: '![clipboard.png](/api/chat/attachments/att_test)' }); await ui.pasting;
     expect(ui.editor.plainText).toContain('![clipboard.png](/api/chat/attachments/att_test)');
+    await flush();
+    expect(ui.imagePreviews.visible).toBe(true);
+    expect(captureCharFrame().split('\n').slice(ui.imagePreviews.y, ui.composer.y).join('')).toMatch(/[▀▄█]/);
     mockInput.pressEnter();
     expect(lines).toHaveLength(1); expect(lines[0]).toContain('/api/chat/attachments/att_test');
-    expect(ui.editor.plainText).toBe('');
+    expect(ui.editor.plainText).toBe(''); expect(ui.imagePreviews.visible).toBe(false);
   }, {}, { clipboard: { async read() { return { status: 'read', representation: { mimeType: 'image/png', bytes } }; } } });
 });
 
@@ -1049,7 +1057,7 @@ test('binary image paste uploads and text clipboard paste preserves multiline ed
   const uploads = [];
   ui.onPasteImage = async (image) => { uploads.push(image); return { markdown: '![image](/api/chat/attachments/att_binary)' }; };
   ui.setText('前后'); mockInput.pressArrow('left');
-  renderer.keyInput.processPaste(Uint8Array.of(1, 2, 3), { kind: 'binary', mimeType: 'image/png' });
+  renderer.keyInput.processPaste(pngBytes, { kind: 'binary', mimeType: 'image/png' });
   await ui.pasting;
   expect(uploads).toHaveLength(1); expect(ui.editor.plainText).toBe('前\n![image](/api/chat/attachments/att_binary)\n后');
   expect(lines).toEqual([]);
@@ -1061,7 +1069,7 @@ test('failed and oversized image pastes preserve the draft and report errors', (
   let uploads = 0;
   ui.onPasteImage = async () => { uploads++; throw new Error('上传失败'); };
   ui.setText('保留草稿');
-  renderer.keyInput.processPaste(Uint8Array.of(1), { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
+  renderer.keyInput.processPaste(pngBytes, { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
   expect(captureCharFrame()).toContain('上传失败'); expect(ui.editor.plainText).toBe('保留草稿');
   renderer.keyInput.processPaste(new Uint8Array(10 * 1024 * 1024 + 1), { kind: 'binary', mimeType: 'image/png' }); await ui.pasting; await flush();
   expect(captureCharFrame()).toContain('Image exceeds 10 MB'); expect(uploads).toBe(1);
@@ -1072,9 +1080,54 @@ test('failed and oversized image pastes preserve the draft and report errors', (
 for (const action of ['clearDraft', 'resetConversation', 'close']) test(`image upload completing after ${action} cannot alter the new draft`, () => screen(async ({ ui, renderer }) => {
   let resolveUpload;
   ui.onPasteImage = () => new Promise((resolve) => { resolveUpload = resolve; });
-  renderer.keyInput.processPaste(Uint8Array.of(1), { kind: 'binary', mimeType: 'image/png' });
+  renderer.keyInput.processPaste(pngBytes, { kind: 'binary', mimeType: 'image/png' });
   await delay(0); ui[action]();
   if (action !== 'close') ui.setText('新草稿');
   resolveUpload({ markdown: '![old](/api/chat/attachments/att_old)' }); await ui.pasting;
   if (action !== 'close') expect(ui.editor.plainText).toBe('新草稿');
 }));
+
+test('bracketed file drops attach local images and the previews follow edits to the draft', async () => {
+  const directory = await mkdtemp(join(import.meta.dir, '.image-drop-'));
+  try {
+    const first = join(directory, 'first shot.PNG');
+    const second = join(directory, '截图.png');
+    await Promise.all([writeFile(first, pngBytes), writeFile(second, pngBytes)]);
+    await screen(async ({ ui, mockInput, lines, flush }) => {
+      const uploads = [];
+      ui.onPasteImage = async (image) => {
+        uploads.push(image);
+        return { markdown: `![${image.fileName}](/api/chat/attachments/att_${uploads.length})` };
+      };
+      ui.setText('看看');
+      await mockInput.pasteBracketedText(first.replace(' ', '\\ ') + ' ' + pathToFileURL(second).href);
+      await ui.pasting;
+      await flush();
+      expect(uploads).toEqual([
+        { bytes: pngBytes, mimeType: 'image/png', fileName: 'first shot.PNG' },
+        { bytes: pngBytes, mimeType: 'image/png', fileName: '截图.png' },
+      ]);
+      const previews = ui.imagePreviews.getChildren();
+      expect(previews.map((preview) => preview.visible)).toEqual([true, true]);
+      ui.editor.gotoLine(1); ui.editor.deleteLine(); await flush();
+      expect(previews.map((preview) => preview.visible)).toEqual([false, true]);
+      mockInput.pressEnter();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('看看');
+      expect(lines[0]).toContain('/api/chat/attachments/att_2');
+      expect(lines[0]).not.toContain('/api/chat/attachments/att_1');
+      expect(ui.imagePreviews.visible).toBe(false);
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('empty bracketed paste reads the system image clipboard', () => screen(async ({ ui, mockInput }) => {
+  ui.onPasteImage = async () => ({ markdown: '![image](/api/chat/attachments/att_native)' });
+  await mockInput.pasteBracketedText('');
+  await ui.pasting;
+  expect(ui.editor.plainText).toContain('/api/chat/attachments/att_native');
+}, {}, { clipboard: { async read() {
+  return { status: 'read', representation: { mimeType: 'image/png', bytes: pngBytes } };
+} } }));

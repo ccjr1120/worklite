@@ -79,7 +79,7 @@ worklite chat --api-url http://127.0.0.1:23391/api -p "你好"
 
 `WORKLITE_API_URL` 可代替 `--api-url`，默认从当前本地部署读取端口，worktree 共享主仓库的部署位置。CLI 恢复记录默认位于 `~/.worklite/cli/last-conversation.json`，按 API 地址隔离；`WORKLITE_CLI_HOME` 可指定独立目录。仅持久保存会话 ID，输入历史留在当前进程中。`--plain` 使用线性文本交互；`TERM=dumb` 自动使用纯文本。`--no-color`、`NO_COLOR` 让 OpenTUI 使用单色主题。Banner 按终端能力使用逐字 RGB 渐变或 256 色色阶；无颜色能力时保留纯字符画，窄屏或短屏使用紧凑标识。Agent 列表位于左侧，首次全局查询后在至少 100 列、8 行时显示。CLI 正文过滤结构化 progress、旧 progressReport 及派发进度提示，进度仍保留在任务状态中；结果、提问与异常提示继续显示。重定向输出不加载 OpenTUI，不含颜色和终端控制序列。`--no-input` 可显式禁用交互。
 
-TUI 在本机终端支持 `Ctrl+V` 从系统剪贴板粘贴图片；支持增强按键协议的终端也可使用 `Cmd+V`。PNG、JPEG、GIF 和 WebP 图片最大 10 MB，复用 Chat 附件接口上传后，以图片 Markdown 插入当前草稿，可与文字一起编辑、删除，按 Enter 发送。上传期间 Enter 不会提前发送；上传失败保留原草稿。终端若直接发送带图片类型的二进制粘贴事件，也会使用同一上传流程。普通文本和多行粘贴保持原有行为；远程 SSH 无法读取本机系统图片剪贴板。
+在 TUI 中，按 `Ctrl+V` 粘贴剪贴板图片，也可以使用终端支持的 `Cmd+V`，或把本地图片文件拖进终端（需要终端以 bracketed paste 传入文件路径）。支持 PNG、JPEG、GIF 和 WebP，单张最多 10 MB。图片上传后会在输入框上方显示缩略图，并在草稿内插入可编辑的图片引用。删除引用会隐藏对应预览。上传期间 Enter 不会提前发送，上传失败会保留已有草稿。可单独发送图片，也可附上文字。普通文本和多行粘贴保持原有行为。通过 SSH 使用时，路径必须指向运行 CLI 的机器上的文件，系统剪贴板图片粘贴适用于本机终端。
 
 交互设计参考 [Claude Code 的输入、快捷键和恢复方式](https://code.claude.com/docs/en/interactive-mode)、[GitHub CLI 的终端与无颜色配置](https://cli.github.com/manual/gh_help_environment) 和 [Command Line Interface Guidelines](https://clig.dev/) 的管道、错误和退出约定。交互渲染使用 OpenTUI 的原生布局、Textarea、ScrollBox、Select 和 Markdown 组件；会话与 SSE 传输继续复用同一套逻辑。纯文本交互保留 readline。
 

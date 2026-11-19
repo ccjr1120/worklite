@@ -80,9 +80,9 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   let finish, exitCode = 0;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`Error: ${readableError(error).message}`);
-  terminal.onPasteImage = async ({ bytes, mimeType }) => {
+  terminal.onPasteImage = async ({ bytes, mimeType, fileName }) => {
     const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[mimeType];
-    const query = new URLSearchParams({ fileName: `clipboard-${Date.now()}.${extension}` });
+    const query = new URLSearchParams({ fileName: fileName ?? `clipboard-${Date.now()}.${extension}` });
     if (conversation.id) query.set('conversationId', conversation.id);
     return conversation.client.request(`/chat/attachments?${query}`, { method: 'POST', body: bytes, headers: { 'Content-Type': mimeType }, signal });
   };
