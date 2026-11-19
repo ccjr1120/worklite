@@ -90,7 +90,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
   const showExecution = (view) => {
-    if (!terminal.setCoders) terminal.setExecution?.(view); queue.reconcile(view); showQueue();
+    terminal.setExecution?.(view); queue.reconcile(view); showQueue();
   };
   const makeTranscript = () => new Transcript({ onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
   const stopWatch = () => { generation++; watchController?.abort(); watchController = undefined; };

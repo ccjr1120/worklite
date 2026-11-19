@@ -37,8 +37,10 @@ export function completedAgents(agents) {
 const statuses = { running: 'Running', waiting_for_input: 'Waiting for input', waiting_for_recovery: 'Waiting for recovery', paused: 'Paused', completed: 'Completed', succeeded: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
 const stages = { tool: 'Running tool', model: 'Thinking', skill: 'Running tool', recovery: 'Recovering', starting: 'Starting', working: 'Working', responding: 'Replying', waiting: 'Waiting' };
 
+export function agentStatusText(status) { return statuses[status] || 'Unknown'; }
+
 export function agentStateText(agent) {
-  const status = statuses[agent.status] || 'Unknown';
+  const status = agentStatusText(agent.status);
   if (agent.status !== 'running') return status;
   const tool = agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName?.trim();
   const detail = tool ? `Running ${tool}` : agent.progress?.trim() || stages[agent.stage] || agent.stage || agent.task?.trim();
@@ -49,7 +51,7 @@ export function agentStateText(agent) {
 export function agentDetails(agent) {
   if (!agent) return ['No coder selected'];
   const stage = agent.stage || agent.currentActivity?.phase;
-  return [agent.name, statuses[agent.status] || 'Unknown',
+  return [agent.name, agentStatusText(agent.status),
     stage && `Stage ${stages[stage] || stage}`,
     ...agentMetrics(agent),
     agent.currentActivity?.phase === 'tool' && agent.currentActivity.toolName && `Tool ${agent.currentActivity.toolName}`,

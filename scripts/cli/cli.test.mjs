@@ -141,6 +141,51 @@ test('a stalled stream is aborted and retries are bounded', async () => {
   assert.equal(attempts, 2);
 });
 
+test('an exhausted stream backfills dispatches, questions and attachments until SSE reconnects', async () => {
+  const note = { kind: 'agent_message', messageId: 'note', content: 'Started', executionId: 'worker', format: 'note', seq: 1 };
+  const result = { ...note, messageId: 'result', content: 'Done [report.md](/api/artifacts/report/content)', format: 'result', seq: 2 };
+  const delivered = (data) => ({ ...message(data.messageId, data.content), agentMessage: data });
+  const pendingQuestion = { id: 'q', question: 'Continue?', options: ['Yes', 'No'] };
+  const call = (status) => ({ id: 'call', status: 'completed', agentInvocation: { agentName: 'Worker', runId: 'run', status } });
+  const waiting = view('waiting_for_input', [delivered(note), message('q', pendingQuestion.question)], { pendingQuestion, toolCalls: [call('waiting_for_input')] });
+  const completed = view('completed', [...waiting.messages, delivered(result)], { toolCalls: [call('completed')] });
+  const states = [], shown = [], cursors = [];
+  const response = (body) => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+  const unavailable = () => new Response('{}', { status: 503 });
+  let requests = 0;
+  const client = new ApiClient('http://localhost/api', { fetchImpl: async (url) => {
+    if (url.endsWith('/chat/conversations/chat-1')) {
+      requests++;
+      if (requests === 2) return unavailable();
+      return Response.json({ execution: requests === 1 ? view() : requests === 3 ? waiting : completed });
+    }
+    cursors.push(new URL(url).searchParams.get('afterSequence'));
+    if (cursors.length === 1) return response(frame(event(11, note)) + 'data: invalid\n\n');
+    if (cursors.length < 4) return unavailable();
+    return response(frame(event(14, { kind: 'snapshot', execution: completed }))
+      + frame(event(15, result)) + frame(event(16, { ...note, messageId: 'late', content: 'SSE is back', seq: 3 })));
+  } });
+  const conversation = new Conversation(client, { save() {} });
+  conversation.id = 'chat-1';
+  const controller = new AbortController();
+  const transcript = new Transcript({ onText: (_text, entry) => shown.push(entry) });
+  await assert.rejects(conversation.observe(transcript, {
+    afterSequence: 10, signal: controller.signal, observeWhileWaiting: true, retryDelays: [1], recoveryDelay: 1,
+    onState(state) {
+      states.push(state);
+      if (state.messages.some((entry) => entry.id === 'late')) controller.abort();
+    },
+  }), { name: 'AbortError' });
+  assert.equal(requests, 4);
+  assert.deepEqual(cursors, ['10', '11', '0', '0']);
+  assert.ok(states.some((state) => state.pendingQuestion?.id === 'q'));
+  assert.ok(states.some((state) => state.toolCalls[0]?.agentInvocation.status === 'waiting_for_input'));
+  assert.equal(states.at(-1).toolCalls[0].agentInvocation.status, 'completed');
+  assert.deepEqual(shown.map((entry) => entry.id), ['note', 'q', 'result', 'late']);
+  assert.equal(shown[2].content, result.content);
+  assert.equal(conversation.sequence, 16);
+});
+
 test('snapshots, deltas and canonical updates reconcile without duplicate output', () => {
   let output = '';
   const transcript = new Transcript({ onText: (text) => { output += text; } });
@@ -387,6 +432,7 @@ test('background dispatch leaves the turn idle without body progress and deliver
   const ui = await interactiveFixture(t, f, [], (instance) => {
     terminal = instance; instance.setBusy = (value) => busy.push(value);
     instance.print = (text) => notices.push(text); instance.updateMessage = (message) => replies.push(message);
+    instance.setCoders = () => {};
     instance.setExecution = (view) => executions.push(view);
   });
   ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);

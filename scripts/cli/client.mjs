@@ -138,7 +138,11 @@ export async function* sseFrames(body) {
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
 
-export async function* executionEvents(client, id, { afterSequence = 0, signal, onReconnect = () => {}, retryDelays = [500, 1000, 2000, 4000, 8000], idleTimeout = 45000, follow = false } = {}) {
+export function isRetryableConnectionError(error) {
+  return !error.status || error.status >= 500 || error.status === 429;
+}
+
+export async function* executionEvents(client, id, { afterSequence = 0, signal, onReconnect = () => {}, onExhausted, retryDelays = [500, 1000, 2000, 4000, 8000], idleTimeout = 45000, follow = false } = {}) {
   let cursor = afterSequence, failures = 0;
   while (!signal?.aborted) {
     const connection = new AbortController();
@@ -168,12 +172,19 @@ export async function* executionEvents(client, id, { afterSequence = 0, signal, 
       return;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (error.status && error.status < 500 && error.status !== 429) throw error;
-      if (failures >= retryDelays.length) throw new CliError('Chat connection lost. Run /retry to reconnect, or use --resume.');
-      const wait = retryDelays[failures++];
-      onReconnect(failures, wait);
+      if (!isRetryableConnectionError(error)) throw error;
       clearTimeout(watchdog);
-      await delay(wait, undefined, { signal });
+      connection.abort();
+      if (failures >= retryDelays.length) {
+        if (!onExhausted) throw new CliError('Chat connection lost. Run /retry to reconnect, or use --resume.');
+        const restartCursor = await onExhausted();
+        if (restartCursor === undefined) return;
+        cursor = restartCursor;
+      } else {
+        const wait = retryDelays[failures++];
+        onReconnect(failures, wait);
+        await delay(wait, undefined, { signal });
+      }
     } finally { clearTimeout(watchdog); connection.abort(); }
   }
 }

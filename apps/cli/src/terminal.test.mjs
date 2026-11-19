@@ -81,6 +81,40 @@ test('SVG artifacts render as images and failed SVG previews retain their browse
   }
 });
 
+test('Agent dispatches update by call ID in narrow Chat with global Coders enabled', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+  setRendererCapabilities(renderer, { hyperlinks: true });
+  ui.setCoders([{ id: 'coder', kind: 'execution', name: 'Coder', status: 'running' }]);
+  const invocation = (id, status) => ({
+    id, status: 'completed', agentInvocation: { agentName: 'Worker', runId: 'shared-run', task: 'Review', status },
+  });
+  const view = { id: 'chat', toolCalls: [invocation('first', 'running')] };
+  ui.setExecution(view);
+  await flush();
+  expect(ui.sidebar.visible).toBe(false);
+  expect(captureCharFrame()).toContain('@Worker: Review · Running');
+  const row = ui.dispatchRows.get('first');
+
+  ui.setExecution({ ...view, toolCalls: [invocation('first', 'completed'), invocation('second', 'failed')] });
+  ui.updateMessage({ id: 'result', content: 'Done [report.md](/api/artifacts/report/content)' });
+  ui.finish(); await flush();
+  let frame = captureCharFrame();
+  expect(ui.dispatchRows.get('first')).toBe(row);
+  expect(frame.match(/@Worker/g)).toHaveLength(2);
+  expect(frame).toContain('@Worker: Review · Completed');
+  expect(frame).toContain('@Worker: Review · Failed');
+  const lines = frame.split('\n');
+  const resultRow = lines.findIndex((line) => line.includes('Done report.md'));
+  expect(resultRow).toBeGreaterThanOrEqual(0);
+  expect(renderer.getLinkAt(lines[resultRow].indexOf('report.md'), resultRow)).toBe('https://worklite.example/api/artifacts/report/content?preview=true');
+  expect(ui.agents.map((agent) => agent.id)).toEqual(['coder']);
+
+  ui.resetConversation();
+  await flush();
+  frame = captureCharFrame();
+  expect(frame).not.toContain('@Worker');
+  expect(ui.dispatchRows.size).toBe(0);
+}, { width: 60 }, { apiBase: 'https://worklite.example/api' }));
+
 test('composer aligns with the chat column with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
   ui.setCoders([{ id: 'one', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);
   for (const width of [160, 120, 100, 99, 80, 12, 6, 80]) {
@@ -622,11 +656,14 @@ test('sidebar hides below 100 columns and restores current state while drafts re
 
 test('overflowing agents scroll independently by wheel and clear with the conversation', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame }) => {
   ui.setExecution(agentView(20)); await flush();
-  expect(captureCharFrame()).toContain('开发 Agent 0'); expect(captureCharFrame()).not.toContain('开发 Agent 19');
+  const chatScrollTop = ui.scroll.scrollTop;
+  expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 0'))).toBe(true);
+  expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 19'))).toBe(false);
   await mockMouse.scroll(ui.agentScroll.x + 2, ui.agentScroll.y + 2, 'down'); await flush();
   expect(ui.agentScroll.scrollTop).toBeGreaterThan(0);
-  ui.agentScroll.scrollTo(Infinity); await flush(); expect(captureCharFrame()).toContain('开发 Agent 19');
-  expect(ui.scroll.scrollTop).toBe(0); expect(ui.editor.focused).toBe(true);
+  ui.agentScroll.scrollTo(Infinity); await flush();
+  expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 19'))).toBe(true);
+  expect(ui.scroll.scrollTop).toBe(chatScrollTop); expect(ui.editor.focused).toBe(true);
   await mockInput.typeText('保留输入'); ui.resetConversation(); await flush();
   expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false); expect(ui.editor.plainText).toBe('保留输入');
 }, { width: 120, height: 16 }));
@@ -741,7 +778,7 @@ test('settled agents leave selection and successful tasks appear in the footer',
     expect(ui.agentRows.get('run-1')).toBe(liveRow); expect(ui.selectedAgentId).toBe('run-1');
     expect(ui.agentDetail.plainText).not.toContain('read_file src/main.ts');
     expect(ui.agentDetail.plainText).toContain('开发 Agent 1');
-    expect(captureCharFrame().includes('开发 Agent 0')).toBe(['completed', 'succeeded'].includes(status));
+    expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 0'))).toBe(['completed', 'succeeded'].includes(status));
     expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   }
   resize(38, 12); ui.setExecution(view); await flush();
@@ -767,7 +804,7 @@ test('last consumed queue entry hides the panel while live Agents remain on the 
   expect(ui.editor.x).toBe(ui.chat.x + 3); expect(ui.editor.width).toBe(ui.chat.width - 4);
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); ui.setQueue([]); await flush();
   expect(ui.agentRows.get('run-0')).toBe(row);
-  expect(captureCharFrame().split('开发 Agent 0').length - 1).toBe(1);
+  expect(taskColumn(captureCharFrame()).filter((line) => line.includes('开发 Agent 0'))).toHaveLength(1);
   resize(99, 16); await flush(); expect(ui.chat.x).toBe(0); expect(ui.sidebar.visible).toBe(false);
   expect(ui.headerArt.x).toBe(ui.chat.x); expect(ui.editor.plainText).toBe('草稿👋');
   resize(100, 16); await flush(); frame = captureCharFrame();

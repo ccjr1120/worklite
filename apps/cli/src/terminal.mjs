@@ -6,7 +6,7 @@ import {
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
-import { agentDetails, agentMetrics, agentStateText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
+import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 import { droppedImagePaths, imageThumbnail, imageTypes, maxImageBytes, readDroppedImage } from './image-paste.mjs';
 import { markdownLink, markdownLinks, SvgPreviews } from './markdown-media.mjs';
@@ -81,7 +81,7 @@ export class OpenTuiTerminal {
     this.apiBase = apiBase;
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
-    this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
+    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
     this.completedTitles = [];
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
@@ -695,8 +695,22 @@ export class OpenTuiTerminal {
   }
   setExecution(view) {
     if (this.closed) return;
-    if (this.globalCoders) return;
-    this.renderAgents(executionAgents(view));
+    for (const call of view?.toolCalls || []) {
+      const invocation = call.agentInvocation;
+      if (!invocation) continue;
+      const status = agentStatusText(invocation.status || call.status);
+      const title = taskTitle({ id: invocation.agentId, name: invocation.agentName, task: invocation.task });
+      let row = this.dispatchRows.get(call.id);
+      if (!row) {
+        this.finish();
+        row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
+        this.messageList.add(row);
+        this.dispatchRows.set(call.id, row);
+      }
+      const content = `@${title} · ${status}`;
+      if (row.content !== content) row.content = content;
+    }
+    if (!this.globalCoders) this.renderAgents(executionAgents(view));
   }
   setCoders(items) {
     this.globalCoders = true;
@@ -852,7 +866,7 @@ export class OpenTuiTerminal {
     this.finish(); this.dismissMenu();
     this.setExecution(null); this.setQueue([]);
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
-    this.messages = []; this.messageById.clear();
+    this.messages = []; this.messageById.clear(); this.dispatchRows.clear();
     this.scroll.scrollTo(Infinity);
   }
   clear() { this.resetConversation(); }

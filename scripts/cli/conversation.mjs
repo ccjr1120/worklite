@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CliError } from './options.mjs';
-import { conversationPath, executionPath, executionEvents } from './client.mjs';
+import { conversationPath, executionPath, executionEvents, isRetryableConnectionError } from './client.mjs';
 
 export function isBusy(view) {
   if (view?.pendingQuestion || view?.status === 'waiting_for_input') return false;
@@ -97,6 +97,7 @@ export class Conversation {
   }
   fresh() { this.sequence = 0; this.id = null; this.view = null; this.failedSubmission = null; this.remember(); }
   async refresh(signal) {
+    signal?.throwIfAborted();
     if (!this.id) return null;
     const id = this.id;
     const result = await this.client.request(conversationPath(id), { signal });
@@ -129,21 +130,38 @@ export class Conversation {
     if (!this.id) return;
     this.view = await this.client.request(`${executionPath(this.id)}/cancel`, { method: 'POST', signal, timeout: 5000 });
   }
-  async observe(transcript, { signal, afterSequence = this.sequence, onState = () => {}, onActivity = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, observeWhileWaiting = false } = {}) {
+  async observe(transcript, { signal, afterSequence = this.sequence, onState = () => {}, onActivity = () => {}, onReconnect = () => {}, retryDelays, idleTimeout, recoveryDelay = 2000, observeWhileWaiting = false } = {}) {
     let cursor = afterSequence, eofFailures = 0;
     // Interactive observers keep background Agents visible while the user answers a question.
     // Batch callers still return the pending question immediately.
     const observing = () => isBusy(this.view) || observeWhileWaiting;
-    const reconcile = async () => {
-      await this.refresh(signal);
+    const reconcile = async (retry = false) => {
+      for (;;) {
+        try { await this.refresh(signal); break; }
+        catch (error) {
+          if (!retry || signal?.aborted || !isRetryableConnectionError(error)) throw error;
+          await delay(recoveryDelay, undefined, { signal });
+        }
+      }
       if (!this.view) throw new CliError('Session no longer exists.');
       transcript.snapshot(this.view); if (!isBusy(this.view)) transcript.finish(); onState(this.view);
     };
-    await reconcile();
+    const onExhausted = async () => {
+      await delay(recoveryDelay, undefined, { signal });
+      await reconcile(true);
+      // REST has the current state but no event cursor. A fresh subscription starts
+      // at the server's latest snapshot, avoiding replay of old status transitions.
+      if (observing()) return 0;
+    };
+    await reconcile(observeWhileWaiting);
     while (observing()) {
-      for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, retryDelays, idleTimeout, follow: observeWhileWaiting })) {
+      for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, onExhausted, retryDelays, idleTimeout, follow: observeWhileWaiting })) {
         transcript.apply(event);
-        if (event.sequence > 0) this.sequence = cursor = event.sequence;
+        if (event.sequence > 0) {
+          cursor = event.sequence;
+          this.sequence = Math.max(this.sequence, cursor);
+          eofFailures = 0;
+        }
         if (event.data.kind === 'native_activity') onActivity(event.data);
         if (event.data.kind === 'snapshot') { this.view = event.data.execution; onState(this.view); }
         if (event.data.kind === 'status') { this.view = { ...this.view, ...event.data, conversationStatus: event.data.conversationStatus }; onState(this.view); }
@@ -162,15 +180,15 @@ export class Conversation {
         if (!isBusy(this.view)) transcript.finish();
         // Reconcile after settling so final messages and pending questions are never lost.
         if ((event.data.kind === 'status' && event.data.status !== 'running') || (['snapshot', 'agent_message'].includes(event.data.kind) && !observing())) {
-          await reconcile();
+          await reconcile(true);
           if (!observing()) { transcript.finish(); return this.view; }
         }
       }
-      await reconcile();
       if (!observing()) break;
-      if (++eofFailures > 5) throw new CliError('Event stream repeatedly disconnected. Run /retry to reconnect without resubmitting.');
-      onReconnect(eofFailures, 1000);
-      await delay(1000, undefined, { signal });
+      await reconcile(true);
+      if (!observing()) break;
+      if (++eofFailures <= 5) onReconnect(eofFailures, 1000);
+      await delay(eofFailures <= 5 ? 1000 : recoveryDelay, undefined, { signal });
     }
     transcript.finish(); return this.view;
   }
