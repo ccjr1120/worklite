@@ -916,14 +916,14 @@ test('wide global panel selects on the left, places details beside chat and pres
   ui.setCoders([]); await flush(); expect(captureCharFrame()).not.toContain('当前无 coder 记录'); expect(captureCharFrame()).toContain('◉   ◉'); expect(ui.agentRows.size).toBe(0);
 }, { width: 180, height: 28 }));
 
-test('task sidebar uses a 4:6 split and stacks full-width completed tasks below running list and details', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame, captureSpans }) => {
+test('task sidebar uses a 4:6 split and stacks up to seven recent completed tasks below running list and details', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame, captureSpans }) => {
   const active = { id: 'live', kind: 'execution', name: 'agent-name-xxx', task: '运行任务', status: 'running', stage: 'model', progress: '你好\n正在验证', model: 'model-x' };
   const completed = Array.from({ length: 20 }, (_, index) => ({
     id: `done-${index}`, status: index % 2 ? 'completed' : 'succeeded', kind: 'execution', name: `done-${index}`,
     task: `完成\n${'长标题'.repeat(20)}尾部标记`, updatedAt: `2026-11-17T00:00:${String(index).padStart(2, '0')}Z`, conversationTitle: '历史对话',
   }));
   ui.setCoders([active, ...completed, { id: 'failed', name: '失败任务', status: 'failed' }]);
-  for (const [width, height, available, completedHeight] of [[100, 8, 8, 3], [120, 12, 10, 4], [160, 16, 16, 6], [120, 20, 18, 7], [160, 31, 31, 12], [140, 11, 11, 4], [180, 16, 16, 6]]) {
+  for (const [width, height, available, completedHeight] of [[100, 8, 8, 3], [120, 12, 10, 4], [160, 16, 16, 6], [120, 20, 18, 7], [160, 31, 31, 8], [140, 11, 11, 4], [180, 16, 16, 6]]) {
     resize(width, height); await flush();
     const { runningTasks, completedTasks, agentScroll, completedTaskScroll } = ui;
     const frame = taskColumn(captureCharFrame());
@@ -946,6 +946,7 @@ test('task sidebar uses a 4:6 split and stacks full-width completed tasks below 
     }
     expect(completedTasks.height).toBe(completedHeight);
     expect(completedTaskScroll.height).toBe(completedHeight - 1);
+    expect(ui.completedTaskLabels.height).toBe(7);
     expect(completedTasks.y + completedTasks.height).toBe(height);
     expect(agentScroll.y).toBe(runningTasks.y + 1);
     expect(completedTaskScroll.y).toBe(completedTasks.y + 1);
@@ -986,6 +987,7 @@ test('completed task width and truncation stay stable across the full 4:6 sideba
 
   ui.setCoders([completed]); await flush();
   expect(ui.agentDetailScroll.visible).toBe(false);
+  expect(ui.completedTaskScroll.height).toBe(1);
   const wide = completedLayout();
   expect(wide.width).toBe(63);
   expect(wide.row).toStartWith('✓ Coder: 已完成的任务');

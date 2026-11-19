@@ -20,6 +20,7 @@ const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '
 const settledStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
 const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ │', '    │  ╰─╯  │', '    ╰───┬───╯', '      ──┴──  ✧'].join('\n');
 const taskHeadingRows = 1;
+const completedTaskLimit = 7;
 const wideTaskListWidth = 31;
 const segmenter = new Intl.Segmenter();
 const singleLine = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
@@ -81,6 +82,7 @@ export class OpenTuiTerminal {
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
+    this.completedTitles = [];
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
     this.draftGeneration = 0; this.draftImages = new Map(); this.nextImageNumber = 1;
@@ -277,7 +279,7 @@ export class OpenTuiTerminal {
       if (row.detail.plainText !== detail) row.detail.content = detail;
     }
     const completedTextWidth = Math.max(0, completedWidth - 2);
-    const completedLines = (this.completedTitles || []).map((title) => truncateEnd(title, completedTextWidth));
+    const completedLines = this.completedTitles.map((title) => truncateEnd(title, completedTextWidth));
     const completedKey = `${completedLines.length}:${completedLines.join('\n')}`;
     if (this.completedRenderedKey !== completedKey) {
       this.completedRenderedKey = completedKey;
@@ -293,10 +295,10 @@ export class OpenTuiTerminal {
   resizeTaskPanels() {
     this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.plainText) && this.renderer.height >= 12;
     const taskRows = this.renderer.height - (this.agentMetrics.visible ? this.agentMetrics.height : 0);
-    const completedRows = Math.floor(taskRows * 2 / 5);
+    const completedRows = Math.min(Math.floor(taskRows * 2 / 5), this.completedTitles.length + taskHeadingRows);
     this.completedTasks.height = completedRows;
     this.completedTaskScroll.height = Math.max(0, completedRows - taskHeadingRows);
-    this.completedTasks.visible = this.completedTaskCount > 0 && completedRows > taskHeadingRows;
+    this.completedTasks.visible = completedRows > taskHeadingRows;
   }
   resizeEditor() {
     if (!this.editor || this.closed) return;
@@ -702,8 +704,7 @@ export class OpenTuiTerminal {
   }
   renderAgents(agents) {
     if (this.closed) return;
-    this.completedTitles = completedAgents(agents).map(taskTitle);
-    this.completedTaskCount = this.completedTitles.length;
+    this.completedTitles = completedAgents(agents).slice(0, completedTaskLimit).map(taskTitle);
     agents = agents.filter((agent) => !settledStatuses.has(agent.status));
     const c = this.colors;
     this.agents = agents;
