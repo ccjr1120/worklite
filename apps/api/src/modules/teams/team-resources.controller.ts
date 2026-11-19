@@ -91,11 +91,15 @@ export class WorkspaceResourcesController {
 
   @Get('artifacts/:artifactId/content')
   @Header('X-Content-Type-Options', 'nosniff')
-  async artifactContent(@Req() request: Request, @Param('artifactId') artifactId: string, @Query('download') download?: string) {
+  @Header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+  async artifactContent(@Req() request: Request, @Param('artifactId') artifactId: string, @Query('download') download?: string, @Query('preview') preview?: string) {
     const file = await this.resources.artifactContent(request, 'personal', artifactId);
-    const disposition = download === 'true' || !file.isImage ? 'attachment' : 'inline';
+    const inlinePreview = preview === 'true' && download !== 'true';
+    const svg = inlinePreview && /\.svg$/i.test(file.fileName);
+    const markdown = inlinePreview && /\.(?:md|markdown)$/i.test(file.fileName);
+    const disposition = download === 'true' || !(file.isImage || svg || markdown) ? 'attachment' : 'inline';
     return new StreamableFile(file.content, {
-      type: file.mimeType,
+      type: svg ? 'image/svg+xml' : markdown ? 'text/plain; charset=utf-8' : file.mimeType,
       disposition: file.isImage ? `${disposition}; filename="${file.fileName}"` : `${disposition}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
       length: file.sizeBytes,
     });

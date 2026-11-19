@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createTestRenderer } from '@opentui/core/testing';
+import { createTestRenderer, setRendererCapabilities } from '@opentui/core/testing';
 import { RGBA, createClipboard, createRendererClipboardAdapter } from '@opentui/core';
 import { Transcript } from '../../../scripts/cli/conversation.mjs';
 import { OpenTuiTerminal } from './terminal.mjs';
@@ -17,6 +17,69 @@ async function screen(check, dimensions = {}, settings = {}) {
 }
 
 const taskColumn = (frame) => frame.split('\n').map((line) => line.split('│')[0].trimEnd());
+
+test('Markdown file and image labels carry absolute browser links in the native frame', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+  setRendererCapabilities(renderer, { hyperlinks: true });
+  ui.print('> ![user attachment](/api/chat/attachments/att_1)');
+  ui.chunk('[report.md](/api/artifacts/art_1/content?download=true)\n\n![image attachment](/api/chat/attachments/att_2)\n\n[external file](https://example.com/file.pdf)\n\n[unsafe link](javascript:alert%281%29)\n\n`[code label](/api/x)`');
+  ui.finish();
+  await flush();
+  const frame = captureCharFrame().split('\n');
+  const linkAt = (label) => {
+    const row = frame.findIndex((line) => line.includes(label));
+    expect(row).toBeGreaterThanOrEqual(0);
+    return renderer.getLinkAt(frame[row].indexOf(label), row);
+  };
+  expect(linkAt('user attachment')).toBe('https://worklite.example/custom/api/chat/attachments/att_1');
+  expect(linkAt('report.md')).toBe('https://worklite.example/custom/api/artifacts/art_1/content?preview=true');
+  expect(linkAt('image attachment')).toBe('https://worklite.example/custom/api/chat/attachments/att_2');
+  expect(linkAt('external file')).toBe('https://example.com/file.pdf');
+  expect(linkAt('unsafe link')).toBeNull();
+  expect(linkAt('code label')).toBeNull();
+  const capabilities = setRendererCapabilities(renderer, { hyperlinks: false });
+  renderer.emit('capabilities', capabilities);
+  await flush();
+  expect(captureCharFrame()).toContain('https://worklite.example/custom/api/chat/attachments/att_1');
+}, {}, { apiBase: 'https://worklite.example/custom/api' }));
+
+test('SVG artifacts render as images and failed SVG previews retain their browser link', async () => {
+  const requested = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      requested.push(pathname + search);
+      if (pathname.includes('broken')) return new Response('unavailable', { status: 404 });
+      return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><rect width="400" height="200" fill="red"/></svg>', { headers: { 'Content-Type': 'image/svg+xml' } });
+    },
+  });
+  try {
+    await screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+      setRendererCapabilities(renderer, { hyperlinks: true, image_protocol: 'blocks' });
+      ui.updateMessage({ id: 'svg', content: '[diagram.svg](/api/artifacts/art_svg/content?download=true) ![broken](./broken.svg)' }, { streaming: true });
+      const { previews } = ui.messages[0];
+      expect(previews.getChildren()).toHaveLength(0);
+      ui.finish();
+      const [diagram, broken] = previews.getChildren();
+      for (let i = 0; !diagram.visible && i < 100; i++) await delay(20);
+      expect(diagram.visible).toBe(true);
+      expect(diagram.image?.width).toBe(240);
+      expect(diagram.effectiveProtocol).toBe('blocks');
+      expect(broken.visible).toBe(false);
+      expect(requested).toContain('/api/artifacts/art_svg/content?preview=true');
+      expect(requested).toContain('/broken.svg');
+      await flush();
+      const frame = captureCharFrame().split('\n');
+      const row = frame.findIndex((line) => line.includes('broken'));
+      expect(row).toBeGreaterThanOrEqual(0);
+      expect(renderer.getLinkAt(frame[row].indexOf('broken'), row)).toBe(new URL('/broken.svg', server.url).href);
+      ui.updateMessage({ id: 'svg', content: 'Revised reply' });
+      expect(previews.getChildren()).toHaveLength(0);
+    }, {}, { apiBase: new URL('/api', server.url).href });
+  } finally {
+    await server.stop(true);
+  }
+});
 
 test('composer aligns with the chat column with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
   ui.setCoders([{ id: 'one', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);

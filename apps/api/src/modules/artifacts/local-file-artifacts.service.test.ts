@@ -34,6 +34,22 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); db.$client.close(); await rm(directory, { recursive: true, force: true }); });
 
 describe('local file registration and download', () => {
+  it('opens SVG and Markdown inline only on preview links, while other files still download', async () => {
+    const paths = await Promise.all(['流程.svg', '说明.markdown', 'data.bin'].map((name) => source(name)));
+    const { files } = await service.importFiles(workspaceId, { files: paths.map((path) => ({ path })) });
+    const workspaces = { getWorkspace: vi.fn().mockResolvedValue({ id: workspaceId }) };
+    const resources = Object.assign(Object.create(WorkspaceResourcesService.prototype), { db, artifactStorage: storage, workspaces });
+    const controller = new WorkspaceResourcesController(resources, {} as LocalImageArtifactsService, workspaces as unknown as WorkspaceService, service);
+    const request = {} as Request;
+    for (const [index, type] of ['image/svg+xml', 'text/plain; charset=utf-8', 'application/octet-stream'].entries()) {
+      const { id } = files[index];
+      const preview = await controller.artifactContent(request, id, undefined, 'true');
+      expect(preview.getHeaders()).toMatchObject({ type, disposition: expect.stringMatching(index < 2 ? /^inline;/ : /^attachment;/) });
+      const download = await controller.artifactContent(request, id, 'true', 'true');
+      expect(download.getHeaders()).toMatchObject({ type: 'application/octet-stream', disposition: expect.stringMatching(/^attachment;/) });
+    }
+  });
+
   it('preserves Unicode names, arbitrary bytes and order; isolates workspace and returns download-only links', async () => {
     const first = await source('报告 [终稿].pdf', '%PDF fake\0');
     const second = await source('archive.unknown', 'zip-like bytes');

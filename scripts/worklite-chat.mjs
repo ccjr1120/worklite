@@ -71,7 +71,7 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
 }
 
 async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
-  const terminal = await terminalFactory({ input, output, env, plain: options.plain, noColor: options.noColor });
+  const terminal = await terminalFactory({ input, output, env, apiBase: conversation.client.baseUrl, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let coders = [], coderSelection = [];

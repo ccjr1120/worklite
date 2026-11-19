@@ -9,6 +9,7 @@ import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-q
 import { agentDetails, agentMetrics, agentStateText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 import { droppedImagePaths, imageThumbnail, imageTypes, maxImageBytes, readDroppedImage } from './image-paste.mjs';
+import { markdownLink, markdownLinks, SvgPreviews } from './markdown-media.mjs';
 
 const palette = {
   border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -71,11 +72,12 @@ export async function createOpenTuiTerminal(settings = {}) {
 
 /** OpenTUI owns layout, editing, paste, scrolling and all terminal cell updates. */
 export class OpenTuiTerminal {
-  constructor(renderer, { noColor = false, env = process.env, output = process.stdout, clipboard } = {}) {
+  constructor(renderer, { noColor = false, env = process.env, output = process.stdout, clipboard, apiBase } = {}) {
     this.renderer = renderer;
     this.noColor = noColor || 'NO_COLOR' in env;
     this.bannerSettings = { noColor, env, output };
     this.clipboard = clipboard;
+    this.apiBase = apiBase;
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
@@ -207,7 +209,12 @@ export class OpenTuiTerminal {
     };
     this.destroyListener = () => { this.stopSpinner(); if (!this.closed) { this.closed = true; this.onClose(); } };
     this.resizeListener = () => this.resize();
-    this.capabilitiesListener = () => this.resize();
+    this.capabilitiesListener = () => {
+      this.resize();
+      for (const { body } of [...this.messages, ...this.coderEntryRows.values()]) {
+        body.rerunInlineHook?.(() => true);
+      }
+    };
     this.focusListener = () => {
       if (this.started && !this.closed) this.editor.focus();
     };
@@ -537,19 +544,44 @@ export class OpenTuiTerminal {
     if (!text.trimStart().startsWith('/')) this.print(`> ${text}`);
     this.onLine(text);
   }
+  markdown(options) {
+    return new MarkdownRenderable(this.renderer, {
+      syntaxStyle: this.syntax, conceal: true,
+      inlineHook: (spans) => {
+        const visibleUrls = new Map();
+        const rewritten = spans.map((span) => {
+          if (!span.link) return span;
+          const href = markdownLink(span.link.url, this.apiBase)?.url.href;
+          if (!href) return { ...span, link: undefined };
+          const showsUrl = span.text === span.link.url;
+          visibleUrls.set(href, showsUrl || visibleUrls.get(href));
+          return { ...span, link: { url: href }, text: showsUrl ? href : span.text };
+        });
+        if (this.renderer.capabilities?.hyperlinks === false) {
+          for (const [href, visible] of visibleUrls) {
+            if (!visible) rewritten.push({ text: ` (${href})`, code: false });
+          }
+        }
+        return rewritten;
+      },
+      ...options,
+    });
+  }
   createMessage(role, content = '') {
     const c = this.colors, r = this.renderer;
     const box = new BoxRenderable(r, { id: this.id('message'), flexDirection: 'row', flexShrink: 0, width: '100%' });
     // A separate gutter keeps the source, Markdown nesting and wrapped lines intact.
     const marker = new TextRenderable(r, { content: role === 'user' ? '> ' : '• ', fg: c.accent, width: 2, flexShrink: 0 });
-    const bodyOptions = { fg: c.text, selectable: true, selectionBg: c.selected, selectionFg: c.text, flexGrow: 1, flexBasis: 0, minWidth: 0 };
-    const body = role === 'user' ? new TextRenderable(r, { ...bodyOptions, content, wrapMode: 'word' })
-      : new MarkdownRenderable(r, { ...bodyOptions, content, syntaxStyle: this.syntax, conceal: true, streaming: true,
+    const column = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 });
+    const bodyOptions = { fg: c.text, selectable: true, selectionBg: c.selected, selectionFg: c.text, width: '100%', flexShrink: 0 };
+    const userLinks = role === 'user' ? markdownLinks(content) : [];
+    const body = role === 'user' && !userLinks.length ? new TextRenderable(r, { ...bodyOptions, content, wrapMode: 'word' })
+      : this.markdown({ ...bodyOptions, content, streaming: role !== 'user',
         tableOptions: { style: 'columns', widthMode: 'full', wrapMode: 'word' },
         renderBlock: (block, context) => {
           // Native lists already have markers. This also updates when an incomplete
           // streamed paragraph becomes a list, without inserting text into Markdown.
-          if (block.index === 0) marker.content = block.kind === 'list' ? '  ' : '• ';
+          if (block.index === 0 && role !== 'user') marker.content = block.kind === 'list' ? '  ' : '• ';
           if (block.kind !== 'code') return undefined;
           const code = context.defaultRender();
           if (!code) return undefined;
@@ -557,8 +589,11 @@ export class OpenTuiTerminal {
           panel.add(code); return panel;
         },
       });
-    box.add(marker); box.add(body); this.messageList.add(box);
-    const item = { box, marker, body, role }; this.messages.push(item); return item;
+    const previews = new SvgPreviews(r, this.apiBase);
+    column.add(body); column.add(previews); box.add(marker); box.add(column); this.messageList.add(box);
+    const item = { box, marker, body, role, previews }; this.messages.push(item);
+    if (userLinks.length) previews.update(userLinks);
+    return item;
   }
   print(value = '') {
     if (this.closed) return;
@@ -581,6 +616,7 @@ export class OpenTuiTerminal {
     }
     this.active = item;
     item.body.content = content;
+    if (!streaming) item.previews.update(markdownLinks(content));
     if (this.busy && streaming) this.setStatus('Replying…');
   }
   chunk(text) {
@@ -589,7 +625,12 @@ export class OpenTuiTerminal {
     this.active.body.content += terminalText(text);
     if (this.busy) this.setStatus('Replying…');
   }
-  finish() { if (this.active) { this.active.body.streaming = false; this.active = null; } }
+  finish() {
+    if (!this.active) return;
+    this.active.body.streaming = false;
+    if (!this.closed) this.active.previews.update(markdownLinks(this.active.body.content));
+    this.active = null;
+  }
   setStatus(text) {
     this.statusText = text;
     this.status.content = `${spinnerFrames[this.spinnerFrame ?? 0]} ${text}`;
@@ -752,10 +793,15 @@ export class OpenTuiTerminal {
         const message = entry.kind === 'message';
         const box = new BoxRenderable(this.renderer, { flexDirection: message ? 'row' : 'column', width: '100%', flexShrink: 0 });
         const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: 'word', flexShrink: 0 });
-        const body = message ? new MarkdownRenderable(this.renderer, { flexGrow: 1, flexBasis: 0, minWidth: 0, flexShrink: 0, content: '', syntaxStyle: this.syntax, conceal: true })
+        const body = message ? this.markdown({ width: '100%', flexShrink: 0 })
           : new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2 });
-        box.add(title); box.add(body);
-        row = { box, title, body }; this.coderEntryRows.set(entry.id, row);
+        const previews = message ? new SvgPreviews(this.renderer, this.apiBase) : null;
+        box.add(title);
+        if (previews) {
+          const column = new BoxRenderable(this.renderer, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 });
+          column.add(body); column.add(previews); box.add(column);
+        } else box.add(body);
+        row = { box, title, body, previews }; this.coderEntryRows.set(entry.id, row);
       }
       row.entry = entry; this.renderCoderEntry(row);
       if (this.agentDetailScroll.getChildren()[index + 1] !== row.box) this.agentDetailScroll.add(row.box, index + 1);
@@ -770,7 +816,11 @@ export class OpenTuiTerminal {
     const body = tool ? tool.summary : entry.text;
     row.title.content = terminalText(title); row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
     row.body.fg = entry.kind === 'reasoning' || tool ? c.muted : c.text;
-    if (row.body.content !== terminalText(body || '')) row.body.content = terminalText(body || '');
+    const content = terminalText(body || '');
+    if (row.body.content !== content) {
+      row.body.content = content;
+      row.previews?.update(markdownLinks(content));
+    }
     row.body.visible = Boolean(body);
   }
   showSessions(page, { onSelect, onMore }) {
@@ -808,7 +858,7 @@ export class OpenTuiTerminal {
   close() {
     if (this.closed) return;
     this.stopSpinner();
-    this.finish(); this.closed = true;
+    this.closed = true; this.finish();
     this.renderer.keyInput.off('keypress', this.keyListener);
     this.renderer.keyInput.off('paste', this.pasteListener);
     this.renderer.off('capabilities', this.capabilitiesListener); this.renderer.off('resize', this.resizeListener); this.renderer.off('destroy', this.destroyListener);
