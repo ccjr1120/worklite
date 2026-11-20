@@ -955,7 +955,7 @@ function ChatWorkspace() {
                     switch (entry.kind) {
                       case 'user': return <UserMessage key={entry.item.id} message={entry.item} editable={rewindable} onEdit={(messageId, text) => void rewindExecution(messageId, text)} />;
                       case 'summaryDivider': return <SummaryDivider key={entry.item.id} label={t('assistant:summarize.divider')} message={entry.item} />;
-                      case 'assistant': return <AssistantTurn key={entry.segments[0].item.id} segments={entry.segments} streamingReplyId={running ? visibleExecution?.streamingReplyId : undefined} working={showWorkingInLastTurn && index === visibleTimeline.length - 1} contextCompaction={visibleExecution?.contextCompaction} markdownEnabled regenerable={rewindable} onRegenerate={(messageId) => void rewindExecution(messageId)} />;
+                      case 'assistant': return <AssistantTurn key={entry.segments[0].item.id} segments={entry.segments} executionId={visibleExecution?.id} streamingReplyId={running ? visibleExecution?.streamingReplyId : undefined} working={showWorkingInLastTurn && index === visibleTimeline.length - 1} contextCompaction={visibleExecution?.contextCompaction} markdownEnabled regenerable={rewindable} onRegenerate={(messageId) => void rewindExecution(messageId)} />;
                       case 'agentInvocation': return <AgentInvocationMessage key={entry.call.id} call={entry.call} />;
                       case 'task': return <TaskCard key={entry.submission.id} submission={entry.submission} />;
                       case 'workflowRun': return null;

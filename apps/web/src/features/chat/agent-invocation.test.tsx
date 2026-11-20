@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExecutionView, AgentToolCallView } from '@worklite/contracts';
 import '@/i18n/config';
@@ -70,6 +70,68 @@ describe('Agent invocation display', () => {
 });
 
 describe('Agent → Chat transcript events', () => {
+  it.each([
+    ['result', undefined, '后台任务结果'],
+    ['note', 'platform:completed:turn:0', '后台任务完成'],
+    ['note', 'platform:cancelled:turn:0', '后台任务取消'],
+    ['note', 'platform:failed:turn:0', '后台任务失败'],
+  ] as const)('toggles and isolates a background %s (%s)', (format, dedupeKey, heading) => {
+    const content = `${heading}\n第二行\n第三行详情`;
+    const result = { id: 'terminal', role: 'assistant' as const, content, createdAt: '', agentMessage: {
+      executionId: 'worker', agentName: 'Worker', seq: 1, late: format === 'note', format, dedupeKey, payload: { text: content },
+    } };
+    const reply = { ...result, id: 'chat-reply', content: 'Chat 正文', agentMessage: {
+      ...result.agentMessage, executionId: 'chat', agentName: 'Chat', backgroundTaskId: 'chat-turn', format: 'result' as const,
+    } };
+    const note = { ...result, id: 'note', content: '普通后台通知', agentMessage: {
+      ...result.agentMessage, seq: 2, format: 'note' as const, dedupeKey: 'platform:waiting_for_input:turn:0',
+    } };
+    const outerClick = vi.fn();
+    render(
+      <div role="presentation" onClick={outerClick}>
+        <AssistantTurn segments={[result, reply, note].map((item) => ({ kind: 'message', item }))} executionId="chat" working={false} markdownEnabled={false} />
+      </div>,
+    );
+    const toggle = screen.getByRole('button', { name: /第三行详情/ });
+    const preview = screen.getByText(/第三行详情/);
+    const ordinaryReply = screen.getByText('Chat 正文');
+    const ordinaryNote = screen.getByText('普通后台通知');
+    expect(screen.getAllByRole('button')).toEqual([toggle]);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(preview).toHaveClass('line-clamp-2');
+    expect(preview.parentElement).toHaveClass('text-muted-foreground');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/第三行详情/)).not.toHaveClass('line-clamp-2');
+    expect(screen.getByText('Chat 正文')).toBe(ordinaryReply);
+    expect(screen.getByText('普通后台通知')).toBe(ordinaryNote);
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText(/第三行详情/)).toHaveClass('line-clamp-2');
+    expect(outerClick).not.toHaveBeenCalled();
+  });
+
+  it('keeps result links usable in the expanded Markdown', async () => {
+    const url = 'https://example.com/report';
+    const content = `[查看报告](${url})`;
+    const result = { id: 'result', role: 'assistant' as const, content, createdAt: '', agentMessage: {
+      executionId: 'worker', agentName: 'Worker', seq: 1, late: false, format: 'result' as const, payload: { text: content },
+    } };
+    render(<AssistantTurn segments={[{ kind: 'message', item: result }]} executionId="chat" working={false} markdownEnabled />);
+    const toggle = screen.getByRole('button', { name: /查看报告/ });
+    expect(screen.getAllByRole('button')).toEqual([toggle]);
+    fireEvent.click(toggle);
+    const link = await screen.findByText('查看报告', { selector: '[data-streamdown="link"]' });
+    fireEvent.click(link);
+    expect(screen.getByText(url)).toBeVisible();
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(toggle);
+    expect(link).not.toBeInTheDocument();
+    expect(screen.queryByText(url)).not.toBeInTheDocument();
+  });
+
   it('groups concurrent executions separately and renders structured progress instead of prose', () => {
     const message = (id: string, executionId: string, agentName: string, seq: number) => ({ id, role: 'assistant' as const, content: '事件内容', createdAt: '2026-11-13T10:00:00Z', agentMessage: { agentName, executionId, seq, late: false, format: 'note' as const, payload: { text: '事件内容' } } });
     const first = message('one', 'worker-one', 'AgentOne', 1);

@@ -220,12 +220,13 @@ function ReasoningDisclosure({ text }: { text: string }) {
   );
 }
 
-const AssistantTurn = memo(function AssistantTurn({ segments, working, streamingReplyId, contextCompaction, markdownEnabled, regenerable = false, onRegenerate }: {
+const AssistantTurn = memo(function AssistantTurn({ segments, working, streamingReplyId, contextCompaction, markdownEnabled, executionId, regenerable = false, onRegenerate }: {
   segments: TurnSegment[];
   working: boolean;
   streamingReplyId?: string;
   contextCompaction?: AgentExecutionView['contextCompaction'];
   markdownEnabled: boolean;
+  executionId?: string;
   // Only the conversation's latest reply offers regeneration, for the same reason editing is
   // limited to the latest user message: rewinding discards everything after the target message.
   regenerable?: boolean;
@@ -253,7 +254,7 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, streaming
           {segments.map((segment, index) => segment.kind === 'message'
             ? segment.item.agentMessage
               ? agentGroups.get(segment.item.agentMessage.executionId)?.first === segment.item.id
-                ? <details key={segment.item.id} open data-agent-execution-id={segment.item.agentMessage.executionId}><summary className="text-xs text-muted-foreground">{segment.item.agentMessage.agentName}</summary>{agentGroups.get(segment.item.agentMessage.executionId)!.messages.map((message) => <AgentDeliveredMessage key={message.id} message={message} markdownEnabled={markdownEnabled} />)}</details>
+                ? <details key={segment.item.id} open data-agent-execution-id={segment.item.agentMessage.executionId}><summary className="text-xs text-muted-foreground">{segment.item.agentMessage.agentName}</summary>{agentGroups.get(segment.item.agentMessage.executionId)!.messages.map((message) => <AgentDeliveredMessage key={message.id} message={message} markdownEnabled={markdownEnabled} executionId={executionId} />)}</details>
                 : null
               : segment.item.progressReport
               ? <ProgressReportCard key={segment.item.id} message={segment.item} report={segment.item.progressReport} streaming={working && index === segments.length - 1} markdownEnabled={markdownEnabled} />
@@ -274,7 +275,7 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, streaming
       </div>
     </Message>
   );
-}, (left, right) => left.working === right.working && left.streamingReplyId === right.streamingReplyId && left.contextCompaction === right.contextCompaction && left.markdownEnabled === right.markdownEnabled && left.regenerable === right.regenerable && sameSegments(left.segments, right.segments));
+}, (left, right) => left.working === right.working && left.streamingReplyId === right.streamingReplyId && left.contextCompaction === right.contextCompaction && left.markdownEnabled === right.markdownEnabled && left.executionId === right.executionId && left.regenerable === right.regenerable && sameSegments(left.segments, right.segments));
 
 // Expansion is one shared choice for the whole conversation: every progress card follows it,
 // so a later periodic report keeps the reader's current selection. The owner resets it to the
@@ -299,11 +300,39 @@ function ProgressReportCard({ report, streaming }: {
   </div>;
 }
 
-function AgentDeliveredMessage({ message, markdownEnabled }: { message: TranscriptMessage; markdownEnabled: boolean }) {
+function BackgroundAgentResult({ content, markdownEnabled }: { content: string; markdownEnabled: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const textId = useId();
+  return (
+    <div role="presentation" className="relative text-muted-foreground" onClick={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-labelledby={textId}
+        className={cn('absolute inset-0 w-full cursor-pointer', focusRingInset)}
+        onClick={() => setExpanded((value) => !value)}
+      />
+      {expanded ? (
+        // Leave Markdown links and image previews interactive when the row is expanded.
+        <div id={textId} className="pointer-events-none relative [&_:is(a,button,[role=button])]:pointer-events-auto">
+          <MessageResponse content={content} enabled={markdownEnabled} />
+        </div>
+      ) : <span id={textId} className="pointer-events-none relative line-clamp-2 whitespace-pre-wrap break-words leading-6">{content}</span>}
+    </div>
+  );
+}
+
+function AgentDeliveredMessage({ message, markdownEnabled, executionId }: { message: TranscriptMessage; markdownEnabled: boolean; executionId?: string }) {
   const event = message.agentMessage!;
+  // Automatic terminal reports were stored as notes, including historical failure reports.
+  const backgroundResult = event.executionId !== executionId && (
+    event.format === 'result' ||
+    event.format === 'note' && /^platform:(completed|failed|cancelled):/.test(event.dedupeKey ?? '')
+  );
   return <div data-agent-execution-id={event.executionId} data-reply-to={event.replyTo} className="min-w-0">
     {message.progressReport ? <ProgressReportCard message={message} report={message.progressReport} streaming={false} markdownEnabled={markdownEnabled} />
       : event.format === 'question' ? <AskedQuestion text={message.content} />
+      : backgroundResult ? <BackgroundAgentResult content={message.content} markdownEnabled={markdownEnabled} />
       : <MessageResponse content={message.content} enabled={markdownEnabled} />}
   </div>;
 }
