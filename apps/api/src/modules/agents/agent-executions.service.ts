@@ -1143,6 +1143,7 @@ export class AgentExecutionsService implements OnModuleInit {
     ].filter(Boolean).join('\n\n');
     const abortController = new AbortController();
     this.activeModelRequests.set(executionId, abortController);
+    let heldReply: Extract<AgentExecutionEventData, { kind: 'message_delta' }> | undefined;
 
     try {
       await this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running')));
@@ -1168,6 +1169,19 @@ export class AgentExecutionsService implements OnModuleInit {
       const deliveredTexts = deliveries.map((message) => message.content.trim());
       let pendingText = '';
       let textReleased = false;
+      const streamReply = async (delta: string) => {
+        if (!delta) return;
+        const event = { kind: 'message_delta' as const, messageId: streamedMessageId, delta };
+        if (agent.id !== CHAT_AGENT_ID) return this.persistEvent(executionId, event);
+        // Keep the most recent chunk so the final visible text can arrive with its end marker.
+        const previous = heldReply;
+        if (previous && (!delta.trim() || !previous.delta.trim())) {
+          heldReply = { ...event, delta: previous.delta + delta };
+          return;
+        }
+        heldReply = event;
+        if (previous) await this.persistEvent(executionId, previous);
+      };
       const diagnosticCalls = agent.id === CHAT_AGENT_ID ? await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.skillId, protectedPlatformSkillIds(workspace.id)), eq(agentToolCalls.scriptPath, 'scripts/inspect-chat-conversation.mjs'), eq(agentToolCalls.status, 'completed'))) : [];
       let modelMessagesBeforeInference = normalizeAgentModelMessages(execution.modelMessages);
       if (JSON.stringify(modelMessagesBeforeInference) !== JSON.stringify(execution.modelMessages)) {
@@ -1206,12 +1220,12 @@ export class AgentExecutionsService implements OnModuleInit {
         }, abortSignal: abortController.signal,
         onTextDelta: async (delta) => {
           if (deliveredResultBeforeStep) return;
-          if (textReleased) return this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta });
+          if (textReleased) return streamReply(delta);
           pendingText += delta;
           // Hold a possible echo until it differs, so a delivered update never flashes twice.
           if (deliveredTexts.some((text) => text.startsWith(pendingText.trim()))) return;
           const released = pendingText; pendingText = ''; textReleased = true;
-          await this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta: released });
+          await streamReply(released);
         },
         onReasoningDelta: (delta) => deliveredResultBeforeStep ? Promise.resolve() : this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
@@ -1224,11 +1238,14 @@ export class AgentExecutionsService implements OnModuleInit {
       const responseText = normalizeAssistantMessage(result.text);
       if (toolBudgetExhausted && result.toolCalls.length > 0) throw new Error('The Agent reached its maximum tool rounds for this turn.');
       const currentExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
-      if (currentExecution.status !== 'running') return this.toView(currentExecution);
+      if (abortController.signal.aborted || currentExecution.status !== 'running') {
+        if (heldReply) await this.persistEvent(executionId, heldReply);
+        return this.toView(currentExecution);
+      }
       const currentDeliveries = turnChatDeliveries(currentExecution, task?.id);
       const deliveredResult = currentDeliveries.some((message) => message.agentMessage?.format === 'result');
       const duplicateReply = deliveredResult || currentDeliveries.some((message) => message.content.trim() === responseText.trim());
-      if (pendingText && !duplicateReply) await this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta: pendingText });
+      if (pendingText && !duplicateReply) await streamReply(pendingText);
       if (!responseText && !deliveredResult && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       const finalMessages = patchExecutionMessages(persistedModelState, [...modelMessagesBeforeInference, ...result.responseMessages]);
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
@@ -1350,6 +1367,12 @@ export class AgentExecutionsService implements OnModuleInit {
         }
       });
       if (turnUpdated) {
+        if (agent.id === CHAT_AGENT_ID && responseText && !duplicateReply) {
+          await this.persistEvent(executionId, {
+            kind: 'message_delta', messageId: streamedMessageId, delta: heldReply?.delta ?? responseText, finalText: responseText,
+          });
+          heldReply = undefined;
+        }
         for (const callId of [...immediateCallIds, ...runningCallIds, ...settledCallIds]) {
           const [call] = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, callId)).limit(1);
           if (call) await this.persistEvent(executionId, { kind: 'tool_call', call: toToolCallView(call) });
@@ -1401,6 +1424,9 @@ export class AgentExecutionsService implements OnModuleInit {
       // 'running' for the new turn. Without this check, the aborted request's own catch block
       // would still run and mark that new turn 'failed' out from under it, even though nothing
       // about the new turn failed.
+      if (heldReply) {
+        await this.persistEvent(executionId, heldReply).catch((cause) => this.logger.warn(String(cause)));
+      }
       if (abortController.signal.aborted) return this.toView(await this.loadExecution(workspace.id, execution.agentId, executionId));
       const failure = executionFailure(error);
       this.logger.warn(`Agent execution ${executionId} failed: phase=${failure.phase} code=${failure.code} source=${executionFailureSource(error)}: ${failure.message}`);
@@ -2488,7 +2514,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const task = owner ? latestChatBackgroundTask(this.db, owner.workspaceId, executionId) : undefined;
       if (task) data = { ...data, taskId: task.id };
     }
-    if (data.kind === 'message_delta') {
+    if (data.kind === 'message_delta' && data.finalText === undefined) {
       let batch = this.textBatches.get(executionId);
       if (!batch) {
         batch = new StreamBatch(

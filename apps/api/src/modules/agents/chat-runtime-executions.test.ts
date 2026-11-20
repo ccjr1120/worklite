@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
+import type { AgentExecutionEvent } from '@worklite/contracts';
 import { agents, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
@@ -42,6 +43,37 @@ async function settled(id: string) {
 }
 
 describe('Chat', () => {
+  it('sends the last Chat text with its end marker before publishing the completed snapshot', async () => {
+    await setup();
+    let finishReply!: () => void;
+    const pendingReply = new Promise<void>((resolve) => { finishReply = resolve; });
+    const events: AgentExecutionEvent[] = [];
+    const unsubscribe = executions.subscribe((event) => events.push(event));
+    gateway.generateAgentStep.mockImplementationOnce(async (step) => {
+      await step.onTextDelta('  ');
+      await step.onTextDelta('第一段');
+      await step.onTextDelta('，第二段。');
+      await step.onTextDelta('\n');
+      await pendingReply;
+      return reply('  第一段，第二段。\n');
+    });
+    try {
+      const first = await executions.create(request, 'personal', chat, { message: '你好' });
+      await vi.waitFor(() => {
+        expect(events.flatMap(({ data }) => data.kind === 'message_delta' ? [data.delta] : [])).toEqual(['  第一段']);
+      });
+      finishReply();
+      await settled(first.id);
+      const finalIndex = events.findIndex(({ data }) => data.kind === 'message_delta' && data.finalText !== undefined);
+      expect(events[finalIndex]?.data).toMatchObject({ delta: '，第二段。\n', finalText: '  第一段，第二段。\n' });
+      expect(events.findIndex(({ data }) => data.kind === 'snapshot' && data.execution.status === 'completed')).toBeGreaterThan(finalIndex);
+      expect(events.flatMap(({ data }) => data.kind === 'message_delta' ? [data.delta] : []).join('')).toBe('  第一段，第二段。\n');
+    } finally {
+      finishReply();
+      unsubscribe();
+    }
+  });
+
   it('captures the main prompt without injecting transport identity', async () => {
     await setup();
     db.update(agents).set({ systemPrompt: 'Single configured prompt.' }).where(eq(agents.id, chat)).run();

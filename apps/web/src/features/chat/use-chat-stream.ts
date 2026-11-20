@@ -89,22 +89,27 @@ export function useChatStream(executionId: string | null, enabled: boolean, onEv
   return { state, attempt, maxAttempts: RETRY_DELAYS.length, retry, cancel };
 }
 
-export function mergeChatSnapshot(current: AgentExecutionView | null, next: AgentExecutionView | null, persistedIds: ReadonlySet<string> = new Set()) {
+export type ChatStreamExecution = AgentExecutionView & { streamingReplyId?: string };
+
+export function mergeChatSnapshot(current: ChatStreamExecution | null, next: AgentExecutionView | null, persistedIds: ReadonlySet<string> = new Set()): ChatStreamExecution | null {
   if (!current || !next || current.id !== next.id) return next;
   if (next.updatedAt < current.updatedAt) return current;
   const ids = new Set(next.messages.map((entry) => entry.id));
-  return { ...next, messages: [...next.messages, ...current.messages.filter((entry) => entry.role === 'assistant' && !ids.has(entry.id) && !persistedIds.has(entry.id))] };
+  const drafts = current.messages.filter((entry) => entry.role === 'assistant' && !ids.has(entry.id) && !persistedIds.has(entry.id));
+  const streamingReplyId = next.status === 'running' && drafts.some((entry) => entry.id === current.streamingReplyId) ? current.streamingReplyId : undefined;
+  return { ...next, messages: [...next.messages, ...drafts], streamingReplyId };
 }
 
 // Snapshot/REST messages are already persisted in full. Their earlier replayed deltas
 // must never be appended again, even when a polling response arrived before the SSE snapshot.
-export function applyChatStreamEvent(current: AgentExecutionView | null, event: AgentExecutionEvent, persistedIds: Set<string>): AgentExecutionView | null {
+export function applyChatStreamEvent(current: ChatStreamExecution | null, event: AgentExecutionEvent, persistedIds: Set<string>): ChatStreamExecution | null {
   const data = event.data;
   if (data.kind === 'snapshot') {
     for (const message of data.execution.messages) persistedIds.add(message.id);
     return mergeChatSnapshot(current, data.execution, persistedIds);
   }
   if (!current) return current;
+  if (data.kind === 'status' && data.status !== 'running' && current.streamingReplyId) return { ...current, streamingReplyId: undefined };
   if (data.kind === 'background_task') return data.task.kind !== 'agent' && data.task.executionId === current.id ? { ...current, backgroundTask: data.task } : current;
   if (data.kind === 'context_compaction') return data.progress.userMessageId === current.messages.filter((item) => item.role === 'user').at(-1)?.id ? { ...current, contextCompaction: data.progress } : current;
   if (data.kind === 'agent_message') {
@@ -116,10 +121,13 @@ export function applyChatStreamEvent(current: AgentExecutionView | null, event: 
   if (data.kind === 'message_delta' && !persistedIds.has(data.messageId)) {
     const existing = current.messages.find((item) => item.id === data.messageId);
     const presentation = data.progressReport ? { progressReport: data.progressReport } : {};
+    const content = data.finalText ?? (existing?.content ?? '') + data.delta;
     const messages = existing
-      ? current.messages.map((item) => item.id === data.messageId ? { ...item, content: item.content + data.delta, ...presentation } : item)
-      : [...current.messages, { id: data.messageId, role: 'assistant' as const, content: data.delta, createdAt: event.createdAt, ...presentation }];
-    return { ...current, messages };
+      ? current.messages.map((item) => item.id === data.messageId ? { ...item, content, ...presentation } : item)
+      : [...current.messages, { id: data.messageId, role: 'assistant' as const, content, createdAt: event.createdAt, ...presentation }];
+    const streamingReplyId = data.finalText === undefined ? data.messageId
+      : current.streamingReplyId === data.messageId ? undefined : current.streamingReplyId;
+    return { ...current, messages, streamingReplyId };
   }
   return current;
 }

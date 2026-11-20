@@ -29,7 +29,7 @@ import { RunningTasks } from './running-tasks';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CHAT_AGENT_ID, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND } from '@worklite/contracts';
-import { applyChatStreamEvent, mergeChatSnapshot, useChatStream } from './use-chat-stream';
+import { applyChatStreamEvent, mergeChatSnapshot, useChatStream, type ChatStreamExecution } from './use-chat-stream';
 import { AgentInvocationMessage, AssistantTurn, buildTimeline, CancelledNote, FailureNote, ProgressReportExpansionContext, QuestionNote, QueueRows, SummaryDivider, TranscriptSkeleton, UserMessage } from './transcript';
 
 const INCOMPLETE_SKILL_REQUEST = 'The model returned an incomplete Skill request. Its JSON ended before the request was complete.';
@@ -111,7 +111,7 @@ function ChatWorkspace() {
     return execution;
   }, [dispatchRequest, workspaceSlug]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [execution, setExecution] = useState<AgentExecutionView | null>(null);
+  const [execution, setExecution] = useState<ChatStreamExecution | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<(AgentView & { continuation?: { executionId: string; runId: string } }) | null>(null);
   const [draft, setDraft] = useState(() => readChatDraft(selectedConversationId) ?? conversationDrafts.get(selectedConversationId ?? 'new')?.draft ?? '');
   const [settingsOpen, setSettingsOpen] = useState(locationSearch.view === 'channels' || locationSearch.view === 'configuration' || locationSearch.view === 'memories');
@@ -951,7 +951,7 @@ function ChatWorkspace() {
                     switch (entry.kind) {
                       case 'user': return <UserMessage key={entry.item.id} message={entry.item} editable={rewindable} onEdit={(messageId, text) => void rewindExecution(messageId, text)} />;
                       case 'summaryDivider': return <SummaryDivider key={entry.item.id} label={t('assistant:summarize.divider')} message={entry.item} />;
-                      case 'assistant': return <AssistantTurn key={entry.segments[0].item.id} segments={entry.segments} working={showWorkingInLastTurn && index === visibleTimeline.length - 1} contextCompaction={visibleExecution?.contextCompaction} markdownEnabled regenerable={rewindable} onRegenerate={(messageId) => void rewindExecution(messageId)} />;
+                      case 'assistant': return <AssistantTurn key={entry.segments[0].item.id} segments={entry.segments} streamingReplyId={running ? visibleExecution?.streamingReplyId : undefined} working={showWorkingInLastTurn && index === visibleTimeline.length - 1} contextCompaction={visibleExecution?.contextCompaction} markdownEnabled regenerable={rewindable} onRegenerate={(messageId) => void rewindExecution(messageId)} />;
                       case 'agentInvocation': return <AgentInvocationMessage key={entry.call.id} call={entry.call} />;
                       case 'task': return <TaskCard key={entry.submission.id} submission={entry.submission} />;
                       case 'workflowRun': return null;

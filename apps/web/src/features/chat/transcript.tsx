@@ -219,9 +219,10 @@ function ReasoningDisclosure({ text }: { text: string }) {
   );
 }
 
-const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCompaction, markdownEnabled, regenerable = false, onRegenerate }: {
+const AssistantTurn = memo(function AssistantTurn({ segments, working, streamingReplyId, contextCompaction, markdownEnabled, regenerable = false, onRegenerate }: {
   segments: TurnSegment[];
   working: boolean;
+  streamingReplyId?: string;
   contextCompaction?: AgentExecutionView['contextCompaction'];
   markdownEnabled: boolean;
   // Only the conversation's latest reply offers regeneration, for the same reason editing is
@@ -231,6 +232,9 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCo
 }) {
   const { t } = useTranslation('assistant');
   const lastMessageSegment = [...segments].reverse().find((segment) => segment.kind === 'message');
+  const streaming = segments.some((segment) => segment.kind === 'message' && segment.item.id === streamingReplyId);
+  const showWorkingNote = working && !streaming && (contextCompaction?.status === 'running' || segments.at(-1)?.kind !== 'message');
+  const active = streaming || showWorkingNote;
   const agentGroups = new Map<string, { first: string; messages: TranscriptMessage[] }>();
   for (const segment of segments) {
     if (segment.kind !== 'message' || !segment.item.agentMessage) continue;
@@ -241,8 +245,8 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCo
   return (
     <Message from="assistant" aria-label={t('speaker.assistant')} className="wl-enter group">
       <div className="grid min-w-0 w-full grid-cols-[2rem_minmax(0,1fr)] items-start gap-3">
-        <span className={cn('mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface shadow-xs transition-shadow duration-[200ms]', working && 'wl-live-glow border-transparent')}>
-          <MessageSquareText className={cn('size-4 transition-colors duration-[200ms]', working ? 'text-brand' : 'text-muted-foreground')} aria-hidden="true" />
+        <span className={cn('mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface shadow-xs transition-shadow duration-[200ms]', active && 'wl-live-glow border-transparent')}>
+          <MessageSquareText className={cn('size-4 transition-colors duration-[200ms]', active ? 'text-brand' : 'text-muted-foreground')} aria-hidden="true" />
         </span>
         <MessageContent className="min-w-0 w-full pt-1 [&>:first-child]:mt-0">
           {segments.map((segment, index) => segment.kind === 'message'
@@ -254,12 +258,12 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCo
               ? <ProgressReportCard key={segment.item.id} message={segment.item} report={segment.item.progressReport} streaming={working && index === segments.length - 1} markdownEnabled={markdownEnabled} />
               : <div key={segment.item.id}>
                   {segment.item.reasoning ? <ReasoningDisclosure text={segment.item.reasoning} /> : null}
-                  <MessageResponse content={segment.item.content} enabled={markdownEnabled} className={working && index === segments.length - 1 ? 'wl-caret' : undefined} />
+                  <MessageResponse content={segment.item.content} enabled={markdownEnabled} className={segment.item.id === streamingReplyId ? 'wl-caret' : undefined} />
                 </div>
             : segment.kind === 'question'
               ? <AskedQuestion key={segment.item.id} text={segment.text} />
               : <ToolCallPanel key={segment.item.id} call={segment.item} />)}
-          {working && (contextCompaction?.status === 'running' || segments[segments.length - 1]?.kind !== 'message') ? <WorkingNote contextCompaction={contextCompaction} /> : null}
+          {showWorkingNote ? <WorkingNote contextCompaction={contextCompaction} /> : null}
           {regenerable && !working && lastMessageSegment?.kind === 'message' ? (
             <Button type="button" variant="ghost" size="compact" className="mt-1 h-6 px-1.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRegenerate?.(lastMessageSegment.item.id)}>
               <RefreshCw className="size-3" aria-hidden="true" />{t('edit.regenerate')}
@@ -269,7 +273,7 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, contextCo
       </div>
     </Message>
   );
-}, (left, right) => left.working === right.working && left.contextCompaction === right.contextCompaction && left.markdownEnabled === right.markdownEnabled && left.regenerable === right.regenerable && sameSegments(left.segments, right.segments));
+}, (left, right) => left.working === right.working && left.streamingReplyId === right.streamingReplyId && left.contextCompaction === right.contextCompaction && left.markdownEnabled === right.markdownEnabled && left.regenerable === right.regenerable && sameSegments(left.segments, right.segments));
 
 // Expansion is one shared choice for the whole conversation: every progress card follows it,
 // so a later periodic report keeps the reader's current selection. The owner resets it to the

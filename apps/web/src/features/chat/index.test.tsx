@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chatSuggestionContext, type AgentExecutionView, type AgentRunDetailView, type AgentToolCallView, type AgentView, type ChatConversation, type ChatSuggestionResponse } from '@worklite/contracts';
+import { chatSuggestionContext, type AgentExecutionEvent, type AgentExecutionView, type AgentRunDetailView, type AgentToolCallView, type AgentView, type ChatConversation, type ChatSuggestionResponse } from '@worklite/contracts';
 import '@/i18n/config';
 import { api } from '@/api/client';
 import { LocaleProvider } from '@/components/locale-provider';
@@ -81,6 +81,41 @@ async function mountSuggestedChat(deferred?: Promise<ChatSuggestionResponse>) {
   }
   return { input, execution, sidebar, suggest, dispatch, snapshot };
 }
+
+it('replaces the working note at the first reply chunk and clears the caret with the final text before the snapshot', async () => {
+  const id = 'streamed-chat';
+  const createdAt = '2026-11-10T00:00:00Z';
+  const execution = {
+    id, agentId: 'agt_system_helper_chat', status: 'running', conversationStatus: 'running', phase: 'model',
+    errorCode: null, executionAuthorization: null, pendingQuestion: null, plan: [], error: null, contextDropped: 0,
+    createdAt, updatedAt: createdAt, toolCalls: [], messages: [{ id: 'user', role: 'user', content: '你好', createdAt }],
+  } satisfies AgentExecutionView;
+  vi.stubGlobal('EventSource', SuggestionEvents);
+  vi.mocked(api.chatConversation).mockResolvedValue({
+    conversation: { ...latest, id, executionId: id, status: 'running' }, execution, submissions: [], pendingReceipts: [],
+  });
+  window.localStorage.setItem('worklite.chat.selected', id);
+  mount();
+  expect(await screen.findByText('正在处理...')).toBeInTheDocument();
+
+  let sequence = 0;
+  const deliver = (data: AgentExecutionEvent['data']) => act(() => {
+    SuggestionEvents.latest.onmessage?.({ data: JSON.stringify({ executionId: id, sequence: ++sequence, createdAt: '2026-11-10T00:00:01Z', data }) });
+  });
+
+  deliver({ kind: 'message_delta', messageId: 'reply', delta: '第一段' });
+  expect(screen.queryByText('正在处理...')).toBeNull();
+  const partial = screen.getByText('第一段');
+  expect(partial.closest('.wl-caret')).toBeInTheDocument();
+  expect(partial.closest('[aria-label="Chat"]')?.querySelector('.wl-live-glow')).toBeInTheDocument();
+
+  deliver({ kind: 'message_delta', messageId: 'reply', delta: '，第二段。', finalText: '第一段，第二段。' });
+  const reply = screen.getByText('第一段，第二段。');
+  expect(reply.closest('.wl-caret')).toBeNull();
+  expect(reply.closest('[aria-label="Chat"]')?.querySelector('.wl-live-glow')).toBeFalsy();
+  expect(screen.queryByText('正在处理...')).toBeNull();
+  expect(api.chatConversation).toHaveBeenCalledTimes(1);
+});
 
 describe('Chat placeholder suggestions', () => {
   it('offers an opening prompt in a new conversation without calling the conversation API', async () => {
