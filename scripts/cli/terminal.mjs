@@ -52,7 +52,7 @@ export class ChatTerminal {
     this.bannerSettings = { output, env, noColor: noColor || plain };
     this.tail = ''; this.pending = ''; this.busy = false; this.active = false; this.closed = false;
     this.replyText = new ReplyText();
-    this.onLine = () => {}; this.onInterrupt = () => {}; this.onClose = () => {};
+    this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
   }
   paint(text, code) { return this.color ? `\x1b[${code}m${text}\x1b[0m` : text; }
   label() { return this.busy ? '… > ' : '> '; }
@@ -126,6 +126,13 @@ export class ChatTerminal {
     this.rl.cursor = cursor + clean.length;
     this.redraw();
   }
+  restoreDraft(text) {
+    this.erase();
+    this.rl.historyIndex = -1;
+    this.rl.line += (this.rl.line ? '\n' : '') + terminalText(text);
+    this.rl.cursor = this.rl.line.length;
+    this.redraw();
+  }
   clearDraft() { this.erase(); this.rl.line = ''; this.rl.cursor = 0; this.redraw(); }
   start() {
     if (!this.rich) {
@@ -154,7 +161,10 @@ export class ChatTerminal {
       if (this.pasting) { this.paste += text || ''; return; }
       if (key.name === 'f1') { this.onLine('/help'); return; }
       if (key.ctrl && key.name === 'c') { this.onInterrupt(); return; }
-      if (key.name === 'escape' && !this.rl.line) { if (this.busy) this.onInterrupt(); return; }
+      if (key.name === 'escape') {
+        if (this.onEscape()) return;
+        if (!this.rl.line) { if (this.busy) this.onInterrupt(); return; }
+      }
       if (key.ctrl && key.name === 'd' && !this.rl.line) { this.onClose(); return; }
       if ((key.ctrl && key.name === 'j') || (['return', 'enter'].includes(key.name) && (key.shift || key.meta))) { this.insert('\n'); return; }
       if (['return', 'enter'].includes(key.name)) {

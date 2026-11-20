@@ -369,6 +369,20 @@ test('question choices render once and selected answers use the existing channel
   mockInput.pressArrow('down'); mockInput.pressEnter(); expect(lines).toEqual(['2']); expect(ui.mode).toBeNull();
 }));
 
+test('Escape restores queued text to the composer without submitting or interrupting', () => screen(async ({ mockInput, ui, lines }) => {
+  let interrupts = 0;
+  ui.onInterrupt = () => interrupts++;
+  ui.onEscape = () => { ui.restoreDraft('排队消息\n第二行'); return true; };
+  ui.setText('已有草稿');
+  // The run is between model calls, so the UI does not show the busy indicator.
+  mockInput.pressEscape(); await delay(80);
+  expect(ui.editor.plainText).toBe('已有草稿\n排队消息\n第二行');
+  expect(lines).toEqual([]);
+  expect(interrupts).toBe(0);
+  mockInput.pressEnter();
+  expect(lines).toEqual(['已有草稿\n排队消息\n第二行']);
+}));
+
 test('session picker filters titles, selects by stable id and restores drafts on Escape', () => screen(async ({ ui, mockInput }) => {
   let selected = null; ui.setText('未发送草稿');
   const page = { items: [{ id: 'one', title: '修复登录' }, { id: 'two', title: '设计 CLI' }] };

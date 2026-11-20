@@ -76,7 +76,8 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let coders = [], coderSelection = [];
   let modelChoices = [], modelInfoUpdated = false;
-  let page, search = '', queue = new MessageQueue(), delivering = false, queuePaused = false;
+  let page, search = '', queue = new MessageQueue(), delivering, withdrawing = false, queuePaused = false;
+  queue.reconcile(conversation.view);
   let finish, exitCode = 0;
   const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`Error: ${readableError(error).message}`);
@@ -152,14 +153,16 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     watch(reference.afterSequence || 0);
   };
   // Serialize only transport, not user input. The server queue owns actual consumption.
-  const deliverQueue = async () => {
-    if (delivering || operation || sending || exiting || queuePaused || !conversation.id) return;
+  const deliverQueue = () => {
+    if (delivering || withdrawing || operation || sending || exiting || queuePaused || !conversation.id) return;
     if (!['running', 'completed'].includes(conversation.view?.status) || conversation.view?.pendingQuestion) return;
-    delivering = true;
-    const currentQueue = queue, id = conversation.id;
-    try {
-      for (const entry of currentQueue.pending) {
-        if (exiting || queuePaused || queue !== currentQueue || conversation.id !== id) break;
+    const currentQueue = queue, id = conversation.id, pending = queue.pending;
+    if (!pending.length) return;
+    delivering = (async () => {
+      for (const entry of pending) {
+        if (exiting || withdrawing || queuePaused || queue !== currentQueue || conversation.id !== id) break;
+        if (currentQueue.entries.get(entry.id)?.status !== 'queued') continue;
+        entry.attempted = true;
         try {
           const view = await conversation.queue(entry, signal);
           if (queue !== currentQueue || exiting || conversation.id !== id) break;
@@ -175,10 +178,50 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           try { queue.reconcile(await conversation.refresh(signal)); } catch { /* Keep the receipt and its stable ID. */ }
           if (queuePaused) { showQueue(); break; }
           if (queue.entries.get(entry.id)?.status !== 'queued') { showQueue(); watch(); continue; }
+          entry.deliveryUnconfirmed = !error.status || error.status >= 500;
           entry.error = readableError(error).message; queuePaused = true; showQueue(); break;
         }
       }
-    } finally { delivering = false; if (queue.pending.length && !queuePaused) void deliverQueue(); }
+    })().finally(() => {
+      delivering = undefined;
+      void deliverQueue();
+    });
+    return delivering;
+  };
+  const withdrawQueued = async (entry) => {
+    const currentQueue = queue, id = conversation.id;
+    withdrawing = true;
+    try {
+      let view;
+      if (entry.attempted || entry.status === 'delivered') {
+        // Let an in-flight POST settle before trying to withdraw the same ID.
+        await delivering;
+        if (exiting || queue !== currentQueue || conversation.id !== id) return;
+        if (queue.entries.get(entry.id)?.status === 'consumed') throw new CliError('This queued message has already started.');
+        try { view = await conversation.removeQueuedMessage(entry.id, signal); }
+        catch (error) {
+          // A lost response or a queue boundary may race the removal. Read the persisted ID before restoring a draft.
+          view = await conversation.readSession(id, signal);
+          if (exiting || queue !== currentQueue || conversation.id !== id) return;
+          queue.reconcile(view); showQueue();
+          if (view.messages.some((message) => message.id === entry.id) || queue.entries.get(entry.id)?.status === 'consumed') {
+            throw new CliError('This queued message has already started.');
+          }
+          const current = queue.entries.get(entry.id);
+          if (view.queuedMessages?.some((message) => message.id === entry.id) || (error.status && error.status !== 409)) throw error;
+          if (current.status === 'queued' && current.deliveryUnconfirmed) {
+            throw new CliError('Queue delivery is unconfirmed. Could not safely restore this message.');
+          }
+        }
+        if (exiting || queue !== currentQueue || conversation.id !== id) return;
+      }
+      const retrying = Boolean(queue.entries.get(entry.id)?.error);
+      queue.withdraw(entry.id);
+      queue.reconcile(view); showQueue();
+      if (retrying) queuePaused = false;
+      terminal.restoreDraft(entry.text);
+    } catch (error) { if (!exiting) warn(error); }
+    finally { withdrawing = false; void deliverQueue(); }
   };
   const showSessions = async (cursor) => {
     page = await listSessions(conversation.client, { search, cursor, signal });
@@ -233,7 +276,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (command === '/reload') { exitCode = RELOAD_EXIT_CODE; exit(); return; }
     if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
-    if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; input history is kept for this process.'); return; }
+    if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; input history is kept for this process.'); return; }
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     if (!command && (operation || sending || busy || isBusy(conversation.view) || queue.pending.length && !conversation.view?.pendingQuestion)) {
@@ -245,6 +288,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       queuePaused = false; await deliverQueue(); return;
     }
     if (operation || delivering && command) { terminal.print('Previous command is still running. Please wait.'); return; }
+    if (withdrawing && ['/new', '/resume'].includes(command)) { terminal.print('Queued message removal is still running. Please wait.'); return; }
     if (['/new', '/resume'].includes(command) && queue.pending.length) {
       terminal.print('Undelivered messages remain in queue. Run /retry or /cancel before switching sessions.'); return;
     }
@@ -315,6 +359,13 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     } catch (error) { if (!signal.aborted && !exiting) { setBusy(isBusy(conversation.view)); warn(error); } }
     finally { operation = false; void deliverQueue(); }
   };
+  terminal.onEscape = () => {
+    if (withdrawing) return true;
+    const entry = queue.latest;
+    if (!entry) return false;
+    void withdrawQueued(entry);
+    return true;
+  };
   terminal.onInterrupt = async (explicit = false) => {
     if (!explicit && terminal.rl?.line) { terminal.clearDraft(); return; }
     if (!explicit && Date.now() - lastInterrupt < 1000) { exit(); return; }
@@ -336,6 +387,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     transcript = makeTranscript();
     if (conversation.view) { terminal.print('Resumed previous session.'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
     terminal.start();
+    if (queue.latest) showQueue();
     if (terminal.setModelInfo) {
       void conversation.client.request(chatAgentPath, { signal, timeout: 5000 })
         .then((agent) => { if (!modelInfoUpdated && !exiting) terminal.setModelInfo(agent); }).catch(() => {});

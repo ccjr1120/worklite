@@ -135,6 +135,9 @@ export class Conversation {
     return this.client.request(`${executionPath(this.id)}/messages`, { method: 'POST', signal,
       body: JSON.stringify({ message: entry.text, mode: 'steering', messageId: entry.id.slice('queued_'.length) }) });
   }
+  async removeQueuedMessage(id, signal) {
+    return this.client.request(`${executionPath(this.id)}/queued-messages/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+  }
   async cancel(signal) {
     if (!this.id) return;
     this.view = await this.client.request(`${executionPath(this.id)}/cancel`, { method: 'POST', signal, timeout: 5000 });

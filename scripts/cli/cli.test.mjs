@@ -21,7 +21,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, removeQueuedMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -52,6 +52,14 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     if (request.url === '/api/chat/conversations/chat-1') {
       if (getError) return json(response, { message: 'missing' }, getError);
       return json(response, { conversation: { state: 'active' }, execution: (streamed && final || !dispatched && final?.beforeSend) ? final : initial });
+    }
+    if (request.method === 'DELETE' && request.url.includes('/queued-messages/')) {
+      const id = decodeURIComponent(request.url.split('/').at(-1));
+      if (removeQueuedMessage) return removeQueuedMessage(id, response);
+      const index = initial.queuedMessages?.findIndex((entry) => entry.id === id) ?? -1;
+      if (index === -1) return json(response, { message: 'Already started or removed.' }, 409);
+      initial.queuedMessages.splice(index, 1);
+      return json(response, initial);
     }
     if (request.url.endsWith('/messages') && queueMessage) return queueMessage(JSON.parse(body), response);
     if (request.url.includes('/events?')) {
@@ -696,6 +704,101 @@ test('interactive transport buffers during the first dispatch and queue delivery
   assert.doesNotMatch(ui.text(), /Consumed/);
   ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.includes('afterSequence=11')));
   assert.doesNotMatch(ui.text(), /Previous command is still running|Replying/);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('Escape withdraws the newest delivered message and preserves the existing draft', async (t) => {
+  const first = { id: 'queued_first', message: '第一条' };
+  const second = { id: 'queued_second', message: '第二条\n继续' };
+  const initial = view('running', [], { phase: 'model', queuedMessages: [first, second] });
+  const f = await fixture(t, { initial, disconnect: true });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  const escape = () => ui.key('\x1b', 'escape');
+  await waitFor(() => f.eventRequests.length > 0);
+  ui.key('草稿');
+  escape();
+  await waitFor(() => ui.terminal.rl.line === '草稿\n第二条\n继续');
+  assert.deepEqual(initial.queuedMessages, [first]);
+  assert.equal(ui.terminal.queueRows.has(second.id), false);
+  // An older snapshot must not make the withdrawn message available again.
+  f.emit(event(11, { kind: 'snapshot', execution: { ...initial, queuedMessages: [first, second] } }));
+  escape();
+  await waitFor(() => ui.terminal.rl.line === '草稿\n第二条\n继续\n第一条');
+  assert.equal(ui.terminal.queueRows.size, 0);
+  escape(); // A nonempty draft still protects the active execution when the queue is empty.
+  assert.deepEqual(f.calls.filter((call) => call.method === 'DELETE').map((call) => call.path.split('/').at(-1)), [second.id, first.id]);
+  assert.equal(f.calls.some((call) => /\/(cancel|dispatch|messages)$/.test(call.path)), false);
+  ui.terminal.clearDraft();
+  escape();
+  await waitFor(() => ui.text().includes('Stopped.'));
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/cancel')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('Escape restores a message buffered during the first dispatch without sending it', async (t) => {
+  const f = await fixture(t, { dispatchDelay: 80, disconnect: true });
+  const ui = await interactiveFixture(t, f);
+  ui.line('first'); ui.line('buffered');
+  ui.key('\x1b', 'escape');
+  assert.equal(ui.terminal.rl.line, 'buffered');
+  await waitFor(() => f.eventRequests.length > 0);
+  assert.equal(f.calls.some((call) => /\/(cancel|messages)$/.test(call.path) || call.method === 'DELETE'), false);
+  ui.terminal.clearDraft();
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('Escape waits for an in-flight queue POST before withdrawing the same ID', async (t) => {
+  const initial = view('running', [], { queuedMessages: [] });
+  let release;
+  const f = await fixture(t, { initial, disconnect: true, queueMessage: async (body, response) => {
+    await new Promise((resolve) => { release = resolve; });
+    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message });
+    json(response, initial);
+  } });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  ui.line('in flight');
+  await waitFor(() => typeof release === 'function');
+  ui.key('\x1b', 'escape'); ui.key('\x1b', 'escape');
+  assert.equal(ui.terminal.rl.line, '');
+  assert.equal(f.calls.some((call) => call.method === 'DELETE'), false);
+  release();
+  await waitFor(() => ui.terminal.rl.line === 'in flight');
+  assert.deepEqual(initial.queuedMessages, []);
+  assert.equal(f.calls.filter((call) => call.method === 'DELETE').length, 1);
+  assert.equal(f.calls.some((call) => call.path.endsWith('/cancel')), false);
+  ui.terminal.clearDraft();
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('Escape does not restore or cancel when a queued message starts before DELETE', async (t) => {
+  const entry = { id: 'queued_started', message: 'claimed at a model boundary' };
+  const initial = view('running', [], { queuedMessages: [entry] });
+  const f = await fixture(t, { initial, disconnect: true, removeQueuedMessage: (id, response) => {
+    assert.equal(id, entry.id);
+    initial.queuedMessages = [];
+    initial.messages.push(message(entry.id, entry.message, 'user'));
+    json(response, { message: 'Already started or removed.' }, 409);
+  } });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  ui.key('\x1b', 'escape');
+  await waitFor(() => ui.text().includes('This queued message has already started.'));
+  assert.equal(ui.terminal.queueRows.size, 0);
+  assert.equal(ui.terminal.rl.line, '');
+  assert.equal(f.calls.some((call) => call.path.endsWith('/cancel')), false);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('Escape retains a receipt when an unconfirmed POST might still reach the server', async (t) => {
+  const initial = view('running', [], { queuedMessages: [] });
+  const f = await fixture(t, { initial, disconnect: true, queueMessage: (_body, response) => response.destroy() });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  ui.line('delivery unknown');
+  await waitFor(() => ui.text().includes('(/retry)'));
+  ui.key('\x1b', 'escape');
+  await waitFor(() => ui.text().includes('Queue delivery is unconfirmed.'));
+  assert.equal(ui.terminal.rl.line, '');
+  assert.equal(ui.terminal.queueRows.size, 1);
+  assert.equal(f.calls.some((call) => call.path.endsWith('/cancel')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
