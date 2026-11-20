@@ -21,7 +21,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -42,7 +42,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     if (request.url === '/api/agents/agt_system_helper_chat' && request.method === 'PATCH' && updateAgent) return updateAgent(JSON.parse(body), response);
     if (request.url === '/api/agents/agt_system_helper_chat' && agent) return json(response, agent);
     if (request.url === '/api/chat/conversations' && request.method === 'POST') return json(response, { id: 'chat-1' });
-    if (request.url.startsWith('/api/chat/conversations?') || request.url === '/api/chat/conversations') return json(response, { items: [{ id: 'chat-1', executionId: 'chat-1', title: '你好' }], nextCursor: null });
+    if (request.url.startsWith('/api/chat/conversations?') || request.url === '/api/chat/conversations') return json(response, sessionPage ?? { items: [{ id: 'chat-1', executionId: 'chat-1', title: '你好' }], nextCursor: null });
     if (request.url === '/api/chat/dispatch') {
       if (dispatchError) return json(response, { message: dispatchError }, 409);
       dispatched = true;
@@ -806,6 +806,54 @@ test('global sidebar and transfer work across /new and /resume with stable numbe
   await terminal.onLine('/exit'); assert.equal(await result, 0);
 });
 
+
+test('/resume lists only resumable conversations and uses the displayed index', async (t) => {
+  const f = await fixture(t, { initial: view('completed'), disconnect: true, sessionPage: {
+    items: [
+      { id: 'ended', executionId: 'ended', state: 'terminated', title: 'Ended session' },
+      { id: 'closing', executionId: 'closing', state: 'terminating', title: 'Closing session' },
+      { id: 'task', executionId: null, title: 'Standalone task' },
+      { id: 'chat-1', executionId: 'chat-1', title: 'Legacy active session' },
+    ],
+    nextCursor: null,
+  } });
+  const ui = await interactiveFixture(t, f, ['--plain']);
+  ui.line('/resume');
+  await waitFor(() => ui.text().includes('Use /resume'));
+  assert.ok(ui.text().includes('1. chat-1  Legacy active session'));
+  assert.doesNotMatch(ui.text(), /Ended session|Closing session|Standalone task/);
+  ui.line('/resume 1');
+  await waitFor(() => ui.text().includes('Session resumed.'));
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('failed /resume keeps the live conversation subscribed', async (t) => {
+  const f = await fixture(t, { initial: view('running'), disconnect: true });
+  const ui = await interactiveFixture(t, f, ['--plain', '--resume', 'chat-1']);
+  await waitFor(() => f.eventRequests.length === 1);
+  ui.line('/resume missing-session');
+  await waitFor(() => ui.text().includes('Error: unexpected route'));
+  ui.line('/status');
+  await waitFor(() => ui.text().includes('Replying · chat-1'));
+  f.emit(event(1, { kind: 'agent_message', messageId: 'result', content: 'live result after failed switch', executionId: 'coder', format: 'result', seq: 1 }));
+  await waitFor(() => ui.text().includes('live result after failed switch'));
+  assert.equal(f.eventRequests.length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('/retry after switching conversations does not submit the previous conversation’s message', async (t) => {
+  const f = await fixture(t, { initial: view('completed'), disconnect: true, dispatchError: 'submission failed' });
+  const ui = await interactiveFixture(t, f, ['--plain']);
+  ui.line('pending message in new session');
+  await waitFor(() => ui.text().includes('Error: submission failed'));
+  ui.line('/resume chat-1');
+  await waitFor(() => ui.text().includes('Session resumed.'));
+  await waitFor(() => f.eventRequests.length === 1);
+  ui.line('/retry');
+  await waitFor(() => f.eventRequests.length === 2 || f.calls.filter(({ path }) => path.endsWith('/dispatch')).length > 1);
+  assert.equal(f.calls.filter(({ path }) => path.endsWith('/dispatch')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
 
 test('transfer here creates an empty CLI conversation before adopting a running coder', async (t) => {
   const f = await fixture(t, { initial: view('completed'), disconnect: true,

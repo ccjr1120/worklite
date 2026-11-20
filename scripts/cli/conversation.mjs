@@ -89,11 +89,20 @@ export class Transcript {
 export class Conversation {
   constructor(client, store, { onWarning = () => {} } = {}) { this.client = client; this.store = store; this.onWarning = onWarning; this.id = null; this.view = null; this.failedSubmission = null; this.sequence = 0; }
   remember() { try { this.store.save(this.id); } catch { this.onWarning('Connected, but could not save local session state. Run /status to view session ID.'); } }
-  async load(id, signal) {
+  async readSession(id, signal) {
     const result = await this.client.request(conversationPath(id), { signal });
+    signal?.throwIfAborted();
     if (!result.execution) throw new CliError('Record is not a Chat session. Choose another session.');
     if (result.conversation?.state && result.conversation.state !== 'active') throw new CliError('Session has ended. Start a new session with --new or /new.');
-    this.sequence = 0; this.id = id; this.view = result.execution; this.remember(); return this.view;
+    return result.execution;
+  }
+  selectSession(id, view) {
+    if (this.id !== id) this.failedSubmission = null;
+    this.sequence = 0; this.id = id; this.view = view; this.remember();
+    return view;
+  }
+  async load(id, signal) {
+    return this.selectSession(id, await this.readSession(id, signal));
   }
   fresh() { this.sequence = 0; this.id = null; this.view = null; this.failedSubmission = null; this.remember(); }
   async refresh(signal) {
@@ -143,6 +152,7 @@ export class Conversation {
           await delay(recoveryDelay, undefined, { signal });
         }
       }
+      signal?.throwIfAborted();
       if (!this.view) throw new CliError('Session no longer exists.');
       transcript.snapshot(this.view); if (!isBusy(this.view)) transcript.finish(); onState(this.view);
     };
@@ -156,6 +166,7 @@ export class Conversation {
     await reconcile(observeWhileWaiting);
     while (observing()) {
       for await (const event of executionEvents(this.client, this.id, { afterSequence: cursor, signal, onReconnect, onExhausted, retryDelays, idleTimeout, follow: observeWhileWaiting })) {
+        signal?.throwIfAborted();
         transcript.apply(event);
         if (event.sequence > 0) {
           cursor = event.sequence;

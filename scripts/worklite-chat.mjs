@@ -183,7 +183,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const showSessions = async (cursor) => {
     page = await listSessions(conversation.client, { search, cursor, signal });
     // Numbered selection and rendered rows use the same filtered list.
-    page = { ...page, items: page.items.filter((item) => item.executionId) };
+    page = { ...page, items: page.items.filter((item) => item.executionId && (!item.state || item.state === 'active')) };
     if (terminal.showSessions) { terminal.showSessions(page, { onSelect: (id) => terminal.onLine(`/resume ${id}`), onMore: page.nextCursor ? () => terminal.onLine('/more') : undefined }); return; }
     terminal.print(formatSessions(page));
     terminal.print(`Use /resume <index|id> to resume.${page.nextCursor ? ' /more for next page.' : ''}`);
@@ -285,8 +285,10 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         else {
           const id = /^\d+$/.test(arg) ? page?.items[Number(arg) - 1]?.id : arg;
           if (!id) throw new CliError('Invalid session index. Run /sessions first.');
+          const view = await conversation.readSession(id, signal);
+          if (exiting) return;
           stopWatch();
-          await conversation.load(id, signal);
+          conversation.selectSession(id, view);
           const pending = queue.pending; queue = new MessageQueue();
           for (const entry of pending) queue.entries.set(entry.id, entry);
           queuePaused = false; terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
