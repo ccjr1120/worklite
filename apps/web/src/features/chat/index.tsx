@@ -884,6 +884,10 @@ function ChatWorkspace() {
         ? entry.segments.flatMap((segment): ExecutionCandidate[] => segment.kind === 'tool' && segment.item.projectTask ? [{ id: segment.item.projectTask.id, kind: 'project', task: segment.item.projectTask }] : [])
         : []);
 
+  for (const invocation of visibleExecution?.transferredAgentFailures ?? []) {
+    allExecutionCandidates.push({ id: `transferred:${invocation.runId}`, kind: 'agent', invocation });
+  }
+
   // A follow-up wakes the same instance; list its latest task only.
   const latestAgentTasks = new Map(allExecutionCandidates.flatMap((candidate) => candidate.kind === 'agent' ? [[candidate.invocation.runId, candidate.id] as const] : []));
   const taskCandidates = allExecutionCandidates.filter((candidate) => candidate.kind !== 'agent' || latestAgentTasks.get(candidate.invocation.runId) === candidate.id);

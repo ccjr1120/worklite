@@ -54,6 +54,13 @@ describe('Agent invocation display', () => {
     expect(screen.queryByText(/run_agent/)).not.toBeInTheDocument();
   });
 
+  it('shows the provider failure on the task card and keeps the run link', () => {
+    const error = 'HTTP 403: insufficient quota';
+    render(<ToolCallPanel call={{ status: 'completed', agentInvocation: { agentId: 'agent', agentName: 'qcoder', runId: 'air_run', task: '修复任务卡片', status: 'failed', error } } as AgentToolCallView} />);
+    expect(screen.getByRole('alert')).toHaveTextContent(error);
+    expect(screen.getByRole('link', { name: '@qcoder' })).toHaveAttribute('href', '/agents/agent?runId=air_run');
+  });
+
   it('keeps multiline task instructions out of the step line', () => {
     render(<ToolCallPanel call={{ status: 'completed', agentInvocation: { agentId: 'agent', agentName: 'qcoder', runId: 'air_run', task: '## 修复任务卡片\n保留现有改动', status: 'running', phase: 'skill' } } as AgentToolCallView} />);
     expect(screen.getByRole('link', { name: '@qcoder' }).parentElement).toHaveTextContent('@qcoder 修复任务卡片');

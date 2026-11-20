@@ -138,15 +138,18 @@ describe('Chat background task lifecycle', () => {
   });
 
   it('retains failure evidence when an explicit retry creates a new attempt', async () => {
-    gateway.generateAgentStep.mockRejectedValueOnce(new Error('provider unavailable')).mockResolvedValueOnce(reply('Recovered'));
+    const error = 'HTTP 403: insufficient quota';
+    gateway.generateAgentStep.mockRejectedValueOnce(new Error(error)).mockResolvedValueOnce(reply('Recovered'));
     const first = await executions.create(request, 'personal', CHAT_AGENT_ID, { message: 'Task' });
     const failed = await settled(first.id);
-    expect(failed.backgroundTask).toMatchObject({ status: 'failed', error: expect.any(String), finishedAt: expect.any(String) });
+    const failure = { status: 'failed', errorCode: 'provider_request', error, finishedAt: expect.any(String) };
+    expect(failed.backgroundTask).toMatchObject(failure);
+    expect((await conversations.backgroundTasks(request, first.id)).items).toMatchObject([failure]);
     await executions.retry(request, 'personal', CHAT_AGENT_ID, first.id);
     const done = await settled(first.id);
     expect(done.backgroundTask).toMatchObject({ status: 'completed', userMessageId: failed.backgroundTask!.userMessageId });
     expect(done.backgroundTask!.id).not.toBe(failed.backgroundTask!.id);
-    expect(tasks()[0].status).toBe('failed');
+    expect(tasks()[0]).toMatchObject({ ...failure, finishedAt: expect.any(Date) });
   });
 
   it('cancels the running job before accepting a replacement direction', async () => {

@@ -422,7 +422,7 @@
     }
   },
   "runningTasks": {
-    "title": "运行任务",
+    "title": "任务",
     "details": "详情",
     "open": "查看 {{title}} 的详情（{{status}}）",
     "activity": "执行过程",

@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils';
 import { toSingleLine } from '@/lib/single-line';
 import { ApiError, api } from '@/api/client';
 import { useChatProjectOperationQuery } from '@/api/queries';
+import { AgentRunError } from './agent-run-transcript';
 import { messagePreview } from './attachment-preview';
 import { ExecutionChecklist, parseChecklistProgress } from './execution-checklist';
 
@@ -894,13 +895,14 @@ function CodexToolCallPanel({ task: inputTask, initiallyExpanded = false }: { ta
   );
 }
 
-function AgentTaskCard({ agentId, runId, agentName, task, status, progress }: {
+function AgentTaskCard({ agentId, runId, agentName, task, status, progress, error }: {
   agentId: string;
   runId: string;
   agentName: string;
   task?: string;
   status: string;
   progress?: string;
+  error?: string | null;
 }) {
   const { t } = useTranslation('assistant');
   return (
@@ -913,6 +915,7 @@ function AgentTaskCard({ agentId, runId, agentName, task, status, progress }: {
         {progress ? <p className="min-w-0 max-w-[40%] truncate text-[13px] text-muted-foreground">{progress}</p> : null}
         <StatusBadge status={toStatusKey(status)} label={status === 'running' ? t('agentTask.running') : status === 'unknown' ? t('agentTask.unknown') : undefined} className="shrink-0" />
       </div>
+      {status === 'failed' || status === 'cancelled' ? <AgentRunError error={error} /> : null}
     </article>
   );
 }

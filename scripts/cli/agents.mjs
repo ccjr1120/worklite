@@ -18,11 +18,11 @@ export function executionAgents(view) {
       if (!activeStatuses.has(status) && !terminalStatuses.has(status)) continue;
       const update = progress.get(run.runId);
       agents.set(run.runId, { id: run.runId, name: run.agentName, status,
-        stage: update?.stage || run.phase, progress: update?.progress, task: run.task,
+        stage: update?.stage || run.phase, progress: update?.progress, task: run.task, error: run.error,
         model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity, finishedAt: run.finishedAt });
     } else if (task && (activeStatuses.has(task.status) || terminalStatuses.has(task.status))) {
       agents.set(task.id, { id: task.id, name: ({ codex: 'Codex', claude: 'Claude Code' })[task.executor] || 'Coder',
-        model: task.launch?.model || task.model, status: task.status, stage: task.stage, progress: task.progressText, task: task.goal, finishedAt: task.updatedAt });
+        model: task.launch?.model || task.model, status: task.status, stage: task.stage, progress: task.progressText, task: task.goal, error: task.error, finishedAt: task.updatedAt });
     }
   }
   return [...agents.values()];
@@ -30,7 +30,7 @@ export function executionAgents(view) {
 
 export function completedAgents(agents) {
   const completionTime = (agent) => Date.parse(agent.finishedAt ?? agent.updatedAt) || 0;
-  return agents.filter((agent) => agent.status === 'completed' || agent.status === 'succeeded').reverse()
+  return agents.filter((agent) => terminalStatuses.has(agent.status)).reverse()
     .sort((a, b) => completionTime(b) - completionTime(a));
 }
 

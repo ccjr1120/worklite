@@ -43,14 +43,15 @@ test('legacy invocations fall back to tool state, while project tasks keep their
 });
 
 
-test('completed history orders all successes newest first and excludes failures', () => {
+test('completed history orders all terminal tasks newest first', () => {
   const calls = Array.from({ length: 15 }, (_, i) => invocation(String(i), 'completed'));
   const failures = Array.from({ length: 10 }, (_, i) => invocation(`failed-${i}`, 'failed'));
-  const view = { toolCalls: [invocation('active', 'running'), ...calls, ...failures] };
+  const view = { toolCalls: [invocation('active', 'running'), ...calls, ...failures, invocation('cancelled', 'cancelled')] };
   const recent = () => completedAgents(executionAgents(view)).map((agent) => agent.id);
-  assert.deepEqual(recent(), Array.from({ length: 15 }, (_, index) => String(14 - index)));
+  assert.deepEqual(recent().slice(0, 3), ['cancelled', 'failed-9', 'failed-8']);
+  assert.equal(recent().length, 26);
   calls[0].agentInvocation.finishedAt = '2026-11-17T03:00:00Z';
-  assert.deepEqual(recent().slice(0, 5), ['0', '14', '13', '12', '11']);
+  assert.deepEqual(recent().slice(0, 5), ['0', 'cancelled', 'failed-9', 'failed-8', 'failed-7']);
 });
 
 test('activity wording uses real tool detail, then progress, phase and task with neutral fallback', () => {

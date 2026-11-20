@@ -562,7 +562,7 @@ export type ChatProjectOperationDetailView = {
 };
 
 export type AgentToolCallView = {
-  agentInvocation?: { agentId: string; agentName: string; runId: string; task: string; status?: AgentExecutionStatus | 'paused'; phase?: AgentExecutionPhase; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
+  agentInvocation?: { agentId: string; agentName: string; runId: string; task: string; status?: AgentExecutionStatus | 'paused'; phase?: AgentExecutionPhase; error?: string | null; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
   shell?: { command: string; state: 'awaiting_confirmation' | 'authorized' | 'reserved' | 'uncertain' | 'settled'; authorizationId?: string; approvedAt?: string };
   projectTask?: ChatProjectTaskView;
   /** Present only for a Chat `ask_user` call: the stored question and the user's accepted answer, if any. */
@@ -636,6 +636,7 @@ export type ChatBackgroundTask = ChatTurnBackgroundTask | ChatAgentBackgroundTas
 
 export type AgentExecutionView = {
   backgroundTask?: ChatTurnBackgroundTask;
+  transferredAgentFailures?: NonNullable<AgentToolCallView['agentInvocation']>[];
   contextCompaction?: ChatContextCompactionProgress;
   queuedMessages?: QueuedAgentMessage[];
   executionAuthorization: ChatExecutionAuthorization | null;
@@ -2501,6 +2502,7 @@ export interface ChatCoder {
   status: AgentExecutionStatus | 'waiting_for_recovery' | 'succeeded';
   stage?: string;
   progress?: string;
+  error?: string | null;
   /** Captured engine launch model or actual native round model; absent when unknown. */
   model?: string;
   totalTokens?: number;

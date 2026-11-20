@@ -370,22 +370,29 @@ describe('background Agent dispatch from Chat', () => {
     await internal.reportBackgroundAgent(binding.id);
     const messages = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages;
     expect(messages[0].content).toBe('交付内容');
-    if (status === 'completed') expect(messages).toHaveLength(1);
-    else expect(messages.at(-1)!.content).toMatch(/^失败：/);
+    expect(messages).toHaveLength(1);
   });
 
-  it('reports a failed Agent separately from its successful launch receipt', async () => {
+  it('publishes a failed Agent task with its provider error and skips the conversation note', async () => {
     const { internal, fail } = await setup();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     const schedule = vi.spyOn(service, 'schedule').mockImplementation(() => {});
     const background = db.select(agentExecutionColumns).from(agentExecutions).all().find((row) => row.agentId === 'lead')!;
-    fail(new Error('Research failed'));
+    const error = 'unexpected status 403 Forbidden: insufficient quota';
+    fail(new Error(error));
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, background.id)).get()?.status).toBe('failed'));
     const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
     await internal.reportBackgroundAgent(binding.id);
     expect(schedule).not.toHaveBeenCalled();
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()?.status).toBe('completed');
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()?.displayMessages.at(-1)).toMatchObject({ role: 'assistant', content: expect.stringContaining('失败') });
+    const failure = { kind: 'agent', id: background.id, status: 'failed', errorCode: 'provider_request', error };
+    const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
+    expect((await conversations.backgroundTasks({} as never, 'chat')).items).toMatchObject([failure]);
+    const events = await service.events({} as never, 'personal', CHAT_AGENT_ID, 'chat');
+    expect(events.filter((event) => event.data.kind === 'background_task').at(-1)?.data).toMatchObject({ task: failure });
+    const view = await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat');
+    expect(view.toolCalls[0].agentInvocation).toMatchObject({ status: 'failed', error });
+    expect(view.messages.some((message) => message.agentMessage?.format === 'note')).toBe(false);
   });
 
   it('releases Chat before the Agent finishes, keeps execution independent, and reports once', async () => {
@@ -436,7 +443,7 @@ describe('background Agent dispatch from Chat', () => {
 });
 
 
-it('transfers a live Agent without replaying its launch or sending later fallback output to the source', async () => {
+it('transfers a live Agent and shows its failure in the destination tasks without adding a note', async () => {
   const { internal } = await setup();
   vi.spyOn(service, 'schedule').mockImplementation(() => {});
   await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
@@ -453,8 +460,12 @@ it('transfers a live Agent without replaying its launch or sending later fallbac
   await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
   expect(db.select(agentExecutionColumns).from(agentExecutions).all()).toHaveLength(3);
   expect(JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output)).toMatchObject({ executionId: binding.resource });
-  db.update(agentExecutions).set({ status: 'failed', errorCode: 'internal' }).where(eq(agentExecutions.id, binding.resource)).run();
+  const error = 'HTTP 500: provider unavailable';
+  db.update(agentExecutions).set({ status: 'failed', errorCode: 'provider_request', error }).where(eq(agentExecutions.id, binding.resource)).run();
   await internal.reportBackgroundAgent(binding.id);
   expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages).toEqual([]);
-  expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'target')).get()!.displayMessages.length).toBeGreaterThan(0);
+  expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'target')).toMatchObject({
+    messages: [],
+    transferredAgentFailures: [expect.objectContaining({ agentId: 'lead', status: 'failed', error })],
+  });
 });

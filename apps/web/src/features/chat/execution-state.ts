@@ -14,7 +14,13 @@ function firstLine(value: string): string {
   return value.trim().split(/\r?\n/, 1)[0] ?? '';
 }
 
-// Agent launch receipts do not carry execution status; read the same saved instance as its detail page.
+export function agentTaskStatus(invocation: Extract<ExecutionCandidate, { kind: 'agent' }>['invocation'], runStatus?: string) {
+  const status = invocation.status;
+  // A fresh task snapshot may settle while the run detail query still holds a live result.
+  return status === 'failed' || status === 'cancelled' ? status : runStatus ?? status ?? null;
+}
+
+// Read the saved instance for live activity and historical launch receipts.
 type RowState = { live: boolean; status: string | null; title: string; summary: string };
 
 export function useExecutionRowState(candidate: ExecutionCandidate): RowState {
@@ -34,11 +40,12 @@ export function useExecutionRowState(candidate: ExecutionCandidate): RowState {
   const upgrade = useWorkliteUpgradeQuery(reference?.kind === 'upgrade' ? reference.jobId : '');
 
   if (candidate.kind === 'agent') {
-    const status = agent.data?.run.status ?? candidate.invocation.status ?? null;
     const run = agent.data?.run;
+    const status = agentTaskStatus(candidate.invocation, run?.status);
     const activity = run?.currentActivity ?? candidate.invocation.currentActivity;
     const latest = [...(run?.activities ?? [])].reverse().find((entry) => entry.kind === 'message');
-    const summary = status && status !== 'running' ? t(`status.${status}`, { defaultValue: status }) : activity?.phase === 'tool' ? t('runningTasks.currentTool', { tool: activity.toolName ?? t('tool.label') }) : latest?.kind === 'message' ? firstLine(latest.text) : t('agentTask.phase.model');
+    const error = status === 'failed' || status === 'cancelled' ? firstLine(run?.error ?? candidate.invocation.error ?? '') : '';
+    const summary = error || (status && status !== 'running' ? t(`status.${status}`, { defaultValue: status }) : activity?.phase === 'tool' ? t('runningTasks.currentTool', { tool: activity.toolName ?? t('tool.label') }) : latest?.kind === 'message' ? firstLine(latest.text) : t('agentTask.phase.model'));
     return { summary, live: status !== null && isLiveStatus(status), status, title: `@${candidate.invocation.agentName} ${firstLine(candidate.invocation.task)}`.trim() };
   }
   if (candidate.kind === 'project') {

@@ -474,14 +474,26 @@ describe('Chat conversation sidebar', () => {
 describe('Chat running tasks sidebar', () => {
   it('places active tasks on the left, opens selected details and clears them when switching conversations', async () => {
     const { sidebar } = await mountSuggestedChat();
-    const tasks = await within(sidebar).findByRole('region', { name: '运行任务' });
+    const tasks = await within(sidebar).findByRole('region', { name: '任务' });
     expect(screen.getByRole('region', { name: 'Chat' }).contains(tasks)).toBe(false);
     fireEvent.click(within(tasks).getByRole('button', { name: /调查输入框/ }));
     expect(await screen.findByRole('dialog', { name: '详情' })).toHaveTextContent('调查输入框');
     fireEvent.click(within(screen.getByRole('dialog', { name: '详情' })).getByRole('button', { name: '关闭' }));
     fireEvent.click(within(sidebar).getByRole('button', { name: '最近的会话 失败' }));
-    await waitFor(() => expect(within(sidebar).queryByRole('region', { name: '运行任务' })).not.toBeInTheDocument());
+    await waitFor(() => expect(within(sidebar).queryByRole('region', { name: '任务' })).not.toBeInTheDocument());
     expect(screen.queryByRole('dialog', { name: '详情' })).not.toBeInTheDocument();
+  });
+
+  it('shows a transferred failure in the receiving conversation without a launch message', async () => {
+    const { sidebar, execution, snapshot } = await mountSuggestedChat();
+    const invocation = { ...execution.toolCalls[0]!.agentInvocation!, status: 'failed' as const, error: 'HTTP 500: provider unavailable' };
+    vi.mocked(api.agentRun).mockRejectedValue(new Error('run detail unavailable'));
+    snapshot({ ...execution, toolCalls: [], transferredAgentFailures: [invocation] });
+    const tasks = await within(sidebar).findByRole('region', { name: '任务' });
+    const row = await within(tasks).findByRole('button', { name: /调查输入框.*失败/ });
+    expect(row).toHaveTextContent(invocation.error);
+    fireEvent.click(row);
+    expect(await screen.findByRole('dialog', { name: '详情' })).toHaveTextContent(invocation.error);
   });
 
   it('lists one row for a resumed instance and reaches tasks in collapsed older history', async () => {
@@ -489,7 +501,7 @@ describe('Chat running tasks sidebar', () => {
     const original = execution.toolCalls[0]!;
     const resumed = { ...original, id: 'resumed', createdAt: '2026-11-10T00:00:01Z', agentInvocation: { ...original.agentInvocation!, task: '更新后的任务' } };
     snapshot({ ...execution, toolCalls: [original, resumed], messages: Array.from({ length: 40 }, (_, index) => ({ id: `message-${index}`, role: index % 2 ? 'assistant' as const : 'user' as const, content: `历史消息 ${index}`, createdAt: `2026-11-11T00:00:${String(index).padStart(2, '0')}Z` })) });
-    const tasks = await within(sidebar).findByRole('region', { name: '运行任务' });
+    const tasks = await within(sidebar).findByRole('region', { name: '任务' });
     await waitFor(() => expect(within(tasks).getAllByRole('listitem')).toHaveLength(1));
     expect(screen.queryByRole('link', { name: '@coder' })).not.toBeInTheDocument();
     fireEvent.click(within(tasks).getByRole('button', { name: /更新后的任务/ }));

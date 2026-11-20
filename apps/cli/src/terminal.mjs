@@ -93,7 +93,7 @@ export class OpenTuiTerminal {
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
-    this.completedTitles = [];
+    this.completedItems = [];
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
     this.draftGeneration = 0; this.draftImages = new Map(); this.nextImageNumber = 1;
@@ -299,13 +299,22 @@ export class OpenTuiTerminal {
       if (row.detail.plainText !== detail) row.detail.content = detail;
     }
     const completedTextWidth = Math.max(0, completedWidth - 2);
-    const completedLines = this.completedTitles.map((title) => truncateEnd(title, completedTextWidth));
-    const completedKey = `${completedLines.length}:${completedLines.join('\n')}`;
+    const completedLines = this.completedItems.map((agent) => {
+      const title = taskTitle(agent);
+      if (agent.status !== 'failed' && agent.status !== 'cancelled') return { mark: '✓ ', line: truncateEnd(title, completedTextWidth) };
+      const mark = agent.status === 'failed' ? '✗ ' : '– ';
+      const reason = singleLine(agent.error) || agentStatusText(agent.status);
+      const fullLine = title ? `${title} · ${reason}` : reason;
+      if (stringWidth(fullLine) <= completedTextWidth) return { mark, line: fullLine };
+      const label = truncateEnd(title, Math.floor(completedTextWidth / 2));
+      return { mark, line: truncateEnd(label ? `${label} · ${reason}` : reason, completedTextWidth) };
+    });
+    const completedKey = JSON.stringify(completedLines);
     if (this.completedRenderedKey !== completedKey) {
       this.completedRenderedKey = completedKey;
-      const markFg = RGBA.fromHex(this.colors.success), textFg = RGBA.fromHex(this.colors.muted);
-      const chunks = completedLines.flatMap((line, index) => [
-        { __isChunk: true, text: '✓ ', fg: markFg },
+      const successFg = RGBA.fromHex(this.colors.success), errorFg = RGBA.fromHex(this.colors.error), textFg = RGBA.fromHex(this.colors.muted);
+      const chunks = completedLines.flatMap(({ mark, line }, index) => [
+        { __isChunk: true, text: mark, fg: mark === '✓ ' ? successFg : mark === '✗ ' ? errorFg : textFg },
         { __isChunk: true, text: index < completedLines.length - 1 ? `${line}\n` : line, fg: textFg },
       ]);
       this.completedTaskLabels.content = chunks.length ? new StyledText(chunks) : '';
@@ -315,7 +324,7 @@ export class OpenTuiTerminal {
   resizeTaskPanels() {
     this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.plainText) && this.renderer.height >= 12;
     const taskRows = this.renderer.height - (this.agentMetrics.visible ? this.agentMetrics.height : 0);
-    const completedRows = Math.min(Math.floor(taskRows * 2 / 5), this.completedTitles.length + taskHeadingRows);
+    const completedRows = Math.min(Math.floor(taskRows * 2 / 5), this.completedItems.length + taskHeadingRows);
     this.completedTasks.height = completedRows;
     this.completedTaskScroll.height = Math.max(0, completedRows - taskHeadingRows);
     this.completedTasks.visible = completedRows > taskHeadingRows;
@@ -745,7 +754,7 @@ export class OpenTuiTerminal {
   }
   renderAgents(agents) {
     if (this.closed) return;
-    this.completedTitles = completedAgents(agents).slice(0, completedTaskLimit).map(taskTitle);
+    this.completedItems = completedAgents(agents).slice(0, completedTaskLimit);
     agents = agents.filter((agent) => !settledStatuses.has(agent.status));
     const c = this.colors;
     this.agents = agents;

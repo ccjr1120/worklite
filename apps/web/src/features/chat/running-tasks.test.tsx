@@ -39,7 +39,7 @@ describe('running task list', () => {
     const current = { run: { status: 'running', output: '', error: null, currentActivity: { phase: 'tool', toolName: 'pnpm test' }, activities: [{ id: 'message', kind: 'message', text: '检查列表\n完整检查说明' }] } } as AgentRunDetailView;
     vi.mocked(api.agentRun).mockResolvedValue(current);
     const { client } = mount();
-    const list = await screen.findByRole('region', { name: '运行任务' });
+    const list = await screen.findByRole('region', { name: '任务' });
     const row = within(list).getByRole('button');
     expect(row.children).toHaveLength(2);
     expect(row.children[0]).toHaveTextContent('执行中');
@@ -110,23 +110,40 @@ describe('running task list', () => {
   it.each(['running', 'waiting_for_input', 'paused', 'queued'])('lists an actual %s Agent without relying on transcript visibility', async (status) => {
     vi.mocked(api.agentRun).mockResolvedValue(detail(status));
     mount();
-    const list = await screen.findByRole('region', { name: '运行任务' });
+    const list = await screen.findByRole('region', { name: '任务' });
     expect(within(list).getByRole('listitem')).toHaveTextContent('@coder 修复任务列表');
     expect(within(list).queryByText('保留现有改动')).not.toBeInTheDocument();
     expect(api.agentRun).toHaveBeenCalledWith('lead', 'air_original');
   });
 
-  it.each(['completed', 'failed', 'cancelled'])('excludes a %s Agent even when its launch receipt says running', async (status) => {
+  it('excludes a completed Agent even when its launch receipt says running', async () => {
+    const status = 'completed';
     vi.mocked(api.agentRun).mockResolvedValue(detail(status));
     const { client } = mount([{ ...candidate, invocation: { ...candidate.invocation, status: 'running' } } as ExecutionCandidate]);
     await waitFor(() => expect(client.getQueryData(['agent-run', 'lead', 'air_original'])).toEqual(detail(status)));
-    expect(screen.queryByRole('region', { name: '运行任务' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '任务' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['failed', '失败', 'HTTP 500: provider unavailable'],
+    ['cancelled', '已中断', null],
+  ] as const)('retains a running Agent after it becomes %s and opens its recorded details', async (status, label, error) => {
+    const { client } = mount();
+    const list = await screen.findByRole('region', { name: '任务' });
+    await within(list).findByRole('button', { name: /执行中/ });
+    act(() => client.setQueryData(['agent-run', 'lead', 'air_original'], { run: { status, output: '', error } }));
+    const row = await within(list).findByRole('button', { name: new RegExp(label) });
+    if (error) expect(row).toHaveTextContent(error);
+    fireEvent.click(row);
+    const dialog = await screen.findByRole('dialog', { name: '详情' });
+    expect(dialog).toHaveTextContent(label);
+    if (error) expect(within(dialog).getByRole('alert')).toHaveTextContent(error);
   });
 
   it('opens only the selected task details and removes its row when it finishes while retaining the open result', async () => {
     const second = { ...candidate, id: 'second', invocation: { ...candidate.invocation, runId: 'other', task: '另一个任务' } } as ExecutionCandidate;
     const { client } = mount([candidate, second]);
-    const list = await screen.findByRole('region', { name: '运行任务' });
+    const list = await screen.findByRole('region', { name: '任务' });
     await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(2));
     fireEvent.click(within(list).getByRole('button', { name: /修复任务列表/ }));
     const dialog = await screen.findByRole('dialog', { name: '详情' });
@@ -147,13 +164,13 @@ describe('running task list', () => {
     expect(await screen.findByRole('dialog', { name: '详情' })).toBeVisible();
     rerender([]);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: '运行任务' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '任务' })).not.toBeInTheDocument();
   });
 
   it('filters project task terminal states and opens the selected project detail expanded', async () => {
     const candidates = ['queued', 'running', 'waiting_for_input', 'paused', 'succeeded', 'failed', 'cancelled'].map((status) => ({ id: status, kind: 'project', task: { id: status, status, goal: `项目 ${status}\n完整说明` } as ChatProjectTaskView }) as ExecutionCandidate);
     mount(candidates);
-    const list = await screen.findByRole('region', { name: '运行任务' });
+    const list = await screen.findByRole('region', { name: '任务' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(4);
     fireEvent.click(within(list).getByRole('button', { name: /项目 waiting_for_input/ }));
     expect(await screen.findByRole('dialog', { name: '详情' })).toHaveTextContent('项目 waiting_for_input 完整说明');
@@ -164,9 +181,9 @@ describe('running task list', () => {
     state[kind] = kind === 'upgrade' ? { phase: 'switching' } : { status: 'waiting_for_input', workflowName: '工作流任务' };
     const candidates: ExecutionCandidate[] = [{ id: kind, kind: 'submission', submission }];
     const { rerender } = mount(candidates);
-    expect(await screen.findByRole('region', { name: '运行任务' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: '任务' })).toBeVisible();
     state[kind] = kind === 'upgrade' ? { phase: 'succeeded' } : { status: 'succeeded' };
     rerender(candidates);
-    await waitFor(() => expect(screen.queryByRole('region', { name: '运行任务' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('region', { name: '任务' })).not.toBeInTheDocument());
   });
 });

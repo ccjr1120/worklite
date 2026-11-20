@@ -44,7 +44,7 @@ test('Markdown file and image labels carry absolute browser links in the native 
 
 test('SVG artifacts render as images and failed SVG previews retain their browser link', async () => {
   const requested = [];
-  const server = Bun.serve({
+  const server = globalThis.Bun.serve({
     hostname: '127.0.0.1', port: 0,
     fetch(request) {
       const { pathname, search } = new URL(request.url);
@@ -779,7 +779,7 @@ test('banner uses wider full glyphs at 80 columns and compact art within narrow 
 }));
 
 
-test('settled agents leave selection and successful tasks appear in the footer', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+test('all settled agents leave selection and appear in the footer', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
   const view = agentView(2);
   view.toolCalls[0].agentInvocation.currentActivity = { phase: 'tool', toolName: 'read_file src/main.ts' };
   ui.setExecution(view); await mockInput.typeText('继续输入'); await flush();
@@ -787,12 +787,14 @@ test('settled agents leave selection and successful tasks appear in the footer',
   const liveRow = ui.agentRows.get('run-1'), cursor = ui.editor.cursorOffset;
   for (const status of ['completed', 'succeeded', 'failed', 'cancelled']) {
     view.toolCalls[0].agentInvocation.status = status;
+    view.toolCalls[0].agentInvocation.error = status === 'failed' ? 'HTTP 403: quota exhausted' : null;
     ui.setExecution(view); await flush();
     expect(ui.agentRows.size).toBe(1); expect(ui.agentRows.has('run-0')).toBe(false);
     expect(ui.agentRows.get('run-1')).toBe(liveRow); expect(ui.selectedAgentId).toBe('run-1');
     expect(ui.agentDetail.plainText).not.toContain('read_file src/main.ts');
     expect(ui.agentDetail.plainText).toContain('开发 Agent 1');
-    expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 0'))).toBe(['completed', 'succeeded'].includes(status));
+    const terminalRow = taskColumn(captureCharFrame()).find((line) => line.includes('开发 Agent 0'));
+    expect(terminalRow).toContain(({ failed: 'HTTP 403: quota exhausted', cancelled: 'Cancelled' })[status] ?? '✓ 开发 Agent 0');
     expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
   }
   resize(38, 12); ui.setExecution(view); await flush();
@@ -1018,7 +1020,16 @@ test('task sidebar uses a 4:6 split and stacks up to seven recent completed task
     expect(frame.join('\n')).not.toContain('历史对话');
     expect(frame.join('\n')).not.toContain('失败任务');
   }
-  const originalTop = taskColumn(captureCharFrame())[ui.completedTaskScroll.y];
+  ui.setCoders([active, ...completed, {
+    id: 'recent-failure', name: '近期失败', task: '长标题'.repeat(20), status: 'failed',
+    error: `HTTP 500:\n${'供应商不可用'.repeat(20)}尾部标记`, updatedAt: '2026-11-17T00:01:00Z',
+  }]);
+  await flush();
+  expect(ui.completedTaskLabels.height).toBe(7);
+  const recentFailure = taskColumn(captureCharFrame())[ui.completedTaskScroll.y];
+  expect(recentFailure).toMatch(/^✗ 近期失败.*HTTP 500: 供应商.*\.\.\.$/);
+  expect(recentFailure).not.toContain('尾部标记');
+  const originalTop = recentFailure;
   await mockMouse.scroll(ui.completedTaskScroll.x + 2, ui.completedTaskScroll.y, 'down'); await flush();
   expect(ui.completedTaskScroll.scrollTop).toBeGreaterThan(0);
   expect(taskColumn(captureCharFrame())[ui.completedTaskScroll.y]).not.toBe(originalTop);

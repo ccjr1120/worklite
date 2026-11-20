@@ -79,6 +79,10 @@ function toolStepSummary(activity: Extract<AgentRunActivityView, { kind: 'tool' 
   }
 }
 
+export function AgentRunError({ error }: { error?: string | null }) {
+  return error ? <p role="alert" className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px] text-danger">{error}</p> : null;
+}
+
 export function AgentRunTranscript({
   activities = [],
   output: rawOutput = '',
@@ -95,7 +99,7 @@ export function AgentRunTranscript({
   const { t } = useTranslation('assistant');
   const resolvedActivities = run ? run.activities ?? [] : activities;
   const output = (run ? run.output : rawOutput).trim();
-  const resolvedError = run ? run.error : error;
+  const resolvedError = run?.error ?? error;
   const messages = resolvedActivities.flatMap((activity) => activity.kind === 'message' && activity.text.trim() ? [activity.text.trim()] : []);
   const outputRecorded = output && (messages.includes(output) || messages.join('\n\n') === output);
   const entries: TranscriptActivity[] = run ? groupToolCalls(resolvedActivities) : resolvedActivities;
@@ -135,6 +139,6 @@ export function AgentRunTranscript({
     {output && !outputRecorded ? <div className="min-w-0 text-[13px]"><MessageResponse content={run ? run.output : rawOutput} enabled /></div> : null}
     {footer}
     {!resolvedActivities.length && !output ? <p className="text-[13px] text-muted-foreground">{t('runningTasks.noActivity')}</p> : null}
-    {resolvedError ? <p role="alert" className="whitespace-pre-wrap break-words text-[13px] text-danger">{resolvedError}</p> : null}
+    <AgentRunError error={resolvedError} />
   </div>;
 }

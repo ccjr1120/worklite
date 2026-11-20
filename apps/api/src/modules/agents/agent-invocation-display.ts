@@ -6,7 +6,7 @@ export function agentInvocationDisplays(
   calls: Array<{ id: string; mcpToolName: string | null; input: unknown; createdAt: Date }>,
   rows: Array<{ id: string; metadata: unknown }>,
   agents: Array<{ id: string; name: string }>,
-  backgroundExecutions: Array<{ id: string; status: AgentExecutionStatus; phase: AgentExecutionPhase; updatedAt?: Date; currentActivity?: NonNullable<AgentToolCallView['agentInvocation']>['currentActivity'] }> = [],
+  backgroundExecutions: Array<{ id: string; status: AgentExecutionStatus; phase: AgentExecutionPhase; error?: string | null; updatedAt?: Date; currentActivity?: NonNullable<AgentToolCallView['agentInvocation']>['currentActivity'] }> = [],
   ownerStatus?: AgentExecutionStatus,
 ): Map<string, NonNullable<AgentToolCallView['agentInvocation']>> {
   const result = new Map<string, NonNullable<AgentToolCallView['agentInvocation']>>();
@@ -22,7 +22,7 @@ export function agentInvocationDisplays(
     const currentActivity = background?.currentActivity ?? (activity.phase === 'model' || activity.phase === 'tool'
       ? { phase: activity.phase, ...(typeof activity.toolName === 'string' ? { toolName: activity.toolName } : {}) } : undefined);
     const details = { ...(currentActivity ? { currentActivity } : {}), ...(typeof bound?.finishedAt === 'string' ? { finishedAt: bound.finishedAt } : {}) };
-    const state = background ? { status: background.status, phase: background.phase, ...(['completed', 'failed', 'cancelled'].includes(background.status) && background.updatedAt ? { finishedAt: background.updatedAt.toISOString() } : {}) } : {};
+    const state = background ? { status: background.status, phase: background.phase, error: background.error, ...(['completed', 'failed', 'cancelled'].includes(background.status) && background.updatedAt ? { finishedAt: background.updatedAt.toISOString() } : {}) } : {};
     if (typeof input.__backgroundExecutionId === 'string' && typeof input.__agentInvocationId === 'string' && typeof input.__agentName === 'string') {
       result.set(call.id, { agentId: input.agentId, agentName: input.__agentName, runId: input.__agentInvocationId, task, ...details, ...state });
       continue;
@@ -42,7 +42,7 @@ export function agentInvocationDisplays(
       ? recordedStatus as AgentExecutionStatus | 'paused' : undefined;
     if (historicalStatus && ['running', 'waiting_for_input', 'paused'].includes(historicalStatus) && (ownerStatus === 'failed' || ownerStatus === 'cancelled')) historicalStatus = ownerStatus;
     const name = typeof run?.agentName === 'string' ? run.agentName : agents.find((agent) => agent.id === input.agentId)?.name;
-    if (name) result.set(call.id, { agentId: input.agentId, agentName: name, runId: run?.id ?? call.id, task: task || (typeof run?.task === 'string' ? run.task : ''), ...(historicalStatus ? { status: historicalStatus } : {}), ...details, ...state });
+    if (name) result.set(call.id, { agentId: input.agentId, agentName: name, runId: run?.id ?? call.id, task: task || (typeof run?.task === 'string' ? run.task : ''), ...(historicalStatus ? { status: historicalStatus } : {}), ...(typeof run?.error === 'string' ? { error: run.error } : {}), ...details, ...state });
   }
   return result;
 }

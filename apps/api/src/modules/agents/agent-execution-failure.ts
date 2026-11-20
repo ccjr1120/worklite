@@ -15,6 +15,10 @@ export function executionFailure(error: unknown): ExecutionFailure {
   if (error instanceof ServiceUnavailableException && error.message === 'Portkey Gateway is unavailable.') return { message: 'Portkey Gateway is unavailable. Retry after it recovers.', code: 'provider_request', phase: 'model' };
   if (error instanceof Error && error.name === 'AI_MissingToolResultsError') return { message: 'The Agent conversation was missing a tool result. Retry repairs the recorded tool exchange before contacting the model.', code: 'missing_tool_results', phase: 'model' };
   if (error instanceof Error && error.message === 'Skill execution failed') return { message: 'The Agent Skill script could not be completed.', code: 'skill', phase: 'skill' };
+  if (error instanceof Error && (
+    /\b(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+(?:status(?: code)?[ :]+)?|(?:unexpected |response )?status(?: code)?[ :=]+)(?:403|500)\b/i.test(error.message)
+    || /\b(?:403 Forbidden|500 Internal Server Error|TLS (?:handshake|connection|error)|TLSv1(?:\.\d+)? alert|SSL certificate problem)\b/i.test(error.message)
+  )) return { message: error.message, code: 'provider_request', phase: 'model' };
   // Context compaction failures (native-context.ts) are self-explanatory and never retained the
   // original history on disk when they throw, so the message is safe and useful to surface
   // verbatim instead of folding into the generic internal-error bucket below.

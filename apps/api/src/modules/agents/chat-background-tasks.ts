@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { and, desc, eq, inArray, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask } from '@worklite/contracts';
-import { displayMessagesColumn, agentExecutions, auditLogs, chatBackgroundTasks, type Database } from '@worklite/db';
+import { CHAT_AGENT_ID, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView } from '@worklite/contracts';
+import { displayMessagesColumn, agentExecutions, agents, auditLogs, chatBackgroundTasks, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
 type AgentTaskReader = Pick<Database, 'selectDistinct'>;
@@ -80,6 +80,20 @@ export function findChatAgentBackgroundTask(db: AgentTaskReader, workspaceId: st
   const row = chatAgentTaskRows(db, workspaceId, eq(agentExecutions.id, executionId))
     .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).get();
   return typeof row?.conversationId === 'string' ? chatAgentTaskView(row) : undefined;
+}
+
+export function transferredChatAgentFailures(db: AgentTaskReader, workspaceId: string, conversationId: string): NonNullable<AgentToolCallView['agentInvocation']>[] {
+  return db.selectDistinct({
+    agentId: agentExecutions.agentId, agentName: agents.name,
+    runId: sql<string>`coalesce(json_extract(${auditLogs.metadata}, '$.invocationId'), ${agentExecutions.id})`,
+    task: sql<string>`coalesce(json_extract(${displayMessagesColumn}, '$[0].content'), '')`,
+    status: agentExecutions.status, error: agentExecutions.error,
+  }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
+    .innerJoin(agents, and(eq(agents.id, agentExecutions.agentId), eq(agents.workspaceId, workspaceId)))
+    .where(and(eq(auditLogs.workspaceId, workspaceId), eq(agentConversationId, conversationId),
+      ne(agentExecutions.agentId, CHAT_AGENT_ID), inArray(agentExecutions.status, ['failed', 'cancelled']),
+      sql`(json_extract(${auditLogs.metadata}, '$.dispatchConversationId') <> ${conversationId}
+        or json_extract(${auditLogs.metadata}, '$.toolCallId') is null)`)).all();
 }
 
 export function activeChatAgentBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationIds: string[]) {

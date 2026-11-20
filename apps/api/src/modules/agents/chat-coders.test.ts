@@ -66,11 +66,14 @@ describe('workspace coders and transfer', () => {
     expect(read('target').displayMessages.at(-1)?.content).toBe('Adopted');
   });
 
-  it('exposes current tool activity globally and clears stale activity when execution settles', () => {
+  it('replaces live tool activity with the persisted failure reason when execution settles', () => {
     db.insert(agentToolCalls).values({ id: 'live-tool', workspaceId, agentId: 'developer', executionId: 'coder', toolCallId: 'tool', toolName: 'builtin', mcpToolName: 'exec_command', workingDirectory: '', status: 'running' }).run();
     expect(listChatCoders(db, workspaceId)[0].currentActivity).toEqual({ phase: 'tool', toolName: 'exec_command' });
-    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'coder')).run();
-    expect(listChatCoders(db, workspaceId)[0].currentActivity).toBeUndefined();
+    const error = 'HTTP 403: insufficient quota';
+    db.update(agentExecutions).set({ status: 'failed', error }).where(eq(agentExecutions.id, 'coder')).run();
+    const [coder] = listChatCoders(db, workspaceId);
+    expect(coder).toMatchObject({ status: 'failed', error });
+    expect(coder.currentActivity).toBeUndefined();
   });
 
   it('routes already queued sends using the committed current owner', async () => {
