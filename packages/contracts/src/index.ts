@@ -706,7 +706,8 @@ export type AgentExecutionEventData =
   | { kind: 'context_compaction'; progress: ChatContextCompactionProgress }
   | { kind: 'native_activity'; taskId?: string; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
   | { kind: 'snapshot'; execution: AgentExecutionView }
-  | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport }
+  // finalText ends this message. delta remains append-only for existing stream consumers.
+  | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport; finalText?: string }
   | { kind: 'reasoning_delta'; messageId: string; delta: string }
   | { kind: 'status'; status: AgentExecutionStatus; conversationStatus?: AgentExecutionStatus; phase: AgentExecutionPhase; errorCode: AgentExecutionErrorCode | null; error: string | null }
   | { kind: 'tool_call'; call: AgentToolCallView };
