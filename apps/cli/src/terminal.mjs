@@ -249,7 +249,8 @@ export class OpenTuiTerminal {
     if (this.closed) return;
     const clean = (value) => terminalText(typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim();
     const model = clean(agent?.model), provider = clean(agent?.providerName), runtime = clean(agent?.runtime?.kind);
-    this.rawInfo = [model ? `Model ${model}` : 'Model unconfigured', provider && `Provider ${provider}`, runtime && `Runtime ${runtime}`].filter(Boolean).join(' · ');
+    const modelLabel = model ? `model ${[provider, model].filter(Boolean).join('/')}` : 'Model unconfigured';
+    this.rawInfo = [modelLabel, runtime && `Runtime ${runtime}`].filter(Boolean).join(' · ');
     this.updateInfoLabel();
   }
   updateInfoLabel() {

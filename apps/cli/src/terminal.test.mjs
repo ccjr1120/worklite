@@ -190,9 +190,11 @@ test('model information renders muted below the composer with sanitized fields a
   expect(captureCharFrame()).toContain('Model unavailable');
   expect(captureCharFrame()).not.toContain('模型');
   ui.setModelInfo({ model: 'gemini-4-hydrogen-xhigh', providerName: 'antigravity', runtime: { kind: 'native' } }); await flush();
-  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity · Runtime native');
-  const infoSpan = captureSpans().lines[ui.info.y].spans.find((span) => span.text.includes('Model'));
+  expect(captureCharFrame()).toContain('model antigravity/gemini-4-hydrogen-xhigh · Runtime native');
+  const infoSpan = captureSpans().lines[ui.info.y].spans.find((span) => span.text.includes('model antigravity/'));
   expect(infoSpan.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
+  ui.setModelInfo({ model: 'gpt' }); await flush();
+  expect(captureCharFrame().split('\n')[ui.info.y]).toMatch(/^\s*model gpt · Chat tokens/);
   ui.setModelInfo({ model: '', runtime: { kind: 'native' } }); await flush();
   expect(captureCharFrame()).toContain('Model unconfigured · Runtime native');
 }, { width: 132 }));
@@ -222,13 +224,13 @@ test('banner scrolls with the conversation while model information stays pinned 
   await flush(); const firstLine = ui.headerArt.plainText.split('\n')[0];
   expect(captureCharFrame()).toContain(firstLine);
   expect(ui.info.y).toBeGreaterThan(ui.composer.y);
-  expect(captureCharFrame().split('\n')[ui.header.y + ui.header.height]).not.toContain('Model');
-  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity');
+  expect(captureCharFrame().split('\n')[ui.header.y + ui.header.height]).not.toContain('model antigravity/');
+  expect(captureCharFrame()).toContain('model antigravity/gemini-4-hydrogen-xhigh');
   ui.chunk(Array.from({ length: 60 }, (_, i) => `history-${i}`).join('\n')); ui.finish(); await flush();
   expect(ui.scroll.scrollTop).toBeGreaterThan(0); expect(captureCharFrame()).not.toContain(firstLine);
-  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity');
+  expect(captureCharFrame()).toContain('model antigravity/gemini-4-hydrogen-xhigh');
   ui.scroll.scrollTo(0); await flush(); expect(captureCharFrame()).toContain(firstLine);
-  expect(captureCharFrame()).toContain('Model gemini-4-hydrogen-xhigh · Provider antigravity');
+  expect(captureCharFrame()).toContain('model antigravity/gemini-4-hydrogen-xhigh');
 }));
 
 test('agents keep task and progress on two clipped lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
@@ -530,10 +532,10 @@ test('Chat groups adjacent tools, shows compact usage beside the model, and keep
   expect(frame.indexOf('Answer')).toBeLessThan(frame.indexOf('Took 2.5 s'));
   expect(frame.indexOf('Older reply')).toBeLessThan(frame.indexOf('Took —'));
   const footer = () => captureCharFrame().split('\n')[ui.composer.y + ui.composer.height];
-  expect(footer()).toContain('Model gpt · Provider local · Runtime native · Chat tokens 1.3k (in 1.2k · out 30)');
+  expect(footer()).toContain('model local/gpt · Runtime native · Chat tokens 1.3k (in 1.2k · out 30)');
   resize(38, 24); await flush();
   expect(ui.info.height).toBe(1);
-  expect(footer()).toContain('Model gpt');
+  expect(footer()).toContain('model local/gp...');
   expect(footer()).toContain('Chat tokens 1.3k');
   resize(100, 24); await flush();
   ui.resetConversation(); await flush();
