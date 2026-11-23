@@ -627,21 +627,24 @@ test('plain pending questions without a saved assistant message use the reply ma
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
-test('plain interactive Chat prints tool transitions, final reply duration, and cumulative usage', async (t) => {
+test('plain interactive Chat prints a tool group, final reply duration, and compact cumulative usage', async (t) => {
   const call = { id: 'lookup', mcpToolName: 'lookup', status: 'running' };
   const done = { ...call, status: 'completed' };
+  const second = { id: 'read', mcpToolName: 'read', status: 'completed' };
   const reply = { ...message('reply', 'Found it.'), replyDurationMs: 1250 };
-  const final = view('completed', [reply], { toolCalls: [done], usage: { requests: 2, inputTokens: 115, outputTokens: 10 } });
+  const final = view('completed', [reply], { toolCalls: [done, second], usage: { requests: 2, inputTokens: 1_230, outputTokens: 4 } });
   const f = await fixture(t, { final, events: [
     event(11, { kind: 'tool_call', call }),
     event(12, { kind: 'tool_call', call: done }),
-    event(13, { kind: 'message_delta', messageId: 'reply', delta: reply.content, finalText: reply.content, replyDurationMs: reply.replyDurationMs }),
-    event(14, { kind: 'snapshot', execution: final }),
+    event(13, { kind: 'tool_call', call: second }),
+    event(14, { kind: 'message_delta', messageId: 'reply', delta: reply.content, finalText: reply.content, replyDurationMs: reply.replyDurationMs }),
+    event(15, { kind: 'snapshot', execution: final }),
   ] });
   const ui = await interactiveFixture(t, f, ['chat', '--plain']);
   ui.line('Find it');
-  await waitFor(() => ui.text().includes('Chat tokens 125'));
-  assert.match(ui.text(), /Tool lookup · running[\s\S]*Tool lookup · completed[\s\S]*Found it\.\nTook 1\.3 s/);
+  await waitFor(() => ui.text().includes('Chat tokens 1.2k (in 1.2k · out 4)'));
+  assert.match(ui.text(), /● read · Completed\n  2 tools[\s\S]*Found it\.\nTook 1\.3 s/);
+  assert.doesNotMatch(ui.text(), /● lookup/);
   assert.equal(ui.text().match(/Took /g).length, 1);
   ui.line('/new');
   await waitFor(() => ui.text().match(/Chat tokens 0/g)?.length === 2);

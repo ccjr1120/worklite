@@ -1,4 +1,5 @@
 import { renderBanner } from './banner.mjs';
+import { chatToolActivity, groupToolCalls, toolTranscript } from './coder-transcript.mjs';
 import { queueStatus, visibleQueueEntries } from './message-queue.mjs';
 import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
 import { PassThrough } from 'node:stream';
@@ -18,12 +19,13 @@ export const COMMANDS = {
 // eslint-disable-next-line no-control-regex
 export const terminalText = (value) => stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n')).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/\r\n?/g, '\n');
 
-const tokenCount = new Intl.NumberFormat('en-US');
+const tokenCount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const formatTokens = (count) => count < 1_000 ? tokenCount.format(count) : `${tokenCount.format(count / 1_000)}k`;
 
 export function chatTokenText(usage) {
   const input = usage?.inputTokens ?? 0;
   const output = usage?.outputTokens ?? 0;
-  return `Chat tokens ${tokenCount.format(input + output)} (in ${tokenCount.format(input)} · out ${tokenCount.format(output)})`;
+  return `Chat tokens ${formatTokens(input + output)} (in ${formatTokens(input)} · out ${formatTokens(output)})`;
 }
 
 export function replyDurationText(ms) {
@@ -32,11 +34,6 @@ export function replyDurationText(ms) {
   if (ms < 60_000) return `Took ${(ms / 1_000).toFixed(1)} s`;
   const seconds = Math.floor(ms / 1_000);
   return `Took ${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-export function chatToolText(call) {
-  const name = call.mcpToolName || call.skillName || (call.shell ? 'shell' : 'unknown');
-  return terminalText(`Tool ${name} · ${call.status}`).replace(/\s+/g, ' ').trim();
 }
 
 /** One display marker per reply, with a hanging indent for its Markdown body.
@@ -73,6 +70,8 @@ export class ChatTerminal {
     this.bannerSettings = { output, env, noColor: noColor || plain };
     this.tail = ''; this.pending = ''; this.busy = false; this.active = false; this.closed = false;
     this.replyText = new ReplyText();
+    this.pendingTools = new Map();
+    this.displayedTools = new Set();
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
   }
   paint(text, code) { return this.color ? `\x1b[${code}m${text}\x1b[0m` : text; }
@@ -91,6 +90,7 @@ export class ChatTerminal {
   }
   print(text = '') {
     if (this.closed) return;
+    this.flushTools();
     const suffix = this.replyText.finish();
     if (this.rich) this.pending += suffix;
     else if (suffix) this.output.write(suffix);
@@ -106,6 +106,7 @@ export class ChatTerminal {
   }
   chunk(text) {
     if (this.closed) return;
+    this.flushTools();
     const content = this.replyText.push(terminalText(text));
     if (!this.rich) { this.output.write(content); return; }
     this.pending += content;
@@ -121,6 +122,7 @@ export class ChatTerminal {
     this.redraw();
   }
   finish() {
+    this.flushTools();
     const suffix = this.replyText.finish();
     if (!this.rich) { if (!this.closed) this.output.write(`${suffix}\n`); return; }
     this.pending += suffix;
@@ -129,8 +131,27 @@ export class ChatTerminal {
     this.tail = ''; this.redraw();
   }
   showToolCall(call) {
+    if (this.closed || this.displayedTools.has(call.id)) return;
     if (this.replyText.started || this.replyText.pending) this.finish();
-    this.print(chatToolText(call));
+    this.pendingTools.set(call.id, chatToolActivity(call));
+  }
+  flushTools() {
+    if (this.closed || !this.pendingTools.size) return;
+    // Linear output cannot update a printed group when replay or a late completion arrives.
+    const [entry] = groupToolCalls(this.pendingTools.values());
+    for (const id of this.pendingTools.keys()) this.displayedTools.add(id);
+    this.pendingTools.clear();
+    const { title, summary } = toolTranscript(entry);
+    const cleanTitle = terminalText(title).replace(/\s+/g, ' ').trim();
+    const count = `${entry.count} ${entry.count === 1 ? 'tool' : 'tools'}`;
+    this.print([cleanTitle, summary && `  ${summary}`, `  ${count}`].filter(Boolean).join('\n'));
+  }
+  setExecution(view) {
+    if (view?.status !== 'running') this.flushTools();
+  }
+  resetConversation() {
+    this.flushTools();
+    this.displayedTools.clear();
   }
   setReplyDuration(message) {
     this.finish();

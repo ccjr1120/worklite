@@ -129,8 +129,7 @@ test('composer aligns with the chat column with or without the sidebar while edi
       expect(ui.sidebar.x + ui.sidebar.width + 1).toBe(ui.composer.x);
       expect(ui.sidebar.y).toBe(ui.chat.y); expect(ui.sidebar.height).toBe(ui.chat.height);
     }
-    expect(ui.composer.y + ui.composer.height).toBe(ui.usageLabel.y);
-    expect(ui.usageLabel.y + ui.usageLabel.height).toBe(ui.info.y);
+    expect(ui.composer.y + ui.composer.height).toBe(ui.info.y);
     expect(ui.info.y + ui.info.height).toBe(24);
     expect(ui.info.x).toBe(ui.chat.x); expect(ui.info.width).toBe(chatWidth);
     const spans = captureSpans().lines[ui.editor.y].spans;
@@ -162,7 +161,7 @@ for (const noColor of [false, true]) test(`panels and menus keep terminal backgr
   const checkFrame = async () => {
     await flush();
     expect(captureSpans().lines.flatMap((line) => line.spans).every((span) => span.bg.a === 0)).toBe(true);
-    for (const panel of [ui.composer, ui.usageLabel, ui.info, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
+    for (const panel of [ui.composer, ui.info, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
       expect(panel.x).toBe(ui.chat.x); expect(panel.width).toBe(ui.chat.width);
     }
   };
@@ -186,7 +185,7 @@ for (const noColor of [false, true]) test(`panels and menus keep terminal backgr
 
 test('model information renders muted below the composer with sanitized fields and fallback', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
   await flush();
-  expect(ui.info.y).toBe(ui.usageLabel.y + ui.usageLabel.height);
+  expect(ui.info.y).toBe(ui.composer.y + ui.composer.height);
   expect(ui.info.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
   expect(captureCharFrame()).toContain('Model unavailable');
   expect(captureCharFrame()).not.toContain('模型');
@@ -196,7 +195,7 @@ test('model information renders muted below the composer with sanitized fields a
   expect(infoSpan.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
   ui.setModelInfo({ model: '', runtime: { kind: 'native' } }); await flush();
   expect(captureCharFrame()).toContain('Model unconfigured · Runtime native');
-}));
+}, { width: 132 }));
 
 test('terminal focus restores input with menus and another component focused, preserving draft and cursor', () => screen(async ({ ui, renderer, mockInput, flush }) => {
   await mockInput.typeText('草稿'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
@@ -484,7 +483,7 @@ function transcriptFor(ui) {
   return new Transcript({ onText: (text, message) => ui.updateMessage ? ui.updateMessage(message) : ui.chunk(text), onBoundary: () => ui.finish() });
 }
 
-test('Chat shows tool state, cumulative tokens below the composer, and elapsed time after each reply', () => screen(async ({ ui, flush, captureCharFrame }) => {
+test('Chat groups adjacent tools, shows compact usage beside the model, and keeps reply duration', () => screen(async ({ ui, flush, captureCharFrame, resize }) => {
   const transcript = new Transcript({
     onText: (_text, message, streaming) => ui.updateMessage(message, { streaming }),
     onBoundary: () => ui.finish(),
@@ -493,11 +492,19 @@ test('Chat shows tool state, cumulative tokens below the composer, and elapsed t
   });
   const apply = (data) => transcript.apply({ executionId: 'chat', data });
   const call = { id: 'call', mcpToolName: 'read_doc', status: 'running', createdAt: '2026-11-23T00:00:01Z' };
+  const shell = { id: 'shell', shell: { command: 'rg readme' }, status: 'running', createdAt: '2026-11-23T00:00:01Z' };
   apply({ kind: 'tool_call', call });
-  apply({ kind: 'message_delta', messageId: 'reply', delta: 'Answer' });
+  apply({ kind: 'tool_call', call: shell });
+  apply({ kind: 'tool_call', call: { ...shell, status: 'completed' } });
   await flush();
-  const row = ui.toolRows.get(call.id);
-  expect(captureCharFrame()).toContain('Tool read_doc · running');
+  const group = ui.toolGroupsByCallId.get(call.id);
+  expect(ui.toolGroupsByCallId.get(shell.id)).toBe(group);
+  expect(captureCharFrame()).toContain('● read_doc · Running');
+  apply({ kind: 'message_delta', messageId: 'reply', delta: 'Answer' });
+  const other = { id: 'other', mcpToolName: 'lookup', status: 'completed' };
+  apply({ kind: 'tool_call', call: other });
+  await flush();
+  expect(ui.toolGroupsByCallId.get(other.id)).not.toBe(group);
   expect(ui.messages[0].duration).toBeUndefined();
 
   const done = { ...call, status: 'completed' };
@@ -508,21 +515,31 @@ test('Chat shows tool state, cumulative tokens below the composer, and elapsed t
     { id: 'legacy', role: 'assistant', content: 'Older reply' },
   ], toolCalls: [done] });
   apply({ kind: 'tool_call', call });
-  ui.setChatUsage({ inputTokens: 1_200, outputTokens: 30, cacheReadTokens: 900 });
+  ui.setChatUsage({ inputTokens: 1_234, outputTokens: 30, cacheReadTokens: 900 });
+  ui.setModelInfo({ model: 'gpt', providerName: 'local', runtime: { kind: 'native' } });
   await flush();
 
   const frame = captureCharFrame();
-  expect(ui.toolRows.get(call.id)).toBe(row);
-  expect(frame.match(/Tool read_doc/g)).toHaveLength(1);
-  expect(frame).toContain('Tool read_doc · completed');
+  expect(ui.toolGroupsByCallId.get(call.id)).toBe(group);
+  expect(frame).toContain('● shell · Completed');
+  expect(frame).toContain('rg readme');
+  expect(frame).toContain('2 tools');
+  expect(frame).not.toContain('read_doc');
+  expect(frame).toContain('● lookup · Completed');
   expect(frame.match(/Took 2.5 s/g)).toHaveLength(1);
   expect(frame.indexOf('Answer')).toBeLessThan(frame.indexOf('Took 2.5 s'));
   expect(frame.indexOf('Older reply')).toBeLessThan(frame.indexOf('Took —'));
-  expect(frame.split('\n')[ui.composer.y + ui.composer.height]).toContain('Chat tokens 1,230 (in 1,200 · out 30)');
+  const footer = () => captureCharFrame().split('\n')[ui.composer.y + ui.composer.height];
+  expect(footer()).toContain('Model gpt · Provider local · Runtime native · Chat tokens 1.3k (in 1.2k · out 30)');
+  resize(38, 24); await flush();
+  expect(ui.info.height).toBe(1);
+  expect(footer()).toContain('Model gpt');
+  expect(footer()).toContain('Chat tokens 1.3k');
+  resize(100, 24); await flush();
   ui.resetConversation(); await flush();
-  expect(ui.toolRows.size).toBe(0);
+  expect(ui.toolGroupsByCallId.size).toBe(0);
   expect(captureCharFrame()).toContain('Chat tokens 0 (in 0 · out 0)');
-}));
+}, { width: 100 }));
 
 test('final snapshots replace revised stream text in the original message', () => screen(async ({ ui, flush, captureCharFrame }) => {
   const transcript = transcriptFor(ui);

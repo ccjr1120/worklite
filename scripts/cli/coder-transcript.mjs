@@ -44,7 +44,7 @@ export function coderTranscript(detail, kind = 'execution') {
   return transcript;
 }
 
-function groupToolCalls(activities) {
+export function groupToolCalls(activities) {
   const entries = [];
   for (const activity of activities) {
     const previous = entries.at(-1);
@@ -130,5 +130,15 @@ export function toolTranscript(entry) {
     title: `● ${entry.toolName} · ${status}`,
     status,
     summary: toolStepSummary(entry),
+  };
+}
+
+export function chatToolActivity(call) {
+  return {
+    id: call.id,
+    kind: 'tool',
+    toolName: call.mcpToolName || call.skillName || (call.shell ? 'shell' : 'unknown'),
+    status: call.status,
+    summary: call.shell?.command || call.scriptPath,
   };
 }

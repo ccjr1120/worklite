@@ -4,10 +4,10 @@ import {
   createClipboard, createHostClipboard, createRendererClipboardAdapter, decodePasteBytes, stripAnsiSequences,
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
-import { chatTokenText, chatToolText, COMMANDS, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { chatTokenText, COMMANDS, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
-import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
+import { chatToolActivity, coderTranscript, groupToolCalls, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 import { droppedImagePaths, imageThumbnail, imageTypes, maxImageBytes, readDroppedImage } from './image-paste.mjs';
 import { markdownLink, markdownLinks, SvgPreviews } from './markdown-media.mjs';
 
@@ -46,6 +46,7 @@ function truncateEnd(value, width) {
 
 function toolSummaryLines(summary, count, width) {
   const label = `${count} ${count === 1 ? 'tool' : 'tools'}`;
+  if (width < stringWidth(label)) return `\n${truncateEnd(label, width)}`;
   const first = takeCells(summary, width);
   const second = truncateEnd(summary.slice(first.length).trimStart(), width - stringWidth(label) - 1);
   const gap = Math.max(0, width - stringWidth(second) - stringWidth(label));
@@ -92,7 +93,7 @@ export class OpenTuiTerminal {
     this.apiBase = apiBase;
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
-    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.toolRows = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
+    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.toolGroupsByCallId = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
     this.completedItems = [];
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
@@ -126,7 +127,6 @@ export class OpenTuiTerminal {
     this.rawInfo = 'Model unavailable';
     this.chatUsage = chatTokenText();
     const footerOptions = { fg: c.muted, height: 1, width: '100%', paddingLeft: 1, paddingRight: 1, flexShrink: 0, wrapMode: 'none' };
-    this.usageLabel = new TextRenderable(r, { ...footerOptions, content: this.chatUsage });
     this.info = new TextRenderable(r, { ...footerOptions, content: this.rawInfo });
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
@@ -170,7 +170,7 @@ export class OpenTuiTerminal {
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word', syntaxStyle: this.syntax,
       onContentChange: () => this.changed(),
     });
-    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer); this.chat.add(this.usageLabel); this.chat.add(this.info);
+    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer); this.chat.add(this.info);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.inputBorder,
     });
@@ -254,8 +254,17 @@ export class OpenTuiTerminal {
   }
   updateInfoLabel() {
     const width = Math.max(0, this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2);
-    this.info.content = truncateEnd(this.rawInfo, width);
-    this.usageLabel.content = truncateEnd(this.chatUsage, width);
+    const separator = ' · ';
+    const available = width - stringWidth(separator);
+    const usageTotal = this.chatUsage.split(' (', 1)[0];
+    const totalWidth = stringWidth(usageTotal);
+    if (available < totalWidth + 8) {
+      this.info.content = truncateEnd(this.rawInfo, width);
+      return;
+    }
+    const usage = stringWidth(this.chatUsage) <= available - stringWidth(this.rawInfo) ? this.chatUsage : usageTotal;
+    const model = truncateEnd(this.rawInfo, available - stringWidth(usage));
+    this.info.content = `${model}${separator}${usage}`;
   }
   setChatUsage(usage) {
     const text = chatTokenText(usage);
@@ -290,6 +299,10 @@ export class OpenTuiTerminal {
     this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
       && this.renderer.width >= 100 && this.renderer.height >= 8;
     const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0);
+    if (width !== this.chatWidth) {
+      this.chatWidth = width;
+      for (const group of new Set(this.toolGroupsByCallId.values())) this.renderGroupedTool(group, width);
+    }
     const art = bannerLines(width);
     const depth = bannerDepth({ ...this.bannerSettings, capabilities: this.renderer.capabilities });
     this.header.height = art.length; this.headerArt.marginLeft = 0; this.headerArt.width = width;
@@ -679,13 +692,36 @@ export class OpenTuiTerminal {
   }
   showToolCall(call) {
     if (this.closed) return;
-    let row = this.toolRows.get(call.id);
-    if (!row) {
-      row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
-      this.messageList.add(row);
-      this.toolRows.set(call.id, row);
+    let group = this.toolGroupsByCallId.get(call.id);
+    if (!group) {
+      group = this.lastToolGroup;
+      if (!group || this.messageList.getChildren().at(-1) !== group.box) {
+        group = { ...this.createGroupedToolRow(), calls: new Map() };
+        this.messageList.add(group.box);
+        this.lastToolGroup = group;
+      }
+      this.toolGroupsByCallId.set(call.id, group);
     }
-    row.content = chatToolText(call);
+    group.calls.set(call.id, chatToolActivity(call));
+    [group.entry] = groupToolCalls(group.calls.values());
+    this.renderGroupedTool(group, this.chatWidth);
+  }
+  createGroupedToolRow() {
+    const options = { width: '100%', wrapMode: 'none', flexShrink: 0 };
+    const box = new BoxRenderable(this.renderer, { flexDirection: 'column', width: '100%', flexShrink: 0 });
+    const title = new TextRenderable(this.renderer, { ...options, height: 1 });
+    const body = new TextRenderable(this.renderer, { ...options, height: 2, paddingLeft: 2 });
+    box.add(title); box.add(body);
+    return { box, title, body };
+  }
+  renderGroupedTool(row, width, tool = toolTranscript(row.entry)) {
+    const status = ` · ${singleLine(tool.status)}`;
+    row.title.content = stringWidth(status) < width
+      ? `${truncateEnd(singleLine(`● ${row.entry.toolName}`), width - stringWidth(status))}${status}`
+      : truncateEnd(singleLine(tool.title), width);
+    row.title.fg = row.entry.status === 'failed' ? this.colors.error : this.colors.accent;
+    row.body.fg = this.colors.muted;
+    row.body.content = toolSummaryLines(singleLine(tool.summary), row.entry.count, width - 2);
   }
   chunk(text) {
     if (this.closed || !text) return;
@@ -870,13 +906,15 @@ export class OpenTuiTerminal {
     }
     entries.forEach((entry, index) => {
       let row = this.coderEntryRows.get(entry.id);
-      if (!row) {
+      if (!row && entry.count) {
+        row = this.createGroupedToolRow();
+        this.coderEntryRows.set(entry.id, row);
+      } else if (!row) {
         const message = entry.kind === 'message';
         const box = new BoxRenderable(this.renderer, { flexDirection: message ? 'row' : 'column', width: '100%', flexShrink: 0 });
-        const grouped = Boolean(entry.count);
-        const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: grouped ? 'none' : 'word', height: grouped ? 1 : undefined, flexShrink: 0 });
+        const title = new TextRenderable(this.renderer, { width: message ? 2 : '100%', wrapMode: 'word', flexShrink: 0 });
         const body = message ? this.markdown({ width: '100%', flexShrink: 0 })
-          : new TextRenderable(this.renderer, { width: '100%', wrapMode: grouped ? 'none' : 'word', height: grouped ? 2 : undefined, flexShrink: 0, paddingLeft: 2 });
+          : new TextRenderable(this.renderer, { width: '100%', wrapMode: 'word', flexShrink: 0, paddingLeft: 2 });
         const previews = message ? new SvgPreviews(this.renderer, this.apiBase) : null;
         box.add(title);
         if (previews) {
@@ -896,14 +934,14 @@ export class OpenTuiTerminal {
     const tool = entry.kind === 'tool' ? toolTranscript(entry) : null;
     const title = tool?.title || (entry.kind === 'reasoning' ? '· Reasoning' : entry.kind === 'error' ? '● Failed' : '●');
     const body = tool ? tool.summary : entry.text;
-    const width = this.coderDetailWidth ?? 0;
     if (tool && entry.count) {
-      const status = ` · ${singleLine(tool.status)}`;
-      row.title.content = `${truncateEnd(singleLine(`● ${entry.toolName}`), width - stringWidth(status))}${status}`;
-    } else row.title.content = terminalText(title);
+      this.renderGroupedTool(row, this.coderDetailWidth ?? 0, tool);
+      return;
+    }
+    row.title.content = terminalText(title);
     row.title.fg = entry.kind === 'error' || entry.status === 'failed' ? c.error : entry.kind === 'reasoning' ? c.muted : c.accent;
     row.body.fg = entry.kind === 'reasoning' || tool ? c.muted : c.text;
-    const content = entry.count ? toolSummaryLines(singleLine(body), entry.count, width - 2) : terminalText(body || '');
+    const content = terminalText(body || '');
     if (row.body.content !== content) {
       row.body.content = content;
       row.previews?.update(markdownLinks(content));
@@ -938,7 +976,8 @@ export class OpenTuiTerminal {
     this.finish(); this.dismissMenu();
     this.setExecution(null); this.setQueue([]); this.setChatUsage();
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
-    this.messages = []; this.messageById.clear(); this.dispatchRows.clear(); this.toolRows.clear();
+    this.messages = []; this.messageById.clear(); this.dispatchRows.clear(); this.toolGroupsByCallId.clear();
+    this.lastToolGroup = undefined;
     this.scroll.scrollTo(Infinity);
   }
   clear() { this.resetConversation(); }
