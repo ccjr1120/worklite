@@ -4,7 +4,7 @@ import {
   createClipboard, createHostClipboard, createRendererClipboardAdapter, decodePasteBytes, stripAnsiSequences,
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
-import { COMMANDS, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { chatTokenText, chatToolText, COMMANDS, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { coderTranscript, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
@@ -92,7 +92,7 @@ export class OpenTuiTerminal {
     this.apiBase = apiBase;
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.started = false; this.busy = false; this.serial = 0;
-    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
+    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.toolRows = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
     this.completedItems = [];
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
@@ -124,7 +124,10 @@ export class OpenTuiTerminal {
     this.headerArt = new TextRenderable(r, { width: '100%', height: '100%', fg: c.accent, attributes: 1, wrapMode: 'none' });
     this.header.add(this.headerArt);
     this.rawInfo = 'Model unavailable';
-    this.info = new TextRenderable(r, { content: this.rawInfo, fg: c.muted, height: 1, width: '100%', paddingLeft: 1, paddingRight: 1, flexShrink: 0, wrapMode: 'none' });
+    this.chatUsage = chatTokenText();
+    const footerOptions = { fg: c.muted, height: 1, width: '100%', paddingLeft: 1, paddingRight: 1, flexShrink: 0, wrapMode: 'none' };
+    this.usageLabel = new TextRenderable(r, { ...footerOptions, content: this.chatUsage });
+    this.info = new TextRenderable(r, { ...footerOptions, content: this.rawInfo });
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
     this.chat = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%' });
@@ -167,7 +170,7 @@ export class OpenTuiTerminal {
       placeholder: 'Ask anything', placeholderColor: c.muted, wrapMode: 'word', syntaxStyle: this.syntax,
       onContentChange: () => this.changed(),
     });
-    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer); this.chat.add(this.info);
+    this.composer.add(this.prompt); this.composer.add(this.editor); this.chat.add(this.composer); this.chat.add(this.usageLabel); this.chat.add(this.info);
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.inputBorder,
     });
@@ -250,8 +253,15 @@ export class OpenTuiTerminal {
     this.updateInfoLabel();
   }
   updateInfoLabel() {
-    const width = this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2;
-    this.info.content = truncateEnd(this.rawInfo, Math.max(0, width));
+    const width = Math.max(0, this.renderer.width - (this.sidebar.visible ? this.sidebarWidth + 1 : 0) - 2);
+    this.info.content = truncateEnd(this.rawInfo, width);
+    this.usageLabel.content = truncateEnd(this.chatUsage, width);
+  }
+  setChatUsage(usage) {
+    const text = chatTokenText(usage);
+    if (this.closed || text === this.chatUsage) return;
+    this.chatUsage = text;
+    this.updateInfoLabel();
   }
   resize() {
     if (this.closed) return;
@@ -629,7 +639,7 @@ export class OpenTuiTerminal {
       });
     const previews = new SvgPreviews(r, this.apiBase);
     column.add(body); column.add(previews); box.add(marker); box.add(column); this.messageList.add(box);
-    const item = { box, marker, body, role, previews }; this.messages.push(item);
+    const item = { box, marker, body, role, previews, column }; this.messages.push(item);
     if (userLinks.length) previews.update(userLinks);
     return item;
   }
@@ -656,6 +666,26 @@ export class OpenTuiTerminal {
     item.body.content = content;
     if (!streaming) item.previews.update(markdownLinks(content));
     if (this.busy && streaming) this.setStatus('Replying…');
+  }
+  setReplyDuration(message) {
+    const item = this.messageById.get(message.id);
+    if (this.closed || !item) return;
+    if (this.active === item) this.finish();
+    if (!item.duration) {
+      item.duration = new TextRenderable(this.renderer, { fg: this.colors.muted, wrapMode: 'word', flexShrink: 0 });
+      item.column.add(item.duration);
+    }
+    item.duration.content = replyDurationText(message.replyDurationMs);
+  }
+  showToolCall(call) {
+    if (this.closed) return;
+    let row = this.toolRows.get(call.id);
+    if (!row) {
+      row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
+      this.messageList.add(row);
+      this.toolRows.set(call.id, row);
+    }
+    row.content = chatToolText(call);
   }
   chunk(text) {
     if (this.closed || !text) return;
@@ -906,9 +936,9 @@ export class OpenTuiTerminal {
   resetConversation() {
     this.draftGeneration++;
     this.finish(); this.dismissMenu();
-    this.setExecution(null); this.setQueue([]);
+    this.setExecution(null); this.setQueue([]); this.setChatUsage();
     for (const child of [...this.messageList.getChildren()]) { this.messageList.remove(child); child.destroyRecursively(); }
-    this.messages = []; this.messageById.clear(); this.dispatchRows.clear();
+    this.messages = []; this.messageById.clear(); this.dispatchRows.clear(); this.toolRows.clear();
     this.scroll.scrollTo(Infinity);
   }
   clear() { this.resetConversation(); }

@@ -430,6 +430,8 @@ export type AgentExecutionMessage = {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  /** Elapsed wall time from the triggering user input to this reply. */
+  replyDurationMs?: number;
   progressReport?: ChatProgressReport;
   // A summary divider marks where a /summarize compressed the model context; it is a
   // transcript marker persisted among the display messages, not a spoken message.
@@ -703,12 +705,12 @@ export type AgentRunDetailView = {
 
 export type AgentExecutionEventData =
   | { kind: 'background_task'; task: ChatBackgroundTask }
-  | ({ kind: 'agent_message'; messageId: string; content: string } & ChatAgentMessage)
+  | ({ kind: 'agent_message'; messageId: string; content: string; replyDurationMs?: number } & ChatAgentMessage)
   | { kind: 'context_compaction'; progress: ChatContextCompactionProgress }
   | { kind: 'native_activity'; taskId?: string; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
   | { kind: 'snapshot'; execution: AgentExecutionView }
   // finalText ends this message. delta remains append-only for existing stream consumers.
-  | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport; finalText?: string }
+  | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport; finalText?: string; replyDurationMs?: number }
   | { kind: 'reasoning_delta'; messageId: string; delta: string }
   | { kind: 'status'; status: AgentExecutionStatus; conversationStatus?: AgentExecutionStatus; phase: AgentExecutionPhase; errorCode: AgentExecutionErrorCode | null; error: string | null }
   | { kind: 'tool_call'; call: AgentToolCallView };

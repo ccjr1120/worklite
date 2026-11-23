@@ -129,7 +129,8 @@ test('composer aligns with the chat column with or without the sidebar while edi
       expect(ui.sidebar.x + ui.sidebar.width + 1).toBe(ui.composer.x);
       expect(ui.sidebar.y).toBe(ui.chat.y); expect(ui.sidebar.height).toBe(ui.chat.height);
     }
-    expect(ui.composer.y + ui.composer.height).toBe(ui.info.y);
+    expect(ui.composer.y + ui.composer.height).toBe(ui.usageLabel.y);
+    expect(ui.usageLabel.y + ui.usageLabel.height).toBe(ui.info.y);
     expect(ui.info.y + ui.info.height).toBe(24);
     expect(ui.info.x).toBe(ui.chat.x); expect(ui.info.width).toBe(chatWidth);
     const spans = captureSpans().lines[ui.editor.y].spans;
@@ -161,7 +162,7 @@ for (const noColor of [false, true]) test(`panels and menus keep terminal backgr
   const checkFrame = async () => {
     await flush();
     expect(captureSpans().lines.flatMap((line) => line.spans).every((span) => span.bg.a === 0)).toBe(true);
-    for (const panel of [ui.composer, ui.info, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
+    for (const panel of [ui.composer, ui.usageLabel, ui.info, ui.queuePanel, ui.overlay].filter((panel) => panel.visible)) {
       expect(panel.x).toBe(ui.chat.x); expect(panel.width).toBe(ui.chat.width);
     }
   };
@@ -185,7 +186,7 @@ for (const noColor of [false, true]) test(`panels and menus keep terminal backgr
 
 test('model information renders muted below the composer with sanitized fields and fallback', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
   await flush();
-  expect(ui.info.y).toBe(ui.composer.y + ui.composer.height);
+  expect(ui.info.y).toBe(ui.usageLabel.y + ui.usageLabel.height);
   expect(ui.info.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
   expect(captureCharFrame()).toContain('Model unavailable');
   expect(captureCharFrame()).not.toContain('模型');
@@ -482,6 +483,46 @@ test('cancelling a pending question removes stale choices', () => screen(async (
 function transcriptFor(ui) {
   return new Transcript({ onText: (text, message) => ui.updateMessage ? ui.updateMessage(message) : ui.chunk(text), onBoundary: () => ui.finish() });
 }
+
+test('Chat shows tool state, cumulative tokens below the composer, and elapsed time after each reply', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  const transcript = new Transcript({
+    onText: (_text, message, streaming) => ui.updateMessage(message, { streaming }),
+    onBoundary: () => ui.finish(),
+    onTool: (call) => ui.showToolCall(call),
+    onReplyComplete: (message) => ui.setReplyDuration(message),
+  });
+  const apply = (data) => transcript.apply({ executionId: 'chat', data });
+  const call = { id: 'call', mcpToolName: 'read_doc', status: 'running', createdAt: '2026-11-23T00:00:01Z' };
+  apply({ kind: 'tool_call', call });
+  apply({ kind: 'message_delta', messageId: 'reply', delta: 'Answer' });
+  await flush();
+  const row = ui.toolRows.get(call.id);
+  expect(captureCharFrame()).toContain('Tool read_doc · running');
+  expect(ui.messages[0].duration).toBeUndefined();
+
+  const done = { ...call, status: 'completed' };
+  apply({ kind: 'tool_call', call: done });
+  apply({ kind: 'message_delta', messageId: 'reply', delta: '', finalText: 'Answer', replyDurationMs: 2_500 });
+  transcript.snapshot({ id: 'chat', messages: [
+    { id: 'reply', role: 'assistant', content: 'Answer', createdAt: '2026-11-23T00:00:02Z', replyDurationMs: 2_500 },
+    { id: 'legacy', role: 'assistant', content: 'Older reply' },
+  ], toolCalls: [done] });
+  apply({ kind: 'tool_call', call });
+  ui.setChatUsage({ inputTokens: 1_200, outputTokens: 30, cacheReadTokens: 900 });
+  await flush();
+
+  const frame = captureCharFrame();
+  expect(ui.toolRows.get(call.id)).toBe(row);
+  expect(frame.match(/Tool read_doc/g)).toHaveLength(1);
+  expect(frame).toContain('Tool read_doc · completed');
+  expect(frame.match(/Took 2.5 s/g)).toHaveLength(1);
+  expect(frame.indexOf('Answer')).toBeLessThan(frame.indexOf('Took 2.5 s'));
+  expect(frame.indexOf('Older reply')).toBeLessThan(frame.indexOf('Took —'));
+  expect(frame.split('\n')[ui.composer.y + ui.composer.height]).toContain('Chat tokens 1,230 (in 1,200 · out 30)');
+  ui.resetConversation(); await flush();
+  expect(ui.toolRows.size).toBe(0);
+  expect(captureCharFrame()).toContain('Chat tokens 0 (in 0 · out 0)');
+}));
 
 test('final snapshots replace revised stream text in the original message', () => screen(async ({ ui, flush, captureCharFrame }) => {
   const transcript = transcriptFor(ui);

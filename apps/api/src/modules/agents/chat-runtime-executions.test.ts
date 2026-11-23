@@ -65,6 +65,9 @@ describe('Chat', () => {
       finishReply();
       await settled(first.id);
       const finalIndex = events.findIndex(({ data }) => data.kind === 'message_delta' && data.finalText !== undefined);
+      const persisted = (await executions.get(request, 'personal', chat, first.id)).messages.at(-1);
+      expect(persisted?.replyDurationMs).toBeGreaterThanOrEqual(0);
+      expect(events[finalIndex]?.data).toMatchObject({ replyDurationMs: persisted?.replyDurationMs });
       expect(events[finalIndex]?.data).toMatchObject({ delta: '，第二段。\n', finalText: '  第一段，第二段。\n' });
       expect(events.findIndex(({ data }) => data.kind === 'snapshot' && data.execution.status === 'completed')).toBeGreaterThan(finalIndex);
       expect(events.flatMap(({ data }) => data.kind === 'message_delta' ? [data.delta] : []).join('')).toBe('  第一段，第二段。\n');

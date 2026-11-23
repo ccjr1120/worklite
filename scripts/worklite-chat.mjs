@@ -91,9 +91,15 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
   const showExecution = (view) => {
-    terminal.setExecution?.(view); queue.reconcile(view); showQueue();
+    terminal.setExecution?.(view); terminal.setChatUsage?.(view?.usage); queue.reconcile(view); showQueue();
   };
-  const makeTranscript = () => new Transcript({ onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text), onBoundary: () => terminal.finish(), onUser: (text) => terminal.print(`> ${text}`) });
+  const makeTranscript = () => new Transcript({
+    onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text),
+    onBoundary: () => terminal.finish(),
+    onUser: (text) => terminal.print(`> ${text}`),
+    onTool: terminal.showToolCall && ((call) => terminal.showToolCall(call)),
+    onReplyComplete: terminal.setReplyDuration && ((message) => terminal.setReplyDuration(message)),
+  });
   const stopWatch = () => { generation++; watchController?.abort(); watchController = undefined; };
   const showQuestion = () => {
     const q = conversation.view?.pendingQuestion;
@@ -386,6 +392,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     terminal.print('WorkLite · /help commands · /exit quit');
     transcript = makeTranscript();
     if (conversation.view) { terminal.print('Resumed previous session.'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
+    terminal.setChatUsage?.(conversation.view?.usage);
     terminal.start();
     if (queue.latest) showQueue();
     if (terminal.setModelInfo) {

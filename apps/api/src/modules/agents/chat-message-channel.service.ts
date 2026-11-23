@@ -127,7 +127,11 @@ export class ChatMessageChannelService {
       const previousId = merged ? lastProgress!.metadata.messageId as string : undefined;
       const messageId = previousId ?? `msg_${randomUUID()}`;
       const envelope: ChatAgentMessage = { ...input, agentName, executionId: execution.id, ...(source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, late, ...(merged ? { merged: true } : {}) };
-      const message: StoredAgentDisplayMessage = { id: messageId, role: 'assistant', content: content.trim(), createdAt: new Date().toISOString(), agentMessage: envelope, ...(input.format === 'progress' ? { progressReport: input.payload } : {}) };
+      const now = new Date();
+      const userMessage = execution.displayMessages.filter((message) => message.role === 'user').at(-1);
+      const startedAt = userMessage ? Date.parse(userMessage.createdAt) : execution.id === conversationId ? NaN : execution.createdAt.getTime();
+      const replyDurationMs = Number.isFinite(startedAt) ? Math.max(0, now.getTime() - startedAt) : undefined;
+      const message: StoredAgentDisplayMessage = { id: messageId, role: 'assistant', content: content.trim(), createdAt: now.toISOString(), replyDurationMs, agentMessage: envelope, ...(input.format === 'progress' ? { progressReport: input.payload } : {}) };
       const existing = conversation.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
       tx.update(agentExecutions).set(executionUpdates(conversationId, { displayMessages: existing ? conversation.displayMessages.map((item) => item.id === messageId ? message : item) : appendExecutionMessages(conversationId, 'display', [message]), updatedAt: new Date() })).where(eq(agentExecutions.id, conversationId)).run();
@@ -136,7 +140,7 @@ export class ChatMessageChannelService {
         // Both the event and the pending question/state are committed or rolled back together.
         for (const id of new Set([conversationId, execution.id])) tx.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question, updatedAt: new Date() }).where(eq(agentExecutions.id, id)).run();
       }
-      const data: AgentExecutionEventData = { kind: 'agent_message', messageId, content: message.content, ...envelope };
+      const data: AgentExecutionEventData = { kind: 'agent_message', messageId, content: message.content, replyDurationMs, ...envelope };
       const row = tx.insert(agentExecutionEvents).values({ executionId: conversationId, sequence: sql`coalesce((select max(sequence) from agent_execution_events where execution_id = ${conversationId}), 0) + 1`, kind: 'agent_message', data }).returning().get()!;
       emitted = { executionId: conversationId, sequence: row.sequence, data, createdAt: row.createdAt.toISOString() };
       openConversationReportWindow(tx, source.workspaceId, conversationId, conversation.displayMessages, messageId, merged ? new Date(Number(lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime()) + 60_000).toISOString() : undefined, seq);

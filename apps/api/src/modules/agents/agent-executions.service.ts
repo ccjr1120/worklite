@@ -1163,7 +1163,10 @@ export class AgentExecutionsService implements OnModuleInit {
         ? (publicModel ? selection.modelParametersByModel?.[publicModel] : undefined) ?? selection.modelParameters
         : agent.modelParameters ?? undefined;
       const streamedMessageId = `msg_${randomUUID()}`;
-      const streamedMessageCreatedAt = new Date().toISOString();
+      const stepStartedAt = Date.now();
+      const streamedMessageCreatedAt = new Date(stepStartedAt).toISOString();
+      const userMessage = readyExecution.displayMessages.filter((message) => message.role === 'user').at(-1);
+      const replyStartedAt = userMessage ? Date.parse(userMessage.createdAt) : stepStartedAt;
       const deliveries = turnChatDeliveries(readyExecution, task?.id);
       const deliveredResultBeforeStep = deliveries.some((message) => message.agentMessage?.format === 'result');
       const deliveredTexts = deliveries.map((message) => message.content.trim());
@@ -1235,6 +1238,7 @@ export class AgentExecutionsService implements OnModuleInit {
         afterResponse: async (response) => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: response.finishReason ?? 'unknown' }); },
         finishStep: async (error) => { if (error) await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: abortController.signal.aborted ? 'cancelled' : 'failed' }); },
       });
+      const replyDurationMs = Number.isFinite(replyStartedAt) ? Math.max(0, Date.now() - replyStartedAt) : undefined;
       const responseText = normalizeAssistantMessage(result.text);
       if (toolBudgetExhausted && result.toolCalls.length > 0) throw new Error('The Agent reached its maximum tool rounds for this turn.');
       const currentExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
@@ -1252,7 +1256,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const nextUsage = agent.id === CHAT_AGENT_ID ? accumulateExecutionUsage(currentExecution.usage ?? {}, stepUsage, runtime.model) : currentExecution.usage;
       const reasoningText = result.reasoningText?.trim();
       // Keep model context intact; do not publish a second reply or echo an already delivered update.
-      const displayMessages = responseText && !duplicateReply ? [...currentExecution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : currentExecution.displayMessages;
+      const displayMessages = responseText && !duplicateReply ? [...currentExecution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(agent.id === CHAT_AGENT_ID ? { replyDurationMs } : {}), ...(reasoningText ? { reasoning: reasoningText } : {}) }] : currentExecution.displayMessages;
       let status: 'running' | 'waiting_for_input' | 'completed' = result.toolCalls.length > 0 ? 'running' : 'completed';
       let phase: AgentExecutionPhase = result.toolCalls.length > 0 ? 'skill' : 'model';
       let pendingQuestion: AgentPendingQuestion | null = null;
@@ -1369,7 +1373,7 @@ export class AgentExecutionsService implements OnModuleInit {
       if (turnUpdated) {
         if (agent.id === CHAT_AGENT_ID && responseText && !duplicateReply) {
           await this.persistEvent(executionId, {
-            kind: 'message_delta', messageId: streamedMessageId, delta: heldReply?.delta ?? responseText, finalText: responseText,
+            kind: 'message_delta', messageId: streamedMessageId, delta: heldReply?.delta ?? responseText, finalText: responseText, replyDurationMs,
           });
           heldReply = undefined;
         }

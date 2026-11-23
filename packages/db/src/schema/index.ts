@@ -400,6 +400,7 @@ export type StoredAgentDisplayMessage = {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  replyDurationMs?: number;
   progressReport?: import('@worklite/contracts').ChatProgressReport;
   // A summary divider marks where a /summarize compressed the model context; its content
   // retains the generated summary so a later summarize can build on it.

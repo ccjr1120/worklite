@@ -18,6 +18,27 @@ export const COMMANDS = {
 // eslint-disable-next-line no-control-regex
 export const terminalText = (value) => stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n')).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/\r\n?/g, '\n');
 
+const tokenCount = new Intl.NumberFormat('en-US');
+
+export function chatTokenText(usage) {
+  const input = usage?.inputTokens ?? 0;
+  const output = usage?.outputTokens ?? 0;
+  return `Chat tokens ${tokenCount.format(input + output)} (in ${tokenCount.format(input)} · out ${tokenCount.format(output)})`;
+}
+
+export function replyDurationText(ms) {
+  if (!Number.isFinite(ms)) return 'Took —';
+  if (ms < 1_000) return `Took ${ms} ms`;
+  if (ms < 60_000) return `Took ${(ms / 1_000).toFixed(1)} s`;
+  const seconds = Math.floor(ms / 1_000);
+  return `Took ${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export function chatToolText(call) {
+  const name = call.mcpToolName || call.skillName || (call.shell ? 'shell' : 'unknown');
+  return terminalText(`Tool ${name} · ${call.status}`).replace(/\s+/g, ' ').trim();
+}
+
 /** One display marker per reply, with a hanging indent for its Markdown body.
  * Buffer only an ambiguous opening list marker, never an entire streamed line. */
 export class ReplyText {
@@ -106,6 +127,20 @@ export class ChatTerminal {
     this.flush(); this.erase();
     if (this.tail) this.output.write(`${this.tail}\n`);
     this.tail = ''; this.redraw();
+  }
+  showToolCall(call) {
+    if (this.replyText.started || this.replyText.pending) this.finish();
+    this.print(chatToolText(call));
+  }
+  setReplyDuration(message) {
+    this.finish();
+    this.print(replyDurationText(message.replyDurationMs));
+  }
+  setChatUsage(usage) {
+    const text = chatTokenText(usage);
+    if (text === this.chatUsage) return;
+    this.chatUsage = text;
+    this.print(text);
   }
   setQueue(entries) {
     entries = visibleQueueEntries(entries);

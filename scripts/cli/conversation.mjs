@@ -10,8 +10,9 @@ export function isBusy(view) {
 
 /** Track persisted messages separately from live deltas, including replay and updated canonical messages. */
 export class Transcript {
-  constructor({ onText = () => {}, onBoundary = () => {}, onUser = () => {} } = {}) {
+  constructor({ onText = () => {}, onBoundary = () => {}, onUser = () => {}, onTool, onReplyComplete } = {}) {
     this.messages = new Map(); this.rendered = new Map(); this.hidden = new Set(); this.persisted = new Set(); this.onText = onText; this.onBoundary = onBoundary; this.onUser = onUser; this.lastId = null;
+    this.onTool = onTool; this.toolCalls = new Map(); this.onReplyComplete = onReplyComplete;
   }
   append(id, text, message, streaming = false) {
     if (!text) return;
@@ -49,7 +50,13 @@ export class Transcript {
   }
   snapshot(view, { showUsers = false, silent = false } = {}) {
     this.executionId = view.id;
+    const calls = this.onTool && !silent ? [...(view.toolCalls || [])] : [];
+    calls.sort((a, b) => (a.createdAt || '9999').localeCompare(b.createdAt || '9999'));
+    let nextCall = 0;
     for (const message of view.messages || []) {
+      while (nextCall < calls.length && calls[nextCall].createdAt && calls[nextCall].createdAt < message.createdAt) {
+        this.tool(calls[nextCall++]);
+      }
       const old = this.messages.get(message.id);
       if (message.role === 'user') {
         if (!old && showUsers && !silent) { this.finish(); this.onUser(message.content); }
@@ -57,21 +64,46 @@ export class Transcript {
       }
       this.complete(message, silent);
     }
+    for (; nextCall < calls.length; nextCall++) this.tool(calls[nextCall]);
   }
-  complete(message, silent = false) {
+  tool(call) {
+    if (!this.onTool || !call.id || !call.status) return;
+    const old = this.toolCalls.get(call.id);
+    // Reconciliation may already know the outcome when a running event is replayed.
+    if (old && old.status !== 'running' && call.status === 'running') return;
+    call = { ...old, ...call };
+    if (old?.status === call.status && old.mcpToolName === call.mcpToolName && old.skillName === call.skillName) return;
+    this.toolCalls.set(call.id, call);
+    this.onTool(call);
+  }
+  complete(message, silent = false, canonical = false) {
     const old = this.messages.get(message.id);
+    const wasPersisted = this.persisted.has(message.id);
     const content = message.content || '';
     // Ignore an older snapshot that would truncate a live message.
-    if (old && old.content.startsWith(content) && old.content !== content) return;
+    if (old && old.content.startsWith(content) && old.content !== content && !canonical) return;
+    if (wasPersisted && Number.isFinite(old?.replyDurationMs) && !Number.isFinite(message.replyDurationMs)) {
+      message = { ...message, replyDurationMs: old.replyDurationMs };
+    }
     this.messages.set(message.id, message); this.persisted.add(message.id);
     if (silent || message.kind === 'summary_divider') { this.rendered.set(message.id, content); return; }
     this.render(message, true);
+    const changed = !wasPersisted || old?.replyDurationMs !== message.replyDurationMs || old?.content !== content;
+    if (this.onReplyComplete && changed && content.trim() && !this.hidden.has(message.id)) {
+      this.onReplyComplete(message);
+      if (this.lastId === message.id) this.lastId = null;
+    }
   }
   apply(event) {
     const data = event.data;
     this.executionId = event.executionId;
     if (data.kind === 'snapshot') this.snapshot(data.execution);
+    if (data.kind === 'tool_call') this.tool(data.call);
     if (data.kind === 'message_delta' && !this.persisted.has(data.messageId)) {
+      if (typeof data.finalText === 'string') {
+        this.complete({ id: data.messageId, role: 'assistant', content: data.finalText, replyDurationMs: data.replyDurationMs }, false, true);
+        return;
+      }
       const old = this.messages.get(data.messageId);
       this.messages.set(data.messageId, { id: data.messageId, role: 'assistant', content: (old?.content || '') + data.delta, ...(data.progressReport || old?.progressReport ? { progressReport: data.progressReport || old.progressReport } : {}) });
       this.render(this.messages.get(data.messageId), false, true);
@@ -79,7 +111,7 @@ export class Transcript {
     if (data.kind === 'agent_message') {
       const old = this.messages.get(data.messageId);
       if (old?.agentMessage?.seq >= data.seq) return;
-      this.complete({ id: data.messageId, role: 'assistant', content: data.content, agentMessage: data });
+      this.complete({ id: data.messageId, role: 'assistant', content: data.content, createdAt: event.createdAt, replyDurationMs: data.replyDurationMs, agentMessage: data });
     }
   }
   finish() { if (this.lastId) this.onBoundary(); this.lastId = null; }
@@ -177,7 +209,13 @@ export class Conversation {
           eofFailures = 0;
         }
         if (event.data.kind === 'native_activity') onActivity(event.data);
-        if (event.data.kind === 'snapshot') { this.view = event.data.execution; onState(this.view); }
+        if (event.data.kind === 'snapshot') {
+          const execution = event.data.execution;
+          // A replayed snapshot can precede the cumulative usage already loaded by REST.
+          const usage = this.view?.usage;
+          this.view = usage?.requests > (execution.usage?.requests ?? 0) ? { ...execution, usage } : execution;
+          onState(this.view);
+        }
         if (event.data.kind === 'status') { this.view = { ...this.view, ...event.data, conversationStatus: event.data.conversationStatus }; onState(this.view); }
         if (event.data.kind === 'tool_call') {
           const call = event.data.call, calls = this.view.toolCalls || [];
