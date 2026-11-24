@@ -20,7 +20,7 @@ async function main() {
   if (options.command === 'status') {
     await client.request('/health');
     const status = { status: 'ok', apiUrl: client.baseUrl };
-    console.log(options.json ? JSON.stringify(status) : `WorkLite available · ${client.baseUrl}`);
+    console.log(options.json ? JSON.stringify(status) : `WorkLite available\n${client.baseUrl}`);
   } else if (options.command === 'sessions') {
     const page = await listSessions(client, options);
     console.log(options.json ? JSON.stringify(page) : formatSessions(page));

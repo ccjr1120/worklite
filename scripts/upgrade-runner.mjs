@@ -782,7 +782,7 @@ async function startDeployment(restart = false) {
   if (occupied.some((owners) => owners.length)) {
     assertCurrentOwnership(current);
     if (!restart && occupied.every((owners) => owners.length) && alive(current.pid) && current.gateway && alive(current.gateway.pid)) {
-      process.stdout.write(`WorkLite is already running at http://127.0.0.1:${ports[0]}/.\n`);
+      process.stdout.write(`WorkLite is already running at\nhttp://127.0.0.1:${ports[0]}/\n`);
       return;
     }
     if (current.gateway) await stopGateway(current.gateway);
@@ -819,7 +819,7 @@ async function startDeployment(restart = false) {
     }
     throw new Error(`${describeError(error)} See ${logPath}.${cleanupErrors.length ? ` Cleanup failed: ${cleanupErrors.join('; ')}.` : ''}`, { cause: error });
   } finally { closeSync(log); }
-  process.stdout.write(`WorkLite started at http://127.0.0.1:${ports[0]}/ (version ${runtime.version}).\n`);
+  process.stdout.write(`WorkLite started (version ${runtime.version}) at\nhttp://127.0.0.1:${ports[0]}/\n`);
 }
 
 async function run(state, id) {

@@ -9,7 +9,7 @@ import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-q
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { chatToolActivity, coderTranscript, groupToolCalls, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 import { droppedImagePaths, imageThumbnail, imageTypes, maxImageBytes, readDroppedImage } from './image-paste.mjs';
-import { markdownLink, markdownLinks, SvgPreviews } from './markdown-media.mjs';
+import { linkPlainText, markdownLink, markdownLinks, SvgPreviews } from './markdown-media.mjs';
 
 const palette = {
   border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -609,19 +609,30 @@ export class OpenTuiTerminal {
   markdown(options) {
     return new MarkdownRenderable(this.renderer, {
       syntaxStyle: this.syntax, conceal: true,
-      inlineHook: (spans) => {
+      inlineHook: (spans, { source }) => {
+        let explicitLinks;
         const visibleUrls = new Map();
-        const rewritten = spans.map((span) => {
-          if (!span.link) return span;
+        const rewritten = spans.flatMap((span) => {
+          if (!span.link) return span.code || span.math ? span : linkPlainText(span, this.apiBase);
+          const showsUrl = span.text === span.link.url;
+          if (showsUrl) {
+            const plain = linkPlainText({ ...span, link: undefined }, this.apiBase);
+            if (plain.length > 1) {
+              // The Markdown parser can include adjacent prose in an automatic link.
+              explicitLinks ??= new Set(markdownLinks(source)
+                .filter(({ raw }) => raw.startsWith('[') || raw.startsWith('<'))
+                .map(({ href }) => href));
+              if (!explicitLinks.has(span.link.url)) return plain;
+            }
+          }
           const href = markdownLink(span.link.url, this.apiBase)?.url.href;
           if (!href) return { ...span, link: undefined };
-          const showsUrl = span.text === span.link.url;
           visibleUrls.set(href, showsUrl || visibleUrls.get(href));
           return { ...span, link: { url: href }, text: showsUrl ? href : span.text };
         });
         if (this.renderer.capabilities?.hyperlinks === false) {
           for (const [href, visible] of visibleUrls) {
-            if (!visible) rewritten.push({ text: ` (${href})`, code: false });
+            if (!visible) rewritten.push({ text: `\n${href}\n`, code: false });
           }
         }
         return rewritten;
@@ -663,7 +674,9 @@ export class OpenTuiTerminal {
     if (text.startsWith('WorkLite · /help')) return;
     this.finish();
     if (text.startsWith('> ')) { this.createMessage('user', text.slice(2)); this.scroll.scrollTo(Infinity); return; }
-    this.messageList.add(new TextRenderable(this.renderer, { id: this.id('notice'), content: text, fg: /^(?:Error:|Failed:|错误：|失败：)/.test(text) ? this.colors.error : this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 }));
+    const chunks = linkPlainText({ __isChunk: true, text }, this.apiBase);
+    const content = chunks.some((chunk) => chunk.link) ? new StyledText(chunks) : text;
+    this.messageList.add(new TextRenderable(this.renderer, { id: this.id('notice'), content, fg: /^(?:Error:|Failed:|错误：|失败：)/.test(text) ? this.colors.error : this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 }));
   }
   // A final snapshot can revise an earlier stream. Keep one native node per message ID,
   // including interleaved Agent updates, instead of appending the full replacement text.

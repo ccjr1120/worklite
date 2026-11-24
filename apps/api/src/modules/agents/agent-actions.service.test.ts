@@ -49,11 +49,12 @@ describe('Agent authorization delivery and browser entry', () => {
   it('uses the real official login browser instead of generating a custom login page', async () => {
     const result = await service.save('workspace_personal', 'execution', 'call', { ...pending(), type: 'wechat_login' });
     expect(result.scanUrl).toBe('https://mp.weixin.qq.com/');
-    expect(result.markdown).toContain('已在本机打开公众号官方登录浏览器');
+    expect(result.markdown).toContain(`已在本机打开公众号官方登录浏览器：\n\n${result.scanUrl}\n\n`);
     expect(result.markdown).not.toContain('/scan/');
     hasSession.mockReturnValue(false);
     const expired = await service.share('workspace_personal', 'apa_action');
     expect(expired.qrImage).toBeNull();
+    expect(expired.markdown).toContain(`公众号官方登录入口：\n\n${expired.scanUrl}\n\n`);
     expect(expired.markdown).toContain('重新发起登录');
     expect(expired.scanUrl).toBe('https://mp.weixin.qq.com/');
   });
@@ -75,6 +76,7 @@ describe('Agent authorization delivery and browser entry', () => {
     expect(result.status).toBe('pending');
     expect(result.qrCode).toBe(pending().qrCode);
     expect(await readFile(attachments.open('workspace_personal', result.qrImage!.id).path)).toEqual(png);
+    expect(result.markdown.split('\n').at(-1)).toBe(result.scanUrl);
     const parts = formatWechatReply(result.markdown);
     expect(parts).toContainEqual(expect.objectContaining({ kind: 'attachment', id: result.qrImage!.id }));
     expect(parts).toContainEqual(expect.objectContaining({ kind: 'text', text: expect.stringContaining(result.scanUrl) }));

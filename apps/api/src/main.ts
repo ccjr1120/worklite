@@ -31,7 +31,8 @@ async function bootstrap() {
   app.setGlobalPrefix('api');
 
   await app.listen(port, host);
-  Logger.log(`WorkLite API listening on http://${host}:${port}`, 'Bootstrap');
+  Logger.log('WorkLite API listening on', 'Bootstrap');
+  process.stdout.write(`${await app.getUrl()}\n`);
 }
 
 void bootstrap();

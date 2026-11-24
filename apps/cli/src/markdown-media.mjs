@@ -6,6 +6,7 @@ const svgPath = /\.svg$/i;
 const maxSvgBytes = 512 * 1024;
 
 export function markdownLink(href, apiBase) {
+  // eslint-disable-next-line no-control-regex
   if (!href || /[\x00-\x1f\x7f-\x9f]/.test(href)) return null;
   try {
     const base = apiBase && new URL(apiBase);
@@ -26,8 +27,27 @@ export function markdownLink(href, apiBase) {
   }
 }
 
+// Match literal HTTP(S) URLs while keeping surrounding prose out of the target.
+const plainHttpUrl = /https?:\/\/(?:[^\s<>"'“”‘’「」『』，。！？；：、（）【】《》()[\]]|\([^\s<>"'“”‘’「」『』，。！？；：、（）【】《》()]*\)|\[[^\s[\]]*\])+/gi;
+
+export function linkPlainText(span, apiBase) {
+  const chunks = [];
+  let end = 0;
+  for (const match of span.text.matchAll(plainHttpUrl)) {
+    const text = match[0].replace(/[.,!?;:]+$/, '');
+    const url = markdownLink(text, apiBase)?.url.href;
+    if (!url) continue;
+    if (match.index > end) chunks.push({ ...span, text: span.text.slice(end, match.index) });
+    chunks.push({ ...span, text, link: { url } });
+    end = match.index + text.length;
+  }
+  if (!end) return [span];
+  if (end < span.text.length) chunks.push({ ...span, text: span.text.slice(end) });
+  return chunks;
+}
+
 export function markdownLinks(content) {
-  if (!/[\[<]|https?:/i.test(content)) return [];
+  if (!/[[<]|https?:/i.test(content)) return [];
   return marked.walkTokens(marked.lexer(content), (token) =>
     ['link', 'image'].includes(token.type) ? token : []).flat();
 }

@@ -311,7 +311,10 @@ test('empty batch input fails quickly with usage guidance', async (t) => {
 test('help, status and sessions are usable without entering chat', async (t) => {
   const f = await fixture(t);
   assert.equal((await f.execute(['chat', '--help'])).code, 0);
-  const status = await f.execute(['status', '--json']); assert.equal(JSON.parse(status.stdout).status, 'ok');
+  const status = await f.execute(['status', '--json']);
+  assert.deepEqual(JSON.parse(status.stdout), { status: 'ok', apiUrl: f.baseUrl });
+  const plainStatus = await f.execute(['status']);
+  assert.equal(plainStatus.stdout, `WorkLite available\n${f.baseUrl}\n`);
   const sessions = await f.execute(['sessions', '--json', '--search', '你好']); assert.equal(JSON.parse(sessions.stdout).items[0].id, 'chat-1');
   assert.equal(f.calls.some((call) => call.path.includes('search=%E4%BD%A0%E5%A5%BD')), true);
 });
@@ -643,7 +646,7 @@ test('plain interactive Chat prints a tool group, final reply duration, and comp
   const ui = await interactiveFixture(t, f, ['chat', '--plain']);
   ui.line('Find it');
   await waitFor(() => ui.text().includes('Chat tokens 1.2k (in 1.2k · out 4)'));
-  assert.match(ui.text(), /● read · Completed\n  2 tools[\s\S]*Found it\.\nTook 1\.3 s/);
+  assert.match(ui.text(), /● read · Completed\n {2}2 tools[\s\S]*Found it\.\nTook 1\.3 s/);
   assert.doesNotMatch(ui.text(), /● lookup/);
   assert.equal(ui.text().match(/Took /g).length, 1);
   ui.line('/new');

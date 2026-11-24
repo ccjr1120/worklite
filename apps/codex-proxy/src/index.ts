@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { isIPv6 } from 'node:net';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 
@@ -193,7 +194,9 @@ const server = createServer((request, response) => {
 });
 
 server.listen(config.port, config.host, () => {
-  console.log(`Codex Proxy listening on http://${config.host}:${config.port}`);
+  const host = config.host === '0.0.0.0' || config.host === '::' ? 'localhost' : config.host;
+  const urlHost = isIPv6(host) ? `[${host}]` : host;
+  console.log(`Codex Proxy listening on\nhttp://${urlHost}:${config.port}`);
 });
 
 function shutdown(): void {

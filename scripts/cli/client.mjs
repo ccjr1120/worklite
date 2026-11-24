@@ -39,7 +39,7 @@ export function apiBaseUrl(override, env = process.env, currentPath = deployment
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
     url.pathname = url.pathname.replace(/\/+$/, '') || '/api';
     return url.toString().replace(/\/$/, '');
-  } catch { throw new CliError('--api-url / WORKLITE_API_URL must be a valid HTTP(S) URL, e.g. http://127.0.0.1:23391/api.', 2); }
+  } catch { throw new CliError('--api-url / WORKLITE_API_URL must be a valid HTTP(S) URL. Example:\nhttp://127.0.0.1:23391/api', 2); }
 }
 
 export class SessionStore {

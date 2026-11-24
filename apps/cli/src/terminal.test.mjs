@@ -42,6 +42,34 @@ test('Markdown file and image labels carry absolute browser links in the native 
   expect(captureCharFrame()).toContain('https://worklite.example/custom/api/chat/attachments/att_1');
 }, {}, { apiBase: 'https://worklite.example/custom/api' }));
 
+test('literal URLs link only their own cells in notices and replies', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+  setRendererCapabilities(renderer, { hyperlinks: true });
+  ui.print('Preview: (https://example.com/preview(a)?a=1&b=2).');
+  ui.print('Local: [http://[::1]:23390/]');
+  ui.chunk('登录：https://example.com/login。请打开。\n\n'
+    + '登录： https://example.com/scan。请打开。\n\n'
+    + '[https://example.com/a。b](https://example.com/a。b)\n\n'
+    + '`https://example.com/code`');
+  ui.finish();
+  await flush();
+  const linkAt = (label, offset = 0) => {
+    const frame = captureCharFrame().split('\n');
+    const y = frame.findIndex((line) => line.includes(label));
+    expect(y).toBeGreaterThanOrEqual(0);
+    const x = globalThis.Bun.stringWidth(frame[y].slice(0, frame[y].indexOf(label))) + offset;
+    return renderer.getLinkAt(x, y);
+  };
+  expect(linkAt('https://example.com/preview(a)?a=1&b=2')).toBe('https://example.com/preview(a)?a=1&b=2');
+  expect(linkAt(').')).toBeNull();
+  expect(linkAt('http://[::1]:23390/')).toBe('http://[::1]:23390/');
+  expect(linkAt('/]', 1)).toBeNull();
+  expect(linkAt('https://example.com/login')).toBe('https://example.com/login');
+  expect(linkAt('https://example.com/scan')).toBe('https://example.com/scan');
+  expect(linkAt('。请打开。')).toBeNull();
+  expect(linkAt('https://example.com/a%E3%80%82b')).toBe('https://example.com/a%E3%80%82b');
+  expect(linkAt('https://example.com/code')).toBeNull();
+}));
+
 test('SVG artifacts render as images and failed SVG previews retain their browser link', async () => {
   const requested = [];
   const server = globalThis.Bun.serve({
