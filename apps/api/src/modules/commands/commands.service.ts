@@ -1,5 +1,5 @@
 import { StreamBatch } from '../../infrastructure/stream-batch';
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -30,6 +30,7 @@ export type CommandStdioProcess = {
 
 @Injectable()
 export class CommandsService {
+  private readonly logger = new Logger(CommandsService.name);
   private readonly activeProcesses = new Map<string, ChildProcess>();
   private readonly completionPromises = new Map<string, Promise<CommandExecutionView>>();
   private readonly pendingStdin = new Map<string, string>();
@@ -110,6 +111,7 @@ export class CommandsService {
         this.completionPromises.delete(commandId);
         this.stdioProcesses.delete(commandId);
       });
+    void completion.catch((error) => this.logger.error(`Could not finalize command ${commandId}.`, error));
     this.completionPromises.set(commandId, completion);
     if (stdinInput !== undefined) this.pendingStdin.set(commandId, stdinInput);
     return this.get(commandId);
@@ -254,29 +256,34 @@ export class CommandsService {
 
     if (this.cancellationRequested.has(commandId) && child.pid) terminateProcessGroup(child.pid, 'SIGTERM');
 
-    return new Promise<CommandExecutionView>((resolve) => {
+    return new Promise<CommandExecutionView>((resolve, reject) => {
       let settled = false;
       const finish = async (exitCode: number | null, signal: NodeJS.Signals | null, spawnError?: Error) => {
         if (settled) return;
         settled = true;
-        enqueue('stdout', stdoutDecoder.end());
-        enqueue('stderr', stderrDecoder.end());
-        await batches.flush();
-
-        const cancelled = this.cancellationRequested.has(commandId);
-        const status = cancelled ? 'cancelled' : spawnError || exitCode !== 0 ? 'failed' : 'succeeded';
-        if (spawnError) await this.persistEvent(commandId, 'stderr', `${spawnError.message}\n`);
-        if (spawnError) stdioProcess?.failed(spawnError);
-        await this.db.update(commandExecutions).set({
-          status,
-          exitCode,
-          signal,
-          finishedAt: new Date(),
-        }).where(eq(commandExecutions.id, commandId));
-        await this.persistEvent(commandId, 'lifecycle', status === 'cancelled' ? 'Command cancelled.' : status === 'succeeded' ? 'Command completed.' : 'Command failed.');
-        this.activeProcesses.delete(commandId);
-        this.cancellationRequested.delete(commandId);
-        resolve(await this.get(commandId));
+        try {
+          enqueue('stdout', stdoutDecoder.end());
+          enqueue('stderr', stderrDecoder.end());
+          let outputFailed = false;
+          try { await batches.flush(); }
+          catch (error) {
+            outputFailed = true;
+            this.logger.error(`Could not record all output for command ${commandId}.`, error);
+          }
+          const cancelled = this.cancellationRequested.has(commandId);
+          const status = cancelled ? 'cancelled' : outputFailed || spawnError || exitCode !== 0 ? 'failed' : 'succeeded';
+          if (spawnError) await this.persistEvent(commandId, 'stderr', `${spawnError.message}\n`);
+          if (spawnError) stdioProcess?.failed(spawnError);
+          await this.db.update(commandExecutions).set({ status, exitCode, signal, finishedAt: new Date() }).where(eq(commandExecutions.id, commandId));
+          const outcome = status === 'cancelled' ? 'Command cancelled.' : status === 'succeeded' ? 'Command completed.' : 'Command failed.';
+          await this.persistEvent(commandId, 'lifecycle', outputFailed ? `${outcome} Some command output could not be recorded.` : outcome);
+          resolve(await this.get(commandId));
+        } catch (error) {
+          reject(error);
+        } finally {
+          this.activeProcesses.delete(commandId);
+          this.cancellationRequested.delete(commandId);
+        }
       };
 
       child.once('error', (error) => { void finish(null, null, error); });

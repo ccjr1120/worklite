@@ -143,16 +143,23 @@ export async function* readStream(
   isSleepTimeRequired: boolean,
   fallbackChunkId: string,
   strictOpenAiCompliance: boolean,
-  gatewayRequest: Params
+  gatewayRequest: Params,
+  isSse: boolean
 ) {
   let buffer = '';
   const decoder = new TextDecoder();
   let isFirstChunk = true;
   const streamState = {};
+  const delimiter = isSse ? '\n\n' : splitPattern;
 
   while (true) {
     const { done, value } = await reader.read();
     if (done) {
+      buffer += decoder.decode();
+      if (isSse) {
+        if (buffer.trim()) throw new Error('Upstream SSE ended with an incomplete event.');
+        break;
+      }
       if (buffer.length > 0) {
         if (transformFunction) {
           yield transformFunction(
@@ -170,10 +177,12 @@ export async function* readStream(
     }
 
     buffer += decoder.decode(value, { stream: true });
+    // Keep a trailing CR until the next read, in case CRLF spans two chunks.
+    if (isSse) buffer = buffer.replace(/\r\n/g, '\n');
     // keep buffering until we have a complete chunk
 
-    while (buffer.split(splitPattern).length > 1) {
-      const parts = buffer.split(splitPattern);
+    if (buffer.includes(delimiter)) {
+      const parts = buffer.split(delimiter);
       const lastPart = parts.pop() ?? ''; // remove the last part from the array and keep it in buffer
       for (const part of parts) {
         // Some providers send ping event which can be ignored during parsing
@@ -198,7 +207,7 @@ export async function* readStream(
               yield transformedChunk;
             }
           } else {
-            yield part + splitPattern;
+            yield part + delimiter;
           }
         }
       }
@@ -308,6 +317,8 @@ export function handleStreamingMode(
   hooksResult: HookSpan['hooksResult']
 ): Response {
   const splitPattern = getStreamModeSplitPattern(proxyProvider, requestURL);
+  const isSse = (splitPattern === '\n\n' || splitPattern === '\r\n\r\n')
+    && response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream') === true;
   // If the provider doesn't supply completion id,
   // we generate a fallback id using the provider name + timestamp.
   const fallbackChunkId = `${proxyProvider}-${Date.now().toString()}`;
@@ -321,73 +332,31 @@ export function handleStreamingMode(
   const isSleepTimeRequired = proxyProvider === AZURE_OPEN_AI ? true : false;
   const encoder = new TextEncoder();
 
-  if (proxyProvider === BEDROCK) {
-    (async () => {
-      try {
-        if (shouldSendHookResultChunk(strictOpenAiCompliance, hooksResult)) {
-          const hookResultChunk = constructHookResultChunk(hooksResult, fn);
-          if (hookResultChunk) {
-            await writer.write(encoder.encode(hookResultChunk));
-          }
-        }
-        for await (const chunk of readAWSStream(
-          reader,
-          responseTransformer,
-          fallbackChunkId,
-          strictOpenAiCompliance,
-          gatewayRequest
-        )) {
-          await writer.write(encoder.encode(chunk));
-        }
-      } catch (error) {
-        console.error('Error during stream processing:', proxyProvider, error);
-      } finally {
-        try {
-          await writer.close();
-        } catch (closeError) {
-          console.error(
-            'Failed to close the writer:',
-            proxyProvider,
-            closeError
-          );
-        }
+  // Closing the downstream reader must also unblock an upstream read in progress.
+  let downstreamClosed = false;
+  void writer.closed.catch((error) => {
+    downstreamClosed = true;
+    return reader.cancel(error).catch(() => {});
+  });
+  void (async () => {
+    try {
+      if (shouldSendHookResultChunk(strictOpenAiCompliance, hooksResult)) {
+        const hookResultChunk = constructHookResultChunk(hooksResult, fn);
+        if (hookResultChunk) await writer.write(encoder.encode(hookResultChunk));
       }
-    })();
-  } else {
-    (async () => {
-      try {
-        if (shouldSendHookResultChunk(strictOpenAiCompliance, hooksResult)) {
-          const hookResultChunk = constructHookResultChunk(hooksResult, fn);
-          if (hookResultChunk) {
-            await writer.write(encoder.encode(hookResultChunk));
-          }
-        }
-        for await (const chunk of readStream(
-          reader,
-          splitPattern,
-          responseTransformer,
-          isSleepTimeRequired,
-          fallbackChunkId,
-          strictOpenAiCompliance,
-          gatewayRequest
-        )) {
-          await writer.write(encoder.encode(chunk));
-        }
-      } catch (error) {
-        console.error('Error during stream processing:', proxyProvider, error);
-      } finally {
-        try {
-          await writer.close();
-        } catch (closeError) {
-          console.error(
-            'Failed to close the writer:',
-            proxyProvider,
-            closeError
-          );
-        }
-      }
-    })();
-  }
+      const chunks = proxyProvider === BEDROCK
+        ? readAWSStream(reader, responseTransformer, fallbackChunkId, strictOpenAiCompliance, gatewayRequest)
+        : readStream(reader, splitPattern, responseTransformer, isSleepTimeRequired, fallbackChunkId, strictOpenAiCompliance, gatewayRequest, isSse);
+      for await (const chunk of chunks) await writer.write(encoder.encode(chunk));
+      if (!downstreamClosed) await writer.close();
+    } catch (error) {
+      if (!downstreamClosed) console.error('Error during stream processing:', proxyProvider, error);
+      await writer.abort(error).catch(() => {});
+      await reader.cancel(error).catch(() => {});
+    } finally {
+      reader.releaseLock();
+    }
+  })();
 
   // Convert GEMINI/COHERE json stream to text/event-stream for non-proxy calls
   const isGoogleCohereOrBedrock = [GOOGLE, COHERE, BEDROCK].includes(

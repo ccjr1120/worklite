@@ -1,4 +1,4 @@
-import { validateModelParameters } from '@worklite/contracts';
+import { validateModelParameters, type CommandExecutionView } from '@worklite/contracts';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,11 @@ import { requireSafeCommandWord, isGatewayPublicModel, localGatewayBaseUrl, Empt
 type CodexLaunch = Extract<StoredProjectExecutorLaunch, { executor: 'codex' }>;
 
 export class CodexAppServerError extends Error {}
+
+function appServerExitError(message: string, commandId: string, { exitCode, signal }: CommandExecutionView) {
+  const reason = signal ? `signal ${signal}` : `exit code ${exitCode ?? 'unknown'}`;
+  return new CodexAppServerError(`${message} Check stderr for command ${commandId} (${reason}).`);
+}
 
 // Codex app-server JSON-RPC payloads are not schema-typed; field access is guarded at each use.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -81,8 +86,9 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
         },
       );
       session.attach(process);
-      void process.completion.then(() => {
-        if (!closing) session.fail(new Error('Codex App Server stopped before completing its task.'));
+      const commandId = process.executionId;
+      void process.completion.then((execution) => {
+        if (!closing) session.fail(appServerExitError('Codex App Server stopped before completing its task.', commandId, execution));
       }, (error) => session.fail(error));
       request.signal.addEventListener('abort', cancel, { once: true });
       if (request.signal.aborted) { cancel(); request.signal.throwIfAborted(); }
@@ -125,7 +131,7 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
       closing = true;
       await process.close();
       const execution = await process.completion;
-      if (execution.status !== 'succeeded') throw new Error('Codex App Server did not shut down successfully.');
+      if (execution.status !== 'succeeded') throw appServerExitError('Codex App Server did not shut down successfully.', commandId, execution);
       await session.activity('codex.completed');
       completed = true;
       return output;
@@ -139,7 +145,7 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
       try {
         if (process && !completed) {
           await this.commands.cancel(process.executionId);
-          await process.completion;
+          await process.completion.catch(() => undefined);
         }
       } finally {
         // A failed/interrupted turn can arrive in the same stdout chunk as its last

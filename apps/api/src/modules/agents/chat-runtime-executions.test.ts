@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import type { AgentExecutionEvent } from '@worklite/contracts';
+import { ModelGatewayError } from '@worklite/model-gateway';
 import { agents, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
@@ -43,6 +44,32 @@ async function settled(id: string) {
 }
 
 describe('Chat', () => {
+  it.each(['interrupted', 'length', 'content-filter'] as const)('saves a %s model reply as failed and keeps its partial text across turns', async (reason) => {
+    const { workspace, resources } = await setup();
+    const conversations = new ChatConversationsService(db, workspace, executions, resources as never);
+    const text = 'First chunk, last chunk.';
+    gateway.generateAgentStep.mockImplementationOnce(async (step) => {
+      await step.onTextDelta('First chunk, ');
+      await step.onTextDelta('last chunk.');
+      if (reason === 'interrupted') throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', 'The response stream ended early.');
+      return { ...reply(text), finishReason: reason };
+    }).mockResolvedValueOnce(reply('A complete reply.'));
+    const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
+    const failed = await settled(first.id);
+    expect(failed).toMatchObject({ status: 'failed', errorCode: 'provider_request', error: expect.stringMatching(/early|token limit|content filter/) });
+    expect(failed.messages.at(-1)).toMatchObject({ role: 'assistant', content: text });
+    const history = await executions.events(request, 'personal', chat, first.id);
+    expect(history.filter(({ data }) => data.kind === 'message_delta' && data.finalText !== undefined)).toHaveLength(0);
+    const reconnected = await conversations.get(request, first.id);
+    expect(reconnected.execution?.messages.filter((message) => message.content === text)).toHaveLength(1);
+
+    await executions.continue(request, 'personal', chat, first.id, { message: 'Try again' });
+    expect(await settled(first.id)).toMatchObject({ status: 'completed' });
+    expect((await conversations.get(request, first.id)).execution?.messages.map((message) => message.content))
+      .toEqual(['Hello', text, 'Try again', 'A complete reply.']);
+    expect(JSON.stringify(gateway.generateAgentStep.mock.lastCall?.[0].messages)).not.toContain(text);
+  });
+
   it('sends the last Chat text with its end marker before publishing the completed snapshot', async () => {
     await setup();
     let finishReply!: () => void;
@@ -71,10 +98,31 @@ describe('Chat', () => {
       expect(events[finalIndex]?.data).toMatchObject({ delta: '，第二段。\n', finalText: '  第一段，第二段。\n' });
       expect(events.findIndex(({ data }) => data.kind === 'snapshot' && data.execution.status === 'completed')).toBeGreaterThan(finalIndex);
       expect(events.flatMap(({ data }) => data.kind === 'message_delta' ? [data.delta] : []).join('')).toBe('  第一段，第二段。\n');
+      const snapshot = events.filter(({ data }) => data.kind === 'snapshot').at(-1);
+      const [pageStart] = await executions.events(request, 'personal', chat, first.id, 0, 1);
+      expect(pageStart?.sequence).toBe(snapshot?.sequence);
     } finally {
       finishReply();
       unsubscribe();
     }
+  });
+
+  it('settles and publishes failure after a streamed event write fails', async () => {
+    await setup();
+    db.$client.exec(`CREATE TRIGGER reject_delta BEFORE INSERT ON agent_execution_events
+      WHEN NEW.kind = 'message_delta' AND json_extract(NEW.data, '$.delta') = 'Partial '
+      BEGIN SELECT RAISE(FAIL, 'delta write failed'); END`);
+    gateway.generateAgentStep.mockImplementationOnce(async (step) => {
+      await step.onTextDelta('Partial ');
+      await step.onTextDelta('text');
+      return reply('Partial text');
+    });
+    const execution = await executions.create(request, 'personal', chat, { message: 'Hello' });
+    expect(await settled(execution.id)).toMatchObject({ status: 'failed', errorCode: 'internal' });
+    const records = await executions.events(request, 'personal', chat, execution.id);
+    expect(records.at(-1)?.data).toMatchObject({
+      kind: 'snapshot', execution: { status: 'failed', messages: expect.arrayContaining([expect.objectContaining({ content: 'Partial text' })]) },
+    });
   });
 
   it('captures the main prompt without injecting transport identity', async () => {

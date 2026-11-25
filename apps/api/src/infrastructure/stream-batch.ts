@@ -26,7 +26,11 @@ export class StreamBatch<T> {
     this.pending = undefined;
     this.bytes = 0;
     if (value !== undefined) {
-      this.queue = this.queue.then(() => this.write(value));
+      this.queue = this.queue.then(() => this.write(value), async (firstFailure: unknown) => {
+        // Keep writing later output while retaining the first failure for flush.
+        try { await this.write(value); } catch { /* flush reports the first write failure. */ }
+        throw firstFailure;
+      });
       // flush still observes the error; timer callbacks never cause unhandled rejections.
       void this.queue.catch(() => undefined);
     }

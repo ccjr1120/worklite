@@ -503,12 +503,21 @@ export class AgentExecutionsService implements OnModuleInit {
     return this.collaboration.controlInstance(workspace.id, executionId, runId, action);
   }
 
-  async events(request: Request, workspaceSlug: string, agentId: string, executionId: string, afterSequence = 0): Promise<AgentExecutionEvent[]> {
+  async events(request: Request, workspaceSlug: string, agentId: string, executionId: string, afterSequence = 0, pageSize?: number): Promise<AgentExecutionEvent[]> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    await this.loadExecution(workspace.id, agentId, executionId);
-    const rows = await this.db.select().from(agentExecutionEvents)
-      .where(and(eq(agentExecutionEvents.executionId, executionId), gt(agentExecutionEvents.sequence, afterSequence)))
+    const owner = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+      .where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.agentId, agentId), eq(agentExecutions.workspaceId, workspace.id))).get();
+    if (!owner) throw new NotFoundException('Agent execution not found');
+    // Fresh SSE observers can start at the canonical snapshot, without loading older turns.
+    const latestSnapshot = pageSize && afterSequence === 0
+      ? this.db.select({ sequence: agentExecutionEvents.sequence }).from(agentExecutionEvents)
+        .where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, 'snapshot')))
+        .orderBy(desc(agentExecutionEvents.sequence)).get()
+      : undefined;
+    const query = this.db.select().from(agentExecutionEvents)
+      .where(and(eq(agentExecutionEvents.executionId, executionId), gt(agentExecutionEvents.sequence, latestSnapshot ? latestSnapshot.sequence - 1 : afterSequence)))
       .orderBy(asc(agentExecutionEvents.sequence));
+    const rows = await (pageSize ? query.limit(pageSize) : query);
     return rows.map(toExecutionEvent);
   }
 
@@ -1144,6 +1153,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const abortController = new AbortController();
     this.activeModelRequests.set(executionId, abortController);
     let heldReply: Extract<AgentExecutionEventData, { kind: 'message_delta' }> | undefined;
+    let partialReply: StoredAgentDisplayMessage | undefined;
 
     try {
       await this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running')));
@@ -1176,6 +1186,8 @@ export class AgentExecutionsService implements OnModuleInit {
         if (!delta) return;
         const event = { kind: 'message_delta' as const, messageId: streamedMessageId, delta };
         if (agent.id !== CHAT_AGENT_ID) return this.persistEvent(executionId, event);
+        partialReply ??= { id: streamedMessageId, role: 'assistant', content: '', createdAt: streamedMessageCreatedAt };
+        partialReply.content += delta;
         // Keep the most recent chunk so the final visible text can arrive with its end marker.
         const previous = heldReply;
         if (previous && (!delta.trim() || !previous.delta.trim())) {
@@ -1250,6 +1262,15 @@ export class AgentExecutionsService implements OnModuleInit {
       const deliveredResult = currentDeliveries.some((message) => message.agentMessage?.format === 'result');
       const duplicateReply = deliveredResult || currentDeliveries.some((message) => message.content.trim() === responseText.trim());
       if (pendingText && !duplicateReply) await streamReply(pendingText);
+      if (agent.id === CHAT_AGENT_ID && !deliveredResult && result.toolCalls.length === 0) {
+        const interruption = result.finishReason === 'length' ? 'The model reached its output token limit before finishing the reply.'
+          : result.finishReason === 'content-filter' ? 'The model provider stopped the reply because of its content filter.'
+            : undefined;
+        if (interruption) {
+          if (!partialReply && responseText && !duplicateReply) await streamReply(responseText);
+          throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', interruption);
+        }
+      }
       if (!responseText && !deliveredResult && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       const finalMessages = patchExecutionMessages(persistedModelState, [...modelMessagesBeforeInference, ...result.responseMessages]);
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
@@ -1371,6 +1392,7 @@ export class AgentExecutionsService implements OnModuleInit {
         }
       });
       if (turnUpdated) {
+        partialReply = undefined; // The successful model step committed its display message.
         if (agent.id === CHAT_AGENT_ID && responseText && !duplicateReply) {
           await this.persistEvent(executionId, {
             kind: 'message_delta', messageId: streamedMessageId, delta: heldReply?.delta ?? responseText, finalText: responseText, replyDurationMs,
@@ -1434,7 +1456,7 @@ export class AgentExecutionsService implements OnModuleInit {
       if (abortController.signal.aborted) return this.toView(await this.loadExecution(workspace.id, execution.agentId, executionId));
       const failure = executionFailure(error);
       this.logger.warn(`Agent execution ${executionId} failed: phase=${failure.phase} code=${failure.code} source=${executionFailureSource(error)}: ${failure.message}`);
-      await this.markExecutionFailed(workspace.id, executionId, failure);
+      await this.markExecutionFailed(workspace.id, executionId, failure, { partialReply });
     } finally {
       if (this.activeModelRequests.get(executionId) === abortController) this.activeModelRequests.delete(executionId);
     }
@@ -2205,7 +2227,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const failure = error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
           ? { message: error.message, code: 'invalid_request' as const, phase: 'model' as const }
           : executionFailure(error);
-        await this.markExecutionFailed(workspaceId, execution.id, failure, true);
+        await this.markExecutionFailed(workspaceId, execution.id, failure, { includeDeliveryQuestion: true });
       }
     } finally {
       if (this.activeModelRequests.get(execution.id) === controller) this.activeModelRequests.delete(execution.id);
@@ -2422,11 +2444,14 @@ export class AgentExecutionsService implements OnModuleInit {
     }
   }
 
-  private async markExecutionFailed(workspaceId: string, executionId: string, failure: ExecutionFailure, includeDeliveryQuestion = false): Promise<void> {
+  private async markExecutionFailed(workspaceId: string, executionId: string, failure: ExecutionFailure, { includeDeliveryQuestion, partialReply }: { includeDeliveryQuestion?: boolean; partialReply?: StoredAgentDisplayMessage } = {}): Promise<void> {
     const now = new Date();
     this.db.transaction((transaction) => {
       const ownDeliveryQuestion = includeDeliveryQuestion ? and(eq(agentExecutions.status, 'waiting_for_input'), sql`json_extract(${agentExecutions.pendingQuestion}, '$.chatMessageExecutionId') = ${executionId}`) : undefined;
-      const updated = transaction.update(agentExecutions).set({ status: 'failed', phase: failure.phase, errorCode: failure.code, error: failure.message, pendingQuestion: null, updatedAt: now }).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'running'), ownDeliveryQuestion))).run();
+      const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
+        status: 'failed', phase: failure.phase, errorCode: failure.code, error: failure.message, pendingQuestion: null, updatedAt: now,
+        ...(partialReply?.content.trim() ? { displayMessages: appendExecutionMessages(executionId, 'display', [partialReply]) } : {}),
+      })).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'running'), ownDeliveryQuestion))).run();
       if (updated.changes === 0) return;
       for (const call of transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.status, 'running'))).all()) {
         if (!isProtectedPlatformSkillId(workspaceId, call.skillId)) continue;
@@ -2538,7 +2563,10 @@ export class AgentExecutionsService implements OnModuleInit {
       return;
     }
     const batch = this.textBatches.get(executionId);
-    if (batch) { await batch.flush(); if (this.textBatches.get(executionId) === batch) this.textBatches.delete(executionId); }
+    if (batch) {
+      try { await batch.flush(); }
+      finally { if (this.textBatches.get(executionId) === batch) this.textBatches.delete(executionId); }
+    }
     await this.writeEvent(executionId, data);
   }
 

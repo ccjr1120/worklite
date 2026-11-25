@@ -10,6 +10,7 @@ import { gatewayAttributionHeaders, type GatewayCorrelation } from './attributio
 // Anthropic requires max_tokens, so retain a protocol default unless explicitly
 // configured. OpenAI/Codex requests omit an artificial local output ceiling.
 const DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS = 64_000;
+const AGENT_MODEL_TIMEOUT_MS = 120_000;
 
 function defaultMaxOutputTokens(provider: ModelProviderConfig): number | undefined {
   return provider.adapter === 'anthropic' ? DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS : undefined;
@@ -225,6 +226,12 @@ export class ModelGatewayError extends Error {
   }
 }
 
+class IncompleteAgentStreamError extends ModelGatewayError {
+  constructor() {
+    super('PROVIDER_REQUEST_FAILED', 'The model response stream ended before its completion signal.');
+  }
+}
+
 // A JSON-output Agent ended with text that holds no JSON value. The text is kept so a caller with
 // a correction loop can show the model what it returned instead of failing outright.
 export class AgentJsonOutputError extends Error {
@@ -289,6 +296,7 @@ export class AiSdkModelGateway implements ModelGateway {
     // fallback loop; everything that depends on the candidate's own adapter/protocol (tool strict
     // mode, provider options, model resolution) is rebuilt per attempt inside withModelFallback.
     const context = trimAgentMessages(request.systemPrompt, request.messages, request.maxContextTokens);
+    let replayUnsafe = false;
 
     return withModelFallback(request.candidates, async (candidate) => {
       const model = withContextRecovery(resolveModel(candidate.provider, candidate.model, request.correlation, candidate.modelParameters), {
@@ -357,18 +365,19 @@ export class AiSdkModelGateway implements ModelGateway {
 
       let result: Awaited<ReturnType<typeof generateText>>;
       try {
-        result = await generateAgentWithRetry(modelRequest as never, request.abortSignal, request);
+        const protocol = useResponses ? 'responses' : candidate.provider.adapter === 'anthropic' ? 'messages' : 'chat';
+        result = await generateAgentWithRetry(modelRequest as never, request, protocol, () => { replayUnsafe = true; });
       } catch (error) {
-        if (!NoOutputGeneratedError.isInstance(error) || request.abortSignal?.aborted) throw modelFailure(error, error);
+        if (!NoOutputGeneratedError.isInstance(error) || replayUnsafe || request.abortSignal?.aborted) throw modelFailure(error, error);
         try {
-          result = await generateText(modelRequest as never);
+          result = await generateText({ ...modelRequest, timeout: AGENT_MODEL_TIMEOUT_MS } as never);
         } catch (fallbackError) {
           throw modelFailure(fallbackError, error.cause ?? error);
         }
       }
 
       return toAgentStepResult(result, tools, typedScripts, context.dropped, request.jsonOutput === true, schemas);
-    });
+    }, () => !replayUnsafe && !request.abortSignal?.aborted);
   }
 
   // Wraps the whole tool loop per candidate, exactly like generateAgentStep: a fallback-eligible
@@ -814,6 +823,7 @@ export function extractJsonText(text: string): string {
 }
 
 function modelFailure(error: unknown, streamCause: unknown): Error {
+  if (error instanceof ModelGatewayError) return error;
   if ([error, streamCause].some(isContextOverflow)) {
     return new ModelGatewayError('INVALID_REQUEST', '模型服务拒绝了超出上下文容量的请求，自动整理未能完成。完整执行记录已保留；请检查当前输入或历史记录后继续，原样重试不会解决问题。');
   }
@@ -877,6 +887,7 @@ function isFallbackEligible(error: unknown): boolean {
 async function withModelFallback<T>(
   candidates: readonly ModelCandidate[],
   attempt: (candidate: ModelCandidate) => Promise<T>,
+  mayFallback: () => boolean = () => true,
 ): Promise<T> {
   const failures: Array<{ model: string; reason: string }> = [];
   for (let index = 0; index < candidates.length; index += 1) {
@@ -886,7 +897,7 @@ async function withModelFallback<T>(
     } catch (error) {
       const label = `${candidate.provider.gatewayProviderName ?? candidate.provider.id}/${candidate.model}`;
       failures.push({ model: label, reason: error instanceof Error ? error.message : String(error) });
-      if (!isFallbackEligible(error) || index === candidates.length - 1) {
+      if (!mayFallback() || !isFallbackEligible(error) || index === candidates.length - 1) {
         if (failures.length === 1) throw error;
         throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', `所有候选模型均失败：${failures.map((failure) => `${failure.model}（${failure.reason}）`).join('；')}`);
       }
@@ -990,44 +1001,90 @@ function toSdkMessages(messages: readonly GatewayAgentMessage[], cacheBreakpoint
   return converted;
 }
 
-type AgentStreamListeners = Pick<GenerateAgentStepRequest, 'onTextDelta' | 'onReasoningDelta' | 'onToolInputStart' | 'onToolInputDelta'>;
-
 async function generateAgentWithRetry(
   request: Parameters<typeof streamText>[0],
-  signal: AbortSignal | undefined,
-  listeners: AgentStreamListeners = {},
-  maxAttempts = 3,
+  listeners: GenerateAgentStepRequest,
+  protocol: 'responses' | 'messages' | 'chat',
+  onReplayUnsafe: () => void,
 ): Promise<Awaited<ReturnType<typeof generateText>>> {
-  const attempts = Math.max(1, Math.min(4, Math.floor(maxAttempts)));
+  const signal = listeners.abortSignal;
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
-    let emitted = false;
     let replayUnsafe = false;
+    const markReplayUnsafe = () => {
+      replayUnsafe = true;
+      onReplayUnsafe();
+    };
     let streamError: unknown;
+    let terminalEvent: 'response.completed' | 'response.incomplete' | 'response.failed' | undefined;
     try {
+      // The Responses adapter synthesizes a finish at EOF. Read its protocol events
+      // before the SDK normalizes the finish reason.
+      const model = protocol !== 'responses' ? request.model : wrapLanguageModel({
+        model: request.model as never,
+        middleware: {
+          specificationVersion: 'v4',
+          wrapStream: async ({ model, params }) => {
+            const output = await model.doStream({ ...params, includeRawChunks: true });
+            return { ...output, stream: output.stream.pipeThrough(new TransformStream({
+              transform(part, controller) {
+                if (part.type !== 'raw') { controller.enqueue(part); return; }
+                const event = asRecord(part.rawValue);
+                const type = event?.type;
+                if (type === 'response.output_item.done' && asRecord(event?.item)?.type === 'function_call') markReplayUnsafe();
+                if (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed') terminalEvent = type;
+              },
+            })) };
+          },
+        },
+      });
       const result = streamText({
         ...request,
+        model,
+        timeout: { firstChunkMs: AGENT_MODEL_TIMEOUT_MS, chunkMs: AGENT_MODEL_TIMEOUT_MS },
         onError: ({ error }) => {
           streamError ??= error;
-          request.onError?.({ error });
         },
       });
       // Reasoning and partial tool inputs are observations; no tool executes until this
       // method returns. Retry a transport failure there, but never replay answer text
       // or a completed tool call already exposed to a listener.
       for await (const part of result.fullStream) {
-        if (part.type === 'text-delta') { emitted = true; replayUnsafe = true; await listeners.onTextDelta?.(part.text); }
-        else if (part.type === 'reasoning-delta') { emitted = true; await listeners.onReasoningDelta?.(part.text); }
-        else if (part.type === 'tool-input-start') { emitted = true; await listeners.onToolInputStart?.({ toolCallId: part.id, toolName: part.toolName }); }
-        else if (part.type === 'tool-input-delta') { emitted = true; await listeners.onToolInputDelta?.({ toolCallId: part.id, delta: part.delta }); }
-        else if (part.type === 'tool-call') { emitted = true; replayUnsafe = true; }
+        if (part.type === 'text-delta' || part.type === 'tool-call') {
+          markReplayUnsafe();
+          if (part.type === 'text-delta') await listeners.onTextDelta?.(part.text);
+        } else if (part.type === 'reasoning-delta') await listeners.onReasoningDelta?.(part.text);
+        else if (part.type === 'tool-input-start') await listeners.onToolInputStart?.({ toolCallId: part.id, toolName: part.toolName });
+        else if (part.type === 'tool-input-delta') await listeners.onToolInputDelta?.({ toolCallId: part.id, delta: part.delta });
+        else if (part.type === 'abort' && !signal?.aborted) streamError ??= new DOMException(part.reason, 'TimeoutError');
       }
-      const [text, toolCalls, responseMessages, finishReason, usage, reasoningText] = await Promise.all([result.text, result.toolCalls, result.responseMessages, result.finishReason, result.totalUsage, result.reasoningText]);
-      if (streamError !== undefined && (!emitted || isTransportFailure(streamError))) throw streamError;
+      signal?.throwIfAborted();
+      if (streamError !== undefined) throw streamError;
+      const [text, toolCalls, responseMessages, finishReason, rawFinishReason, usage, reasoningText] = await Promise.all([result.text, result.toolCalls, result.responseMessages, result.finishReason, result.rawFinishReason, result.totalUsage, result.reasoningText]);
+      // Compatible Chat Completions providers may omit [DONE] after a valid finish_reason.
+      // The Anthropic adapter only emits a finish after message_stop.
+      const hasTerminal = protocol === 'responses' ? Boolean(terminalEvent) : Boolean(rawFinishReason);
+      if (!hasTerminal) throw new IncompleteAgentStreamError();
+      if (finishReason === 'error' || terminalEvent === 'response.failed') {
+        throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', 'The model provider reported a failed response.');
+      }
+      if (terminalEvent === 'response.incomplete' && finishReason !== 'length' && finishReason !== 'content-filter') {
+        throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', 'The model provider reported an incomplete response.');
+      }
       return { text, toolCalls, responseMessages, finishReason, usage, reasoningText } as Awaited<ReturnType<typeof generateText>>;
     } catch (error) {
-      const failure = streamError !== undefined && NoOutputGeneratedError.isInstance(error) ? streamError : error;
-      if (attempt + 1 >= attempts || replayUnsafe || signal?.aborted || !isRetryableGatewayError(failure) || (emitted && !isTransportFailure(failure))) throw failure;
+      const failure = streamError !== undefined && NoOutputGeneratedError.isInstance(error) ? streamError
+        : protocol === 'messages' && replayUnsafe && NoOutputGeneratedError.isInstance(error) ? new IncompleteAgentStreamError()
+          : error;
+      signal?.throwIfAborted();
+      if (attempt >= 2 || replayUnsafe || (!isTransportFailure(failure) && !isRetryableGatewayError(failure))) {
+        if (failure === streamError && streamError !== undefined) {
+          const mapped = modelFailure(failure, failure);
+          if (mapped instanceof ModelGatewayError) throw mapped;
+          throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', 'The model provider sent an invalid response stream.');
+        }
+        throw failure;
+      }
       await abortableDelay(Math.min(250 * 2 ** attempt, 2_000), signal);
     }
   }
@@ -1193,6 +1250,7 @@ function trimAgentMessages(systemPrompt: string, messages: readonly GatewayAgent
 }
 
 function isTransportFailure(error: unknown): boolean {
+  if (error instanceof IncompleteAgentStreamError || (error instanceof DOMException && error.name === 'TimeoutError')) return true;
   let cause = error;
   for (let depth = 0; depth < 6 && cause && typeof cause === 'object'; depth += 1) {
     const record = cause as { code?: unknown; cause?: unknown };

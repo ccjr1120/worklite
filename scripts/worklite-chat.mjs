@@ -75,6 +75,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
   let coders = [], coderSelection = [];
+  const reportedFailures = new Set();
   let modelChoices = [], modelInfoUpdated = false;
   let page, search = '', queue = new MessageQueue(), delivering, withdrawing = false, queuePaused = false;
   queue.reconcile(conversation.view);
@@ -124,7 +125,22 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     const watchSignal = AbortSignal.any([signal, watchController.signal]);
     setBusy(isBusy(conversation.view) || !conversation.view);
     watching = conversation.observe(transcript, { signal: watchSignal, afterSequence, observeWhileWaiting: true,
-      onState: (view) => { if (current === generation) { setBusy(isBusy(view), isBusy(view) && view.phase === 'model'); showExecution(view); showQuestion(); void deliverQueue(); } },
+      onState: (view) => {
+        if (current !== generation || exiting) return;
+        setBusy(isBusy(view), isBusy(view) && view.phase === 'model');
+        showExecution(view);
+        if (view.status === 'failed') {
+          const userMessage = view.messages?.findLast((message) => message.role === 'user');
+          const turn = JSON.stringify([view.id, userMessage?.id]);
+          if (!reportedFailures.has(turn)) {
+            reportedFailures.add(turn);
+            transcript.finish();
+            terminal.print(`Failed: ${view.error || 'Execution failed'}. Send a message to continue.`);
+          }
+        }
+        showQuestion();
+        void deliverQueue();
+      },
       onActivity: (activity) => {
         if (current !== generation) return;
         if (activity.phase === 'model_start') terminal.setBusy(isBusy(conversation.view));
@@ -134,7 +150,6 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     }).then((view) => {
       if (current !== generation || exiting) return;
       setBusy(false); showQuestion();
-      if (view.status === 'failed') terminal.print(`Failed: ${view.error || 'Execution failed'}. Send a message to continue.`);
       if (view.status === 'cancelled') terminal.print('Stopped.');
     }).catch((error) => {
       if (watchSignal.aborted || current !== generation || exiting) return;

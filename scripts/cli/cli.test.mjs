@@ -630,6 +630,34 @@ test('plain pending questions without a saved assistant message use the reply ma
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
+for (const source of ['status', 'snapshot', 'REST']) {
+  test(`interactive Chat shows a failure from ${source} once while continuing to follow background results`, async (t) => {
+    const user = message('user', 'Hello', 'user');
+    const partial = message('partial', 'Partial reply');
+    const error = 'The model stream ended early';
+    const running = view('running', [user]);
+    const failed = view('failed', [user, partial], { error, errorCode: 'provider_request' });
+    const failure = { kind: 'status', status: 'failed', phase: 'model', error, errorCode: 'provider_request' };
+    const snapshot = { kind: 'snapshot', execution: failed };
+    const f = await fixture(t, { initial: source === 'REST' ? failed : running, final: failed, events: [
+      event(11, { kind: 'message_delta', messageId: partial.id, delta: partial.content }),
+      event(12, source === 'snapshot' ? snapshot : failure),
+      event(13, snapshot),
+    ] });
+    const ui = await interactiveFixture(t, f, ['chat', '--plain']);
+    ui.line('Hello');
+    await waitFor(() => f.eventRequests.some((url) => url.includes('follow=1')) && ui.text().includes(`Failed: ${error}`));
+    f.emit(event(14, failure));
+    f.emit(event(15, snapshot));
+    f.emit(event(16, { kind: 'agent_message', messageId: 'background', content: 'Background result', executionId: 'agent', format: 'result', seq: 1 }));
+    await waitFor(() => ui.text().includes('Background result'));
+    assert.equal(ui.text().match(/Failed: The model stream ended early/g)?.length, 1);
+    assert.equal(ui.text().match(/Partial reply/g)?.length, 1);
+    ui.line('/exit');
+    assert.equal(await ui.result, 0);
+  });
+}
+
 test('plain interactive Chat prints a tool group, final reply duration, and compact cumulative usage', async (t) => {
   const call = { id: 'lookup', mcpToolName: 'lookup', status: 'running' };
   const done = { ...call, status: 'completed' };

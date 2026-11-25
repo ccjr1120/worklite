@@ -13,8 +13,8 @@ describe('CodexAppServerService.captureLaunch', () => {
 function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean; closingText?: string; resumedModel?: string; resumedProvider?: string } = {}) {
   const sent: Array<{ id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown }> = [];
   let receive!: (event: { type: string; data: string }) => void;
-  let complete!: (value: { status: string }) => void;
-  const completion = new Promise<{ status: string }>((resolve) => { complete = resolve; });
+  let complete!: (value: { status: string; exitCode?: number }) => void;
+  const completion = new Promise<{ status: string; exitCode?: number }>((resolve) => { complete = resolve; });
   const emit = (message: unknown) => receive({ type: 'stdout', data: `${JSON.stringify(message)}\n` });
   let interruptId: number | undefined;
   let cancelled = false;
@@ -57,7 +57,7 @@ function rpcPeer(control?: { method: string; params: Record<string, unknown> }, 
     },
     cancel: async () => { cancelled = true; complete({ status: 'cancelled' }); },
   };
-  return { sent, finish, acknowledgeInterrupt: () => emit({ id: interruptId, result: {} }), wasCancelled: () => cancelled, crash: () => complete({ status: 'failed' }), service: new CodexAppServerService(commands as never) };
+  return { sent, finish, acknowledgeInterrupt: () => emit({ id: interruptId, result: {} }), wasCancelled: () => cancelled, crash: () => complete({ status: 'failed', exitCode: 17 }), service: new CodexAppServerService(commands as never) };
 }
 
 function runtimeRequest(): import('./project-executor.types').ProjectExecutorRequest {
@@ -192,7 +192,7 @@ it('does not hang on a pending question if the native process stops after comple
   let asked!: () => void;
   const questionStarted = new Promise<void>((resolve) => { asked = resolve; });
   const running = peer.service.execute({ ...runtimeRequest(), onQuestion: () => { asked(); return new Promise<string>((resolve) => { answer = resolve; }); } }, prepared);
-  const failure = expect(running).rejects.toThrow('stopped before completing');
+  const failure = expect(running).rejects.toThrow(/stopped before completing.*stderr for command command-1 \(exit code 17\)/);
   await questionStarted;
   peer.finish();
   peer.crash();

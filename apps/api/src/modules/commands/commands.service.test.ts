@@ -34,4 +34,14 @@ describe('command stream persistence', () => {
     const events = await service.events(created.id);
     expect(events.at(-1)).toMatchObject({ type: 'lifecycle', data: 'Command completed.' });
   });
+
+  it('finishes with a visible failure when saving command output fails', async () => {
+    db.$client.exec(`CREATE TRIGGER reject_output BEFORE INSERT ON command_execution_events
+      WHEN NEW.type = 'stdout' BEGIN SELECT RAISE(FAIL, 'output write failed'); END`);
+    const created = await service.create({ command: 'printf hello' });
+    await expect(service.waitForCompletion(created.id)).resolves.toMatchObject({ status: 'failed', exitCode: 0 });
+    expect((await service.events(created.id)).at(-1)).toMatchObject({
+      type: 'lifecycle', data: 'Command failed. Some command output could not be recorded.',
+    });
+  });
 });
