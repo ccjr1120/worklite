@@ -189,7 +189,7 @@ describe('Chat placeholder suggestions', () => {
     expect(suggest).toHaveBeenCalledTimes(2);
     expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？');
   });
-  it.each(['button', 'enter'])('sends a new direction immediately while Chat is running through %s', async (method) => {
+  it.each(['button', 'enter', 'steering'])('sends input through the selected queue mode for %s', async (method) => {
     const { input, execution, snapshot, dispatch } = await mountSuggestedChat();
     const queue = vi.spyOn(api, 'queueAgentMessage');
     const running = { ...execution, status: 'running' as const };
@@ -197,13 +197,28 @@ describe('Chat placeholder suggestions', () => {
     vi.spyOn(api, 'agentExecution').mockResolvedValue(running);
     snapshot(running);
     await waitFor(() => expect(screen.getByRole('button', { name: '取消当前执行' })).toBeVisible());
+    const mode = screen.getByRole('combobox', { name: '运行中消息处理方式' });
+    expect(mode).toHaveValue('follow_up');
+    if (method === 'steering') fireEvent.change(mode, { target: { value: 'steering' } });
     fireEvent.change(input, { target: { value: '改为只检查测试' } });
     if (method === 'button') fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
     else fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
-    expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', execution.id, '改为只检查测试', 'steering', expect.any(String));
+    expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', execution.id, '改为只检查测试', method === 'steering' ? 'steering' : 'follow_up', expect.any(String));
     expect(dispatch).not.toHaveBeenCalled();
     await waitFor(() => expect(input).toHaveValue(''));
+  });
+  it('keeps new input behind a server follow-up during the completed-to-running transition', async () => {
+    const { input, execution, snapshot, dispatch } = await mountSuggestedChat();
+    const queued = { ...execution, queuedMessages: [{ id: 'pending', mode: 'follow_up' as const, message: '先来的消息', createdAt: execution.updatedAt }] };
+    const queue = vi.spyOn(api, 'queueAgentMessage').mockResolvedValue(queued);
+    snapshot(queued);
+    expect(await screen.findByText('排队追问: 先来的消息')).toBeVisible();
+    expect(screen.queryByText('先来的消息', { exact: true })).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '稍后的消息' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', execution.id, '稍后的消息', 'follow_up', expect.any(String)));
+    expect(dispatch).not.toHaveBeenCalled();
   });
   it('does not intercept Shift+Tab, IME composition, or Tab without a suggestion', async () => {
     const { input } = await mountSuggestedChat();

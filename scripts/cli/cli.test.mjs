@@ -747,7 +747,7 @@ test('interactive transport buffers during the first dispatch and queue delivery
   await waitFor(() => ui.text().includes('[Delivered] fourth'));
   const queued = f.calls.filter((call) => call.path.endsWith('/messages'));
   assert.deepEqual(queued.map((call) => call.body.message), ['second', 'third', 'fourth']);
-  assert.ok(queued.every((call) => call.body.mode === 'steering' && call.channel === 'cli'));
+  assert.ok(queued.every((call) => call.body.mode === 'follow_up' && call.channel === 'cli'));
   assert.equal(new Set(queued.map((call) => call.body.messageId)).size, 3);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
   // Queue delivery reconnects observation; emit only after the latest stream is attached.
@@ -768,7 +768,7 @@ test('plain Chat displays a queued user turn after the previous tool in live out
   const call = { id: 'call', mcpToolName: 'run_agent', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
   const initial = view('running', [first], { queuedMessages: [] });
   const f = await fixture(t, { initial, disconnect: true, queueMessage(body, response) {
-    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message });
+    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message, mode: body.mode });
     return json(response, initial);
   } });
   const ui = await interactiveFixture(t, f, ['--plain', '--resume', 'chat-1']);
@@ -777,15 +777,26 @@ test('plain Chat displays a queued user turn after the previous tool in live out
   await waitFor(() => f.eventRequests.length >= 2);
   assert.equal(ui.text().includes('> Ask about tokens\n'), false);
 
-  const queued = initial.queuedMessages.shift();
-  initial.messages.push({ ...message(queued.id, queued.message, 'user'), createdAt: '2026-11-25T09:54:35.700Z' });
   initial.toolCalls.push(call);
   f.emit(event(11, { kind: 'snapshot', execution: initial }));
+  await waitFor(() => ui.terminal.pendingTools.has(call.id));
+  assert.equal(ui.text().includes('> Ask about tokens\n'), false);
+  const beforeReplay = ui.text().length;
+  const eventRequestCount = f.eventRequests.length;
+  ui.line('/history');
+  await waitFor(() => f.eventRequests.length > eventRequestCount);
+  const replayStart = ui.text().indexOf('> Optimize ESC', beforeReplay);
+  assert.ok(replayStart >= beforeReplay);
+  assert.equal(ui.text().slice(replayStart).includes('> Ask about tokens\n'), false);
+
+  const queued = initial.queuedMessages.shift();
+  initial.messages.push({ ...message(queued.id, queued.message, 'user'), createdAt: '2026-11-25T09:54:35.700Z' });
+  f.emit(event(12, { kind: 'snapshot', execution: initial }));
   await waitFor(() => ui.text().includes('> Ask about tokens\n'));
   const assertOrder = (text) => {
     assert.deepEqual(text.match(/> Optimize ESC|● run_agent|> Ask about tokens/g), ['> Optimize ESC', '● run_agent', '> Ask about tokens']);
   };
-  assertOrder(ui.text());
+  assertOrder(ui.text().slice(replayStart));
 
   const offset = ui.text().length;
   ui.line('/history');
@@ -820,6 +831,23 @@ test('Escape withdraws the newest delivered message and preserves the existing d
   escape();
   await waitFor(() => ui.text().includes('Stopped.'));
   assert.equal(f.calls.filter((call) => call.path.endsWith('/cancel')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('new CLI input joins the queue when a completed turn still has an accepted follow-up', async (t) => {
+  const initial = view('completed', [], { queuedMessages: [{ id: 'queued_next', message: 'already waiting', mode: 'follow_up' }] });
+  const f = await fixture(t, { initial, disconnect: true, queueMessage(body, response) {
+    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message, mode: body.mode });
+    return json(response, initial);
+  } });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  await waitFor(() => f.eventRequests.length > 0);
+  ui.line('wait behind that');
+  await waitFor(() => initial.queuedMessages.length === 2);
+  assert.deepEqual(initial.queuedMessages.map(({ message, mode }) => [message, mode]), [
+    ['already waiting', 'follow_up'], ['wait behind that', 'follow_up'],
+  ]);
+  assert.equal(f.calls.some(({ path }) => path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 

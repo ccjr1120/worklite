@@ -232,13 +232,13 @@ describe('native Chat message queues', () => {
     expect(saved.displayMessages.filter((entry) => entry.role === 'user').map((entry) => entry.content)).toEqual(['steer now', 'follow 1', 'follow 2']);
   });
 
-  it('consumes consecutive CLI steering messages FIFO without combining or replaying them', async () => {
+  it('consumes consecutive CLI follow-ups FIFO without combining or replaying them', async () => {
     const { db, service } = await setup(0);
     let finish!: () => void;
     gateway.generateAgentStep.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(done); })).mockResolvedValue(done);
     const running = advance(service);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
-    for (const text of ['CLI one', 'CLI two', 'CLI three']) await enqueue(service, text, 'steering');
+    for (const text of ['CLI one', 'CLI two', 'CLI three']) await enqueue(service, text, 'follow_up');
     finish(); await running;
     expect(gateway.generateAgentStep.mock.calls.slice(1).map(([input]) => input.messages.at(-1).content)).toEqual(['CLI one', 'CLI two', 'CLI three']);
     const saved = db.select(agentExecutionColumns).from(agentExecutions).get()!;
@@ -266,6 +266,31 @@ describe('native Chat message queues', () => {
     expect(gateway.generateAgentStep.mock.calls[1][0].messages.at(-1).content).toBe('change direction');
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('tool evidence');
     expect(gateway.generateAgentStep.mock.calls[2][0].messages.at(-1).content).toBe('later');
+  });
+
+  it.each(['follow_up', 'steering'] as const)('keeps CLI input with stored mode %s queued until the current turn has replied', async (mode) => {
+    const { db, service } = await setup(0);
+    const { chatConversationSessions } = await import('@worklite/db');
+    db.insert(chatConversationSessions).values({ id: 'aex_budget', workspaceId: WORKSPACE_ID, instanceId: 'cli' }).run();
+    const cli = { headers: { 'x-chat-channel': 'cli' } } as never;
+    const read = () => db.select(agentExecutionColumns).from(agentExecutions).get()!;
+    let finishReply!: () => void;
+    gateway.generateAgentStep.mockImplementationOnce(() => new Promise((resolve) => { finishReply = () => resolve(done); }))
+      .mockResolvedValue(done);
+    await service.queueMessage(cli, 'personal', CHAT_AGENT_ID, 'aex_budget', { message: 'next turn', mode, messageId: 'cli_next' });
+    const running = advance(service); // This also runs after a tool result is appended.
+    try {
+      await vi.waitFor(() => expect(finishReply).toBeTypeOf('function'));
+      expect(gateway.generateAgentStep.mock.calls[0]?.[0].messages.at(-1).content).toBe('Look into how Claude Code and Codex handle conditional tasks.');
+      expect(read().queuedMessages).toEqual([expect.objectContaining({ id: 'queued_cli_next', mode })]);
+      expect(read().displayMessages.some(({ id }) => id === 'queued_cli_next')).toBe(false);
+    } finally {
+      finishReply?.();
+      await running;
+    }
+    expect(gateway.generateAgentStep.mock.calls[1]?.[0].messages.at(-1).content).toBe('next turn');
+    expect(read().queuedMessages).toEqual([]);
+    expect(read().displayMessages.map(({ content }) => content)).toEqual(['Done.', 'next turn', 'Done.']);
   });
 
   it('deduplicates accepted and consumed messages, supports removal and rejects invalid modes', async () => {

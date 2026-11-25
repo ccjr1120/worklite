@@ -139,7 +139,7 @@ function ChatWorkspace() {
   const [attachmentError, setAttachmentError] = useState('');
   const [queued, setQueued] = useState<QueuedMessage[]>(() => conversationDrafts.get(selectedConversationId ?? 'new')?.queued ?? []);
   const [queuePaused, setQueuePaused] = useState(() => conversationDrafts.get(selectedConversationId ?? 'new')?.paused ?? false);
-  const [messageMode, setMessageMode] = useState<'steering' | 'follow_up'>('steering');
+  const [messageMode, setMessageMode] = useState<'steering' | 'follow_up'>('follow_up');
   const [queueSendingId, setQueueSendingId] = useState<string | null>(null);
   // An answer the server has not accepted yet. It is shown at once so the reader sees what they
   // sent; the accepted exchange replaces it, and a rejection returns the text to the composer.
@@ -358,10 +358,11 @@ function ChatWorkspace() {
   const visibleExecution = execution;
   const running = visibleExecution?.status === 'running';
   const waitingForInput = visibleExecution?.status === 'waiting_for_input';
+  const drainingQueue = visibleExecution?.status === 'completed' && Boolean(visibleExecution.queuedMessages?.length);
   const conversationStatus = visibleExecution?.conversationStatus ?? visibleExecution?.status;
   // Unfinished background work keeps the stream open after its Chat turn settles.
   const activeProjectTasks = Boolean(visibleExecution?.toolCalls.some((call) => call.projectTask && (call.projectTask.status === 'running' || call.projectTask.status === 'waiting_for_input')));
-  const observingExecution = running || waitingForInput || activeProjectTasks || conversationStatus === 'running' || conversationStatus === 'waiting_for_input';
+  const observingExecution = running || waitingForInput || drainingQueue || activeProjectTasks || conversationStatus === 'running' || conversationStatus === 'waiting_for_input';
   const mentionMatch = !selectedAgent ? /(?:^|\s)@([^\s@]*)$/.exec(draft) : null;
   const mentionQuery = mentionMatch?.[1]?.toLocaleLowerCase() ?? '';
   const eligibleAgents = useMemo(() => {
@@ -562,17 +563,18 @@ function ChatWorkspace() {
       return;
     }
     if (!isConfigured) return;
-    if (running) {
+    if (running || drainingQueue) {
       if (!activeId) return;
+      const mode = running ? messageMode : 'follow_up';
       setBusy(true);
       setError('');
       try {
-        const signature = JSON.stringify({ activeId, outgoingMessage, messageMode });
+        const signature = JSON.stringify({ activeId, outgoingMessage, mode });
         if (pendingDispatch.current?.signature !== signature) pendingDispatch.current = { signature, id: `web_${crypto.randomUUID()}` };
-        const next = await api.queueAgentMessage(CHAT_AGENT_ID, activeId, outgoingMessage, messageMode, pendingDispatch.current.id);
+        const next = await api.queueAgentMessage(CHAT_AGENT_ID, activeId, outgoingMessage, mode, pendingDispatch.current.id);
         if (generation !== mainRequestGenerationRef.current) return;
         pendingDispatch.current = null;
-        setExecution(next);
+        setExecution((current) => mergeChatSnapshot(current, next, persistedMessagesRef.current.ids));
         setDraft('');
         setSelectedAgent(null);
         clearAttachments();

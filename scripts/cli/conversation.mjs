@@ -185,10 +185,10 @@ export class Conversation {
   }
   async queue(entry, signal) {
     if (!this.id) throw new CliError('Waiting for first message to create a session before queuing.');
-    // Native Chat steering is persisted and consumed FIFO at a safe model boundary.
+    // Normal CLI input waits for the current Chat turn to finish.
     // /messages also accepts completed turns, covering settlement during transport.
     return this.client.request(`${executionPath(this.id)}/messages`, { method: 'POST', signal,
-      body: JSON.stringify({ message: entry.text, mode: 'steering', messageId: entry.id.slice('queued_'.length) }) });
+      body: JSON.stringify({ message: entry.text, mode: 'follow_up', messageId: entry.id.slice('queued_'.length) }) });
   }
   async removeQueuedMessage(id, signal) {
     return this.client.request(`${executionPath(this.id)}/queued-messages/${encodeURIComponent(id)}`, { method: 'DELETE', signal });

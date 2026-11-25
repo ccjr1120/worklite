@@ -793,10 +793,13 @@ export class AgentExecutionsService implements OnModuleInit {
     return this.db.transaction((tx) => {
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).get();
       if (!execution || execution.agentId !== CHAT_AGENT_ID || !['running', 'completed'].includes(execution.status)) return false;
+      if (!execution.queuedMessages.length) return false;
       if (conversationState(tx, workspaceId, executionId) !== 'active') return false;
       if (tx.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).get()) return false;
-      const next = execution.queuedMessages.find((entry) => entry.mode === 'steering')
-        ?? (execution.status === 'completed' ? execution.queuedMessages.find((entry) => entry.mode === 'follow_up') : undefined);
+      // Older CLI clients tagged normal Enter submissions as steering.
+      const cli = chatChannelManager.source(tx, workspaceId, executionId) === 'cli';
+      const next = execution.queuedMessages.find((entry) => entry.mode === 'steering' && !(cli && entry.id.startsWith('queued_cli_')))
+        ?? (execution.status === 'completed' ? execution.queuedMessages[0] : undefined);
       if (!next) return false;
       tx.update(agentExecutions).set(executionUpdates(executionId, {
         queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id),

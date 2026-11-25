@@ -298,13 +298,15 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     // A message entered during cancellation starts a new turn once the stop is acknowledged.
-    // Sending it as steering here could join the very turn the user just cancelled.
+    // The cancelled turn clears its queue, so wait before sending the new message.
     if (!command && stopping) {
       try { await stopping; }
       catch { if (!exiting) terminal.restoreDraft(line); return; }
       if (exiting) return;
     }
-    if (!command && (operation || sending || busy || isBusy(conversation.view) || queue.pending.length && !conversation.view?.pendingQuestion)) {
+    // A completed snapshot can still have accepted follow-ups waiting for the runner.
+    const queueHasWork = queue.pending.length > 0 || (conversation.view?.status === 'completed' && Boolean(queue.latest));
+    if (!command && (operation || sending || busy || isBusy(conversation.view) || queueHasWork && !conversation.view?.pendingQuestion)) {
       queue.enqueue(line); showQueue(); void deliverQueue(); return;
     }
     if (command === '/retry' && queue.pending.length && !conversation.failedSubmission) {
