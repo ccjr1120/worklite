@@ -390,7 +390,7 @@ export const skillIdAliases = sqliteTable('skill_id_aliases', {
 }, (table) => [primaryKey({ columns: [table.workspaceId, table.oldSkillId] })]);
 
 export type StoredAgentModelMessage =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; displayMessageId?: string }
   | { role: 'assistant'; content: Array<{ type: 'text'; text: string } | { type: 'reasoning'; text: string; providerOptions?: Record<string, Record<string, unknown>> } | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }> }
   | { role: 'tool'; content: Array<{ type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'text' | 'error-text'; value: string } }> };
 

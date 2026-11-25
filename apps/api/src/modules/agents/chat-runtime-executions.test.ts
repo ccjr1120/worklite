@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import type { AgentExecutionEvent } from '@worklite/contracts';
 import { ModelGatewayError } from '@worklite/model-gateway';
-import { agents, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, executionUpdates, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -44,6 +44,86 @@ async function settled(id: string) {
 }
 
 describe('Chat', () => {
+  it('keeps completed context when a new message arrives while cancellation is settling', async () => {
+    await setup();
+    let finishCancelled!: () => void;
+    const pending = new Promise<void>((resolve) => { finishCancelled = resolve; });
+    gateway.generateAgentStep.mockResolvedValueOnce(reply('Kept reply'))
+      .mockImplementationOnce(async (step) => {
+        await step.onTextDelta('Discarded partial reply');
+        await pending;
+        return reply('Discarded final reply');
+      })
+      .mockResolvedValueOnce(reply('New reply'))
+      .mockResolvedValueOnce(reply('Reply to explicit edit'));
+    const first = await executions.create(request, 'personal', chat, { message: 'Kept prompt' });
+    await settled(first.id);
+    await executions.continue(request, 'personal', chat, first.id, { message: 'Discarded prompt' });
+    await vi.waitFor(() => expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2));
+    try {
+      const stop = executions.cancel(request, 'personal', chat, first.id);
+      const next = executions.continue(request, 'personal', chat, first.id, { message: 'New prompt' });
+      await vi.waitFor(() => expect(gateway.generateAgentStep.mock.calls[1]![0].abortSignal.aborted).toBe(true));
+      expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2);
+      finishCancelled();
+      const cancelled = await stop;
+      expect(cancelled.status).toBe('cancelled');
+      await next;
+      expect((await settled(first.id)).messages.map(({ content }) => content)).toEqual([
+        'Kept prompt', 'Kept reply', 'Discarded prompt', 'New prompt', 'New reply',
+      ]);
+      expect(gateway.generateAgentStep.mock.lastCall?.[0].messages).toEqual([
+        { role: 'user', content: 'Kept prompt' },
+        ...reply('Kept reply').responseMessages,
+        { role: 'user', content: 'New prompt' },
+      ]);
+      await executions.rewind(request, 'personal', chat, first.id, { messageId: cancelled.messages.at(-1)!.id, message: 'Explicit edit' });
+      expect((await settled(first.id)).messages.at(-1)?.content).toBe('Reply to explicit edit');
+      expect(gateway.generateAgentStep.mock.lastCall?.[0].messages).toEqual([
+        { role: 'user', content: 'Kept prompt' },
+        ...reply('Kept reply').responseMessages,
+        { role: 'user', content: 'Explicit edit' },
+      ]);
+    } finally { finishCancelled(); }
+  });
+
+  it.each(['current', 'legacy'])('discards the %s turn, steering and tool exchange from the next model request', async (format) => {
+    await setup();
+    let finishToolStep!: () => void;
+    const pending = new Promise<void>((resolve) => { finishToolStep = resolve; });
+    const toolCall = { toolCallId: 'cancelled-discovery', toolName: 'discover_tools', input: { toolNames: ['read_history_archive'] } };
+    gateway.generateAgentStep
+      .mockImplementationOnce(async () => {
+        await pending;
+        return { ...reply(''), toolCalls: [toolCall], responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', ...toolCall }] }] };
+      })
+      .mockImplementationOnce(async (step) => {
+        await new Promise<void>((resolve) => step.abortSignal.addEventListener('abort', () => resolve(), { once: true }));
+        return reply('Late reply');
+      })
+      .mockResolvedValueOnce(reply('New reply'));
+    const first = await executions.create(request, 'personal', chat, { message: 'Repeated request' });
+    try {
+      await vi.waitFor(() => expect(gateway.generateAgentStep).toHaveBeenCalledTimes(1));
+      await executions.queueMessage(request, 'personal', chat, first.id, { message: 'Repeated request', mode: 'steering' });
+      finishToolStep();
+      await vi.waitFor(() => expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2));
+      expect(gateway.generateAgentStep.mock.lastCall?.[0].messages.at(-1)).toEqual({ role: 'user', content: 'Repeated request' });
+      if (format === 'legacy') {
+        const row = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!;
+        const modelMessages = row.modelMessages.map((message) => message.role === 'user' ? { role: 'user' as const, content: message.content } : message);
+        db.update(agentExecutions).set(executionUpdates(first.id, { modelMessages })).where(eq(agentExecutions.id, first.id)).run();
+      }
+      await executions.cancel(request, 'personal', chat, first.id);
+      await executions.continue(request, 'personal', chat, first.id, { message: 'New prompt' });
+      expect((await settled(first.id)).messages.map(({ content }) => content)).toEqual([
+        'Repeated request', 'Repeated request', 'New prompt', 'New reply',
+      ]);
+      expect(gateway.generateAgentStep.mock.lastCall?.[0].messages).toEqual([{ role: 'user', content: 'New prompt' }]);
+      expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, toolCall.toolCallId)).get()).toMatchObject({ status: 'completed', resultAppended: true });
+    } finally { finishToolStep(); }
+  });
+
   it.each(['interrupted', 'length', 'content-filter'] as const)('saves a %s model reply as failed and keeps its partial text across turns', async (reason) => {
     const { workspace, resources } = await setup();
     const conversations = new ChatConversationsService(db, workspace, executions, resources as never);

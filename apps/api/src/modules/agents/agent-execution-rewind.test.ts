@@ -67,7 +67,7 @@ describe('AgentExecutionsService.rewind', () => {
     expect(settled.modelMessages).toEqual([
       { role: 'user', content: 'First question' },
       { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] },
-      { role: 'user', content: 'Edited second question' },
+      { role: 'user', content: 'Edited second question', displayMessageId: view.messages.at(-1)?.id },
       { role: 'assistant', content: [{ type: 'text', text: 'New answer.' }] },
     ]);
     expect(settled.displayMessages.map((message) => message.content)).toEqual(['First question', 'First answer', 'Edited second question', 'New answer.']);
@@ -81,7 +81,7 @@ describe('AgentExecutionsService.rewind', () => {
     await service.rewind({} as never, 'personal', CHAT_AGENT_ID, 'aex_rewind', { messageId: 'msg_4' });
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed'));
     const settled = db.select(agentExecutionColumns).from(agentExecutions).get()!;
-    expect(settled.modelMessages.at(-2)).toEqual({ role: 'user', content: 'Second question' });
+    expect(settled.modelMessages.at(-2)).toMatchObject({ role: 'user', content: 'Second question' });
     expect(settled.modelMessages.at(-1)).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'Regenerated answer.' }] });
     expect(settled.displayMessages.map((message) => message.content)).toEqual(['First question', 'First answer', 'Second question', 'Regenerated answer.']);
   });

@@ -21,7 +21,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, queueMessage, removeQueuedMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, cancelExecution, queueMessage, removeQueuedMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set();
   let dispatched = false, streamed = false;
@@ -72,7 +72,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
       if (request.url.includes('follow=1')) { eventStreams.add(response); response.on('close', () => eventStreams.delete(response)); return; }
       response.end(); return;
     }
-    if (request.url.endsWith('/cancel')) { streamed = true; return json(response, view('cancelled')); }
+    if (request.url.endsWith('/cancel')) { streamed = true; return cancelExecution ? cancelExecution(response) : json(response, view('cancelled')); }
     json(response, { message: 'unexpected route' }, 404);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -801,6 +801,28 @@ test('Escape restores a message buffered during the first dispatch without sendi
   assert.equal(f.calls.some((call) => /\/(cancel|messages)$/.test(call.path) || call.method === 'DELETE'), false);
   ui.terminal.clearDraft();
   ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+test('a message entered after Escape waits for cancellation and starts a new turn', async (t) => {
+  let release;
+  const f = await fixture(t, {
+    initial: view('running', [], { phase: 'model' }), disconnect: true,
+    cancelExecution: (response) => { release = () => json(response, view('cancelled')); },
+  });
+  const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
+  await waitFor(() => f.eventRequests.length > 0);
+  ui.key('\x1b', 'escape');
+  await waitFor(() => typeof release === 'function');
+  try {
+    ui.line('New request');
+    assert.equal(f.calls.some((call) => /\/(dispatch|messages)$/.test(call.path)), false);
+  } finally { release(); }
+  await waitFor(() => f.calls.some((call) => call.path.endsWith('/dispatch')));
+  assert.equal(f.calls.some((call) => call.path.endsWith('/messages')), false);
+  assert.equal(f.calls.find((call) => call.path.endsWith('/dispatch')).body.message, 'New request');
+  assert.match(ui.text(), /Stopped\./);
+  ui.line('/exit');
+  assert.equal(await ui.result, 0);
 });
 
 test('Escape waits for an in-flight queue POST before withdrawing the same ID', async (t) => {

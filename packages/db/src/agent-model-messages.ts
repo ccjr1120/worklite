@@ -37,7 +37,7 @@ export function normalizeAgentModelMessages(messages: readonly StoredAgentModelM
   // Remove the server-generated recovery snapshots, including copies merged into user
   // part arrays by the SDK. Original evidence remains in tool records/history archives.
   messages = messages.flatMap((message): StoredAgentModelMessage[] => {
-    if (message.role !== 'user') return [message];
+    if (message.role !== 'user' || message.displayMessageId) return [message];
     const legacy = (text: string) => text.startsWith('[Saved instance tool evidence] ') && text.includes('Continue this instance with the saved results and resultRef references.');
     if (typeof message.content === 'string') return legacy(message.content) ? [] : [message];
     const parts = message.content as unknown as Array<{ type: string; text?: string }>;

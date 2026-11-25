@@ -183,6 +183,7 @@ export class AgentExecutionsService implements OnModuleInit {
   private readonly activeMcpRequests = new Map<string, AbortController>();
   private readonly activeHostCommands = new Map<string, AbortController>();
   private readonly scheduledExecutions = new Map<string, Promise<void>>();
+  private readonly pendingChatCancellations = new Map<string, Promise<AgentExecutionView>>();
   private readonly continuationQueues = new Map<string, Promise<AgentExecutionView>>();
   private readonly pendingContinuations = new Map<string, Set<AbortController>>();
   private readonly listeners = new Set<(event: AgentExecutionEvent) => void>();
@@ -267,8 +268,9 @@ export class AgentExecutionsService implements OnModuleInit {
     const content = normalizeUserMessage(input?.message);
     const id = `aex_${randomUUID()}`;
     const now = new Date().toISOString();
-    const modelMessages: StoredAgentModelMessage[] = [{ role: 'user', content }];
-    const displayMessages: StoredAgentDisplayMessage[] = [{ id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(content), createdAt: now }];
+    const messageId = `msg_${randomUUID()}`;
+    const displayMessages: StoredAgentDisplayMessage[] = [{ id: messageId, role: 'user', content: agentTaskDisplayText(content), createdAt: now }];
+    const modelMessages: StoredAgentModelMessage[] = [{ role: 'user', content, ...(agentId === CHAT_AGENT_ID ? { displayMessageId: messageId } : {}) }];
     this.db.transaction((transaction) => {
       if (agentId === CHAT_AGENT_ID) transaction.insert(chatConversationSessions).values({ id, workspaceId: workspace.id }).run();
       transaction.insert(agentExecutions).values({ id, workspaceId: workspace.id, agentId, conversationId: agentId === CHAT_AGENT_ID ? id : null, definitionSnapshot: agentId !== CHAT_AGENT_ID ? this.collaboration?.captureDefinitions?.(workspace.id, agentId) : null, projectDirectory, capabilitySnapshot: this.captureCapabilities(transaction, workspace.id, agentId), status: 'running', phase: 'model', modelMessages, displayMessages }).run();
@@ -542,6 +544,8 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   continue(request: Request, workspaceSlug: string, agentId: string, executionId: string, input: ContinueAgentExecutionRequest, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
+    const cancellation = this.pendingChatCancellations.get(executionId);
+    if (agentId === CHAT_AGENT_ID && cancellation) return cancellation.then(() => this.continue(request, workspaceSlug, agentId, executionId, input, accept));
     // Serialize replacement messages through interruption, persistence and scheduling. The next
     // message may interrupt the newly started turn, but never races its predecessor's cleanup.
     const controller = new AbortController();
@@ -587,6 +591,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const cleanedHistory = JSON.stringify(history) !== JSON.stringify(execution.modelMessages);
     const historyRef = cleanedHistory ? `acr_${randomUUID()}` : null;
     const modelSelection = agentId === CHAT_AGENT_ID ? undefined : currentAgentModelSelection(this.db, workspace.id, agentId);
+    const messageId = `msg_${randomUUID()}`;
     signal.throwIfAborted();
     let accepted = false;
     this.db.transaction((transaction) => {
@@ -600,8 +605,8 @@ export class AgentExecutionsService implements OnModuleInit {
         status: 'running',
         phase: 'model',
         errorCode: null,
-        modelMessages: [...history, ...(historyRef ? [{ role: 'user' as const, content: `Legacy recovery evidence was deduplicated. Complete original history is stored as resultRef ${historyRef}; use read_result only when needed. Do not replay uncertain external effects.` }] : []), { role: 'user', content }],
-        displayMessages: appendExecutionMessages(executionId, 'display', [{ id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }]),
+        modelMessages: [...history, ...(historyRef ? [{ role: 'user' as const, content: `Legacy recovery evidence was deduplicated. Complete original history is stored as resultRef ${historyRef}; use read_result only when needed. Do not replay uncertain external effects.` }] : []), { role: 'user', content, ...(agentId === CHAT_AGENT_ID ? { displayMessageId: messageId } : {}) }],
+        displayMessages: appendExecutionMessages(executionId, 'display', [{ id: messageId, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }]),
         error: null,
         updatedAt: new Date(),
       })).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'completed'), eq(agentExecutions.status, 'cancelled'), eq(agentExecutions.status, 'failed')))).run();
@@ -682,18 +687,20 @@ export class AgentExecutionsService implements OnModuleInit {
 
     const history = normalizeAgentModelMessages(execution.modelMessages);
     const cleanedHistory = JSON.stringify(history) !== JSON.stringify(execution.modelMessages);
-    // The matching point in model history is the nth user message counting from the start,
-    // where n is this user display message's position among display-level user messages.
-    // Synthetic user model messages (recovery notes, queued-message replays) do not create
-    // their own display message, so they stay attached to the display user message before them
-    // and are discarded together with it.
-    const userOrdinal = execution.displayMessages.slice(0, userDisplayIndex).filter((message) => message.role === 'user').length;
-    let seen = 0;
-    let modelCut = -1;
-    for (const [index, message] of history.entries()) {
-      if (message.role !== 'user') continue;
-      if (seen === userOrdinal) { modelCut = index; break; }
-      seen += 1;
+    const cancelled = this.db.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(
+      eq(auditLogs.workspaceId, workspace.id), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent_execution.cancelled'),
+    )).all();
+    const excludedUserIds = new Set(cancelled.flatMap(({ metadata }) => Array.isArray(metadata?.discardedUserMessageIds) ? metadata.discardedUserMessageIds : []));
+    const contextUsers = execution.displayMessages.filter((message) => message.role === 'user' && !excludedUserIds.has(message.id));
+    // Editing a cancelled message inserts it where it originally appeared, before the next
+    // retained user message. Later removed messages have no model-history position of their own.
+    const anchor = excludedUserIds.has(userMessage.id)
+      ? execution.displayMessages.slice(userDisplayIndex + 1).find((message) => message.role === 'user' && !excludedUserIds.has(message.id))
+      : userMessage;
+    let modelCut = anchor ? chatModelUserIndex(history, anchor.id) : history.length;
+    if (anchor && modelCut < 0) {
+      const ordinal = contextUsers.indexOf(anchor);
+      modelCut = history.map((message, index) => message.role === 'user' ? index : -1).filter((index) => index >= 0)[ordinal] ?? -1;
     }
     if (modelCut < 0) throw new ConflictException('This message could not be matched to the conversation\'s model history; retry after the conversation state refreshes.');
     const retainedModelMessages = history.slice(0, modelCut);
@@ -704,6 +711,7 @@ export class AgentExecutionsService implements OnModuleInit {
 
     const historyRef = cleanedHistory ? `acr_${randomUUID()}` : null;
     const archiveRef = `acr_${randomUUID()}`;
+    const messageId = `msg_${randomUUID()}`;
     let accepted = false;
     this.db.transaction((transaction) => {
       const chatSnapshot = this.captureCapabilities(transaction, workspace.id, agentId)!;
@@ -713,8 +721,8 @@ export class AgentExecutionsService implements OnModuleInit {
         status: 'running',
         phase: 'model',
         errorCode: null,
-        modelMessages: [...retainedModelMessages, ...(historyRef ? [{ role: 'user' as const, content: `Legacy recovery evidence was deduplicated. Complete original history is stored as resultRef ${historyRef}; use read_result only when needed. Do not replay uncertain external effects.` }] : []), { role: 'user' as const, content }],
-        displayMessages: [...retainedDisplayMessages, { id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }],
+        modelMessages: [...retainedModelMessages, ...(historyRef ? [{ role: 'user' as const, content: `Legacy recovery evidence was deduplicated. Complete original history is stored as resultRef ${historyRef}; use read_result only when needed. Do not replay uncertain external effects.` }] : []), { role: 'user' as const, content, displayMessageId: messageId }],
+        displayMessages: [...retainedDisplayMessages, { id: messageId, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }],
         error: null,
         updatedAt: new Date(),
       })).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'completed'), eq(agentExecutions.status, 'cancelled'), eq(agentExecutions.status, 'failed')))).run();
@@ -792,7 +800,7 @@ export class AgentExecutionsService implements OnModuleInit {
       if (!next) return false;
       tx.update(agentExecutions).set(executionUpdates(executionId, {
         queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id),
-        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message }],
+        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message, displayMessageId: next.id }],
         displayMessages: [...execution.displayMessages, { id: next.id, role: 'user', content: agentTaskDisplayText(next.message), createdAt: new Date().toISOString() }],
         status: 'running', phase: 'model', executionAuthorization: null, updatedAt: new Date(),
       })).where(eq(agentExecutions.id, executionId)).run();
@@ -954,7 +962,13 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   cancel(request: Request, workspaceSlug: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
-    return this.cancelTurn(request, workspaceSlug, agentId, executionId);
+    if (agentId !== CHAT_AGENT_ID) return this.cancelTurn(request, workspaceSlug, agentId, executionId);
+    const pending = this.pendingChatCancellations.get(executionId);
+    if (pending) return pending.then(() => this.get(request, workspaceSlug, agentId, executionId));
+    const cancellation = this.cancelTurn(request, workspaceSlug, agentId, executionId)
+      .finally(() => this.pendingChatCancellations.delete(executionId));
+    this.pendingChatCancellations.set(executionId, cancellation);
+    return cancellation;
   }
 
   private async cancelTurn(request: Request, workspaceSlug: string, agentId: string, executionId: string, interrupt = false, terminating = false): Promise<AgentExecutionView> {
@@ -977,9 +991,11 @@ export class AgentExecutionsService implements OnModuleInit {
 
     for (const task of activeTasks) await this.projectTasks.cancel(task.id);
 
-    const calls = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId));
-    const runningCalls = calls.filter((call) => call.status === 'running' && (!interrupt || !call.resultAppended));
-    for (const call of runningCalls.filter((item) => item.mcpToolName === 'project_task')) {
+    const runningProjectCalls = this.db.select().from(agentToolCalls).where(and(
+      eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.status, 'running'), eq(agentToolCalls.mcpToolName, 'project_task'),
+      interrupt ? eq(agentToolCalls.resultAppended, false) : undefined,
+    )).all();
+    for (const call of runningProjectCalls) {
       if (!this.projectTasks.list(executionId).some((task) => task.id === call.id)) continue;
       const task = await this.projectTasks.cancel(call.id);
       if (!terminating && task.status === 'waiting_for_recovery') {
@@ -989,21 +1005,28 @@ export class AgentExecutionsService implements OnModuleInit {
       }
     }
 
-    const toolResults = calls.filter((call) => !call.resultAppended).map((call) => ({
-      type: 'tool-result' as const,
-      toolCallId: call.toolCallId,
-      toolName: modelToolName(call, execution.modelMessages),
-      output: { type: 'error-text' as const, value: call.status !== 'running' && call.output ? call.output : call.shell ? 'The Shell command was cancelled by the user. Inspect the linked Command evidence before repeating any effect.' : 'The tool execution was cancelled by the user.' },
-    }));
-
     const cancelledAt = new Date();
     let cancelled = false;
+    let runningCalls: (typeof agentToolCalls.$inferSelect)[] = [];
 
     this.db.transaction((transaction) => {
       const current = transaction.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get()!;
-      const knownCalls = new Set(current.modelMessages.flatMap((message) => message.role === 'assistant' ? message.content.flatMap((part) => part.type === 'tool-call' ? [part.toolCallId] : []) : []));
-      const knownResults = new Set(current.modelMessages.flatMap((message) => message.role === 'tool' ? message.content.map((part) => part.toolCallId) : []));
-      const modelMessages = insertAgentToolResults(current.modelMessages, toolResults.filter((result) => knownCalls.has(result.toolCallId) && !knownResults.has(result.toolCallId)));
+      if (!terminating && current.status !== 'running' && current.status !== 'waiting_for_input') return;
+      // Read tool calls in the same transaction as the status change so a call that just
+      // reached persistence cannot leave an unresolved result on the cancelled turn.
+      const calls = transaction.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all();
+      runningCalls = calls.filter((call) => call.status === 'running' && (!interrupt || !call.resultAppended));
+      const discardTurn = agentId === CHAT_AGENT_ID && !interrupt && !terminating;
+      const turn = discardTurn ? latestChatBackgroundTask(transaction, workspace.id, executionId) : undefined;
+      const users = discardTurn ? current.displayMessages.filter((message) => message.role === 'user') : [];
+      const latestModelUser = current.modelMessages.filter((message) => message.role === 'user').at(-1);
+      const firstUserId = turn && ['queued', 'running', 'waiting_for_input'].includes(turn.status) ? turn.userMessageId
+        : users.filter((message) => latestModelUser && chatModelUserMatches(latestModelUser, message)).at(-1)?.id;
+      const displayStart = users.findIndex((message) => message.id === firstUserId);
+      const turnUsers = displayStart < 0 ? [] : users.slice(displayStart);
+      const modelCut = discardTurn ? cancelledChatModelStart(current.modelMessages, turnUsers) : -1;
+      const modelMessages = modelCut >= 0 ? current.modelMessages.slice(0, modelCut)
+        : appendCancelledToolResults(current.modelMessages, calls);
       const result = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'cancelled', queuedMessages: [], modelMessages, pendingQuestion: null, executionAuthorization: null, error: null, errorCode: null, updatedAt: cancelledAt })).where(and(eq(agentExecutions.id, executionId), terminating ? undefined : or(eq(agentExecutions.status, 'running'), eq(agentExecutions.status, 'waiting_for_input')))).run();
       if (result.changes === 0) return;
       cancelled = true;
@@ -1030,7 +1053,7 @@ export class AgentExecutionsService implements OnModuleInit {
         transaction.update(agentToolCalls).set({ status: 'cancelled', output: call.output || (failure ? JSON.stringify({ failure }) : call.shell ? 'Shell execution cancelled.' : 'Tool execution cancelled.'), resultAppended: true, finishedAt: cancelledAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
         if (failure) transaction.insert(auditLogs).values(platformFailureAudit(call, failure)).onConflictDoNothing().run();
       }
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.cancelled', resource: executionId, metadata: { agentId, interrupt, commandExecutionIds: runningCalls.flatMap((call) => call.commandExecutionId ? [call.commandExecutionId] : []) } }).run();
+      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.cancelled', resource: executionId, metadata: { agentId, interrupt, ...(modelCut >= 0 ? { discardedUserMessageIds: turnUsers.map((message) => message.id) } : {}), commandExecutionIds: runningCalls.flatMap((call) => call.commandExecutionId ? [call.commandExecutionId] : []) } }).run();
     });
 
     if (cancelled) {
@@ -1151,14 +1174,18 @@ export class AgentExecutionsService implements OnModuleInit {
       availableMcpTools.length > 0 ? `Assigned MCP tools:\n${availableMcpTools.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
     const abortController = new AbortController();
-    this.activeModelRequests.set(executionId, abortController);
     let heldReply: Extract<AgentExecutionEventData, { kind: 'message_delta' }> | undefined;
     let partialReply: StoredAgentDisplayMessage | undefined;
 
     try {
-      await this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running')));
       const readyExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
-      if (readyExecution.status !== 'running') return this.toView(readyExecution);
+      // A tool batch can finish preparing another model step while the user cancels
+      // and sends a fresh message. Only the turn this step read may start inference.
+      const userMessage = readyExecution.displayMessages.filter((message) => message.role === 'user').at(-1);
+      const originalUserId = execution.displayMessages.filter((message) => message.role === 'user').at(-1)?.id;
+      if (readyExecution.status !== 'running' || (agent.id === CHAT_AGENT_ID && userMessage?.id !== originalUserId)) return this.toView(readyExecution);
+      this.activeModelRequests.set(executionId, abortController);
+      this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
       const selection = execution.capabilitySnapshot?.modelSelection;
       const providerId = selection ? selection.providerId : agent.providerId;
       const publicModel = !providerId ? selection?.publicModels?.[0] : undefined;
@@ -1175,7 +1202,6 @@ export class AgentExecutionsService implements OnModuleInit {
       const streamedMessageId = `msg_${randomUUID()}`;
       const stepStartedAt = Date.now();
       const streamedMessageCreatedAt = new Date(stepStartedAt).toISOString();
-      const userMessage = readyExecution.displayMessages.filter((message) => message.role === 'user').at(-1);
       const replyStartedAt = userMessage ? Date.parse(userMessage.createdAt) : stepStartedAt;
       const deliveries = turnChatDeliveries(readyExecution, task?.id);
       const deliveredResultBeforeStep = deliveries.some((message) => message.agentMessage?.format === 'result');
@@ -1198,6 +1224,7 @@ export class AgentExecutionsService implements OnModuleInit {
         if (previous) await this.persistEvent(executionId, previous);
       };
       const diagnosticCalls = agent.id === CHAT_AGENT_ID ? await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.skillId, protectedPlatformSkillIds(workspace.id)), eq(agentToolCalls.scriptPath, 'scripts/inspect-chat-conversation.mjs'), eq(agentToolCalls.status, 'completed'))) : [];
+      abortController.signal.throwIfAborted();
       let modelMessagesBeforeInference = normalizeAgentModelMessages(execution.modelMessages);
       if (JSON.stringify(modelMessagesBeforeInference) !== JSON.stringify(execution.modelMessages)) {
         const resultRef = `acr_${randomUUID()}`;
@@ -1208,7 +1235,9 @@ export class AgentExecutionsService implements OnModuleInit {
         });
       }
       let persistedModelState = encodeMessageState(modelMessagesBeforeInference);
-      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(modelMessagesBeforeInference, diagnosticCalls));
+      const requestMessages = modelMessagesBeforeInference.map((message) => message.role === 'user' && message.displayMessageId
+        ? { role: 'user' as const, content: message.content } : message);
+      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(requestMessages, diagnosticCalls));
       // Chat's own model loop is charged to the conversation it is running; any other
       // Agent is the 'agent' surface, which has no conversation of its own.
       const correlation = agent.id === CHAT_AGENT_ID
@@ -1224,7 +1253,7 @@ export class AgentExecutionsService implements OnModuleInit {
           this.db.insert(agentCapabilityResults).values({ id: resultRef, executionId, value: { kind: 'task-checkpoint', ...checkpoint } }).run();
           return `${resultRef} (read original records with GET /agents/${agent.id}/executions/${executionId}/history-archives/${resultRef}?offset=0&maxChars=12000)`;
         },
-        onMessages: async (messages) => {
+        onMessages: agent.id === CHAT_AGENT_ID ? undefined : async (messages) => {
           abortController.signal.throwIfAborted();
           modelMessagesBeforeInference = messages as StoredAgentModelMessage[];
           const patch = patchExecutionMessages(persistedModelState, modelMessagesBeforeInference);
@@ -1246,7 +1275,11 @@ export class AgentExecutionsService implements OnModuleInit {
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
       });
       const result = await this.nativeLoop.modelStep(generate, {
-        prepareRequest: async () => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_start' }); },
+        prepareRequest: async () => {
+          abortController.signal.throwIfAborted();
+          await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_start' });
+          abortController.signal.throwIfAborted();
+        },
         afterResponse: async (response) => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: response.finishReason ?? 'unknown' }); },
         finishStep: async (error) => { if (error) await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: abortController.signal.aborted ? 'cancelled' : 'failed' }); },
       });
@@ -2721,6 +2754,46 @@ function modelToolName(call: typeof agentToolCalls.$inferSelect, messages: reado
   // Script calls store the tool name the model used: a typed platform tool, or skill_script.
   if (call.toolName === 'skill_script') return call.mcpToolName ?? 'skill_script';
   return call.toolName;
+}
+
+function chatModelUserIndex(history: readonly StoredAgentModelMessage[], displayMessageId: string): number {
+  return history.findIndex((message) => message.role === 'user' && message.displayMessageId === displayMessageId);
+}
+
+function appendCancelledToolResults(history: readonly StoredAgentModelMessage[], calls: readonly (typeof agentToolCalls.$inferSelect)[]): StoredAgentModelMessage[] {
+  const knownCalls = new Set(history.flatMap((message) => message.role === 'assistant'
+    ? message.content.flatMap((part) => part.type === 'tool-call' ? [part.toolCallId] : []) : []));
+  const knownResults = new Set(history.flatMap((message) => message.role === 'tool' ? message.content.map((part) => part.toolCallId) : []));
+  const results = calls.filter((call) => !call.resultAppended && knownCalls.has(call.toolCallId) && !knownResults.has(call.toolCallId)).map((call) => ({
+    type: 'tool-result' as const,
+    toolCallId: call.toolCallId,
+    toolName: modelToolName(call, history),
+    output: { type: 'error-text' as const, value: call.status !== 'running' && call.output ? call.output : call.shell ? 'The Shell command was cancelled by the user. Inspect the linked Command evidence before repeating any effect.' : 'The tool execution was cancelled by the user.' },
+  }));
+  return insertAgentToolResults(history, results);
+}
+
+function chatModelUserMatches(message: StoredAgentModelMessage, display: StoredAgentDisplayMessage): boolean {
+  return message.role === 'user' && (message.displayMessageId
+    ? message.displayMessageId === display.id
+    : typeof message.content === 'string' && agentTaskDisplayText(message.content) === display.content);
+}
+
+function cancelledChatModelStart(history: readonly StoredAgentModelMessage[], users: readonly StoredAgentDisplayMessage[]): number {
+  const first = users[0];
+  if (!first) return history.map((message) => message.role).lastIndexOf('user');
+  const exact = chatModelUserIndex(history, first.id);
+  if (exact >= 0) return exact;
+  // Legacy turns have no message IDs in the model history. Match their visible inputs
+  // from newest to oldest so repeated steering text doesn't move the cut past the first input.
+  let end = history.length - 1;
+  for (const user of [first, ...users.slice(1).filter((message) => message.id.startsWith('queued_'))].reverse()) {
+    let index = end;
+    while (index >= 0 && !chatModelUserMatches(history[index]!, user)) index -= 1;
+    if (user === first) return index;
+    if (index >= 0) end = index - 1;
+  }
+  return -1;
 }
 
 // The protected platform package keys script tools by script path and runtime tools by a non-script key.

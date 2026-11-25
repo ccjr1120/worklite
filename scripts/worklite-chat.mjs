@@ -73,7 +73,7 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
 async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
   const terminal = await terminalFactory({ input, output, env, apiBase: conversation.client.baseUrl, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
-  let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending = false, cancelRequested = false;
+  let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending, stopping;
   let coders = [], coderSelection = [];
   const reportedFailures = new Set();
   let modelChoices = [], modelInfoUpdated = false;
@@ -164,14 +164,11 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   const exit = () => { if (exiting) return; exiting = true; coderPoll.stop(); detailPoll?.stop(); stopWatch(); terminal.close(); finish(); };
   const send = async (text, extra) => {
     queuePaused = false; setBusy(true); questionSignature = '';
-    sending = true; cancelRequested = false;
+    sending = conversation.send(text, signal, extra);
     let reference;
-    try { reference = await conversation.send(text, signal, extra); }
-    finally { sending = false; }
-    if (cancelRequested) {
-      await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.'); return;
-    }
-    watch(reference.afterSequence || 0);
+    try { reference = await sending; }
+    finally { sending = undefined; }
+    if (!stopping) watch(reference.afterSequence || 0);
   };
   // Serialize only transport, not user input. The server queue owns actual consumption.
   const deliverQueue = () => {
@@ -300,6 +297,13 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; input history is kept for this process.'); return; }
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
+    // A message entered during cancellation starts a new turn once the stop is acknowledged.
+    // Sending it as steering here could join the very turn the user just cancelled.
+    if (!command && stopping) {
+      try { await stopping; }
+      catch { if (!exiting) terminal.restoreDraft(line); return; }
+      if (exiting) return;
+    }
     if (!command && (operation || sending || busy || isBusy(conversation.view) || queue.pending.length && !conversation.view?.pendingQuestion)) {
       queue.enqueue(line); showQueue(); void deliverQueue(); return;
     }
@@ -391,11 +395,18 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     if (!explicit && terminal.rl?.line) { terminal.clearDraft(); return; }
     if (!explicit && Date.now() - lastInterrupt < 1000) { exit(); return; }
     lastInterrupt = Date.now();
+    if (stopping) return;
     if (queue.pending.length) { queuePaused = true; queue.cancelPending(); showQueue(); }
     if (busy || isBusy(conversation.view) || conversation.view?.conversationStatus === 'running' || conversation.view?.status === 'waiting_for_input') {
       queuePaused = true; terminal.print('Stopping… (press Ctrl+C again to exit)');
-      if (sending) { cancelRequested = true; return; }
-      try { await conversation.cancel(signal); stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.'); }
+      const submission = sending;
+      stopping = (async () => {
+        await submission;
+        if (exiting) return;
+        await conversation.cancel(signal);
+        stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.');
+      })().finally(() => { stopping = undefined; });
+      try { await stopping; }
       catch (error) { if (!exiting) warn(error); }
     } else if (explicit) terminal.print('No active run; pending queue cleared.');
     else exit();
