@@ -230,7 +230,7 @@ export class ChatTerminal {
           this.rl.history = [line, ...this.rl.history.filter((entry) => entry !== line)].slice(0, 200);
           this.rl.historyIndex = -1;
         }
-        this.clearDraft(); this.print(`> ${line}`); this.onLine(line); return;
+        this.clearDraft(); this.onLine(line); return;
       }
       this.rl.write(text, key);
     };

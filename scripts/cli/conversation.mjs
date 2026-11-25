@@ -8,9 +8,21 @@ export function isBusy(view) {
   return view?.status === 'running';
 }
 
+function callTimestamp(call, userTimesBySecond) {
+  const created = Date.parse(call.createdAt);
+  if (!Number.isFinite(created)) return Infinity;
+  if (created % 1000 !== 0) return created;
+  // Stored tool rows can have whole-second precision. A user message from that second can have
+  // started the call, provided the call hadn't already finished when it was admitted.
+  const finished = Date.parse(call.finishedAt);
+  const userTime = userTimesBySecond.get(created / 1000)?.findLast((at) =>
+    at > created && (!Number.isFinite(finished) || at < finished));
+  return userTime ?? created;
+}
+
 /** Track persisted messages separately from live deltas, including replay and updated canonical messages. */
 export class Transcript {
-  constructor({ onText = () => {}, onBoundary = () => {}, onUser = () => {}, onTool, onReplyComplete } = {}) {
+  constructor({ onText = () => {}, onBoundary = () => {}, onUser, onTool, onReplyComplete } = {}) {
     this.messages = new Map(); this.rendered = new Map(); this.hidden = new Set(); this.persisted = new Set(); this.onText = onText; this.onBoundary = onBoundary; this.onUser = onUser; this.lastId = null;
     this.onTool = onTool; this.toolCalls = new Map(); this.onReplyComplete = onReplyComplete;
   }
@@ -48,23 +60,30 @@ export class Transcript {
     this.rendered.set(message.id, content);
     this.append(message.id, suffix, message, streaming);
   }
-  snapshot(view, { showUsers = false, silent = false } = {}) {
+  snapshot(view, { silent = false } = {}) {
     this.executionId = view.id;
-    const calls = this.onTool && !silent ? [...(view.toolCalls || [])] : [];
-    calls.sort((a, b) => (a.createdAt || '9999').localeCompare(b.createdAt || '9999'));
+    const messages = view.messages || [];
+    const calls = [];
+    if (this.onTool && !silent && view.toolCalls?.length) {
+      const userTimes = messages.filter((message) => message.role === 'user').map((message) => Date.parse(message.createdAt));
+      const userTimesBySecond = Map.groupBy(userTimes, (at) => Math.floor(at / 1000));
+      for (const call of view.toolCalls) calls.push({ call, at: callTimestamp(call, userTimesBySecond) });
+      calls.sort((a, b) => a.at - b.at);
+    }
     let nextCall = 0;
-    for (const message of view.messages || []) {
-      while (nextCall < calls.length && calls[nextCall].createdAt && calls[nextCall].createdAt < message.createdAt) {
-        this.tool(calls[nextCall++]);
+    for (const message of messages) {
+      const at = Date.parse(message.createdAt);
+      while (nextCall < calls.length && calls[nextCall].at < at) {
+        this.tool(calls[nextCall++].call);
       }
       const old = this.messages.get(message.id);
       if (message.role === 'user') {
-        if (!old && showUsers && !silent) { this.finish(); this.onUser(message.content); }
+        if (!old && this.onUser && !silent) { this.finish(); this.onUser(message.content); }
         this.messages.set(message.id, message); this.persisted.add(message.id); continue;
       }
       this.complete(message, silent);
     }
-    for (; nextCall < calls.length; nextCall++) this.tool(calls[nextCall]);
+    for (; nextCall < calls.length; nextCall++) this.tool(calls[nextCall].call);
   }
   tool(call) {
     if (!this.onTool || !call.id || !call.status) return;
@@ -72,7 +91,11 @@ export class Transcript {
     // Reconciliation may already know the outcome when a running event is replayed.
     if (old && old.status !== 'running' && call.status === 'running') return;
     call = { ...old, ...call };
-    if (old?.status === call.status && old.mcpToolName === call.mcpToolName && old.skillName === call.skillName) return;
+    const before = old?.agentInvocation;
+    const invocation = call.agentInvocation;
+    if (old?.status === call.status && old.mcpToolName === call.mcpToolName && old.skillName === call.skillName
+      && before?.status === invocation?.status && before?.agentId === invocation?.agentId
+      && before?.agentName === invocation?.agentName && before?.task === invocation?.task) return;
     this.toolCalls.set(call.id, call);
     this.onTool(call);
   }

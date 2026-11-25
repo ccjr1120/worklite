@@ -115,14 +115,14 @@ test('Agent dispatches update by call ID in narrow Chat with global Coders enabl
   const invocation = (id, status) => ({
     id, status: 'completed', agentInvocation: { agentName: 'Worker', runId: 'shared-run', task: 'Review', status },
   });
-  const view = { id: 'chat', toolCalls: [invocation('first', 'running')] };
-  ui.setExecution(view);
+  const transcript = new Transcript({ onTool: (call) => ui.showToolCall(call) });
+  transcript.snapshot({ id: 'chat', toolCalls: [invocation('first', 'running')] });
   await flush();
   expect(ui.sidebar.visible).toBe(false);
   expect(captureCharFrame()).toContain('@Worker: Review · Running');
   const row = ui.dispatchRows.get('first');
 
-  ui.setExecution({ ...view, toolCalls: [invocation('first', 'completed'), invocation('second', 'failed')] });
+  transcript.snapshot({ id: 'chat', toolCalls: [invocation('first', 'completed'), invocation('second', 'failed')] });
   ui.updateMessage({ id: 'result', content: 'Done [report.md](/api/artifacts/report/content)' });
   ui.finish(); await flush();
   let frame = captureCharFrame();
@@ -142,6 +142,42 @@ test('Agent dispatches update by call ID in narrow Chat with global Coders enabl
   expect(frame).not.toContain('@Worker');
   expect(ui.dispatchRows.size).toBe(0);
 }, { width: 60 }, { apiBase: 'https://worklite.example/api' }));
+
+test('live and resumed dispatches stay above the next user message', () => screen(async ({ ui, mockInput, lines }) => {
+  const makeTranscript = () => new Transcript({
+    onUser: (text) => ui.print(`> ${text}`),
+    onTool: (call) => ui.showToolCall(call),
+  });
+  let transcript = makeTranscript();
+  const first = { id: 'first', role: 'user', content: 'Start optimization', createdAt: '2026-11-25T09:54:35.200Z' };
+  const second = { id: 'queued_second', role: 'user', content: 'Ask about tokens', createdAt: '2026-11-25T09:54:35.700Z' };
+  const call = { id: 'call', mcpToolName: 'run_agent', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
+  const dispatch = { ...call, agentInvocation: { agentName: 'Coder', task: 'Optimize ESC', status: 'running' } };
+  const view = { id: 'chat', messages: [first, second], toolCalls: [dispatch] };
+  const assertOrder = () => {
+    const group = ui.toolGroupsByCallId.get(call.id);
+    const children = ui.messageList.getChildren();
+    expect(children.indexOf(ui.messages[0].box)).toBeLessThan(children.indexOf(group.box));
+    expect(children.indexOf(group.box)).toBeLessThan(children.indexOf(ui.messages[1].box));
+    expect(group.box.getChildren()).toContain(ui.dispatchRows.get(call.id));
+    expect(ui.messages).toHaveLength(2);
+  };
+
+  transcript.snapshot({ id: 'chat', messages: [first] });
+  ui.setBusy(true);
+  await mockInput.typeText(second.content); mockInput.pressEnter();
+  expect(lines).toEqual([second.content]);
+  expect(ui.messages).toHaveLength(1);
+  transcript.apply({ executionId: 'chat', data: { kind: 'tool_call', call } });
+  transcript.snapshot({ ...view, toolCalls: [call] });
+  transcript.snapshot(view); // Metadata can first arrive after the second message was displayed.
+  assertOrder();
+
+  ui.resetConversation();
+  transcript = makeTranscript();
+  transcript.snapshot(view);
+  assertOrder();
+}));
 
 test('composer aligns with the chat column with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
   ui.setCoders([{ id: 'one', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);
@@ -674,14 +710,18 @@ for (const format of ['note', 'progress']) test(`${format} and its echo follow n
 }));
 
 test('live submissions and restored history use literal user and assistant gutters', () => screen(async ({ ui, mockInput, lines, flush, captureCharFrame }) => {
+  const transcript = new Transcript({ onText: (_text, message) => ui.updateMessage(message), onBoundary: () => ui.finish(), onUser: (text) => ui.print(`> ${text}`) });
+  const history = [{ id: 'old-user', role: 'user', content: '历史输入' }, { id: 'old-reply', role: 'assistant', content: '历史回复' }];
+  transcript.snapshot({ id: 'chat', messages: history }); transcript.finish();
   await mockInput.pasteBracketedText('用户消息\n保持原文'); mockInput.pressEnter();
-  const history = new Transcript({ onText: (_text, message) => ui.updateMessage(message), onBoundary: () => ui.finish(), onUser: (text) => ui.print(`> ${text}`) });
-  history.snapshot({ id: 'chat', messages: [{ id: 'old-user', role: 'user', content: '历史输入' }, { id: 'old-reply', role: 'assistant', content: '历史回复' }] }, { showUsers: true }); history.finish();
+  transcript.apply({ executionId: 'chat', data: { kind: 'snapshot', execution: {
+    id: 'chat', messages: [...history, { id: 'new-user', role: 'user', content: lines[0] }],
+  } } });
   await flush(); const frame = captureCharFrame();
   expect(frame).toContain('> 用户消息'); expect(frame).toContain('> 历史输入'); expect(frame).toContain('• 历史回复');
   expect(lines).toEqual(['用户消息\n保持原文']);
-  expect(ui.messages[0].body.plainText).toBe('用户消息\n保持原文');
-  expect(ui.messages[2].body.content).toBe('历史回复');
+  expect(ui.messages[1].body.content).toBe('历史回复');
+  expect(ui.messages[2].body.plainText).toBe('用户消息\n保持原文');
 }));
 
 test('streamed list openings switch to their native marker without duplication', () => screen(async ({ ui, flush, captureCharFrame }) => {

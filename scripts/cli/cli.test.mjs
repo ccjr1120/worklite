@@ -763,6 +763,38 @@ test('interactive transport buffers during the first dispatch and queue delivery
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
+test('plain Chat displays a queued user turn after the previous tool in live output and history', async (t) => {
+  const first = { ...message('first', 'Optimize ESC', 'user'), createdAt: '2026-11-25T09:54:35.200Z' };
+  const call = { id: 'call', mcpToolName: 'run_agent', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
+  const initial = view('running', [first], { queuedMessages: [] });
+  const f = await fixture(t, { initial, disconnect: true, queueMessage(body, response) {
+    initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message });
+    return json(response, initial);
+  } });
+  const ui = await interactiveFixture(t, f, ['--plain', '--resume', 'chat-1']);
+  await waitFor(() => f.eventRequests.length > 0);
+  ui.line('Ask about tokens');
+  await waitFor(() => f.eventRequests.length >= 2);
+  assert.equal(ui.text().includes('> Ask about tokens\n'), false);
+
+  const queued = initial.queuedMessages.shift();
+  initial.messages.push({ ...message(queued.id, queued.message, 'user'), createdAt: '2026-11-25T09:54:35.700Z' });
+  initial.toolCalls.push(call);
+  f.emit(event(11, { kind: 'snapshot', execution: initial }));
+  await waitFor(() => ui.text().includes('> Ask about tokens\n'));
+  const assertOrder = (text) => {
+    assert.deepEqual(text.match(/> Optimize ESC|● run_agent|> Ask about tokens/g), ['> Optimize ESC', '● run_agent', '> Ask about tokens']);
+  };
+  assertOrder(ui.text());
+
+  const offset = ui.text().length;
+  ui.line('/history');
+  await waitFor(() => ui.text().slice(offset).includes('> Ask about tokens\n'));
+  assertOrder(ui.text().slice(offset));
+  ui.line('/exit');
+  assert.equal(await ui.result, 0);
+});
+
 test('Escape withdraws the newest delivered message and preserves the existing draft', async (t) => {
   const first = { id: 'queued_first', message: '第一条' };
   const second = { id: 'queued_second', message: '第二条\n继续' };

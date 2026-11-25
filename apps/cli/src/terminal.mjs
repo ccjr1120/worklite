@@ -603,7 +603,6 @@ export class OpenTuiTerminal {
     this.history = [{ ...draft, message: text }, ...this.history.filter((entry) => entry.message !== text)].slice(0, 200);
     this.historyIndex = -1;
     this.dismissMenu(); this.clearDraft();
-    if (!text.trimStart().startsWith('/')) this.print(`> ${text}`);
     this.onLine(text);
   }
   markdown(options) {
@@ -719,6 +718,20 @@ export class OpenTuiTerminal {
     group.calls.set(call.id, chatToolActivity(call));
     [group.entry] = groupToolCalls(group.calls.values());
     this.renderGroupedTool(group, this.chatWidth);
+    if (call.agentInvocation) this.renderAgentDispatch(call, group.box);
+  }
+  renderAgentDispatch(call, parent) {
+    const invocation = call.agentInvocation;
+    const status = agentStatusText(invocation.status || call.status);
+    const title = taskTitle({ id: invocation.agentId, name: invocation.agentName, task: invocation.task });
+    let row = this.dispatchRows.get(call.id);
+    if (!row) {
+      row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
+      parent.add(row);
+      this.dispatchRows.set(call.id, row);
+    }
+    const content = `@${title} · ${status}`;
+    if (row.content !== content) row.content = content;
   }
   createGroupedToolRow() {
     const options = { width: '100%', wrapMode: 'none', flexShrink: 0 };
@@ -811,21 +824,6 @@ export class OpenTuiTerminal {
   }
   setExecution(view) {
     if (this.closed) return;
-    for (const call of view?.toolCalls || []) {
-      const invocation = call.agentInvocation;
-      if (!invocation) continue;
-      const status = agentStatusText(invocation.status || call.status);
-      const title = taskTitle({ id: invocation.agentId, name: invocation.agentName, task: invocation.task });
-      let row = this.dispatchRows.get(call.id);
-      if (!row) {
-        this.finish();
-        row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', wrapMode: 'word', flexShrink: 0 });
-        this.messageList.add(row);
-        this.dispatchRows.set(call.id, row);
-      }
-      const content = `@${title} · ${status}`;
-      if (row.content !== content) row.content = content;
-    }
     if (!this.globalCoders) this.renderAgents(executionAgents(view));
   }
   setCoders(items) {

@@ -347,7 +347,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         else {
           const view = await conversation.refresh(signal);
           stopWatch(); terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
-          transcript.snapshot(view, { showUsers: true }); transcript.finish(); watch();
+          transcript.snapshot(view); transcript.finish(); watch();
         }
       } else if (command === '/resume') {
         if (!arg) { search = ''; await showSessions(); }
@@ -361,7 +361,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           const pending = queue.pending; queue = new MessageQueue();
           for (const entry of pending) queue.entries.set(entry.id, entry);
           queuePaused = false; terminal.resetConversation?.(); transcript = makeTranscript(); questionSignature = '';
-          terminal.print('Session resumed.'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); watch();
+          terminal.print('Session resumed.'); transcript.snapshot(conversation.view); transcript.finish(); watch();
         }
       } else if (command === '/new') {
         stopWatch(); transcript.finish(); conversation.fresh(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('Started a new session. Previous sessions remain in history.');
@@ -404,7 +404,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         await submission;
         if (exiting) return;
         await conversation.cancel(signal);
-        stopWatch(); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.');
+        stopWatch(); transcript.snapshot(conversation.view); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.');
       })().finally(() => { stopping = undefined; });
       try { await stopping; }
       catch (error) { if (!exiting) warn(error); }
@@ -417,7 +417,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   try {
     terminal.print('WorkLite · /help commands · /exit quit');
     transcript = makeTranscript();
-    if (conversation.view) { terminal.print('Resumed previous session.'); transcript.snapshot(conversation.view, { showUsers: true }); transcript.finish(); }
+    if (conversation.view) { terminal.print('Resumed previous session.'); transcript.snapshot(conversation.view); transcript.finish(); }
     terminal.setChatUsage?.(conversation.view?.usage);
     terminal.start();
     if (queue.latest) showQueue();
@@ -426,7 +426,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         .then((agent) => { if (!modelInfoUpdated && !exiting) terminal.setModelInfo(agent); }).catch(() => {});
     }
     if (conversation.id) watch();
-    if (prompt) { terminal.print(`> ${prompt}`); await terminal.onLine(prompt); }
+    if (prompt) await terminal.onLine(prompt);
     await done;
   } finally { signal.removeEventListener('abort', abort); exit(); await watching; await terminal.whenClosed; }
   return exitCode;
