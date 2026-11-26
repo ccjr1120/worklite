@@ -4,15 +4,14 @@ Each module file owns its script bodies, tool descriptions, input schemas and ru
 
 | Module | Package |
 | --- | --- |
-| Agent configuration, execution and authorization | `worklite-agents` |
+| Agent configuration, execution control and authorization | `worklite-agents` |
 | Local file/image artifacts | `worklite-artifacts` |
-| Workspace snapshot and bounded platform reads | `worklite-workspace` |
+| Workspace snapshot, bounded platform reads and failure/usage rules | `worklite-workspace` |
 | Shared Skills | `worklite-skills` |
 | MCP configuration | `worklite-mcp-servers` |
 | Model providers | `worklite-providers` |
 | Chat configuration, conversations and delivery | `worklite-chat` |
 | Local projects and aliases | `worklite-projects` |
-| Gateway usage, logs and recovery | `worklite-diagnostics` |
 | WeChat drafts and illustrations | `worklite-publishing` |
 | Upgrades | `worklite-deployment` |
 | Appearance and navigation | `worklite-settings` |

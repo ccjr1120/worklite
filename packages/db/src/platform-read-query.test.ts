@@ -29,7 +29,7 @@ describe('split platform read Skills', () => {
     expect(tools['scripts/query-platform.mjs'].description).not.toContain('GET: /agents');
   });
 
-  it.each(['/agents', '/agents/owner', '/agents/owner/sub-agents/child', '/agents/owner/history', '/agents/owner/history/run', '/agents/owner/executions/execution', '/agent-actions/action'])('reads %s with redaction and pagination', (path) => {
+  it.each(['/agents', '/agents/owner', '/agents/owner/sub-agents/child', '/agent-actions/action'])('reads %s with redaction and pagination', (path) => {
     const result = run('query_agents', { path, query: { limit: 3 }, cursor: 'next page' }, { name: 'Agent', apiKey: 'private', nested: { access_token: 'secret', tokenCount: 42 } });
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const output = JSON.parse(result.stdout).data;
@@ -46,6 +46,19 @@ describe('split platform read Skills', () => {
     ['query_agents', { path: '/agents-other' }],
     ['query_agents', { path: '/agents/owner', method: 'POST' }],
     ['query_agents', { path: '/agents/owner/executions/id/events' }],
+    ['query_agents', { path: '/agents/owner/executions/execution' }],
+    ['query_agents', { path: '/agents/owner/history' }],
+    ['query_agents', { path: '/agents/owner/history/run' }],
+    ['query_agents', { path: '/agents/owner/sub-agents/child/history' }],
+    ['query_agents', { path: '/agents/owner/sub-agents/child/sub-agents/grandchild/executions/execution' }],
+    ['query_agents', { path: '/agents/owner/%65xecutions/execution' }],
+    ['query_platform', { path: '/portkey-gateway/request-logs' }],
+    ['query_platform', { path: '/portkey-gateway/request-logs/log' }],
+    ['query_platform', { path: '/portkey-gateway/stats' }],
+    ['query_platform', { path: '/chat/conversations/aex_chat/records/entries' }],
+    ['query_platform', { path: '/chat/conversations/aex_chat/background-tasks/progress' }],
+    ['query_platform', { path: '/audit-logs' }],
+    ['query_platform', { path: '/api-request-logs' }],
     ['query_agents', { path: '/agents/%2e%2e/settings' }],
     ['query_agents', { path: '/agents/a%2fb' }],
     ['query_agents', { path: '//agents' }],
@@ -63,6 +76,11 @@ describe('split platform read Skills', () => {
     const result = run('query_platform', { path: '/artifacts', query: { limit: 2 } }, [{ id: 'artifact' }]);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(JSON.parse(result.stdout).data.body).toEqual([{ id: 'artifact' }]);
+  });
+
+  it.each(['/portkey-gateway/providers', '/chat/conversations/aex_chat'])('keeps configuration read %s', (path) => {
+    const result = run('query_platform', { path }, { id: 'value' });
+    expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
   it('bounds large Agent responses with an explicit truncation marker', () => {

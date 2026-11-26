@@ -9,14 +9,13 @@ import { mcpServersSkill } from './mcp-servers';
 import { providersSkill } from './providers';
 import { chatSkill } from './chat';
 import { projectsSkill } from './projects';
-import { diagnosticsSkill } from './diagnostics';
 import { publishingSkill } from './publishing';
 import { deploymentSkill } from './deployment';
 import { settingsSkill } from './settings';
 import { memorySkill } from './memory';
 import { terminalSkill } from './terminal';
 
-const modules: PlatformSkillModule[] = [agentsSkill, artifactsSkill, workspaceSkill, skillsSkill, mcpServersSkill, providersSkill, chatSkill, projectsSkill, diagnosticsSkill, publishingSkill, deploymentSkill, settingsSkill, memorySkill, terminalSkill];
+const modules: PlatformSkillModule[] = [agentsSkill, artifactsSkill, workspaceSkill, skillsSkill, mcpServersSkill, providersSkill, chatSkill, projectsSkill, publishingSkill, deploymentSkill, settingsSkill, memorySkill, terminalSkill];
 
 function moduleFiles(module: PlatformSkillModule): SkillPackageFile[] {
   const tools = Object.fromEntries([

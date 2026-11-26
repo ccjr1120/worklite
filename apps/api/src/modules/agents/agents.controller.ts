@@ -22,11 +22,6 @@ export class AgentsController {
   @Post()
   create(@Req() request: Request, @Body() body: CreateAgentRequest) { return this.agents.create(request, 'personal', body); }
 
-  @Get('run-usage/:runId')
-  runUsage(@Req() request: Request, @Param('runId') runId: string) {
-    return this.history.usage(request, runId);
-  }
-
   @Post(':agentId/executions/:executionId/steer')
   steer(@Req() request: Request, @Param('agentId') agentId: string, @Param('executionId') executionId: string, @Body() body: ContinueAgentExecutionRequest) {
     return this.executions.steerRuntimeSession(request, 'personal', agentId, executionId, body);

@@ -23,7 +23,7 @@ describe('native Chat tool discovery', () => {
     expect('otherTools' in result ? result.otherTools : undefined).toContain('custom_future_tool');
   });
   it('keeps Agent schemas hidden even after discovery and advertises metadata only', () => {
-    const names = ['query_agents', 'inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent'];
+    const names = ['query_agents', 'inspect_agents', 'run_agent', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent'];
     const all = [CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...names.map(tool)];
     expect(visibleChatTools(all, new Set(names))).toEqual([CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS]);
     expect(chatAgentSkillCatalog(all).map((skill) => skill.name)).toEqual(expect.arrayContaining(names));
