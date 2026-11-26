@@ -31,7 +31,7 @@ describe('Agent Skill provider transport', () => {
     expect(bodies.length).toBeGreaterThan(0);
     const serialized = JSON.stringify(bodies[0].tools);
     expect(serialized).toContain('agent_skill');
-    for (const name of ['query_agents', 'inspect_agents', 'run_agent', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'inspect_agent_run', 'control_agent_instance']) {
+    for (const name of ['query_agents', 'inspect_agents', 'run_agent', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'control_agent_instance']) {
       expect(serialized).not.toContain(name);
     }
     expect(serialized).not.toContain('continuationReason');

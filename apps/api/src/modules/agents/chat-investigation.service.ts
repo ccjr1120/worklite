@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, ne, or, sql } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type GatewayRequestLogStatusClass } from '@worklite/contracts';
+import { CHAT_AGENT_ID, GATEWAY_STATS_GROUP_BYS, type GatewayRequestLogStatusClass, type GatewayStatsGroupBy } from '@worklite/contracts';
 import { agentExecutions, agentToolCalls, auditLogs, mcpServers, skills, type Database } from '@worklite/db';
 import { createModelGateway, type GatewayToolDefinition, type ModelCandidate } from '@worklite/model-gateway';
 import { DATABASE } from '../../infrastructure/database.module';
 import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
 import { AgentCollaborationService } from './agent-collaboration.service';
+import { AgentHistoryService } from './agent-history.service';
 import { platformInputIssues } from './platform-failure';
 
 const identifier = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' };
@@ -19,15 +20,19 @@ export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
   { conversationId: identifier, taskId: identifier });
 
 export const INVESTIGATE_CHAT = modelTool('investigate_chat',
-  'Ask Chat’s private read-only investigator to research Gateway request logs, Agent failure evidence or workspace inventory. Returns a short summary with relevant IDs and limitations. Use read_background_progress for routine task status.',
+  'Delegate any read of Agent execution records, failures, token usage, Gateway statistics or request logs, platform tool failures or workspace inventory to a private read-only sub-agent. Returns only a short summary with relevant IDs and limitations. Use read_background_progress for task status.',
   { question: { type: 'string', minLength: 1, maxLength: 3000 } }, ['question']);
 
 const TOOLS = [
   modelTool('find_agents', 'Find top-level Agents by name or ID in the current workspace. Returns IDs and responsibilities.', { query: { type: 'string', maxLength: 120 } }),
   modelTool('workspace_inventory', 'Read saved statuses of shared Skills or MCP connections. Returns names and statuses only.', { resource: { type: 'string', enum: ['skills', 'mcp_servers'] } }, ['resource']),
-  modelTool('read_execution_evidence', 'Read saved failure codes, recent tool states and child invocation states for an exact Agent execution or invocation ID. Use for explicit diagnosis only.', { id: identifier }, ['id']),
+  modelTool('read_execution_evidence', 'Read saved status, failure codes, recent tool states and child invocation states for an exact Agent execution or invocation ID.', { id: identifier }, ['id']),
+  modelTool('read_run_usage', 'Read saved runtime token usage for an exact Agent execution (aex_) or invocation (air_) ID and its invocation tree, plus separate Gateway-only usage. Runtime and Gateway figures overlap; never add them. Missing counters mean unknown, not zero.', { id: identifier }, ['id']),
+  modelTool('read_tool_failures', 'Read recent platform tool failures (stage, code, effect, retry directive) recorded for this conversation, or for an exact Agent execution ID.', { id: identifier }),
   modelTool('search_gateway_logs', 'Read a page of captured request metadata (status, timestamps, model and token counts). Searches this conversation by default. An exact Agent execution/invocation ID may select a different workspace-owned execution. Request and response bodies are excluded. All times are absolute.',
     { from: instant, to: instant, id: identifier, statusClass: { type: 'string', enum: ['success', 'client_error', 'server_error'] }, cursor: { type: 'string', maxLength: 512 } }, ['from', 'to']),
+  modelTool('gateway_stats', 'Read aggregated Gateway request and token statistics for an absolute time range. Scoped to this conversation by default, to an exact Agent execution/invocation ID, or to the whole workspace with scope=workspace. Statistics outlive request logs.',
+    { from: instant, to: instant, id: identifier, scope: { type: 'string', enum: ['conversation', 'workspace'] }, groupBy: { type: 'string', enum: [...GATEWAY_STATS_GROUP_BYS] } }, ['from', 'to']),
 ];
 
 const SUMMARY_LIMIT = 1600;
@@ -40,7 +45,8 @@ const SYSTEM_PROMPT = [
 
 @Injectable()
 export class ChatInvestigationService {
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly gateway: PortkeyGatewayService, private readonly collaboration: AgentCollaborationService) {}
+  constructor(@Inject(DATABASE) private readonly db: Database, private readonly gateway: PortkeyGatewayService, private readonly collaboration: AgentCollaborationService,
+    private readonly history: AgentHistoryService) {}
 
   async investigate(scope: { workspaceId: string; conversationId: string }, question: string, candidate: ModelCandidate, parentSignal: AbortSignal) {
     const deadline = AbortSignal.timeout(30_000);
@@ -52,7 +58,7 @@ export class ChatInvestigationService {
         candidates: [candidate], systemPrompt: SYSTEM_PROMPT,
         initialUserContent: JSON.stringify({ question, conversationId: scope.conversationId, now: new Date().toISOString() }),
         builtinTools: TOOLS, skillScripts: [], mcpTools: [],
-        maxToolRounds: 3, maxToolCalls: 4, maxContextTokens: 12000, maxOutputTokens: 900,
+        maxToolRounds: 3, maxToolCalls: 5, maxContextTokens: 12000, maxOutputTokens: 900,
         correlation: { surface: 'chat_investigation', conversationId: scope.conversationId }, abortSignal: signal,
         executeTool: async ({ toolName, input }) => {
           signal.throwIfAborted();
@@ -119,15 +125,34 @@ export class ChatInvestigationService {
         .orderBy(desc(agentToolCalls.createdAt)).limit(8).all();
       return { execution, invocations, calls };
     }
+    if (toolName === 'read_run_usage') {
+      const { execution, invocationId } = this.resolveExecution(scope.workspaceId, input.id!);
+      const usage = await this.history.usage(scope.workspaceId, invocationId ?? execution.id);
+      return { ...usage, invocations: usage.invocations.slice(0, 12), invocationsTotal: usage.invocations.length };
+    }
+    if (toolName === 'read_tool_failures') {
+      const executionId = input.id ? this.resolveExecution(scope.workspaceId, input.id).execution.id : scope.conversationId;
+      return this.db.select({ id: auditLogs.id, toolCallId: auditLogs.resource, createdAt: auditLogs.createdAt,
+        scriptPath: sql<string | null>`json_extract(${auditLogs.metadata}, '$.scriptPath')`,
+        stage: sql<string | null>`json_extract(${auditLogs.metadata}, '$.failure.stage')`,
+        code: sql<string | null>`json_extract(${auditLogs.metadata}, '$.failure.code')`,
+        effect: sql<string | null>`json_extract(${auditLogs.metadata}, '$.failure.effect')`,
+        retry: sql<string | null>`json_extract(${auditLogs.metadata}, '$.failure.retry')`,
+      }).from(auditLogs).where(and(eq(auditLogs.workspaceId, scope.workspaceId), eq(auditLogs.action, 'platform.tool_failure'),
+        sql`json_extract(${auditLogs.metadata}, '$.executionId') = ${executionId}`)).orderBy(desc(auditLogs.createdAt)).limit(8).all();
+    }
 
     const from = Date.parse(input.from!);
     const to = Date.parse(input.to!);
     if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) throw new EvidenceError('Provide a valid absolute time range.');
     const target = input.id ? this.resolveExecution(scope.workspaceId, input.id) : undefined;
+    const attribution = target ? { agentExecutionId: target.execution.id, agentRunId: target.invocationId } : { conversationId: scope.conversationId };
+    if (toolName === 'gateway_stats') return this.gateway.stats({ from: new Date(from).toISOString(), to: new Date(to).toISOString(),
+      groupBy: input.groupBy as GatewayStatsGroupBy | undefined, ...(target || input.scope !== 'workspace' ? attribution : {}) }, { startGateway: false, timeoutMs: 10_000 });
     const result = await this.gateway.requestLogs({
       from: new Date(from).toISOString(), to: new Date(to).toISOString(), limit: 12, cursor: input.cursor,
       statusClass: input.statusClass as GatewayRequestLogStatusClass | undefined,
-      ...(target ? { agentExecutionId: target.execution.id, agentRunId: target.invocationId } : { conversationId: scope.conversationId }),
+      ...attribution,
     }, { signal, startGateway: false });
     return {
       ...result,

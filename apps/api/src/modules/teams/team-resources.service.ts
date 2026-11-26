@@ -135,7 +135,6 @@ const MAX_SKILL_PACKAGE_BYTES = 1 * 1_024 * 1_024;
 
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
 const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
-const GATEWAY_ATTRIBUTION_FILTERS = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'] as const;
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
 function validatePackageFiles(input: unknown): PackageFile[] {
@@ -1019,9 +1018,7 @@ export class WorkspaceResourcesService {
           repairDispatch: 'Chat dispatch_task creates a Coder group chat and binds its first role task to a Run; choose a Coder by its current configuration and the task',
           inspectionAuthorizesRepair: false,
           gatewayLogs: {
-            statistics: { tool: 'inspect_gateway_stats', route: 'GET /portkey-gateway/stats', retention: 'GATEWAY_STATS_RETENTION_DAYS, default 90 days; 0 keeps statistics indefinitely', filters: ['from', 'to', 'groupBy', ...GATEWAY_ATTRIBUTION_FILTERS] },
-            list: { tool: 'inspect_gateway_request_logs', route: 'GET /portkey-gateway/request-logs', filters: ['from', 'to', 'provider', 'model', 'statusClass', ...GATEWAY_ATTRIBUTION_FILTERS, 'limit', 'cursor'] },
-            detail: { tool: 'inspect_gateway_request_log', route: 'GET /portkey-gateway/request-logs/:requestLogId', capture: 'complete stored request and response' },
+            reader: 'investigate_chat: a read-only sub-agent reads statistics, request logs and run usage and returns a short summary; Chat never reads them directly',
             timeRange: 'explicit absolute from/to ISO-8601 instants',
             requestRetentionHours: 'GATEWAY_REQUEST_LOG_RETENTION_HOURS, default 12; 0 keeps details indefinitely',
             retentionMetadata: ['from', 'to', 'retainedFrom', 'retentionHours'],
@@ -1033,7 +1030,7 @@ export class WorkspaceResourcesService {
               scope: 'conversation, executor, coder, workflow and team_run groupings count only requests carrying that identifier; node_run covers Run and Workflow traffic and reports a Run\'s traffic recorded before node attribution as one row with a null nodeRunId; surface covers every request',
               nodeAttribution: 'nodeRunId is one Coder role task attempt or one Workflow node run; retries are separate nodes',
               idLists: 'teamRunId, nodeRunId and agentRunId accept a comma-separated list of ids',
-              agentAttribution: 'agentExecutionId selects the owning execution tree; agentRunId selects exact invocations; agent_run groups by invocation and executor. GET /agents/run-usage/:runId and inspect_agent_run(runId) resolve ownership without an agentId and expose saved runtime usage and separate overlapping Gateway-only usage. Historical untagged requests remain unknown, not zero.',
+              agentAttribution: 'agentExecutionId selects the owning execution tree; agentRunId selects exact invocations; agent_run groups by invocation and executor. investigate_chat resolves an air_/aex_ id to its invocation tree and reports saved runtime usage separately from overlapping Gateway-only usage. Historical untagged requests remain unknown, not zero.',
               persistence: 'attribution is written to statistics (default 90 days) as well as request details (default 12 hours), both configurable',
               coverage: 'only traffic that passes through the Gateway; native Codex configuration may use a direct provider and then only runtime-reported usage is available. Native Providers in the configured config.toml pointing at the local Gateway carry attribution headers. Gateway and runtime totals overlap and must not be added.',
             },

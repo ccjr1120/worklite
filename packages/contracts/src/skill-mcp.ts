@@ -7,7 +7,6 @@ export const WORKLITE_MODULE_SKILL_NAMES = [
   'worklite-providers',
   'worklite-chat',
   'worklite-projects',
-  'worklite-diagnostics',
   'worklite-publishing',
   'worklite-deployment',
   'worklite-settings',

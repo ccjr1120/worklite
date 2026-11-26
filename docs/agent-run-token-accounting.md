@@ -2,7 +2,7 @@
 
 ## 实现与口径
 
-- `inspect_agent_run(runId)` 只需运行 ID 即可读取运行树及 token 用量；`runId` 支持 `air_...` 或拥有该运行的 `aex_...`。入口为 `GET /agents/run-usage/:runId`；详情仍可用 `GET /agents/:agentId/history/:runId`，UI 为 Agents → 运行记录 → Token 消耗。
+- Chat 不直接读取运行用量；`investigate_chat` 的只读子 agent 通过 `read_run_usage` 按 `air_...` 或拥有该运行的 `aex_...` 读取运行树及 token 用量，只把摘要返回给 Chat。UI 为 Agents → 运行记录 → Token 消耗。
 - Agent 模型、能力调用及执行器通过 `x-worklite-agent-run-id`、`x-worklite-agent-execution-id` 传递归因；执行器额外传递 `x-worklite-executor`。不复用 Chat 的 `conversationId`。
 - Gateway 永久统计和短期请求详情均保存两个字段，查询支持 `agentRunId`、`agentExecutionId`，`groupBy=agent_run` 按运行及执行器分层。精确 runId 过滤不隐式包含子调用；运行详情根据已保存的调用树选取后代，排除兄弟调用。
 - Claude 的请求头覆盖本机默认模型及显式 Gateway 模型；Codex 显式 Gateway 模型使用每次启动的 Provider 请求头。原生 Codex 另读取已配置目录（或 CODEX_HOME / ~/.codex）的 config.toml，为其中指向本机 WorkLite Gateway 的 Provider 添加每进程请求头，不改配置文件或复制凭据；该原生 Provider id 须仅含字母、数字、下划线或连字符，否则明确拒绝启动以免静默漏记。任意自定义 shell、工具子进程、动态项目配置层和外部直连不保证经过该边界，不能声称所有网络流量都被 Gateway 捕获。

@@ -8,12 +8,12 @@ const TOOL_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   discover_tools: [],
   inspect_agents: ['agents'], run_agent: ['agents', 'terminal'], cancel_agent_execution: ['agents'],
   run_host_command: ['terminal', 'agents'], query_platform: ['platform'], search_local_projects: ['terminal'],
-  inspect_agent_run: ['agents', 'usage'], read_history_archive: ['chat'],
+  read_history_archive: ['chat'],
 };
 const GROUP_RULE_TOPICS: Record<string, Array<keyof typeof CHAT_RULES>> = {
   terminal: ['terminal'], history: ['chat'],
-  files: ['files'], agents: ['agents'], platform: ['platform'], chat: ['chat', 'platform'],
-  providers: ['platform'], projects: ['terminal'], diagnostics: ['usage', 'recovery'],
+  files: ['files'], agents: ['agents'], platform: ['platform', 'recovery', 'usage'], chat: ['chat', 'platform'],
+  providers: ['platform'], projects: ['terminal'],
   publishing: ['files', 'delivery'], deployment: ['deployment'], settings: ['navigation'], memory: ['memory'], waiting: ['chat'],
 };
 
@@ -32,7 +32,6 @@ const TOOL_GROUPS = {
   chat: { description: 'Chat 模型配置、通知和其他对话管理 / Chat settings and other conversations', names: ['inspect_chat', 'update_chat', 'inspect_chat_conversations', 'inspect_chat_conversation', 'start_chat_conversation', 'message_chat_conversation'] },
   providers: { description: '模型 Provider 配置与模型发现 / model providers and model discovery', names: ['create_provider', 'discover_provider_models', 'update_provider_models'] },
   projects: { description: '维护本地项目别名 / local project aliases', names: ['list_local_project_aliases', 'set_local_project_alias', 'remove_local_project_alias'] },
-  diagnostics: { description: 'Gateway 请求统计和日志诊断 / gateway usage and request logs', names: ['inspect_gateway_stats', 'inspect_gateway_request_logs', 'inspect_gateway_request_log'] },
   publishing: { description: '微信公众号草稿修改与配图 / WeChat article drafts and illustrations', names: ['inspect_wechat_draft', 'render_article_image', 'revise_wechat_draft', 'resolve_wechat_draft_revision'] },
   deployment: { description: 'WorkLite 升级部署 / upgrades and deployment', names: ['propose_upgrade', 'redeploy', 'inspect_upgrade'] },
   settings: { description: '外观设置和页面导航 / appearance and navigation', names: ['update_settings', 'navigate'] },
@@ -44,14 +43,13 @@ const RUN_AGENT_DISPATCH_RULE = 'Distinguish tasks by their delivery goal. Use m
 
 // Metadata is independent of function schemas; executable contracts stay in the captured catalog.
 const AGENT_OPERATION_SKILLS: Record<string, string> = {
-  query_agents: 'Read Agent configuration, private children, history, execution detail and authorization state via bounded read-only /agents and /agent-actions routes.',
+  query_agents: 'Read Agent configuration, private children and authorization state via bounded read-only /agents and /agent-actions routes. Execution records, history and token usage go through investigate_chat.',
   inspect_agents: 'List available top-level Agents and responsibilities to select a stable agentId; private children are excluded.',
   run_agent: `Delegate the original request using agentId, task and mode=new/continue/message. ${RUN_AGENT_DISPATCH_RULE} Continue/message target the original executionId; continue needs continuationReason. Questions go directly to the user unless they explicitly ask Chat to handle them (questionMode=chat). Results arrive automatically; a launch is not completion.`,
   cancel_agent_execution: 'Stop an entire execution using exact agentId and executionId. Child controls go to the owning Agent via run_agent mode=message.',
   create_agent: 'Create a user-requested Agent with name, responsibility and systemPrompt; optionally configure runtime, models and resources.',
   update_agent: 'Update Agent metadata, models or execution settings by agentId; preserve omitted fields. Private children also require parentAgentId. Private abilities are edited in package files.',
   delete_agent: 'Delete the requested Agent by agentId, cascading to descendants; private children also require parentAgentId.',
-  inspect_agent_run: 'Read saved invocation-tree token usage by air_ runId or aex_ executionId in runId. Runtime and Gateway usage overlap; never sum them.',
 };
 
 export function isChatAgentSkill(name: string): boolean {
@@ -95,7 +93,7 @@ export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[],
 }
 
 // Operational contracts are read on demand, never attached to every model request.
-export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations and discover_tools to load other tools or rules. Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Do not use run_host_command for that work. Use only read_background_progress for routine status. If no update was pushed, report the recorded status alone. Use investigate_chat for logs, inventory or failures; include exact IDs when available. Continue the original instance for requested further work. Handle platform configuration and other terminal work directly. Verify actual results after dispatch.';
+export const CHAT_TOOL_DISCOVERY_PROMPT = 'Use agent_skill for Agent operations and discover_tools to load other tools or rules. Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Do not use run_host_command for that work. Read task state only from its progress block via read_background_progress. If no update was pushed, report the recorded status alone. For execution records, token usage or logs call investigate_chat, a read-only sub-agent returning a summary; include exact IDs. Continue the original instance for requested further work. Handle platform configuration and other terminal work directly. Verify actual results after dispatch.';
 
 export const DISCOVER_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'discover_tools', executionMode: 'parallel',

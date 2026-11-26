@@ -132,7 +132,7 @@ describe('Agent history', () => {
     const detail = await service.detail(request, 'lead', 'execution');
     expect(detail.run.usage).toEqual(usage(150, 30, 120));
     expect(detail.gatewayUsage?.status).toBe('unavailable');
-    expect((await service.usage(request, 'execution')).invocations[0].usage?.totalTokens).toBe(180);
+    expect((await service.usage(workspaceId, 'execution')).invocations[0].usage?.totalTokens).toBe(180);
     expect((await service.list(request, 'lead')).items[0].usage?.totalTokens).toBe(180);
   });
 
@@ -164,14 +164,14 @@ describe('Agent history', () => {
 
   it('resolves usage using only a run id, including a private child, without returning task output', async () => {
     record('root', 'lead'); record('child-run', 'child', 'root'); record('sibling-run', 'sibling', 'root');
-    expect((await service.usage(request, 'execution')).invocations).toHaveLength(3);
-    const child = await service.usage(request, 'child-run');
+    expect((await service.usage(workspaceId, 'execution')).invocations).toHaveLength(3);
+    const child = await service.usage(workspaceId, 'child-run');
     expect(child.invocations.map((run) => run.id)).toEqual(['child-run']);
     expect(child.run.usage?.totalTokens).toBe(120);
     expect(child.run).not.toHaveProperty('output');
-    await expect(service.usage(request, 'missing')).rejects.toThrow('Agent run not found');
+    await expect(service.usage(workspaceId, 'missing')).rejects.toThrow('Agent run not found');
     const otherWorkspace = new AgentHistoryService(db, { getWorkspace: async () => ({ id: 'other' }) } as unknown as WorkspaceService);
-    await expect(otherWorkspace.usage(request, 'root')).rejects.toThrow('Agent run not found');
+    await expect(otherWorkspace.usage('other', 'root')).rejects.toThrow('Agent run not found');
   });
 
   it('does not duplicate a background launch as a legacy Chat invocation', async () => {

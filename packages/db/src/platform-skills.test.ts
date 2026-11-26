@@ -12,15 +12,14 @@ describe('module platform Skills', () => {
     expect(packages.map((pkg) => pkg.name)).toEqual(WORKLITE_MODULE_SKILL_NAMES);
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
-    // The diagnostics filters include the separate Chat investigation attribution surface.
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('7b783b538469f21d3322be3481f18563961d6af787690cdca1256af95ff51cfe');
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('21c0d0bbe6cf672f5bf9fc494b05b4b763b946ce816d0a1a37a98955b4c6f1e5');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);
       else if (scripts.has(file.path)) expect(file).toEqual(scripts.get(file.path));
       scripts.set(file.path, file);
     }
-    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('d840cb908bbb9f0617b181a013c8134d1d8925f79625fcbb703a8c290f1fe229');
+    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('921808c289307bd605ab69c22b81bd84db71de78548ef8dd998d3315df2544d1');
     const agents = packages.find((pkg) => pkg.name === 'worklite-agents')!;
     expect(agents.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(packages.filter((pkg) => pkg.files.some((file) => file.path === 'scripts/delete-agent.mjs'))).toHaveLength(1);

@@ -15,12 +15,12 @@ import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities,
 export class AgentHistoryService {
   constructor(@Inject(DATABASE) private readonly db: Database, private readonly workspaces: WorkspaceService, private readonly gateway?: PortkeyGatewayService) {}
 
-  async usage(request: Request, runId: string) {
-    const { id: workspaceId } = await this.workspaces.getWorkspace(request, 'personal');
+  /** Invocation-tree token usage, read by Chat's investigator. */
+  async usage(workspaceId: string, runId: string) {
     const invocation = this.db.select().from(auditLogs).where(and(eq(auditLogs.id, runId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'agent.invocation'))).get();
     const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions).where(and(eq(agentExecutions.id, invocation?.resource ?? runId), eq(agentExecutions.workspaceId, workspaceId))).get();
     if (!owner) throw new NotFoundException('Agent run not found.');
-    const detail = await this.detail(request, owner.agentId, runId);
+    const detail = await this.detailInWorkspace(workspaceId, owner.agentId, runId);
     const usage = ({ id, executionId, agentId, agentName, parentRunId, status, runtime, usage, commandExecutionId }: AgentRunView) => ({ id, executionId, agentId, agentName, parentRunId, status, runtime, usage, commandExecutionId });
     return { run: usage(detail.run), invocations: detail.invocations.map(usage), gatewayUsage: detail.gatewayUsage };
   }
@@ -54,6 +54,10 @@ export class AgentHistoryService {
 
   async detail(request: Request, agentId: string, runId: string): Promise<AgentRunDetailView> {
     const { id: workspaceId } = await this.workspaces.getWorkspace(request, 'personal');
+    return this.detailInWorkspace(workspaceId, agentId, runId);
+  }
+
+  private async detailInWorkspace(workspaceId: string, agentId: string, runId: string): Promise<AgentRunDetailView> {
     const agent = this.agent(workspaceId, agentId);
     // An execution id resolves to its recorded root, including the child invocation tree.
     const row = this.db.select().from(auditLogs).where(and(

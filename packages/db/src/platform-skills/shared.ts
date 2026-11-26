@@ -151,26 +151,8 @@ export const toolInput = (properties: Record<string, unknown> = {}, required: st
 
 export const NAVIGATION_TARGETS = ['chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log'];
 
-export const ABSOLUTE_INSTANT = 'Absolute ISO-8601 instant with timezone, such as 2026-10-09T08:00:00+08:00.';
-
-const GATEWAY_SURFACES = ['chat', 'chat_investigation', 'agent', 'workflow', 'coder', 'coder_project_task', 'provider_test', 'external', 'unattributed'];
-
-export const GATEWAY_STATS_GROUP_BYS = ['surface', 'conversation', 'executor', 'coder', 'workflow', 'team_run', 'node_run', 'agent_run'];
-
-export const GATEWAY_ATTRIBUTION_TOOL_FILTERS = {
-  surface: { type: 'string', enum: [...GATEWAY_SURFACES], description: 'Platform feature the request came from. chat is the Chat model loop, chat_investigation its read-only investigator, coder a Coder role loop, coder_project_task a Coder role running on an execution engine, unattributed a request that reached the Gateway without attribution.' },
-  conversationId: toolString('Chat conversation (Agent execution) id.'),
-  agentRunId: toolString('Exact Agent invocation id (air_..., or aex_... for direct execution), or comma-separated ids. Does not implicitly include descendants.'),
-  agentExecutionId: toolString('Owning Agent execution id (aex_...); includes its model loops and executors across the invocation tree.'),
-  executor: { type: 'string', enum: ['claude', 'codex'], description: 'Execution engine that issued the request.' },
-  coderId: toolString('Coder id from inspect_coders.'),
-  teamRunId: toolString('Coder Run id, or a comma-separated list of Run ids.'),
-  workflowId: toolString(),
-  workflowRunId: toolString(),
-  nodeRunId: toolString('Node id: a Coder role task attempt id (from inspect_coder_run tasks) or a Workflow node run id; accepts a comma-separated list.'),
-};
-
-export function readOnlyQueryScript(toolName: string, prefixes: readonly string[]): string {
+/** Path prefixes the query script refuses; execution details and logs belong to Chat's investigator. */
+export function readOnlyQueryScript(toolName: string, prefixes: readonly string[], denied: readonly { pattern: string; reason: string }[] = []): string {
   return `#!/usr/bin/env node
 import { call, exactKeys, input, print, requiredString } from './lib.mjs';
 
@@ -179,6 +161,7 @@ const MAX_OUTPUT_CHARS = 50000;
 const RESERVE_CHARS = 3000;
 const BACKSLASH = String.fromCharCode(92);
 const READ_PREFIXES = ${JSON.stringify(prefixes)};
+const DENIED_PATHS = ${JSON.stringify(denied)};
 const SENSITIVE_KEYS = new Set(['apikey', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'secret', 'clientsecret', 'password', 'passwd', 'credential', 'credentials', 'authorization', 'privatekey', 'accesskey', 'sessionkey', 'bearer', 'cookie', 'encryptedstorage', 'storagestate', 'encryptedkey', 'encryptionkey']);
 
 const raw = input();
@@ -216,7 +199,8 @@ for (const segment of path.slice(1).split('/')) {
 }
 const allowed = READ_PREFIXES.some((prefix) => path === prefix || path.indexOf(prefix + '/') === 0);
 if (!allowed) reject('path is outside the supported read-only prefixes.');
-if (path.slice(-7) === '/events') reject('Event streams are not supported; read a saved execution or history record instead.');
+if (path.slice(-7) === '/events') reject('Event streams are not supported.');
+for (const rule of DENIED_PATHS) if (new RegExp(rule.pattern).test(decodeURIComponent(path))) reject(rule.reason);
 
 function normalizeQuery(value) {
   if (value === undefined) return {};
