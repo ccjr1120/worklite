@@ -1,6 +1,6 @@
 import { backgroundChatQuestions, listChatBackgroundTasks, readChatBackgroundProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
-import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
+import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatConversationSessions, chatSubmissions, type Database } from '@worklite/db';
 
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
@@ -43,18 +43,21 @@ export class ChatConversationsService {
       const statement = this.db.select({
         id: agentExecutions.id,
         status: agentExecutions.status,
+        state: chatConversationSessions.state,
         title: sql<string>`coalesce(json_extract(${displayMessagesColumn}, '$[0].content'), '')`,
         createdAt: agentExecutions.createdAt,
         updatedAt: agentExecutions.updatedAt,
-      }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID),
-        search ? sql`${displayMessagesColumn} like ${`%${search}%`}` : undefined,
-        bound)).orderBy(desc(agentExecutions.updatedAt), desc(agentExecutions.id));
+      }).from(agentExecutions)
+        .leftJoin(chatConversationSessions, and(eq(chatConversationSessions.id, agentExecutions.id), eq(chatConversationSessions.workspaceId, agentExecutions.workspaceId)))
+        .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID),
+          search ? sql`${displayMessagesColumn} like ${`%${search}%`}` : undefined,
+          bound)).orderBy(desc(agentExecutions.updatedAt), desc(agentExecutions.id));
       return limit === undefined ? statement : statement.limit(limit);
     });
     const activeBackground = await activeChatBackgroundExecutionIds(this.db, workspace.id, rows.map((row) => row.id));
     const waiting = new Set(backgroundChatQuestions(this.db, workspace.id, rows.map((row) => row.id)).map((row) => row.conversationId));
     const items: ChatConversation[] = rows.map((row) => ({
-      id: row.id, state: conversationState(this.db, workspace.id, row.id), executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id), waiting.has(row.id)),
+      id: row.id, state: row.state ?? 'active', executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id), waiting.has(row.id)),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     }));
     const tasks = await pageWindow(window, chatSubmissions.updatedAt, !search, (bound, limit) => {

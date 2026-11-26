@@ -3,7 +3,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ImageOff } from 'lucide-react';
 import type { ArtifactInlineImageView } from '@worklite/contracts';
-import { defaultUrlTransform, type Components, type UrlTransform } from 'streamdown';
+import type { Components, UrlTransform } from 'streamdown';
 import { MarkdownImage } from '@/components/ai/markdown-image';
 import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
 
@@ -12,8 +12,8 @@ const PLACEHOLDER_SCHEME = 'worklite-image:';
 
 // React Markdown strips schemes it does not know; the placeholder must survive
 // parsing so the custom image component can render an explicit explanation.
-const sanitizeUrl = defaultUrlTransform as (url: string) => string;
-const artifactUrlTransform: UrlTransform = (url) => (url.startsWith(PLACEHOLDER_SCHEME) ? url : sanitizeUrl(url));
+const createArtifactUrlTransform = (defaultTransform: UrlTransform): UrlTransform =>
+  (url, key, node) => url.startsWith(PLACEHOLDER_SCHEME) ? url : defaultTransform(url, key, node);
 
 type ArtifactMarkdownImageProps = ComponentProps<'img'> & { node?: unknown };
 
@@ -61,7 +61,7 @@ function ArtifactMarkdown({ content, images }: { content: string; images: Artifa
     <StreamingMarkdown
       content={resolved}
       components={artifactComponents}
-      urlTransform={artifactUrlTransform}
+      createUrlTransform={createArtifactUrlTransform}
       className={[
         'text-[15px] leading-7',
         '[&_h1]:mt-0 [&_h1]:text-2xl [&_h1]:leading-9',
