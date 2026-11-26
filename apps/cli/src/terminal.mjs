@@ -4,7 +4,7 @@ import {
   createClipboard, createHostClipboard, createRendererClipboardAdapter, decodePasteBytes, stripAnsiSequences,
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
-import { chatTokenText, COMMANDS, SPLIT_COMMANDS, formatTokens, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { chatTokenText, COMMANDS, SPLIT_COMMANDS, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { chatToolActivity, coderTranscript, groupToolCalls, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
@@ -966,8 +966,10 @@ export class OpenTuiTerminal extends ChatPane {
     for (const row of this.agentRows.values()) {
       const title = truncateEnd(row.rawTitle, listTextWidth);
       const detail = truncateEnd(row.rawDetail, listTextWidth);
+      const elapsed = truncateEnd(row.rawElapsed, listTextWidth);
       if (row.title.plainText !== title) row.title.content = title;
       if (row.detail.plainText !== detail) row.detail.content = detail;
+      if (row.elapsed.plainText !== elapsed) row.elapsed.content = elapsed;
     }
     const completedTextWidth = Math.max(0, completedWidth - 2);
     const completedLines = this.completedItems.map((agent) => {
@@ -1021,22 +1023,25 @@ export class OpenTuiTerminal extends ChatPane {
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
-        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: 2 });
+        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: 3 });
         const line = new BoxRenderable(this.renderer, { flexDirection: 'row', width: '100%', height: 1, flexShrink: 0 });
         const dot = new TextRenderable(this.renderer, { content: '● ', width: 2, height: 1, flexShrink: 0, selectable: false });
         const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
         const detail = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
-        line.add(dot); line.add(title); box.add(line); box.add(detail); this.agentScroll.add(box);
-        row = { box, line, dot, title, detail, rawTitle: '', rawDetail: '' }; this.agentRows.set(agent.id, row);
+        const elapsed = new TextRenderable(this.renderer, { fg: c.muted, wrapMode: 'none', width: '100%', height: 1, paddingLeft: 2, flexShrink: 0 });
+        line.add(dot); line.add(title); box.add(line); box.add(detail); box.add(elapsed); this.agentScroll.add(box);
+        row = { box, line, dot, title, detail, elapsed, rawTitle: '', rawDetail: '', rawElapsed: '' }; this.agentRows.set(agent.id, row);
         box.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectAgent(agent.id); } };
       }
       const tool = agent.currentActivity?.phase === 'tool' && singleLine(agent.currentActivity.toolName);
       const elapsed = taskElapsedText(agent.createdAt, now);
-      const tokens = Number.isSafeInteger(agent.totalTokens) && agent.totalTokens >= 0
-        ? `${formatTokens(agent.totalTokens)} tokens` : elapsed && '— tokens';
-      const progress = singleLine(agent.progress) || (tool ? `Running ${tool}` : '');
+      // Three lines: title, latest Progress message (current tool as placeholder), elapsed time.
+      // A line with nothing to show is hidden rather than left blank.
       row.rawTitle = taskTitle(agent);
-      row.rawDetail = [elapsed, tokens, progress].filter(Boolean).join(' · ');
+      row.rawDetail = singleLine(agent.progress) || (tool ? `Running ${tool}` : '');
+      row.rawElapsed = elapsed ? `Worked for ${elapsed}` : '';
+      row.detail.visible = Boolean(row.rawDetail); row.elapsed.visible = Boolean(row.rawElapsed);
+      row.box.height = 1 + Number(row.detail.visible) + Number(row.elapsed.visible);
       const color = agent.status !== 'running' ? '#d5a9eb'
         : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
       row.dot.fg = this.noColor ? c.text : color;

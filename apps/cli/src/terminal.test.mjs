@@ -297,7 +297,7 @@ test('banner scrolls with the conversation while model information stays pinned 
   expect(captureCharFrame()).toContain('model antigravity/gemini-4-hydrogen-xhigh');
 }));
 
-test('agents keep task and progress on two clipped lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
+test('agents keep task and progress on separate clipped lines and hide empty lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
   const view = agentView(3);
   view.toolCalls[0].agentInvocation.task = '很长的任务描述'.repeat(12);
   view.messages = [{ agentMessage: { format: 'progress', payload: { items: [{ runId: 'run-0', progress: '进度内容'.repeat(30) + '\n不应另起一行' }] } } }];
@@ -318,7 +318,9 @@ test('agents keep task and progress on two clipped lines through clicks, updates
     expect(rows[row.detail.y]).not.toContain('不应另起一行');
     expect(row.detail.y).toBe(row.title.y + 1);
     expect(rows[row.detail.y + 1]).toBe('● 开发 Agent 1');
-    for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
+    // Without a start time the elapsed line is hidden; without progress only the title remains.
+    expect(row.box.height).toBe(2); expect(row.elapsed.visible).toBe(false);
+    expect(ui.agentRows.get('run-1').box.height).toBe(1); expect(ui.agentRows.get('run-1').detail.visible).toBe(false);
     await mockMouse.click(row.line.x + 3, row.line.y); await flush(); expect(row.box.height).toBe(2);
   }
   expect(ui.editor.plainText).toBe('未发送'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
@@ -1066,7 +1068,7 @@ test('global coders retain progress across conversation reset and show owners in
   expect(ui.agentRows.size).toBe(0); expect(ui.selectedAgentId).toBeUndefined();
 }, { width: 120, height: 24 }));
 
-test('running task snapshots refresh elapsed time and reported tokens on the muted second line', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
+test('running tasks show title, latest progress and muted Worked for time on three lines', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
   const started = Date.parse('2026-11-26T00:00:00Z');
   const clock = spyOn(Date, 'now').mockReturnValue(started + 59_000);
   try {
@@ -1074,15 +1076,21 @@ test('running task snapshots refresh elapsed time and reported tokens on the mut
       createdAt: new Date(started).toISOString(), progress: 'Checking' };
     ui.setCoders([task]); await flush();
     const row = ui.agentRows.get('live');
-    expect(taskColumn(captureCharFrame()).slice(row.title.y, row.title.y + 2)).toEqual(['● Coder: Run checks', '  59s · — tokens · Checking']);
-    expect(captureSpans().lines[row.detail.y].spans.find((span) => span.text.includes('— tokens')).fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
+    expect(row.box.height).toBe(3);
+    expect(taskColumn(captureCharFrame()).slice(row.title.y, row.title.y + 3)).toEqual(['● Coder: Run checks', '  Checking', '  Worked for 59s']);
+    expect(captureSpans().lines[row.elapsed.y].spans.find((span) => span.text.includes('Worked for')).fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
 
-    clock.mockReturnValue(started + 61_000);
-    ui.setCoders([{ ...task, totalTokens: 0 }]); await flush();
+    clock.mockReturnValue(started + 150_000);
+    ui.setCoders([{ ...task, totalTokens: 12345, progress: 'Old\nLatest step' }]); await flush();
     expect(ui.agentRows.get('live')).toBe(row);
-    expect(row.detail.plainText).toBe('1m 1s · 0 tokens · Checking');
-    ui.setCoders([{ ...task, totalTokens: 12345 }]); await flush();
-    expect(row.detail.plainText).toBe('1m 1s · 12.3k tokens · Che...');
+    expect(row.detail.plainText).toBe('Old Latest step');
+    expect(row.elapsed.plainText).toBe('Worked for 2m 30s');
+
+    ui.setCoders([{ ...task, progress: '', currentActivity: { phase: 'tool', toolName: 'exec_command' } }]); await flush();
+    expect(row.detail.plainText).toBe('Running exec_command'); expect(row.box.height).toBe(3);
+    ui.setCoders([{ ...task, progress: '' }]); await flush();
+    expect(row.detail.visible).toBe(false); expect(row.box.height).toBe(2);
+    expect(taskColumn(captureCharFrame()).slice(row.title.y, row.title.y + 2)).toEqual(['● Coder: Run checks', '  Worked for 2m 30s']);
   } finally { clock.mockRestore(); }
 }, { width: 160, height: 24 }));
 
@@ -1096,7 +1104,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(ui.agentList.x + ui.agentList.width).toBeLessThanOrEqual(ui.agentDetailScroll.x);
   expect(ui.agentDetailScroll.x + ui.agentDetailScroll.width).toBeLessThan(ui.chat.x);
   for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
-  expect(taskColumn(captureCharFrame())[row.detail.y]).toBe('  12.3k tokens · 正在验证');
+  expect(taskColumn(captureCharFrame())[row.detail.y]).toBe('  正在验证');
   expect(captureCharFrame()).toContain('Model model-0'); expect(captureCharFrame()).toContain('Token 12,345');
   await mockMouse.click(row.line.x + 3, row.line.y); await flush();
   expect(ui.selectedAgentId).toBe('coder-1'); expect(captureCharFrame()).toContain('Model model-1');
