@@ -139,7 +139,7 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
     expect(request.systemPrompt).toContain('search_memories');
-    expect(request.systemPrompt).toContain('Agent operation Skills (name and description only)');
+    expect(request.systemPrompt).toContain('Agent operation Skills (agent_skill)');
     expect(request.systemPrompt).not.toContain('inputSchema');
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(CORE_CHAT_TOOLS);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);

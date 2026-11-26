@@ -7,13 +7,13 @@ const RUN_AGENT_DISPATCH_RULE = 'Distinguish tasks by their delivery goal. Use m
 
 // Metadata is independent of function schemas; executable contracts stay in the captured catalog.
 const AGENT_OPERATION_SKILLS: Record<string, string> = {
-  query_agents: 'Read Agent configuration, private children and authorization state via bounded read-only /agents and /agent-actions routes. Execution records, history and token usage go through investigate_chat.',
-  inspect_agents: 'List available top-level Agents and responsibilities to select a stable agentId; private children are excluded.',
-  run_agent: `Delegate the original request using agentId, task and mode=new/continue/message. ${RUN_AGENT_DISPATCH_RULE} Continue/message target the original executionId; continue needs continuationReason. Questions go directly to the user unless they explicitly ask Chat to handle them (questionMode=chat). Results arrive automatically; a launch is not completion.`,
-  cancel_agent_execution: 'Stop an entire execution using exact agentId and executionId. Child controls go to the owning Agent via run_agent mode=message.',
-  create_agent: 'Create a user-requested Agent with name, responsibility and systemPrompt; optionally configure runtime, models and resources.',
-  update_agent: 'Update Agent metadata, models or execution settings by agentId; preserve omitted fields. Private children also require parentAgentId. Private abilities are edited in package files.',
-  delete_agent: 'Delete the requested Agent by agentId, cascading to descendants; private children also require parentAgentId.',
+  query_agents: 'Read Agent settings, private children and authorization status.',
+  inspect_agents: 'List top-level Agents and responsibilities.',
+  run_agent: 'Delegate the original request. Use mode=new for a new deliverable, even on the same project. Continue or message the original execution only when requested.',
+  cancel_agent_execution: 'Stop an entire Agent execution. For child controls use run_agent mode=message.',
+  create_agent: 'Create an Agent with its settings.',
+  update_agent: 'Change Agent settings and preserve omitted fields.',
+  delete_agent: 'Delete an Agent and its descendants.',
 };
 
 export function isChatAgentSkill(name: string): boolean {
@@ -36,7 +36,7 @@ export function chatAgentSkillCatalog(catalog: readonly GatewayToolDefinition[])
 
 export function chatAgentSkillsPrompt(catalog: readonly GatewayToolDefinition[]): string {
   const skills = chatAgentSkillCatalog(catalog);
-  return skills.length ? `Agent operation Skills (name and description only):\n${JSON.stringify(skills)}` : '';
+  return skills.length ? 'Agent operation Skills (agent_skill):\n' + skills.map(({ name, description }) => `${name}: ${description}`).join('\n') : '';
 }
 
 export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[], input: unknown, ruleContents?: Readonly<Record<string, string>>) {
@@ -67,11 +67,17 @@ export const CHAT_PLATFORM_SKILL: GatewayToolDefinition = {
 
 export function chatPlatformSkillsPrompt(definitions: readonly GatewayToolDefinition[]): string {
   if (!definitions.length) return '';
-  const skills = definitions.map(({ name, description }) => `${name}: ${description.split('. ', 1)[0].slice(0, 112)}`);
-  return 'Platform Skills (name and description only):\n' + skills.join('\n');
+  const skills = definitions.map(({ name, description }) => {
+    const summary = description.split('. ', 1)[0];
+    if (summary.length <= 72) return `${name}: ${summary}`;
+    const prefix = summary.slice(0, 71);
+    const wordEnd = prefix.lastIndexOf(' ');
+    return `${name}: ${wordEnd > 0 ? prefix.slice(0, wordEnd) : prefix}…`;
+  });
+  return 'Platform Skills (platform_skill):\n' + skills.join('\n');
 }
 
-export const CHAT_TOOL_PROMPT = 'Use agent_skill for Agent operations, platform_skill for the listed platform Skills, and run_host_command for non-repository terminal work. Include a returned attachment markdown reference verbatim when sending files or images. Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Read task state via read_background_progress. If no update was pushed, report the recorded status alone. For execution records, token usage or logs call investigate_chat and include exact IDs. Continue the original instance for requested further work. Check actual effects before retrying an applied or uncertain write.';
+export const CHAT_TOOL_PROMPT = 'Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Use run_host_command for non-repository terminal work. Read task progress via read_background_progress. Report recorded status if no update exists. For execution records, token usage or logs use investigate_chat with exact IDs. Check actual effects before retrying a write with applied or uncertain effects.';
 
 export const READ_CHAT_SKILL: GatewayToolDefinition = {
   name: 'read_skill',
@@ -94,7 +100,7 @@ export function chatSkillsPrompt(skills: readonly ChatSkill[]): string {
     let description = '';
     try { description = parseSkillFrontmatter(instructions).description?.trim() ?? ''; }
     catch { /* Skills without valid frontmatter remain readable by id. */ }
-    return { id, name, description: description.length > 240 ? description.slice(0, 239) + '…' : description };
+    return [id, name, description.length > 240 ? description.slice(0, 239) + '…' : description];
   });
-  return 'Assigned workspace Skills:\n' + JSON.stringify(summaries) + '\nUse read_skill with an exact skillId before following the relevant instructions.';
+  return 'Workspace Skills [id, name, description]:\n' + JSON.stringify(summaries) + '\nRead the relevant Skill with read_skill before use.';
 }

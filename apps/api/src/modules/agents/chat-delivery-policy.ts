@@ -1,6 +1,5 @@
-export const CHAT_REPLY_POLICY = `Write your final reply directly as assistant text. Include registered attachment references in that reply when needed.
-Use ask_question for a blocking question; it waits for the user's answer and returns it as the tool result. Execution status, dispatch notices and failure or cancellation fallback belong to the platform.
-Keep replies channel-independent. Use the normal reply for conversational clarifications and keep progress updates and final answers distinct.`;
+export const CHAT_REPLY_POLICY = `Write your final reply directly as assistant text. Include registered attachment references verbatim when needed.
+Use ask_question for blocking questions and ordinary replies for other clarifications. Keep replies channel-independent and progress separate from final answers. The platform handles status, dispatch notices and failure or cancellation fallback.`;
 
 const CHAT_DELIVERY_POLICY = `Agent → Chat delivery policy:
 Use send_chat_message to deliver to the bound conversation without waking Chat or writing a user message.
