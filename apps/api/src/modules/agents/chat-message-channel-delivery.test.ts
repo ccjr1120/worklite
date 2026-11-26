@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_AGENT_ID, type AgentExecutionView, type AgentExecutionEvent } from '@worklite/contracts';
-import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, chatChannels, chatConversationSessions, chatSubmissions, externalChats, type Database } from '@worklite/db';
+import { createDb, initializeDatabase, agents, agentExecutions, agentExecutionColumns, auditLogs, appendExecutionMessages, executionUpdates, chatChannels, chatConversationSessions, chatSubmissions, externalChats, type Database } from '@worklite/db';
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -22,9 +22,9 @@ beforeEach(async () => {
   db.insert(externalChats).values({ id: 'wx', workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId }).run();
 });
 afterEach(() => db.$client.close());
-function wechat() {
+function wechat(load = get) {
   const texts: string[] = [];
-  const service = new WechatService(db, {} as never, {} as never, { get } as never, {} as never, {} as never, {} as never);
+  const service = new WechatService(db, {} as never, {} as never, { get: load } as never, {} as never, {} as never, {} as never);
   Object.assign(service, { baseUrl: 'https://ilink.example', token: 'fake', fetchImpl: async (url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? '{}'));
     if (url.includes('sendmessage')) texts.push(body.msg.item_list[0].text_item.text);
@@ -106,6 +106,55 @@ describe('structured delivery windows', () => {
     expect(first.execution!.messages.map((message) => message.content)).toEqual(['微信问题', '微信回复\n![图片](/api/chat/attachments/image/content)']);
     expect(db.select().from(externalChats).all()).toHaveLength(1);
     expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+  });
+
+  it('delivers a Coder result and the following native Chat reply exactly once', async () => {
+    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).run();
+    const append = (id: string, role: 'user' | 'assistant', content: string) => appendExecutionMessages(executionId, 'display', [{ id, role, content, createdAt: new Date().toISOString() }]);
+    db.update(agentExecutions).set(executionUpdates(executionId, { displayMessages: append('user-input', 'user', '微信问题') })).run();
+    db.insert(chatSubmissions).values({ id: 'incoming', workspaceId, chatId: 'wx', executionId, message: '微信问题', target: { kind: 'conversation' },
+      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
+    db.insert(agents).values({ id: 'coder', workspaceId, name: 'Coder', systemPrompt: 'Coder', responsibility: 'Investigate', model: '' }).run();
+    db.insert(agentExecutions).values({ id: 'coder-execution', workspaceId, agentId: 'coder', conversationId: executionId, status: 'running' }).run();
+    db.insert(auditLogs).values({ id: 'coder-binding', workspaceId, resource: 'coder-execution', action: 'chat_agent.dispatched', metadata: { conversationId: executionId } }).run();
+    const channel = new ChatMessageChannelService(db);
+    const receipt = await channel.send({ workspaceId, executionId: 'coder-execution' }, { format: 'result', payload: { text: 'Coder 报告' } });
+    expect(receipt.status).toBe('accepted');
+
+    const load = async (): Promise<AgentExecutionView> => ({ ...await get(), conversationStatus: 'running' });
+    const { service, texts } = wechat(load);
+    const originalWindows = db.select().from(chatSubmissions).all();
+    for (const submission of originalWindows) await service.deliver(submission);
+    expect(texts).toEqual(['@Coder\nCoder 报告']);
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'incoming')).get()?.settled).toBe(false);
+
+    db.update(agentExecutions).set(executionUpdates(executionId, { status: 'completed', displayMessages: append('chat-reply', 'assistant', 'Chat 正文') }))
+      .where(eq(agentExecutions.id, executionId)).run();
+    const restarted = wechat(load);
+    for (const submission of originalWindows) await restarted.service.deliver(submission);
+    expect(restarted.texts).toEqual(['Chat 正文']);
+    expect(db.select().from(chatSubmissions).all().every((submission) => submission.settled)).toBe(true);
+    const replayed = wechat(load);
+    for (const submission of originalWindows) await replayed.service.deliver(submission);
+    expect(replayed.texts).toEqual([]);
+
+    const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get: load } as never, {} as never);
+    expect((await views.get({} as never, executionId)).execution?.messages.map((message) => message.content)).toEqual(['微信问题', 'Coder 报告', 'Chat 正文']);
+  });
+
+  it('still sends only the delivered result for a legacy Chat turn that also saved model text', async () => {
+    db.insert(chatSubmissions).values({ id: 'legacy-input', workspaceId, chatId: 'wx', executionId, message: 'Question', target: { kind: 'conversation' },
+      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
+    const channel = new ChatMessageChannelService(db);
+    expect(await channel.send({ workspaceId, executionId, agentName: 'Chat' }, { format: 'result', payload: { text: 'Legacy result' } }))
+      .toMatchObject({ status: 'accepted' });
+    db.update(agentExecutions).set(executionUpdates(executionId, { status: 'completed', displayMessages: appendExecutionMessages(executionId, 'display', [
+      { id: 'legacy-echo', role: 'assistant', content: 'Old model text', createdAt: new Date().toISOString() },
+    ]) })).where(eq(agentExecutions.id, executionId)).run();
+    const { service, texts } = wechat();
+    for (const submission of db.select().from(chatSubmissions).all()) await service.deliver(submission);
+    expect(texts).toEqual(['@Chat\nLegacy result']);
+    expect(db.select().from(chatSubmissions).all().every((submission) => submission.settled)).toBe(true);
   });
 
   it('stores one long reply and lets only the WeChat renderer split its transport messages', async () => {

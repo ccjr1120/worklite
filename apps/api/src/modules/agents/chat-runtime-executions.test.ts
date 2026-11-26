@@ -4,9 +4,11 @@ import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import type { AgentExecutionEvent } from '@worklite/contracts';
 import { ModelGatewayError } from '@worklite/model-gateway';
-import { agents, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, executionUpdates, initializeDatabase, type Database } from '@worklite/db';
+import { agents, auditLogs, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, executionUpdates, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
+import { ChatMessageChannelService } from './chat-message-channel.service';
+import { platformInputIssues } from './platform-failure';
 import { ChatConversationsService } from './chat-conversations.service';
 import { WorkspaceService } from '../teams/teams.service';
 
@@ -283,28 +285,71 @@ describe('Chat', () => {
 });
 
 
-describe('Chat delivered result authority', () => {
+describe('Chat native final replies', () => {
   const toolReply = (input: unknown) => ({ ...reply(''), toolCalls: [{ toolCallId: 'delivery', toolName: 'send_chat_message', input }],
     responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'delivery', toolName: 'send_chat_message', input }] }] });
 
-  it.each(['你好！有什么可以帮你的吗？', ''])('keeps only the delivered result when final model text is %j', async (final) => {
+  it('exposes structured updates, rejects a result call and finishes with native text', async () => {
     await setup();
-    gateway.generateAgentStep.mockResolvedValueOnce(toolReply({ format: 'result', payload: { text: '你好！我是 Chat，可以帮你做这些事…' } }))
-      .mockImplementationOnce(async (step) => { await step.onTextDelta?.(final); return reply(final); });
+    const blocked = { format: 'result', payload: { text: '工具正文' } };
+    const final = '原生最终回复';
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply(blocked))
+      .mockImplementationOnce(async (step) => { await step.onTextDelta(final); return reply(final); });
     const first = await executions.create(request, 'personal', chat, { message: '你好' });
-    await vi.waitFor(async () => expect((await executions.get(request, 'personal', chat, first.id)).status).toBe('completed'));
     const result = await settled(first.id);
+    const initial = gateway.generateAgentStep.mock.calls[0]![0];
+    expect(initial.systemPrompt).toContain('Write your final reply directly as assistant text.');
+    expect(initial.systemPrompt).not.toContain('Call send_chat_message (format: result)');
+    const definition = initial.builtinTools.find((tool: { name: string }) => tool.name === 'send_chat_message');
+    expect(platformInputIssues(blocked, definition.inputSchema)).not.toEqual([]);
+    for (const input of [
+      { format: 'note', payload: { text: 'Interim note' } },
+      { format: 'progress', payload: { items: [{ kind: 'task', id: 'task', title: 'Preparing', status: 'running' }] } },
+      { format: 'question', payload: { question: 'Continue?' } },
+      { format: 'artifact', payload: { artifactId: 'art_example' } },
+    ]) expect(platformInputIssues(input, definition.inputSchema)).toEqual([]);
+    expect(result.status).toBe('completed');
     expect(result.messages.filter((message) => message.role === 'assistant')).toEqual([
-      expect.objectContaining({ content: '你好！我是 Chat，可以帮你做这些事…', agentMessage: expect.objectContaining({ format: 'result', executionId: first.id }) }),
+      expect.objectContaining({ content: final }),
     ]);
-    const stored = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!;
-    expect(stored.displayMessages.filter((message) => message.role === 'assistant')).toHaveLength(1);
-    expect(db.select().from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, first.id)).all().filter((event) => event.kind === 'message_delta')).toEqual([]);
-    if (final) expect(JSON.stringify(stored.modelMessages)).toContain(final);
-    // A result in the preceding user turn must not consume the next turn's fallback reply.
-    gateway.generateAgentStep.mockResolvedValueOnce(reply('这是下一轮回复'));
-    await executions.continue(request, 'personal', chat, first.id, { message: '再问一个问题' });
-    expect((await settled(first.id)).messages.at(-1)?.content).toBe('这是下一轮回复');
+    expect(result.messages.at(-1)?.agentMessage).toBeUndefined();
+    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'delivery')).get()).toMatchObject({ status: 'failed', resultAppended: true });
+    expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.sent')).all()).toEqual([]);
+    const events = await executions.events(request, 'personal', chat, first.id);
+    expect(events.flatMap(({ data }) => data.kind === 'message_delta' ? [data] : [])).toEqual([
+      expect.objectContaining({ delta: final, finalText: final }),
+    ]);
+  });
+
+  it('preserves a Coder report committed while Chat is saving its native reply', async () => {
+    await setup();
+    const workspaceId = 'workspace_personal';
+    db.insert(agents).values({ id: 'coder', workspaceId, name: 'Coder', systemPrompt: 'Coder', responsibility: 'Investigate', model: '' }).run();
+    const channel = new ChatMessageChannelService(db);
+    const internal = executions as unknown as { loadExecution(workspaceId: string, agentId: string, executionId: string): Promise<unknown> };
+    const loadExecution = internal.loadExecution.bind(executions);
+    let modelFinished = false;
+    const read = vi.spyOn(internal, 'loadExecution').mockImplementation(async (workspaceId, agentId, executionId) => {
+      const snapshot = await loadExecution(workspaceId, agentId, executionId);
+      if (modelFinished) {
+        modelFinished = false;
+        db.insert(agentExecutions).values({ id: 'coder-execution', workspaceId, agentId: 'coder', conversationId: executionId, status: 'running' }).run();
+        db.insert(auditLogs).values({ id: 'coder-binding', workspaceId, resource: 'coder-execution', action: 'chat_agent.dispatched', metadata: { conversationId: executionId } }).run();
+        expect(await channel.send({ workspaceId, executionId: 'coder-execution' }, { format: 'result', payload: { text: 'Coder 报告' } })).toMatchObject({ status: 'accepted' });
+      }
+      return snapshot;
+    });
+    gateway.generateAgentStep.mockImplementationOnce(async (step) => {
+      await step.onTextDelta('Chat 正文');
+      modelFinished = true;
+      return reply('Chat 正文');
+    });
+    try {
+      const first = await executions.create(request, 'personal', chat, { message: '继续对话' });
+      expect((await settled(first.id)).messages.map((message) => message.content)).toEqual(['继续对话', 'Coder 报告', 'Chat 正文']);
+      expect((await executions.events(request, 'personal', chat, first.id)).flatMap(({ data }) =>
+        data.kind === 'agent_message' ? [data.content] : data.kind === 'message_delta' && data.finalText ? [data.finalText] : [])).toEqual(['Coder 报告', 'Chat 正文']);
+    } finally { read.mockRestore(); }
   });
 
   it.each(['note', 'progress'] as const)('does not persist or stream a final-text echo of %s', async (format) => {

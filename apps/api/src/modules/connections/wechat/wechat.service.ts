@@ -669,16 +669,28 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     } else if (reference?.kind === 'conversation') {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
       const start = reference.afterMessageId ? execution.messages.findIndex((message) => message.id === reference.afterMessageId) + 1 : 0;
-      const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && ['running', 'waiting_for_input'].includes(execution.conversationStatus ?? '') ? 'running' : execution.status);
+      const end = reference.untilMessageId ? execution.messages.findIndex((message) => message.id === reference.untilMessageId) + 1 : undefined;
+      const messages = execution.messages.slice(start, end);
+      const replies = messages.filter((message) => message.role === 'assistant' && !message.agentMessage)
+        .map((message) => message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : message.content).filter(Boolean);
+      // A finished Chat reply is ready even while other work keeps the conversation running.
+      const waitingOnBackground = !replies.length && ['running', 'waiting_for_input'].includes(execution.conversationStatus ?? '');
+      const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && waitingOnBackground ? 'running' : execution.status);
       terminal = ['completed', 'failed', 'cancelled'].includes(executionStatus);
-      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+      if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false)));
       if (terminal) {
-        const end = reference.untilMessageId ? execution.messages.findIndex((message) => message.id === reference.untilMessageId) + 1 : undefined;
-        if (executionStatus === 'completed' && execution.messages.slice(start, end).some((message) => message.agentMessage?.format === 'result' || message.agentMessage?.format === 'question' || message.agentMessage?.dedupeKey?.startsWith('platform:'))) {
-          await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
+        // Other Agents' reports only replace the empty completion notice. A legacy Chat
+        // result for this turn already carries its own final reply.
+        const alreadyReported = messages.some(({ agentMessage }) => {
+          if (!agentMessage) return false;
+          if (!replies.length) return agentMessage.format === 'result' || agentMessage.format === 'question' || agentMessage.dedupeKey?.startsWith('platform:');
+          return agentMessage.format === 'result' && agentMessage.executionId === reference.executionId
+            && (!reference.backgroundTaskId || !agentMessage.backgroundTaskId || agentMessage.backgroundTaskId === reference.backgroundTaskId);
+        });
+        if (executionStatus === 'completed' && alreadyReported) {
+          await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false)));
           return;
         }
-        const replies = execution.messages.slice(start, end).filter((message) => message.role === 'assistant' && !message.agentMessage).map((message) => message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : message.content).filter(Boolean);
         const failure = reference.completionError || (!reference.completionStatus ? execution.error : null);
         if (executionStatus === 'failed') text = `失败：${execution.errorCode ?? 'internal'}${failure ? ` · ${failure}` : ''}${replies.length ? `\n\n${replies.join('\n\n')}` : ''}`;
         else if (executionStatus === 'cancelled') text = `本轮对话已取消。${replies.length ? `\n\n${replies.join('\n\n')}` : ''}`;

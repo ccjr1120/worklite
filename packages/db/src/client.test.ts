@@ -66,7 +66,7 @@ describe('initializeDatabase restart recovery', () => {
       expect(text).toContain('Use each returned markdown verbatim');
       expect(text).toContain('10 MB each and 40 MB total');
       expect(text).toContain('never invent URLs');
-      expect(text).toContain('Reply format: produce one channel-independent reply');
+      expect(text).toContain("Reply format: write Chat's final reply directly as channel-independent Markdown text");
       expect(text).toContain('Channel bindings, formatting, transport byte limits');
       expect(text).toContain('do not generate another launch acknowledgement');
       expect(text).not.toContain('When the current delivery channel is wechat');

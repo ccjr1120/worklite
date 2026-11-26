@@ -130,12 +130,12 @@ describe('Chat background task lifecycle', () => {
     ]);
   });
 
-  it('delivers identical results in separate jobs while keeping retries within a job idempotent', async () => {
-    const input = { format: 'result', payload: { text: 'Done' }, dedupeKey: 'result' };
+  it('delivers identical updates in separate jobs while keeping retries within a job idempotent', async () => {
+    const input = { format: 'note', payload: { text: 'Update' }, dedupeKey: 'update' };
     const toolReply = () => ({ ...reply(''), toolCalls: [{ toolCallId: 'send', toolName: 'send_chat_message', input }],
       responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'send', toolName: 'send_chat_message', input }] }] });
-    gateway.generateAgentStep.mockResolvedValueOnce(toolReply()).mockResolvedValueOnce(reply(''))
-      .mockResolvedValueOnce(toolReply()).mockResolvedValueOnce(reply(''));
+    gateway.generateAgentStep.mockResolvedValueOnce(toolReply()).mockResolvedValueOnce(reply('Done'))
+      .mockResolvedValueOnce(toolReply()).mockResolvedValueOnce(reply('Done'));
     const first = await executions.create(request, 'personal', CHAT_AGENT_ID, { message: 'First task' });
     await settled(first.id);
     const channel = new ChatMessageChannelService(db);
@@ -145,9 +145,9 @@ describe('Chat background task lifecycle', () => {
     await executions.continue(request, 'personal', CHAT_AGENT_ID, first.id, { message: 'Second task' });
     const done = await settled(first.id);
     expect(done.status).toBe('completed');
-    const results = done.messages.filter((message) => message.agentMessage?.format === 'result');
-    expect(results.map((message) => message.content)).toEqual(['Done', 'Done']);
-    expect(results.map((message) => message.agentMessage!.backgroundTaskId)).toEqual(tasks().map((task) => task.id));
+    const updates = done.messages.filter((message) => message.agentMessage?.format === 'note');
+    expect(updates.map((message) => message.content)).toEqual(['Update', 'Update']);
+    expect(updates.map((message) => message.agentMessage!.backgroundTaskId)).toEqual(tasks().map((task) => task.id));
   });
 
   it('rejects a late result from an old job after the conversation has started a new job', async () => {
