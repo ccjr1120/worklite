@@ -399,20 +399,6 @@ export class AgentExecutionsService implements OnModuleInit {
     return this.toView(await this.loadExecutionView(workspace.id, agentId, executionId));
   }
 
-  async recordsOverview(request: Request, executionId: string): Promise<AgentExecutionView> {
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const [row] = await this.db.select({ id: agentExecutions.id, agentId: agentExecutions.agentId,
-      status: agentExecutions.status, phase: agentExecutions.phase, errorCode: agentExecutions.errorCode,
-      error: agentExecutions.error, usage: agentExecutions.usage, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
-      firstMessage: sql<string | null>`case when ${agentExecutions.displayMessages} <> '[]' then json_extract(${agentExecutions.displayMessages}, '$[0]') else (select value from stored_json_items where owner_id = ${agentExecutions.id} and kind = 'display' order by position limit 1) end`,
-    }).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
-    if (!row) throw new NotFoundException('Chat conversation not found.');
-    const conversationStatus = chatConversationStatus(row.status, (await activeChatBackgroundExecutionIds(this.db, workspace.id, [row.id])).has(row.id), backgroundChatQuestions(this.db, workspace.id, [row.id]).length > 0);
-    return { backgroundTask: latestChatBackgroundTask(this.db, workspace.id, row.id), id: row.id, agentId: row.agentId, status: row.status, conversationStatus, phase: row.phase,
-      errorCode: row.errorCode, error: row.error, usage: executionUsageView(row.usage) ?? undefined,
-      messages: row.firstMessage ? [JSON.parse(row.firstMessage)] : [], toolCalls: [], pendingQuestion: null,
-      contextDropped: 0, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
-  }
 
   async readHistoryArchive(request: Request, workspaceSlug: string, agentId: string, executionId: string, resultRef: string, offset = 0, maxChars = 12000) {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
@@ -2441,7 +2427,7 @@ function toToolCallView(call: typeof agentToolCalls.$inferSelect): AgentToolCall
   return { id: call.id, workingDirectory: call.workingDirectory, skillId: call.skillId, skillName: call.skillName, scriptPath: call.scriptPath, mcpServerId: call.mcpServerId, mcpToolName: call.mcpToolName, arguments: call.arguments, status: call.status, output: call.output, exitCode: call.exitCode, commandExecutionId: call.commandExecutionId, result: call.result, createdAt: call.createdAt.toISOString(), finishedAt: call.finishedAt?.toISOString() ?? null };
 }
 
-export function toExecutionEvent(row: typeof agentExecutionEvents.$inferSelect): AgentExecutionEvent {
+function toExecutionEvent(row: typeof agentExecutionEvents.$inferSelect): AgentExecutionEvent {
   const data = row.data as AgentExecutionEventData;
   return {
     sequence: row.sequence,

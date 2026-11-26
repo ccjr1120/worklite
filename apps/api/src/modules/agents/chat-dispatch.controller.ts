@@ -1,16 +1,15 @@
-import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
-import type { ChatInboundEnvelope, ChatConversationRecordSection, DispatchChatRequest, SaveChatMemoryRequest, UpdateChatMemoryRequest, TransferChatCoderRequest } from '@worklite/contracts';
+import type { ChatInboundEnvelope, DispatchChatRequest, SaveChatMemoryRequest, UpdateChatMemoryRequest, TransferChatCoderRequest } from '@worklite/contracts';
 import { ChatDispatchService } from './chat-dispatch.service';
 import { ChatConversationsService } from './chat-conversations.service';
 import { ChatMemoriesService } from './chat-memories.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { WorkspaceService } from '../teams/teams.service';
-import { ChatSuggestionsService } from './chat-suggestions.service';
 
 @Controller('chat')
 export class ChatDispatchController {
-  constructor(private readonly dispatches: ChatDispatchService, private readonly conversations: ChatConversationsService, private readonly executions: AgentExecutionsService, private readonly workspaces: WorkspaceService, private readonly memories: ChatMemoriesService, private readonly suggestions: ChatSuggestionsService) {}
+  constructor(private readonly dispatches: ChatDispatchService, private readonly conversations: ChatConversationsService, private readonly executions: AgentExecutionsService, private readonly workspaces: WorkspaceService, private readonly memories: ChatMemoriesService) {}
 
   @Get('coders')
   listCoders(@Req() request: Request) { return this.executions.listCoders(request, 'personal'); }
@@ -38,10 +37,8 @@ export class ChatDispatchController {
   backgroundProgress(@Req() request: Request, @Param('id') id: string, @Query('taskId') taskId?: string) { return this.conversations.backgroundProgress(request, id, taskId); }
 
   @Get('conversations/:id/records')
-  records(@Req() request: Request, @Param('id') id: string, @Query('view') view?: string) { return this.conversations.records(request, id, view === 'overview'); }
+  records(@Req() request: Request, @Param('id') id: string) { return this.conversations.records(request, id); }
 
-  @Get('conversations/:id/records/entries')
-  recordPage(@Req() request: Request, @Param('id') id: string, @Query('section') section: ChatConversationRecordSection, @Query('cursor') cursor?: string) { return this.conversations.recordPage(request, id, section, cursor); }
 
   @Post('conversations/:id/input')
   receive(@Req() request: Request, @Param('id') id: string, @Body() input: ChatInboundEnvelope, @Headers('x-chat-channel') channel?: string) { return this.dispatches.receive(request, id, input, channel?.trim() || 'web'); }
@@ -54,11 +51,6 @@ export class ChatDispatchController {
   @Post('conversations/:id/summarize')
   summarize(@Req() request: Request, @Param('id') id: string) { return this.conversations.summarize(request, id); }
 
-  @Post('conversations/:id/suggestions')
-  suggest(@Req() request: Request, @Param('id') id: string, @Body() input: { contextVersion?: string }) {
-    if (typeof input?.contextVersion !== 'string' || !/^v1-[a-z0-9]+-[a-z0-9]+$/.test(input.contextVersion) || input.contextVersion.length > 40) throw new BadRequestException('Invalid suggestion context version.');
-    return this.suggestions.suggest(request, id, input.contextVersion);
-  }
 
   @Post('dispatch')
   dispatch(@Req() request: Request, @Body() input: DispatchChatRequest, @Headers('x-chat-channel') channel?: string) {
