@@ -989,6 +989,14 @@ test('banner paints multiple RGB foregrounds and explicit indexed colors, and us
   }
 });
 
+test('streamed Markdown that turns a table into a list renders without throwing', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  ui.setBusy(true);
+  ui.updateMessage({ id: 'list', content: '---\n  - c\n| ' }, { streaming: true });
+  ui.updateMessage({ id: 'list', content: '---\n  - c\n| a | b |\n|---|---|\n| 1 | 2 |\n  - c\npa' }, { streaming: true });
+  ui.finish(); await flush();
+  expect(captureCharFrame()).toContain('pa');
+}));
+
 test('F1 opens existing local help without submitting or replacing the multiline draft', () => screen(async ({ ui, mockInput, lines }) => {
   ui.setText('保留\n草稿'); const cursor = ui.editor.cursorOffset;
   mockInput.pressKey('F1');
