@@ -110,14 +110,12 @@ export function AgentRunTranscript({
         if (activity.count !== undefined) {
           const status = activity.status === 'interrupted' ? 'cancelled' : activity.status;
           return <article key={activity.id} className="min-w-0 rounded-lg border border-border px-3 py-2">
-            <p className="flex min-w-0 text-[13px] font-medium">
-              <span className="truncate"><span aria-hidden="true">●</span>{' '}{activity.toolName}</span>
+            <p className="flex min-w-0 items-baseline text-[13px] font-medium">
+              <span className="min-w-0 truncate"><span aria-hidden="true">●</span>{' '}{activity.toolName}</span>
               <span className="shrink-0 whitespace-pre">{' · '}{t(`status.${status}`)}</span>
+              <span className="ml-auto shrink-0 whitespace-nowrap pl-2 text-xs font-normal text-muted-foreground">{activity.count} {activity.count === 1 ? 'tool' : 'tools'}</span>
             </p>
-            <div className="flex h-8 min-w-0 items-end gap-2 text-xs leading-4 text-muted-foreground">
-              <p className="line-clamp-2 h-full min-w-0 flex-1 break-all font-mono">{summary}</p>
-              <span className="shrink-0 whitespace-nowrap">{activity.count} {activity.count === 1 ? 'tool' : 'tools'}</span>
-            </div>
+            {summary ? <p className="line-clamp-2 break-all font-mono text-xs leading-4 text-muted-foreground">{summary}</p> : null}
           </article>;
         }
         return <article key={activity.id} className="min-w-0 rounded-lg border border-border px-3 py-2">

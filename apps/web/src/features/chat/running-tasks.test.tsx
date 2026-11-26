@@ -63,12 +63,13 @@ describe('running task list', () => {
     fireEvent.click(await screen.findByRole('button', { name: /修复任务列表/ }));
     const dialog = await screen.findByRole('dialog');
     const log = within(dialog).getByRole('log', { name: '执行过程' });
-    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*commandExecution · 执行中.*pnpm test.*2 tools/);
+    expect(log).toHaveTextContent(/先确认列表状态的来源.*我正在读取组件.*commandExecution · 执行中.*2 tools.*pnpm test/);
     const [tool] = within(log).getAllByRole('article');
     expect(within(log).getAllByRole('article')).toHaveLength(1);
     expect(tool.children).toHaveLength(2);
-    expect(tool.children[1].children[0]).toHaveClass('line-clamp-2');
-    expect(tool.children[1].lastElementChild).toHaveTextContent('2 tools');
+    expect(tool.children[0]).toHaveTextContent(/commandExecution · 执行中.*2 tools/);
+    expect(tool.children[1]).toHaveClass('line-clamp-2');
+    expect(tool.children[1]).toHaveTextContent('pnpm test');
     expect(log).not.toHaveTextContent('read_file');
     expect(log).not.toHaveTextContent('running-tasks.tsx');
     expect(log).not.toHaveTextContent('内部详细推理正文不应展示');
@@ -80,6 +81,28 @@ describe('running task list', () => {
     act(() => client.setQueryData(['agent-run', 'lead', 'air_original'], { run: { ...run, status: 'completed', output: '修复已验证', activities: [...run.activities, { id: 'result', kind: 'message', text: '修复已验证' }] } }));
     expect(await within(log).findAllByText('修复已验证')).toHaveLength(1);
     expect(within(dialog).queryByText('你')).not.toBeInTheDocument();
+  });
+
+  it('fits a completed tool group without a summary on one line', async () => {
+    vi.mocked(api.agentRun).mockResolvedValue({
+      run: {
+        status: 'running',
+        output: '',
+        error: null,
+        activities: [
+          { id: 'read', kind: 'tool', toolName: 'read_file', status: 'completed' },
+          { id: 'send', kind: 'tool', toolName: 'send_chat_message', status: 'completed' },
+        ],
+      },
+    } as AgentRunDetailView);
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /修复任务列表/ }));
+    const dialog = await screen.findByRole('dialog');
+    const [tool] = within(dialog).getAllByRole('article');
+    expect(tool.children).toHaveLength(1);
+    expect(tool.children[0]).toHaveTextContent(/send_chat_message · 已完成.*2 tools/);
+    expect(within(tool).getByText(/send_chat_message/)).toHaveClass('truncate');
+    expect(within(tool).getByText('2 tools')).toHaveClass('shrink-0', 'whitespace-nowrap');
   });
 
   it('loads the full project activity log in order, merges tool steps without command output, and shows a load error without losing recorded steps', async () => {
