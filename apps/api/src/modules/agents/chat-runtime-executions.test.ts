@@ -93,7 +93,7 @@ describe('Chat', () => {
     await setup();
     let finishToolStep!: () => void;
     const pending = new Promise<void>((resolve) => { finishToolStep = resolve; });
-    const toolCall = { toolCallId: 'cancelled-discovery', toolName: 'discover_tools', input: { toolNames: ['read_history_archive'] } };
+    const toolCall = { toolCallId: 'cancelled-progress', toolName: 'read_background_progress', input: {} };
     gateway.generateAgentStep
       .mockImplementationOnce(async () => {
         await pending;

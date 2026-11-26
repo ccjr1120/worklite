@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createModelGateway, type ModelProviderConfig } from '@worklite/model-gateway';
+import { createModelGateway, type GatewayToolDefinition, type ModelProviderConfig } from '@worklite/model-gateway';
 import { platformSkillPackageFiles } from '@worklite/db';
 import { CHAT_AGENT_TOOLS } from './agent-collaboration.service';
-import { CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, chatAgentSkillsPrompt, visibleChatTools } from './native-chat-tools';
+import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt } from './native-chat-tools';
 
 const manifest = JSON.parse(platformSkillPackageFiles().find((file) => file.path === 'scripts/tools.json')!.content);
-const catalog = [...CHAT_AGENT_TOOLS, ...Object.values(manifest), CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS] as Parameters<typeof visibleChatTools>[0];
-const builtinTools = visibleChatTools(catalog, new Set());
+const catalog = [...CHAT_AGENT_TOOLS, ...Object.values(manifest)] as GatewayToolDefinition[];
+const builtinTools = [CHAT_AGENT_SKILL_TOOL];
 const systemPrompt = chatAgentSkillsPrompt(catalog);
 const request = (provider: ModelProviderConfig) => createModelGateway().generateAgentStep({
   candidates: [{ provider, model: 'model' }], systemPrompt,
