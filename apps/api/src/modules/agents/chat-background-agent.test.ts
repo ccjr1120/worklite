@@ -66,6 +66,47 @@ describe('background Agent dispatch from Chat', () => {
     expect(collaboration.run).not.toHaveBeenCalled();
   });
 
+  it.each(['answer', 'forward', 'provider-error', 'invalid-authorization'] as const)('handles takeover questions with decision %s', async (decision) => {
+    const { internal } = await setup();
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
+    vi.spyOn(internal, 'scheduleBackgroundAgentReports').mockImplementation(() => {});
+    const instructions = 'Chat may choose the main branch when the worker asks for a branch.';
+    db.update(agentExecutions).set({ displayMessages: [{ id: 'request', role: 'user', content: instructions, createdAt: new Date().toISOString() }] }).where(eq(agentExecutions.id, 'chat')).run();
+    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Investigate', mode: 'new', questionMode: 'chat' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
+    expect(binding.metadata).toMatchObject({ questionMode: 'chat', questionAuthorization: instructions });
+    const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
+    const waiting = channel.execute({ workspaceId: 'workspace_personal', executionId: binding.resource }, {
+      format: 'question', payload: { question: 'Which branch?', options: ['main', 'release'] },
+    }, new AbortController().signal);
+    const get = () => service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat');
+    const child = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, binding.resource)).get()!;
+    await vi.waitFor(() => expect(child().pendingQuestion).not.toBeNull());
+    const questionId = child().pendingQuestion!.id;
+    expect(await get()).toMatchObject({ status: 'completed', conversationStatus: 'running', pendingQuestion: null, messages: [{ id: 'request' }] });
+    await expect(service.answer({} as never, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'release' })).rejects.toThrow('no longer pending');
+    if (decision === 'provider-error') gateway.generateAgentStep.mockRejectedValueOnce(new Error('provider unavailable'));
+    else gateway.generateAgentStep.mockResolvedValueOnce({ text: JSON.stringify(decision === 'forward' ? { action: 'forward' } : {
+      action: 'answer', answer: 'main', authorizationQuote: decision === 'answer' ? instructions : 'invented authority',
+    }) });
+    await internal.reportBackgroundAgent(binding.id);
+    expect(gateway.generateAgentStep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolsDisabled: true, skillScripts: [], jsonOutput: true }));
+    if (decision === 'answer') {
+      expect(JSON.parse(await waiting)).toMatchObject({ answer: 'main' });
+      expect(await get()).toMatchObject({ pendingQuestion: null, messages: [{ id: 'request' }] });
+      expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.answered')).get()?.metadata).toMatchObject({ questionId, answeredBy: 'chat' });
+    } else {
+      const view = await get();
+      expect(view).toMatchObject({ status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: { id: questionId, background: true } });
+      expect(view.messages.find((message) => message.id === questionId)?.agentMessage).toMatchObject({ agentName: 'Chat', executionId: binding.resource, format: 'question' });
+      await internal.reportBackgroundAgent(binding.id);
+      expect((await get()).messages.filter((message) => message.id === questionId)).toHaveLength(1);
+      await service.answer({} as never, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'release' });
+      expect(JSON.parse(await waiting)).toMatchObject({ answer: 'release' });
+    }
+  });
+
   it('atomically queues one short WeChat launch notice without adding a Web reply', async () => {
     const { internal } = await setup();
     vi.spyOn(service, 'schedule').mockImplementation(() => {});

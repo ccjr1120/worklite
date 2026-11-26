@@ -93,7 +93,8 @@ describe('workspace coders and transfer', () => {
     const channel = new ChatMessageChannelService(db);
     expect(await channel.send({ workspaceId, executionId: 'coder' }, { format: 'question', payload: { question: 'Which file?' } })).toMatchObject({ status: 'accepted' });
     expect(read('source').pendingQuestion).toBeNull();
-    expect(read('target').pendingQuestion).toMatchObject({ question: 'Which file?', chatMessageExecutionId: 'coder' });
+    expect(read('target').pendingQuestion).toBeNull();
+    expect(read('coder').pendingQuestion).toMatchObject({ question: 'Which file?', chatMessageExecutionId: 'coder' });
   });
 
   it('rejects stale ownership, closed/non-Chat/foreign targets and settled or waiting executions atomically', () => {

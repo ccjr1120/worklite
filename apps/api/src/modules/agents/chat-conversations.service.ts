@@ -1,4 +1,4 @@
-import { listChatBackgroundTasks, readChatBackgroundProgress } from './chat-background-tasks';
+import { backgroundChatQuestions, listChatBackgroundTasks, readChatBackgroundProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
 import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
 
@@ -52,8 +52,9 @@ export class ChatConversationsService {
       return limit === undefined ? statement : statement.limit(limit);
     });
     const activeBackground = await activeChatBackgroundExecutionIds(this.db, workspace.id, rows.map((row) => row.id));
+    const waiting = new Set(backgroundChatQuestions(this.db, workspace.id, rows.map((row) => row.id)).map((row) => row.conversationId));
     const items: ChatConversation[] = rows.map((row) => ({
-      id: row.id, state: conversationState(this.db, workspace.id, row.id), executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id)),
+      id: row.id, state: conversationState(this.db, workspace.id, row.id), executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id), waiting.has(row.id)),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     }));
     const tasks = await pageWindow(window, chatSubmissions.updatedAt, !search, (bound, limit) => {

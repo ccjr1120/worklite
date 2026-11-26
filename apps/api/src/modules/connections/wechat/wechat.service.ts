@@ -21,6 +21,7 @@ import { UpgradesService } from '../../upgrades/upgrades.service';
 import { encryptSecret } from '../connection-secrets';
 import { ChatChannelConfigurationService } from '../chat-channel-configuration.service';
 import { fetchBotQrCode, fetchTypingTicket, getUpdates, ILINK_DEFAULT_BASE_URL, ILINK_STALE_TOKEN_ERRCODE, ILinkApiError, mediaLabel, parseInboundMessage, pollQrCodeStatus, sendFileMessage, sendImageMessage, sendTextMessage, sendTyping, uploadFileToCdn, uploadImageToCdn, MESSAGE_TYPE_USER, type FetchLike, type ILinkInboundMessage, type ILinkRawMessage } from './ilink';
+import { backgroundChatQuestions } from '../../agents/chat-background-tasks';
 import { formatWechatReply } from './wechat-reply-format';
 
 type Json = Record<string, unknown>;
@@ -364,7 +365,8 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     }
     const execution = chat.executionId ? await this.executions.get(request, 'personal', CHAT_AGENT_ID, chat.executionId) : undefined;
     let boundAction: WechatAction | undefined;
-    if (execution?.pendingQuestion) {
+    if (execution?.pendingQuestion && (!execution.pendingQuestion.background
+      || await this.deliveryReceipt(`question:${chatId}:${execution.pendingQuestion.id}:part:0`))) {
       const question = execution.pendingQuestion;
       const startNewConversation = question.action === 'new_conversation' && isWechatNewConversationCommand(message.text);
       // Recovery decisions have no buttons here; the two exact texts map to the domain decision.
@@ -552,7 +554,9 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const current = await this.executions.get(request, 'personal', CHAT_AGENT_ID, action.executionId);
-    if (current.status !== 'waiting_for_input' || current.pendingQuestion?.id !== action.questionId) throw new ConflictException('该问题已失效，请直接发送新的请求。');
+    const chat = this.db.select({ workspaceId: externalChats.workspaceId }).from(externalChats).where(eq(externalChats.id, chatId)).get()!;
+    if (current.pendingQuestion?.id !== action.questionId && !backgroundChatQuestions(this.db, chat.workspaceId, [action.executionId])
+      .some(({ question }) => question.id === action.questionId)) throw new ConflictException('该问题已失效，请直接发送新的请求。');
     await this.dispatchFromChannel({ submissionId: eventId, message: action.answer ?? answer, target: { kind: 'conversation' }, executionId: action.executionId, questionId: action.questionId, recoveryDecision: action.recoveryDecision, newConversation: action.newConversation }, chatId);
     if (action.newConversation) {
       const [acceptedAnswer] = await this.db.select({ reference: chatSubmissions.reference }).from(chatSubmissions).where(eq(chatSubmissions.id, eventId)).limit(1);
@@ -631,7 +635,15 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       const message = execution.messages.find((item) => item.id === reference.agentMessageId);
       if (!message) throw new Error('Agent message is unavailable.');
       deliveredAgentSeq = message.agentMessage?.seq;
-      if (message.agentMessage?.format === 'question') questionId = message.id;
+      if (message.agentMessage?.format === 'question') {
+        if (execution.pendingQuestion?.id !== message.id) {
+          const stillPending = backgroundChatQuestions(this.db, submission.workspaceId, [execution.id])
+            .some(({ question }) => question.id === message.id);
+          if (!stillPending) this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id)).run();
+          return;
+        }
+        questionId = message.id;
+      }
       text = message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : `${message.agentMessage ? `@${message.agentMessage.agentName}\n` : ''}${message.content}`;
       terminal = true;
     } else if (reference?.kind === 'conversation' && reference.dispatchNotice !== undefined) {
@@ -657,7 +669,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     } else if (reference?.kind === 'conversation') {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
       const start = reference.afterMessageId ? execution.messages.findIndex((message) => message.id === reference.afterMessageId) + 1 : 0;
-      const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && execution.conversationStatus === 'running' ? 'running' : execution.status);
+      const executionStatus = reference.completionStatus ?? (execution.status === 'completed' && ['running', 'waiting_for_input'].includes(execution.conversationStatus ?? '') ? 'running' : execution.status);
       terminal = ['completed', 'failed', 'cancelled'].includes(executionStatus);
       if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
       if (terminal) {

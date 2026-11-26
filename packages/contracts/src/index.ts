@@ -463,7 +463,11 @@ export type AgentPlanStep = {
   status: 'pending' | 'in_progress' | 'completed';
 };
 
+export type BackgroundQuestionMode = 'direct' | 'chat';
+
 export type AgentPendingQuestion = {
+  /** A question owned by another execution, shown in its Chat conversation. */
+  background?: true;
   chatMessageExecutionId?: string;
   ownerExecutionId?: string;
   runtimeInteractionId?: string;

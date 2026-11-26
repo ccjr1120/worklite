@@ -415,6 +415,7 @@ export type StoredAgentPlanStep = {
 };
 
 export type StoredAgentPendingQuestion = {
+  forwardedByChat?: true;
   chatMessageExecutionId?: string;
   ownerExecutionId?: string;
   runtimeInteractionId?: string;

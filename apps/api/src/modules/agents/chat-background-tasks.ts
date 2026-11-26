@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import { and, desc, eq, inArray, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatProgressReport } from '@worklite/contracts';
+import { and, desc, eq, inArray, isNotNull, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { CHAT_AGENT_ID, type AgentPendingQuestion, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatProgressReport } from '@worklite/contracts';
 import { displayMessagesColumn, agentExecutions, agents, auditLogs, chatBackgroundTasks, chatTaskProgress, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
@@ -99,6 +99,25 @@ export function transferredChatAgentFailures(db: AgentTaskReader, workspaceId: s
 export function activeChatAgentBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationIds: string[]) {
   return chatAgentTaskRows(db, workspaceId, inArray(agentConversationId, conversationIds), inArray(agentExecutions.status, ['running', 'waiting_for_input']))
     .all().map((row) => ({ executionId: row.conversationId }));
+}
+
+export function backgroundChatQuestions(db: AgentTaskReader, workspaceId: string, conversationIds: string[]) {
+  if (!conversationIds.length) return [];
+  return db.selectDistinct({
+    conversationId: agentConversationId, executionId: agentExecutions.id, question: agentExecutions.pendingQuestion,
+  }).from(agentExecutions).leftJoin(auditLogs, agentTaskBinding)
+    .where(and(eq(agentExecutions.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID),
+      inArray(agentConversationId, conversationIds), eq(agentExecutions.status, 'waiting_for_input'), isNotNull(agentExecutions.pendingQuestion),
+      sql`(coalesce(json_extract(${auditLogs.metadata}, '$.questionMode'), 'direct') <> 'chat' or json_extract(${agentExecutions.pendingQuestion}, '$.forwardedByChat') = 1)`))
+    .orderBy(sql`json_extract(${agentExecutions.pendingQuestion}, '$.createdAt')`, agentExecutions.id).all()
+    .map(({ conversationId, executionId, question }) => ({
+      conversationId, question: { ...question!, ownerExecutionId: executionId, background: true } satisfies AgentPendingQuestion,
+    }));
+}
+
+export function backgroundAgentBinding(db: Reader, workspaceId: string, executionId: string) {
+  return db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId),
+    eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, executionId))).get();
 }
 
 export function restartedChatAgentBackgroundExecutions(db: AgentTaskReader) {

@@ -1,4 +1,4 @@
-import { agentExecutionColumns, agentExecutions, agentRuntimeRuns, agents as agentDefinitions, auditLogs, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, agentExecutions, agentRuntimeRuns, agents as agentDefinitions, auditLogs, chatSubmissions, createDb, initializeDatabase, type Database } from '@worklite/db';
 // @vitest-environment node
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -64,15 +64,15 @@ async function settled(id: string) {
 }
 
 describe('runtime-backed Agent execution API', () => {
-  it('binds an engine question and its parent session together, then resumes the original engine from the session answer', async () => {
+  it('presents an engine question from its owner, then resumes the original engine from the session answer', async () => {
     const { agent, adapter } = await setup(async (turn) => `Selected: ${await turn.onQuestion!('Which branch?')}`);
     const conversation = await executions.createConversation(request, 'personal');
     const execution = await executions.create(request, 'personal', agent.id, { message: 'Work' }, (tx, id) => {
       tx.update(agentExecutions).set({ conversationId: conversation.id }).where(eq(agentExecutions.id, id)).run();
     });
-    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.status).toBe('waiting_for_input'));
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, execution.id)).get()!.status).toBe('waiting_for_input'));
     const parent = await executions.get(request, 'personal', 'agt_system_helper_chat', conversation.id);
-    expect(parent.pendingQuestion!.ownerExecutionId).toBe(execution.id);
+    expect(parent).toMatchObject({ status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: { ownerExecutionId: execution.id, background: true } });
     expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion!.id).toBe(parent.pendingQuestion!.id);
     await executions.answer(request, 'personal', 'agt_system_helper_chat', conversation.id, { questionId: parent.pendingQuestion!.id, answer: 'main' });
     expect((await settled(execution.id)).displayMessages.at(-1)!.content).toBe('Selected: main');
@@ -490,18 +490,18 @@ describe('Codex empty closing messages through Agent settlement', () => {
       tx.insert(auditLogs).values({ id: 'delivery-binding', workspaceId: 'workspace_personal', resource: id, action: 'chat_agent.dispatched', metadata: { conversationId: conversation.id } }).run();
     });
     const chat = () => executions.get(request, 'personal', conversation.agentId, conversation.id);
-    await vi.waitFor(() => expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.rejected')).get()?.metadata.reason).toBe('conversation_busy'));
-    expect((await chat()).pendingQuestion).toBeNull();
-    expect(received).not.toHaveBeenCalled();
-    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, conversation.id)).run();
-    await executions.publishSnapshotForExecution('workspace_personal', conversation.id);
     await vi.waitFor(async () => expect((await chat()).pendingQuestion).toMatchObject({ question: '按方案实施？', options: ['确认', '调整'], chatMessageExecutionId: execution.id }));
     const questionId = (await chat()).pendingQuestion!.id;
     expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion?.id).toBe(questionId);
     const dispatch = new ChatDispatchService(db, workspaces, executions);
-    await expect(dispatch.receive(request, conversation.id, { id: 'unbound', kind: 'message', text: '确认' })).rejects.toThrow('pending answer required');
+    const foregroundReference = { kind: 'conversation' as const, executionId: conversation.id, afterMessageId: null, afterSequence: 0 };
+    db.insert(chatSubmissions).values({ id: 'foreground', executionId: conversation.id, workspaceId: 'workspace_personal',
+      target: { kind: 'conversation' }, reference: foregroundReference, message: 'An independent Chat turn' }).run();
+    expect(await chat()).toMatchObject({ status: 'running', conversationStatus: 'waiting_for_input' });
     expect(received).not.toHaveBeenCalled();
     await dispatch.receive(request, conversation.id, { id: 'bound', kind: 'answer', text: '确认', questionId });
+    expect((await chat()).status).toBe('running');
+    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'foreground')).get()).toMatchObject({ reference: foregroundReference, settled: false });
     await vi.waitFor(() => expect(received).toHaveBeenCalledWith({ answers: { confirm: { answers: ['确认'] } } }));
     expect((await settled(execution.id))).toMatchObject({ status: 'completed', pendingQuestion: null });
     expect((await chat()).pendingQuestion).toBeNull();

@@ -1,6 +1,6 @@
-import { saveChatTaskProgress } from './chat-background-tasks';
+import { backgroundAgentBinding, backgroundChatQuestions, saveChatTaskProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
-import { Inject, Injectable, Optional, Logger } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, SEND_CHAT_MESSAGE_TOOL, chatProgressText, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
@@ -18,16 +18,20 @@ function contentHash(value: unknown): string {
 }
 type DeliveryOptions = { onAccepted: (event: AgentExecutionEvent) => void; questionScope: string };
 type Receipt = { status: 'accepted' | 'rejected'; seq: number; reason?: string; messageId?: string; merged?: boolean };
-export type WaitForChatQuestionSlot = (signal: AbortSignal) => Promise<void>;
 type ChatMessageSource = { workspaceId: string; executionId: string; backgroundTaskId?: string; agentName?: string; seq?: number; projectTaskId?: string; subscriptionId?: string };
 /** A server-bound port. Caller input can never select a workspace, execution or conversation. */
 @Injectable()
 export class ChatMessageChannelService {
   private readonly listeners = new Set<(event: AgentExecutionEvent) => void>();
+  private readonly deferredQuestions = new Set<(source: ChatMessageSource) => void>();
   private readonly asking = new Set<string>();
   private readonly waiters = new Map<string, { resolve: (answer: string) => void; promise: Promise<string> }>();
   constructor(@Inject(DATABASE) private readonly db: Database, @Optional() private readonly localFiles?: LocalFileArtifactsService) {}
   subscribe(listener: (event: AgentExecutionEvent) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  subscribeDeferredQuestions(listener: (source: ChatMessageSource) => void) {
+    this.deferredQuestions.add(listener);
+    return () => this.deferredQuestions.delete(listener);
+  }
   private readonly logger = new Logger(ChatMessageChannelService.name);
   private emit(event: AgentExecutionEvent) { for (const listener of this.listeners) { try { listener(event); } catch (error) { this.logger.warn(`Chat subscriber failed: ${String(error)}`); } } }
 
@@ -75,6 +79,7 @@ export class ChatMessageChannelService {
       }
     }
     let emitted: AgentExecutionEvent | undefined;
+    let deferQuestion = false;
     const receipt = this.db.transaction((tx): Receipt => {
       const previous = tx.select().from(auditLogs).where(eq(auditLogs.id, receiptId)).get();
       if (previous) return previous.metadata.receipt as Receipt;
@@ -96,8 +101,7 @@ export class ChatMessageChannelService {
       if (conversationState(tx, source.workspaceId, conversationId) !== 'active') return rejected('conversation_closed');
       const late = ['completed', 'failed', 'cancelled'].includes(execution.status) || !!backgroundTask && ['completed', 'failed', 'cancelled'].includes(backgroundTask.status);
       if (late && (input.format === 'result' || input.format === 'question')) return rejected('execution_terminal');
-      if (input.format === 'question' && execution.id !== conversation.id && conversation.status === 'running') return rejected('conversation_busy');
-      if (input.format === 'question' && (conversation.pendingQuestion || execution.pendingQuestion)) return rejected('question_already_pending');
+      if (input.format === 'question' && execution.pendingQuestion) return rejected('question_already_pending');
       const last = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, 'chat_message.sent'))).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).all();
       const lastSeq = Math.max(0, ...last.map((row) => Number(row.metadata.seq) || 0));
       if (source.seq !== undefined && source.seq <= lastSeq) return rejected('out_of_order', source.seq);
@@ -140,16 +144,18 @@ export class ChatMessageChannelService {
       const existing = conversation.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
       if (progressTaskId && progressUpdate) saveChatTaskProgress(tx, source.workspaceId, execution.id, progressTaskId, progressUpdate, now);
-      tx.update(agentExecutions).set(executionUpdates(conversationId, { displayMessages: existing ? conversation.displayMessages.map((item) => item.id === messageId ? message : item) : appendExecutionMessages(conversationId, 'display', [message]), updatedAt: new Date() })).where(eq(agentExecutions.id, conversationId)).run();
       if (input.format === 'question') {
         const question = { id: messageId, chatMessageExecutionId: execution.id, question: input.payload.question, options: input.payload.options ?? [], recovery: input.payload.recovery, createdAt: message.createdAt };
-        // Both the event and the pending question/state are committed or rolled back together.
-        for (const id of new Set([conversationId, execution.id])) tx.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question, updatedAt: new Date() }).where(eq(agentExecutions.id, id)).run();
+        deferQuestion = execution.id !== conversationId && (binding?.metadata.questionMode === 'chat'
+          || !!conversation.pendingQuestion || backgroundChatQuestions(tx, source.workspaceId, [conversationId]).length > 0);
+        tx.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question, updatedAt: now }).where(eq(agentExecutions.id, execution.id)).run();
       }
-      const data: AgentExecutionEventData = { kind: 'agent_message', messageId, content: message.content, replyDurationMs, ...envelope };
-      const row = tx.insert(agentExecutionEvents).values({ executionId: conversationId, sequence: sql`coalesce((select max(sequence) from agent_execution_events where execution_id = ${conversationId}), 0) + 1`, kind: 'agent_message', data }).returning().get()!;
-      emitted = { executionId: conversationId, sequence: row.sequence, data, createdAt: row.createdAt.toISOString() };
-      openConversationReportWindow(tx, source.workspaceId, conversationId, conversation.displayMessages, messageId, merged ? new Date(Number(lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime()) + 60_000).toISOString() : undefined, seq);
+      if (!deferQuestion) {
+        tx.update(agentExecutions).set(executionUpdates(conversationId, { displayMessages: existing ? conversation.displayMessages.map((item) => item.id === messageId ? message : item) : appendExecutionMessages(conversationId, 'display', [message]), updatedAt: now })).where(eq(agentExecutions.id, conversationId)).run();
+        const data: AgentExecutionEventData = { kind: 'agent_message', messageId, content: message.content, replyDurationMs, ...envelope };
+        emitted = this.recordMessageEvent(tx, conversationId, data);
+        openConversationReportWindow(tx, source.workspaceId, conversationId, conversation.displayMessages, messageId, merged ? new Date(Number(lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime()) + 60_000).toISOString() : undefined, seq);
+      }
       const result: Receipt = { status: 'accepted', seq, messageId, ...(merged ? { merged: true } : {}) };
       tx.insert(auditLogs).values({ id: receiptId, createdAt: new Date(), workspaceId: source.workspaceId, action: 'chat_message.sent', resource: execution.id, metadata: { ...(source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, format: input.format, dedupeKey: key, messageId, conversationId, previousStatus: conversation.status, receipt: result, late, publishedAt: merged ? lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime() : Date.now() } }).run();
       return result;
@@ -158,11 +164,47 @@ export class ChatMessageChannelService {
       options?.onAccepted(emitted);
       this.emit(emitted);
     }
+    if (deferQuestion) for (const listener of this.deferredQuestions) {
+      try { listener(source); } catch (error) { this.logger.warn(`Chat question subscriber failed: ${String(error)}`); }
+    }
     return receipt;
   }
 
+  private recordMessageEvent(tx: Transaction, executionId: string, data: Extract<AgentExecutionEventData, { kind: 'agent_message' }>): AgentExecutionEvent {
+    const row = tx.insert(agentExecutionEvents).values({ executionId, sequence: sql`coalesce((select max(sequence) from agent_execution_events where execution_id = ${executionId}), 0) + 1`, kind: 'agent_message', data }).returning().get()!;
+    return { executionId, sequence: row.sequence, data, createdAt: row.createdAt.toISOString() };
+  }
+
+  /** Publish a native question or the decision by Chat to request a human answer. */
+  publishBackgroundQuestion(workspaceId: string, executionId: string, questionId: string): void {
+    const event = this.db.transaction((tx) => {
+      const binding = backgroundAgentBinding(tx, workspaceId, executionId);
+      const owner = tx.select(agentExecutionColumns).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, executionId))).get();
+      const question = owner?.pendingQuestion;
+      const conversationId = owner?.conversationId ?? binding?.metadata.conversationId;
+      if (owner?.status !== 'waiting_for_input' || question?.id !== questionId || typeof conversationId !== 'string'
+        || conversationState(tx, workspaceId, conversationId) !== 'active') return;
+      const conversation = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId),
+        eq(agentExecutions.id, conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
+      if (!conversation || conversation.displayMessages.some((message) => message.id === questionId)) return;
+      const byChat = binding?.metadata.questionMode === 'chat';
+      if (byChat && !question.forwardedByChat) tx.update(agentExecutions).set({ pendingQuestion: { ...question, forwardedByChat: true } }).where(eq(agentExecutions.id, executionId)).run();
+      if (conversation.pendingQuestion || backgroundChatQuestions(tx, workspaceId, [conversationId])[0]?.question.id !== questionId) return;
+      const agentName = byChat ? 'Chat' : tx.select({ name: agents.name }).from(agents).where(and(eq(agents.workspaceId, workspaceId), eq(agents.id, owner.agentId))).get()?.name ?? owner.agentId;
+      const payload = { question: question.question, options: question.options, ...(question.recovery ? { recovery: question.recovery } : {}) };
+      const envelope: ChatAgentMessage = { format: 'question', payload, agentName, executionId, seq: 0, late: false };
+      const content = [question.question, ...question.options.map((option, index) => `${index + 1}. ${option}`)].join('\n');
+      const message: StoredAgentDisplayMessage = { id: questionId, role: 'assistant', content, createdAt: new Date().toISOString(), agentMessage: envelope };
+      tx.update(agentExecutions).set(executionUpdates(conversationId, { displayMessages: appendExecutionMessages(conversationId, 'display', [message]) })).where(eq(agentExecutions.id, conversationId)).run();
+      openConversationReportWindow(tx, workspaceId, conversationId, conversation.displayMessages, questionId, undefined, envelope.seq);
+      return this.recordMessageEvent(tx, conversationId, { kind: 'agent_message', messageId: questionId, content, ...envelope });
+    }, { behavior: 'immediate' });
+    if (event) this.emit(event);
+  }
+
   /** Track only result receipts accepted through this invocation's bound port. */
-  forTurn(source: ChatMessageSource, signal: AbortSignal, waitForQuestionSlot?: WaitForChatQuestionSlot) {
+  forTurn(source: ChatMessageSource, signal: AbortSignal) {
     let deliveredResult = '';
     const options: DeliveryOptions = {
       questionScope: randomUUID(),
@@ -171,16 +213,7 @@ export class ChatMessageChannelService {
         if (data.kind === 'agent_message' && data.format === 'result') deliveredResult = data.content;
       },
     };
-    const execute = async (input: unknown): Promise<string> => {
-      const message = input as ChatMessageInput;
-      for (;;) {
-        const output = await this.execute(source, input, signal, options);
-        const receipt = JSON.parse(output) as Receipt;
-        if (message?.format !== 'question' || !waitForQuestionSlot || receipt.status !== 'rejected'
-          || !['conversation_busy', 'question_already_pending'].includes(receipt.reason ?? '')) return output;
-        await waitForQuestionSlot(signal);
-      }
-    };
+    const execute = (input: unknown) => this.execute(source, input, signal, options);
     return {
       hasDeliveredResult: () => !!deliveredResult,
       deliveredResultText: () => deliveredResult,
@@ -221,22 +254,6 @@ export class ChatMessageChannelService {
     return JSON.stringify({ ...receipt, answer });
   }
 
-  /** Mirror engine/native questions without creating another execution or waking Chat. */
-  bindExecutionQuestion(workspaceId: string, executionId: string, conversationId: string): boolean {
-    return this.db.transaction((tx) => {
-      if (conversationState(tx, workspaceId, conversationId) !== 'active') return false;
-      const child = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, executionId))).get();
-      const parent = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, conversationId))).get();
-      if (!child?.pendingQuestion || child.status !== 'waiting_for_input' || !parent) return false;
-      if (parent.pendingQuestion?.id === child.pendingQuestion.id) return true;
-      if (parent.pendingQuestion || parent.status === 'running') return false;
-      const question = { ...child.pendingQuestion, ownerExecutionId: executionId };
-      tx.insert(auditLogs).values({ id: `question:${conversationId}:${question.id}`, workspaceId, resource: executionId, action: 'chat_question.bound', metadata: { conversationId, questionId: question.id, previousStatus: parent.status } }).onConflictDoNothing().run();
-      tx.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question, updatedAt: new Date() }).where(eq(agentExecutions.id, conversationId)).run();
-      return true;
-    }, { behavior: 'immediate' });
-  }
-
   retireQuestion(workspaceId: string, executionId: string): void {
     const rows = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), sql`(json_extract(${agentExecutions.pendingQuestion}, '$.chatMessageExecutionId') = ${executionId} or json_extract(${agentExecutions.pendingQuestion}, '$.ownerExecutionId') = ${executionId})`)).all();
     for (const row of rows) {
@@ -246,23 +263,38 @@ export class ChatMessageChannelService {
     }
   }
 
-  answer(workspaceId: string, conversationId: string, questionId: string, answer: string, accept?: (tx: Transaction) => void): void {
+  answer(workspaceId: string, conversationId: string, questionId: string, answer: string, accept?: (tx: Transaction) => void,
+    reviewedOwnerId?: string): void {
     const waiter = this.waiters.get(questionId);
-
     this.db.transaction((tx) => {
-      const conversation = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, conversationId), eq(agentExecutions.workspaceId, workspaceId))).get();
-      const question = conversation?.pendingQuestion;
-      if (conversationState(tx, workspaceId, conversationId) !== 'active') throw new Error('This Chat conversation is closed.');
-      if (!question?.chatMessageExecutionId || question.id !== questionId || conversation?.status !== 'waiting_for_input') throw new Error('This question is no longer pending.');
-      if (!waiter && !this.asking.has(question.chatMessageExecutionId)) throw new Error('This delivery question has no active Agent session.');
-      const child = tx.select({ status: agentExecutions.status, pendingQuestion: agentExecutions.pendingQuestion }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, question.chatMessageExecutionId))).get();
-      if (child?.status !== 'waiting_for_input' || child.pendingQuestion?.id !== questionId) throw new Error('The question owner is no longer waiting.');
-      const sent = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.messageId') = ${questionId}`)).get();
-      for (const id of new Set([conversationId, question.chatMessageExecutionId])) tx.update(agentExecutions).set({ status: id !== conversationId || id === question.chatMessageExecutionId ? 'running' : (sent?.metadata.previousStatus as (typeof agentExecutions.$inferSelect)['status'] ?? 'completed'), pendingQuestion: null, updatedAt: new Date() }).where(eq(agentExecutions.id, id)).run();
-      tx.update(agentExecutions).set(executionUpdates(conversationId, { displayMessages: appendExecutionMessages(conversationId, 'display', [{ id: `msg_${randomUUID()}`, role: 'user', content: answer, createdAt: new Date().toISOString() }]) })).where(eq(agentExecutions.id, conversationId)).run();
+      const conversation = tx.select(agentExecutionColumns).from(agentExecutions)
+        .where(and(eq(agentExecutions.id, conversationId), eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
+      if (!conversation || conversationState(tx, workspaceId, conversationId) !== 'active') throw new ConflictException('This Chat conversation is closed.');
+      const mirrored = conversation.status === 'waiting_for_input' && conversation.pendingQuestion?.id === questionId;
+      const ownerId = reviewedOwnerId ?? (mirrored ? conversation.pendingQuestion?.chatMessageExecutionId
+        : backgroundChatQuestions(tx, workspaceId, [conversationId]).find(({ question }) => question.id === questionId)?.question.ownerExecutionId);
+      if (!ownerId) throw new ConflictException('This question is no longer pending.');
+      const owner = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, ownerId))).get();
+      if (owner?.status !== 'waiting_for_input' || owner.pendingQuestion?.id !== questionId || owner.pendingQuestion.chatMessageExecutionId !== ownerId) throw new ConflictException('The question owner is no longer waiting.');
+      if (reviewedOwnerId) {
+        const binding = backgroundAgentBinding(tx, workspaceId, ownerId);
+        if (binding?.metadata.questionMode !== 'chat' || (owner.conversationId ?? binding.metadata.conversationId) !== conversationId || owner.pendingQuestion.forwardedByChat) {
+          throw new ConflictException('This question is no longer under Chat review.');
+        }
+      }
+      if (!waiter && !this.asking.has(ownerId)) throw new ConflictException('This delivery question has no active Agent session.');
+      const now = new Date();
+      tx.update(agentExecutions).set(executionUpdates(ownerId, { status: 'running', pendingQuestion: null, updatedAt: now,
+        displayMessages: appendExecutionMessages(ownerId, 'display', [{ id: `msg_${randomUUID()}`, role: 'user', content: answer, createdAt: now.toISOString() }]),
+      })).where(eq(agentExecutions.id, ownerId)).run();
+      if (mirrored && ownerId !== conversationId) {
+        const sent = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, ownerId), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.messageId') = ${questionId}`)).get();
+        tx.update(agentExecutions).set({ status: (sent?.metadata.previousStatus as (typeof agentExecutions.$inferSelect)['status']) ?? 'completed', pendingQuestion: null, updatedAt: now }).where(eq(agentExecutions.id, conversationId)).run();
+      }
       accept?.(tx);
-      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_message.answered', resource: question.chatMessageExecutionId, metadata: { questionId, answer } }).run();
-    });
+      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_message.answered', resource: ownerId,
+        metadata: { questionId, answer, answeredBy: reviewedOwnerId ? 'chat' : 'user' } }).run();
+    }, { behavior: 'immediate' });
     this.waiters.delete(questionId); waiter?.resolve(answer);
   }
 }

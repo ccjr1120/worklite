@@ -88,8 +88,14 @@ export class ChatDispatchService {
     try {
       if (input.target.kind === 'conversation') {
         const current = input.executionId ? await this.executions.get(request, 'personal', CHAT_AGENT_ID, input.executionId) : null;
-        const accept = (transaction: Transaction, executionId: string, previous = current) => {
+        const accept = (transaction: Transaction, executionId: string, previous = current, backgroundAnswer?: true) => {
           const afterMessageId = input.newConversation ? null : previous?.messages.at(-1)?.id ?? null;
+          if (backgroundAnswer) {
+            const boundary = transaction.select({ sequence: sql<number>`coalesce(max(${agentExecutionEvents.sequence}), 0)` }).from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, executionId)).get();
+            bind(transaction, { kind: 'conversation', executionId, afterMessageId, afterSequence: boundary?.sequence ?? 0 });
+            transaction.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id)).run();
+            return;
+          }
           // Freeze the previous turn before appending another user message to the same execution.
           if (current) {
             const previousSubmissions = transaction.select().from(chatSubmissions).where(eq(chatSubmissions.executionId, current.id)).all();
@@ -108,8 +114,7 @@ export class ChatDispatchService {
           await this.executions.startNewConversation(request, 'personal', current.id, input.questionId, accept);
         }
         else if (!current) await this.executions.create(request, 'personal', CHAT_AGENT_ID, { message: input.message }, accept);
-        else if (current.status === 'waiting_for_input' && current.pendingQuestion && input.questionId === current.pendingQuestion.id) await this.executions.answer(request, 'personal', CHAT_AGENT_ID, current.id, { questionId: current.pendingQuestion.id, answer: input.message, recoveryDecision: input.recoveryDecision }, accept);
-        else if (input.questionId) throw new ConflictException('This question is no longer pending.');
+        else if (input.questionId) await this.executions.answer(request, 'personal', CHAT_AGENT_ID, current.id, { questionId: input.questionId, answer: input.message, recoveryDecision: input.recoveryDecision }, accept);
         else if (current.status === 'waiting_for_input') throw new ConflictException('A pending answer required before queued messages can continue.');
         else await this.executions.continue(request, 'personal', CHAT_AGENT_ID, current.id, { message: input.message }, accept);
       }

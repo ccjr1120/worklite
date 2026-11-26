@@ -117,6 +117,22 @@ it('replaces the working note at the first reply chunk and clears the caret with
   expect(api.chatConversation).toHaveBeenCalledTimes(1);
 });
 
+it('answers a background question from its card or composer while the Chat turn is running', async () => {
+  const { input, execution, snapshot, dispatch } = await mountSuggestedChat();
+  const question = { background: true as const, ownerExecutionId: 'worker', id: 'question-1', question: '使用哪个分支？', options: ['main'], createdAt: execution.createdAt };
+  const running = { ...execution, status: 'running' as const, conversationStatus: 'waiting_for_input' as const, pendingQuestion: question };
+  const second = { ...running, updatedAt: '2026-11-10T00:00:02Z', pendingQuestion: { ...question, id: 'question-2', question: '哪个目录？', options: [] } };
+  dispatch.mockResolvedValue({ reference: { kind: 'conversation', executionId: execution.id } } as never);
+  vi.spyOn(api, 'agentExecution').mockResolvedValueOnce(second).mockResolvedValue({ ...second, pendingQuestion: null });
+  snapshot(running);
+  fireEvent.click(await screen.findByRole('button', { name: 'main' }));
+  await waitFor(() => expect(dispatch).toHaveBeenNthCalledWith(1, expect.objectContaining({ executionId: execution.id, questionId: 'question-1', message: 'main' })));
+  expect(await screen.findByText('哪个目录？')).toBeInTheDocument();
+  fireEvent.change(input, { target: { value: 'apps/api' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+  await waitFor(() => expect(dispatch).toHaveBeenNthCalledWith(2, expect.objectContaining({ executionId: execution.id, questionId: 'question-2', message: 'apps/api' })));
+});
+
 describe('Chat placeholder suggestions', () => {
   it('offers an opening prompt in a new conversation without calling the conversation API', async () => {
     const suggest = vi.spyOn(api, 'chatSuggestions');

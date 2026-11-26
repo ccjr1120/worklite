@@ -110,16 +110,19 @@ describe('bound Agent → Chat delivery', () => {
     db.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question }).where(eq(agentExecutions.id, 'chat')).run();
     await service.send(source, note);
     expect(row()).toMatchObject({ status: 'waiting_for_input', pendingQuestion: question });
-    expect(await service.send(source, { format: 'question', payload: { question: '冲突？' } })).toMatchObject({ reason: 'question_already_pending' });
+    expect(await service.send(source, { format: 'question', payload: { question: '独立问题？' } })).toMatchObject({ status: 'accepted' });
+    expect(row()).toMatchObject({ status: 'waiting_for_input', pendingQuestion: question });
+    expect(row('worker').pendingQuestion?.question).toBe('独立问题？');
   });
-  it('commits the question event and both pending states atomically, answers the same live operation', async () => {
+  it('commits the question event and its owning execution state atomically, then resumes the same live operation', async () => {
     const events: unknown[] = []; service.subscribe((event) => events.push(event));
     const controller = new AbortController();
     const pending = service.execute(source, { format: 'question', payload: { question: '选择方案？', options: ['A', 'B'] } }, controller.signal);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(row().status).toBe('waiting_for_input'); expect(row('worker').status).toBe('waiting_for_input');
+    expect(row()).toMatchObject({ status: 'completed', pendingQuestion: null });
+    expect(row('worker').status).toBe('waiting_for_input');
     expect(events).toHaveLength(1);
-    const id = row().pendingQuestion!.id;
+    const id = row('worker').pendingQuestion!.id;
     expect(() => service.answer(source.workspaceId, 'other', id, 'A')).toThrow();
     service.answer(source.workspaceId, 'chat', id, 'A');
     expect(JSON.parse(await pending)).toMatchObject({ status: 'accepted', answer: 'A' });
@@ -182,7 +185,7 @@ describe('question retry lifecycle', () => {
     const first = service.execute(source, input, controller.signal);
     const retry = service.execute(source, input, controller.signal);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const questionId = row().pendingQuestion!.id;
+    const questionId = row('worker').pendingQuestion!.id;
     service.answer(source.workspaceId, 'chat', questionId, 'yes');
     expect(await first).toBe(await retry);
     expect(await new ChatMessageChannelService(db).execute(source, input, controller.signal)).toBe(await first);

@@ -48,7 +48,7 @@ const RUN_AGENT_DISPATCH_RULE = 'Distinguish tasks by their delivery goal. Use m
 const AGENT_OPERATION_SKILLS: Record<string, string> = {
   query_agents: 'Read Agent configuration, private children, history, execution detail and authorization state via bounded read-only /agents and /agent-actions routes.',
   inspect_agents: 'List available top-level Agents and responsibilities to select a stable agentId; private children are excluded.',
-  run_agent: `Delegate the original request using agentId, task and mode=new/continue/message. ${RUN_AGENT_DISPATCH_RULE} Continue/message target the original executionId; continue needs continuationReason. Results arrive automatically; a launch is not completion.`,
+  run_agent: `Delegate the original request using agentId, task and mode=new/continue/message. ${RUN_AGENT_DISPATCH_RULE} Continue/message target the original executionId; continue needs continuationReason. Questions go directly to the user unless they explicitly ask Chat to handle them (questionMode=chat). Results arrive automatically; a launch is not completion.`,
   cancel_agent_execution: 'Stop an entire execution using exact agentId and executionId. Child controls go to the owning Agent via run_agent mode=message.',
   create_agent: 'Create a user-requested Agent with name, responsibility and systemPrompt; optionally configure runtime, models and resources.',
   update_agent: 'Update Agent metadata, models or execution settings by agentId; preserve omitted fields. Private children also require parentAgentId. Private abilities are edited in package files.',

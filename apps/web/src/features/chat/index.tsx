@@ -357,7 +357,7 @@ function ChatWorkspace() {
 
   const visibleExecution = execution;
   const running = visibleExecution?.status === 'running';
-  const waitingForInput = visibleExecution?.status === 'waiting_for_input';
+  const waitingForInput = Boolean(visibleExecution?.pendingQuestion) || visibleExecution?.status === 'waiting_for_input';
   const drainingQueue = visibleExecution?.status === 'completed' && Boolean(visibleExecution.queuedMessages?.length);
   const conversationStatus = visibleExecution?.conversationStatus ?? visibleExecution?.status;
   // Unfinished background work keeps the stream open after its Chat turn settles.
@@ -538,7 +538,7 @@ function ChatWorkspace() {
       runCommand(command);
       return;
     }
-    if (!isConfigured || (selectedConversationId && !activeId)) return;
+    if (selectedConversationId && !activeId) return;
     if (waitingForInput && visibleExecution?.pendingQuestion) {
       setBusy(true);
       setError('');
@@ -549,7 +549,7 @@ function ChatWorkspace() {
       try {
         const next = await sendConversation(outgoingMessage, visibleExecution.id, visibleExecution.pendingQuestion.id);
         if (generation !== mainRequestGenerationRef.current) return;
-        setExecution(next);
+        setExecution((current) => mergeChatSnapshot(current, next, persistedMessagesRef.current.ids));
         setQueuePaused(false);
       } catch (answerError) {
         if (generation !== mainRequestGenerationRef.current) return;
@@ -843,17 +843,17 @@ function ChatWorkspace() {
     setActiveValue(values[(currentIndex + offset + values.length) % values.length]);
   }
 
-  async function answerChoice(answer: string, authorization?: Pick<DispatchChatRequest, 'recoveryDecision' | 'newConversation'>) {
-    if (!execution?.pendingQuestion || busy) return;
+  async function answerChoice(questionId: string, answer: string, authorization?: Pick<DispatchChatRequest, 'recoveryDecision' | 'newConversation'>) {
+    if (execution?.pendingQuestion?.id !== questionId || busy) return;
     const generation = mainRequestGenerationRef.current;
     setBusy(true); setError('');
     // Accepting a new conversation is navigation, not an answer, so it has no answer message.
     if (!authorization?.newConversation) showPendingAnswer(answer);
     try {
-      const next = await sendConversation(answer, execution.id, execution.pendingQuestion.id, undefined, authorization);
+      const next = await sendConversation(answer, execution.id, questionId, undefined, authorization);
       if (generation !== mainRequestGenerationRef.current) return;
       if (authorization?.newConversation) { selectConversation(next.id); return; }
-      setExecution(next); setQueuePaused(false);
+      setExecution((current) => mergeChatSnapshot(current, next, persistedMessagesRef.current.ids)); setQueuePaused(false);
       void queryClient.invalidateQueries({ queryKey: chatConversationsQueryKey });
     } catch (cause) { if (generation === mainRequestGenerationRef.current) setError(apiErrorMessage(cause, t('assistant:execution.answerFailed'))); }
     finally { if (generation === mainRequestGenerationRef.current) { setBusy(false); setPendingAnswer(null); } }
@@ -904,11 +904,11 @@ function ChatWorkspace() {
         : conversationStatus === 'completed' ? { key: 'completed', label: t('assistant:status.completed') }
           : conversationStatus === 'waiting_for_input' ? { key: 'waiting_for_input', label: t('assistant:status.waiting_for_input') }
             : conversationStatus === 'running' ? { key: 'running', label: t('assistant:status.running') } : null;
-  const canCancel = Boolean((running || waitingForInput || activeProjectTasks) && !visibleExecution?.pendingQuestion?.recovery);
-  const composerAvailable = Boolean(isConfigured || canCancel);
+  const canCancel = Boolean((running || visibleExecution?.status === 'waiting_for_input' || activeProjectTasks) && !visibleExecution?.pendingQuestion?.recovery);
+  const composerAvailable = Boolean(isConfigured || canCancel || waitingForInput);
   const composerLoading = agentQuery.isLoading || agentsQuery.isLoading;
-  const stopTarget = running;
-  const submitDisabled = stopTarget ? cancelling : busy || cancelling || attachmentsUploading > 0 || (!draft.trim() && !selectedAgent && !attachments.length && !stopTarget) || (!stopTarget && !isConfigured);
+  const stopTarget = running && !waitingForInput;
+  const submitDisabled = stopTarget ? cancelling : busy || cancelling || attachmentsUploading > 0 || (!draft.trim() && !selectedAgent && !attachments.length && !stopTarget) || (!waitingForInput && !isConfigured);
 
   const selected = currentView?.conversation;
   const selectedWithoutExecution = Boolean(selectedConversationId && !activeId);
@@ -962,7 +962,7 @@ function ChatWorkspace() {
                       case 'task': return <TaskCard key={entry.submission.id} submission={entry.submission} />;
                       case 'workflowRun': return null;
                       case 'receipt': return <div key={entry.receipt.id} className="my-3 space-y-2"><UserMessage message={{ id: entry.receipt.id, role: 'user', content: entry.receipt.text, createdAt: entry.receipt.createdAt }} /><p role={entry.receipt.error ? 'alert' : 'status'} className={cn('text-[13px]', entry.receipt.error ? 'text-danger' : 'text-muted-foreground')}>{entry.receipt.error || t('assistant:status.queued')}</p></div>;
-                      case 'question': return <QuestionNote key={entry.question.id} question={entry.question} onAnswer={(answer, authorization) => void answerChoice(answer, authorization)} busy={busy || cancelling} />;
+                      case 'question': return <QuestionNote key={entry.question.id} question={entry.question} onAnswer={(answer, authorization) => void answerChoice(entry.question.id, answer, authorization)} busy={busy || cancelling} />;
                       case 'cancelled': return <CancelledNote key="cancelled" />;
                       case 'failure': return <FailureNote key="failure" execution={visibleExecution} message={executionError || t('assistant:execution.requestFailed')} onRetry={() => void retryExecution()} retryDisabled={busy || cancelling} locale={locale} />;
                     }

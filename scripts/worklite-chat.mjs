@@ -9,7 +9,7 @@ import { ChatTerminal, COMMANDS, SPLIT_COMMANDS, terminalText } from './cli/term
 import { launchChat, RELOAD_EXIT_CODE } from './cli/launch.mjs';
 import { CliError, HELP, parseArgs } from './cli/options.mjs';
 
-const stateLabel = (view) => ({ running: 'Replying', waiting_for_input: 'Waiting for input', completed: 'Completed', failed: 'Failed', cancelled: 'Stopped' })[view?.status] || 'New session';
+const stateLabel = (view) => ({ running: 'Replying', waiting_for_input: 'Waiting for input', completed: 'Completed', failed: 'Failed', cancelled: 'Stopped' })[view?.pendingQuestion ? 'waiting_for_input' : view?.status] || 'New session';
 const chatAgentPath = `/agents/${CHAT_AGENT_ID}`;
 
 export async function readPrompt(options, input = process.stdin, signal) {

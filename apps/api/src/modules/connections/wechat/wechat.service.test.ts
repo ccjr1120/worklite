@@ -607,6 +607,26 @@ describe('WechatService "新对话" command', () => {
     expect(dispatched).toHaveLength(0);
   });
 
+  it('binds a reply to a delivered background question while the Chat turn is running', async () => {
+    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
+    const pendingQuestion = { id: 'worker-question', question: '选择分支', options: ['main'], background: true as const, ownerExecutionId: 'worker', createdAt: new Date().toISOString() };
+    const { instance, dispatched, sends } = service({ transport: true, execution: { status: 'running', pendingQuestion, messages: [{
+      id: pendingQuestion.id, createdAt: pendingQuestion.createdAt, role: 'assistant', content: '选择分支',
+      agentMessage: { format: 'question', payload: { question: pendingQuestion.question, options: pendingQuestion.options }, agentName: 'Worker', executionId: 'worker', seq: 1, late: false },
+    }] } });
+    const report = db.insert(chatSubmissions).values({ id: 'report', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1',
+      message: '', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId: 'aex_1', afterMessageId: null, afterSequence: 0, agentMessageId: pendingQuestion.id, agentMessageSeq: 1 },
+    }).returning().get();
+    const internals = instance as unknown as { deliver: (row: typeof report) => Promise<void>; processEvent: (row: typeof wechatEvents.$inferSelect) => Promise<void> };
+    await internals.deliver(report);
+    expect(sends).toEqual(['@Worker\n选择分支']);
+    await receive(instance, rawMessage('answer-1', 'main'));
+    const event = db.select().from(wechatEvents).where(eq(wechatEvents.id, 'message:answer-1')).get()!;
+    expect(event.payload.action).toMatchObject({ executionId: 'aex_1', questionId: pendingQuestion.id });
+    await internals.processEvent(event);
+    expect(dispatched).toMatchObject([{ executionId: 'aex_1', questionId: pendingQuestion.id, message: 'main' }]);
+  });
+
   it('does not start a new conversation for other text answering that pending question', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
     const { instance } = service({ execution: { status: 'waiting_for_input', pendingQuestion: { id: 'q_new', question: 'Click the button to begin.', options: [], action: 'new_conversation', createdAt: new Date().toISOString() } } });

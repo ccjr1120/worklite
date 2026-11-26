@@ -39,8 +39,8 @@ async function ask() {
   const controller = new AbortController();
   (service as unknown as { activeModelRequests: Map<string, AbortController> }).activeModelRequests.set('worker', controller);
   const answer = channel.execute({ workspaceId, executionId: 'worker' }, { format: 'question', payload: { question: 'Which path?', options: ['One', 'Two'] } }, controller.signal);
-  await vi.waitFor(() => expect(read('chat').status).toBe('waiting_for_input'));
-  return { answer, controller, questionId: read('chat').pendingQuestion!.id };
+  await vi.waitFor(() => expect(read('worker').status).toBe('waiting_for_input'));
+  return { answer, controller, questionId: read('worker').pendingQuestion!.id };
 }
 
 describe('persistent Chat session lifecycle', () => {
@@ -54,13 +54,29 @@ describe('persistent Chat session lifecycle', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
-  it('answers through the session and resumes the same execution with both questions cleared', async () => {
+  it('answers through the session and resumes the same execution without changing the Chat turn', async () => {
     const { answer, questionId } = await ask();
     await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'One' });
     expect(JSON.parse(await answer)).toMatchObject({ answer: 'One' });
     expect(read('worker')).toMatchObject({ id: 'worker', status: 'running', pendingQuestion: null });
     expect(read('chat')).toMatchObject({ status: 'completed', pendingQuestion: null });
-    expect(read('chat').displayMessages.at(-1)).toMatchObject({ role: 'user', content: 'One' });
+    expect(read('worker').displayMessages.at(-1)).toMatchObject({ role: 'user', content: 'One' });
+  });
+
+  it('keeps two pending questions on their owners and consumes each exact id only once', async () => {
+    const first = await ask();
+    const secondAnswer = channel.execute({ workspaceId, executionId: 'sibling' },
+      { format: 'question', payload: { question: 'Which file?' } }, first.controller.signal);
+    await vi.waitFor(() => expect(read('sibling').pendingQuestion).not.toBeNull());
+    const secondId = read('sibling').pendingQuestion!.id;
+    expect((await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).pendingQuestion?.id).toBe(first.questionId);
+    await expect(service.answer(request, 'personal', CHAT_AGENT_ID, 'other', { questionId: first.questionId, answer: 'Wrong chat' })).rejects.toThrow('no longer pending');
+    await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: first.questionId, answer: 'One' });
+    expect(JSON.parse(await first.answer)).toMatchObject({ answer: 'One' });
+    await expect(service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: first.questionId, answer: 'Retry' })).rejects.toThrow('no longer pending');
+    expect((await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).pendingQuestion?.id).toBe(secondId);
+    await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: secondId, answer: 'index.ts' });
+    expect(JSON.parse(await secondAnswer)).toMatchObject({ answer: 'index.ts' });
   });
 
   it('single execution cancellation retires only its question and leaves siblings running', async () => {
@@ -113,10 +129,12 @@ describe('persistent Chat session lifecycle', () => {
     await expect(service.terminateConversation(request, 'personal', 'chat')).resolves.toMatchObject({ state: 'terminated' });
   });
 
-  it('mirrors an engine question to its parent and routes the answer to that execution atomically', async () => {
+  it('projects an engine question from its owner and routes the answer to that execution atomically', async () => {
     const question = { id: 'engine-question', question: 'Approve?', options: [], runtimeInteractionId: 'interaction', createdAt: new Date().toISOString() };
     db.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question }).where(eq(agentExecutions.id, 'worker')).run();
-    expect(channel.bindExecutionQuestion(workspaceId, 'worker', 'chat')).toBe(true);
+    expect(await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).toMatchObject({
+      status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: { id: question.id, background: true, ownerExecutionId: 'worker' },
+    });
     const runtime = { answer: vi.fn(async (_workspace, _execution, _interaction, _answer, accept) => accept(db)) };
     (service as unknown as { agentRuntime: unknown }).agentRuntime = runtime;
     await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: question.id, answer: 'Approved' });
