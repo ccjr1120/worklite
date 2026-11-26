@@ -18,7 +18,7 @@ vi.mock('@worklite/model-gateway', async (importOriginal) => ({
 
 const WORKSPACE_ID = 'workspace_personal';
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const CORE_CHAT_TOOLS = ['send_chat_message', 'agent_skill', 'discover_tools', 'read_background_progress', 'investigate_chat'];
+const CORE_CHAT_TOOLS = ['ask_question', 'agent_skill', 'discover_tools', 'read_background_progress', 'investigate_chat'];
 const dbs: Database[] = [];
 const tempDirectories: string[] = [];
 
@@ -541,22 +541,18 @@ describe('native Chat progressive tool exposure', () => {
 
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
 
-  it('executes the bound delivery tool directly and keeps the model context free of delivered content', async () => {
+  it('does not let Chat deliver notes through the Agent delivery tool', async () => {
     const { db, service } = await setup(0);
     gateway.generateAgentStep.mockResolvedValueOnce(step('deliver', 'send_chat_message', { format: 'note', payload: { text: '主动投递内容' }, dedupeKey: 'one' })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'deliver')).get()!;
-    expect(call).toMatchObject({ status: 'completed', commandExecutionId: null, resultAppended: true });
-    expect(JSON.parse(call.output)).toMatchObject({ status: 'accepted', seq: 1 });
-    const execution = db.select(agentExecutionColumns).from(agentExecutions).get()!;
-    expect(execution.displayMessages).toContainEqual(expect.objectContaining({ role: 'assistant', content: '主动投递内容', agentMessage: expect.objectContaining({ format: 'note' }) }));
-    expect(execution.modelMessages.filter((message) => message.role === 'user')).toHaveLength(1);
+    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'deliver')).get()).toMatchObject({ status: 'failed' });
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.displayMessages.some((message) => message.agentMessage)).toBe(false);
   });
 
   it('answers a channel question in the same native batch without injecting a user model message', async () => {
     const { db, service } = await setup(0);
-    gateway.generateAgentStep.mockResolvedValueOnce(step('question', 'send_chat_message', { format: 'question', payload: { question: '选择？', options: ['A', 'B'] } })).mockResolvedValue(done);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('question', 'ask_question', { question: '选择？', options: ['A', 'B'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('waiting_for_input'));
     const pending = db.select(agentExecutionColumns).from(agentExecutions).get()!.pendingQuestion!;
@@ -564,13 +560,14 @@ describe('native Chat progressive tool exposure', () => {
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2);
     const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'question')).get()!;
-    expect(JSON.parse(call.output)).toMatchObject({ status: 'accepted', answer: 'A' });
+    expect(call.output).toBe('A');
+    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.displayMessages).toContainEqual(expect.objectContaining({ content: '选择？\n1. A\n2. B', agentMessage: expect.objectContaining({ format: 'question' }) }));
     expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages.filter((message) => message.role === 'user')).toHaveLength(1);
   });
 
   it('cancels a pending channel question and releases its native tool batch', async () => {
     const { db, service } = await setup(0);
-    gateway.generateAgentStep.mockResolvedValueOnce(step('question', 'send_chat_message', { format: 'question', payload: { question: '继续？' } }));
+    gateway.generateAgentStep.mockResolvedValueOnce(step('question', 'ask_question', { question: '继续？' }));
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('waiting_for_input'));
     await service.cancel({} as never, 'personal', CHAT_AGENT_ID, 'aex_budget');

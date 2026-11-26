@@ -24,7 +24,7 @@ function toolRuleTopics(name: string): Array<keyof typeof CHAT_RULES> {
     (group.names as readonly string[]).includes(name) ? GROUP_RULE_TOPICS[key] ?? [] : []))];
 }
 
-const CORE_TOOLS = new Set(['discover_tools', 'agent_skill', 'send_chat_message', 'read_background_progress', 'investigate_chat']);
+const CORE_TOOLS = new Set(['discover_tools', 'agent_skill', 'ask_question', 'read_background_progress', 'investigate_chat']);
 const TOOL_GROUPS = {
   terminal: { description: '本机命令和项目查找 / terminal and project lookup', names: ['run_host_command', 'search_local_projects'] },
   history: { description: '读取归档的对话历史 / archived conversation history', names: ['read_history_archive'] },

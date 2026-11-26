@@ -9,7 +9,7 @@ import { queueAgentDispatch } from '../connections/chat-channel-routing';
 import { splitChatMessageText } from '@worklite/contracts';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
-import { SEND_CHAT_MESSAGE_TOOL, SEND_CHAT_UPDATE_TOOL, chatTerminalSummary } from '@worklite/contracts';
+import { ASK_QUESTION_TOOL, SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
@@ -1184,7 +1184,7 @@ export class AgentExecutionsService implements OnModuleInit {
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
-    const catalog = [SEND_CHAT_UPDATE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
+    const catalog = [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
     const discoveries = agent.id === CHAT_AGENT_ID ? this.db.select({ output: agentToolCalls.output }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.mcpToolName, 'discover_tools'), eq(agentToolCalls.status, 'completed'))).all() : [];
     const loadedNames = loadedChatToolNames(nativeChatTurnKey(execution), discoveries.map((call) => call.output));
     const visibleTools = new Map(visibleChatTools(catalog, loadedNames).map((tool) => [tool.name, tool]));
@@ -1192,7 +1192,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableSkillScripts = agent.id === CHAT_AGENT_ID ? skillScripts.filter((script) => script.tool && visibleNames.has(script.tool.name)).map((script) => ({ ...script, tool: visibleTools.get(script.tool!.name)! })) : skillScripts;
     const availableMcpTools = mcpTools;
     const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
-      ? [SEND_CHAT_UPDATE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
       : [SEND_CHAT_MESSAGE_TOOL];
     const skillInstructions = agent.id === CHAT_AGENT_ID
       ? chatSkillsPrompt(assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)))
@@ -1592,9 +1592,17 @@ export class AgentExecutionsService implements OnModuleInit {
     let phase: PlatformFailure['stage'] = 'start';
     try {
       if (agentId === CHAT_AGENT_ID && (call.mcpToolName === 'control_agent_instance' || (call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined))) throw new BadRequestException('Tell the owning Agent using run_agent mode=message; Chat cannot directly control child instances.');
-      if (call.toolName === 'builtin' && call.mcpToolName === 'send_chat_message') {
-        if (agentId === CHAT_AGENT_ID && asRecord(call.input)?.format === 'result') throw new BadRequestException('Write the final reply directly as assistant text.');
-        const delivered = await this.chatMessages.execute({ workspaceId, executionId, ...(agentId === CHAT_AGENT_ID ? { backgroundTaskId: latestChatBackgroundTask(this.db, workspaceId, executionId)?.id } : {}) }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
+      if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === ASK_QUESTION_TOOL.name) {
+        if (platformInputIssues(call.input, ASK_QUESTION_TOOL.inputSchema).length) throw new BadRequestException('Invalid question.');
+        const { question, options } = call.input as { question: string; options?: string[] };
+        const delivered = await this.chatMessages.execute({ workspaceId, executionId, backgroundTaskId: latestChatBackgroundTask(this.db, workspaceId, executionId)?.id },
+          { format: 'question', payload: { question, ...(options?.length ? { options } : {}) } }, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
+        const receipt = JSON.parse(delivered) as { status: string; answer?: string };
+        // The answer is the tool result; a rejected delivery keeps its receipt so the model sees the reason.
+        result = { status: 'completed', output: receipt.status === 'accepted' && typeof receipt.answer === 'string' ? receipt.answer : delivered, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && call.mcpToolName === 'send_chat_message') {
+        if (agentId === CHAT_AGENT_ID) throw new BadRequestException('Chat asks with ask_question and writes its final reply directly as assistant text.');
+        const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
         result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && (call.mcpToolName === 'discover_tools' || call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name)) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
@@ -1603,7 +1611,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const platformSkills = capturedSkills.filter((skill) => isProtectedPlatformSkillId(workspaceId, skill.id));
         const ruleContents = capturedChatRuleContents(platformSkills.flatMap((skill) => skill.files));
         const definitions = platformSkills.flatMap((skill) => Object.entries(platformToolManifest(skill.files)).filter(([path, tool]) => path.startsWith('scripts/') ? skill.files.some((file) => file.path === path && file.content.startsWith('#!')) : tool.name === 'run_host_command').map(([, tool]) => tool));
-        const catalog = [SEND_CHAT_UPDATE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...definitions];
+        const catalog = [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...definitions];
         if (call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name) {
           // Calls with input are resolved at admission into the existing builtin/script path.
           // A retained wrapper call only reads the captured Skill, without any side effect.

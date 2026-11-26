@@ -42,10 +42,12 @@ export const SEND_CHAT_MESSAGE_TOOL = sendChatMessageTool(
   'Deliver to your bound Chat without starting a turn. Choose note, structured progress, question, result or artifact.',
 );
 
-export const SEND_CHAT_UPDATE_TOOL = sendChatMessageTool(
-  ['note', 'progress', 'question', 'artifact'],
-  'Send a note, structured progress, a blocking question or an artifact. Write the final reply directly in Chat.',
-);
+/** Chat's only delivery tool: a blocking question whose tool result is the user's answer. */
+export const ASK_QUESTION_TOOL = {
+  name: 'ask_question',
+  description: 'Ask the user a blocking question and wait for the answer, which is returned as this tool result. Use only when a material choice or missing information blocks the request; supply options for discrete choices. Write the final reply directly in Chat.',
+  inputSchema: object({ question: text, options: { type: 'array', maxItems: 20, items: text } }, ['question']),
+};
 const status: Record<string, string> = { running: '执行中', waiting_for_input: '等待输入', completed: '已完成', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
 /** Full text projection of structured progress; transport budgets belong to adapters. */
 export function chatProgressText(report: ChatProgressReport, createdAt: string): string {

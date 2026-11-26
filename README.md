@@ -135,7 +135,7 @@ Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP
 
 ## Agent → Chat 投递
 
-Agent 使用 `send_chat_message` 向所属 Chat 投递 `note`、结构化 `progress`、`question`、`result` 或 `artifact`。工具由执行上下文绑定目标会话，不接受会话或执行 ID；投递仅追加 Agent 侧事件，不唤醒 Chat 模型，不伪造用户消息。`question` 与待回答记录、等待状态在同一事务中提交，回答继续原执行。
+Agent 使用 `send_chat_message` 向所属 Chat 投递 `note`、结构化 `progress`、`question`、`result` 或 `artifact`。工具由执行上下文绑定目标会话，不接受会话或执行 ID；投递仅追加 Agent 侧事件，不唤醒 Chat 模型，不伪造用户消息。`question` 与待回答记录、等待状态在同一事务中提交，回答继续原执行。Chat 自身不使用该工具：需要用户决定时调用 `ask_question`（问题和可选项），会话挂起至用户回答，答案作为工具结果返回；最终回复直接以文本输出。
 
 执行状态和派发通知仍由平台负责。默认在有实质进展时汇报、需要决定时提问、收尾时交付结果。Agent 的 `AGENT.md` 正文或 `skills/chat-delivery/SKILL.md` 可覆盖投递时机；新调用加载，运行中的调用使用快照。状态所有权、终态交付、schema 和长度限制不可覆盖。周期汇报仅作结构化兜底，不再要求模型复述；工具开始通知保留，20 秒心跳已取消。
 

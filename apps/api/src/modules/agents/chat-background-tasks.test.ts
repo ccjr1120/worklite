@@ -132,10 +132,7 @@ describe('Chat background task lifecycle', () => {
 
   it('delivers identical updates in separate jobs while keeping retries within a job idempotent', async () => {
     const input = { format: 'note', payload: { text: 'Update' }, dedupeKey: 'update' };
-    const toolReply = () => ({ ...reply(''), toolCalls: [{ toolCallId: 'send', toolName: 'send_chat_message', input }],
-      responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'send', toolName: 'send_chat_message', input }] }] });
-    gateway.generateAgentStep.mockResolvedValueOnce(toolReply()).mockResolvedValueOnce(reply('Done'))
-      .mockResolvedValueOnce(toolReply()).mockResolvedValueOnce(reply('Done'));
+    gateway.generateAgentStep.mockResolvedValueOnce(reply('Done')).mockResolvedValueOnce(reply('Done'));
     const first = await executions.create(request, 'personal', CHAT_AGENT_ID, { message: 'First task' });
     await settled(first.id);
     const channel = new ChatMessageChannelService(db);
@@ -143,7 +140,9 @@ describe('Chat background task lifecycle', () => {
     const original = await channel.send(source, input);
     expect(await channel.send(source, input)).toEqual(original);
     await executions.continue(request, 'personal', CHAT_AGENT_ID, first.id, { message: 'Second task' });
-    const done = await settled(first.id);
+    await settled(first.id);
+    await channel.send({ ...source, backgroundTaskId: tasks()[1].id }, input);
+    const done = await get(first.id);
     expect(done.status).toBe('completed');
     const updates = done.messages.filter((message) => message.agentMessage?.format === 'note');
     expect(updates.map((message) => message.content)).toEqual(['Update', 'Update']);
@@ -168,9 +167,9 @@ describe('Chat background task lifecycle', () => {
   });
 
   it('keeps question/answer and tool phases on the same background task', async () => {
-    const input = { format: 'question', payload: { question: 'Which project?', options: ['WorkLite'] } };
-    gateway.generateAgentStep.mockResolvedValueOnce({ ...reply(''), toolCalls: [{ toolCallId: 'ask', toolName: 'send_chat_message', input }],
-      responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'ask', toolName: 'send_chat_message', input }] }] }).mockResolvedValueOnce(reply('Answer received'));
+    const input = { question: 'Which project?', options: ['WorkLite'] };
+    gateway.generateAgentStep.mockResolvedValueOnce({ ...reply(''), toolCalls: [{ toolCallId: 'ask', toolName: 'ask_question', input }],
+      responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'ask', toolName: 'ask_question', input }] }] }).mockResolvedValueOnce(reply('Answer received'));
     const first = await executions.create(request, 'personal', CHAT_AGENT_ID, { message: 'Start task' });
     await vi.waitFor(async () => expect((await get(first.id)).backgroundTask?.status).toBe('waiting_for_input'));
     const waiting = await get(first.id);

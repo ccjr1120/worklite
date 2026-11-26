@@ -11,6 +11,8 @@ export const MAX_INLINE_IMAGE_BYTES = 3.5 * 1024 * 1024;
 /** Request-wide ceilings, so a conversation full of pasted images cannot grow one request without bound. */
 export const MAX_INLINE_IMAGES = 8;
 const MAX_INLINE_IMAGE_BYTES_TOTAL = 10 * 1024 * 1024;
+// Tool results that carry the user's own typed answer, so its attached images are the user's.
+const CHAT_QUESTION_TOOLS = new Set(['ask_question', 'ask_user']);
 
 /**
  * Whether a Provider protocol carries image content blocks to its upstream. The four protocols an
@@ -104,12 +106,12 @@ export async function inlineUserAttachmentImages(
       continue;
     }
     if (message.role !== 'tool') { expanded.push(message); continue; }
-    // A clarification answer reaches the model as the ask_user tool's result, which carries text
+    // A clarification answer reaches the model as the question tool's result, which carries text
     // only. The answer's images follow it as their own user message; every protocol accepts that,
     // and the Anthropic adapter merges the pair back into one user turn with the tool result first.
     expanded.push({
       role: 'tool',
-      content: message.content.map((part) => part.toolName === 'ask_user'
+      content: message.content.map((part) => CHAT_QUESTION_TOOLS.has(part.toolName)
         ? { ...part, output: { ...part.output, value: withoutImageReferences(part.output.value, loaded) || '（用户以图片作答。）' } }
         : part),
     });
@@ -120,13 +122,13 @@ export async function inlineUserAttachmentImages(
 
 /**
  * The attachment images in one message that could be the user's own. A user message is the user's
- * text; a tool message qualifies only for ask_user, whose result is the answer the user typed.
+ * text; a tool message qualifies only for a question tool (ask_question or the legacy ask_user), whose result is the answer the user typed.
  * Every other tool result is machine output, including a project task report.
  */
 function userImageIds(message: GatewayAgentMessage): string[] {
   if (message.role === 'user') return typeof message.content === 'string' ? imageIds(message.content) : [];
   if (message.role !== 'tool') return [];
-  return message.content.flatMap((part) => part.toolName === 'ask_user' ? imageIds(part.output.value) : []);
+  return message.content.flatMap((part) => CHAT_QUESTION_TOOLS.has(part.toolName) ? imageIds(part.output.value) : []);
 }
 
 function imageIds(text: string): string[] {
