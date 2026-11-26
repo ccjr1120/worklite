@@ -1,4 +1,4 @@
-import type { AgentExecutionView, AgentToolCallView } from './index.ts';
+import type { AgentExecutionView, AgentToolCallView } from './agent.ts';
 
 export type ChatSuggestion = { id: string; text: string; runIds: string[] };
 export type ChatSuggestionResponse = {
