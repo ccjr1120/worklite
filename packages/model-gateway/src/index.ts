@@ -1,6 +1,6 @@
 export { DEFAULT_CONTEXT_WINDOW, estimateModelCost, modelCatalogEntry, modelContextWindow, type ModelCatalogEntry } from './model-catalog.ts';
 export { gatewayAttributionHeaders, type GatewayCorrelation } from './attribution.ts';
-export * from './types.ts';
+export type * from './types.ts';
 export { AiSdkModelGateway, createModelGateway } from './ai-sdk-model-gateway.ts';
 export { withBudgetReminder, adaptReasoningForProvider } from './agent-messages.ts';
 export { ModelGatewayError, AgentJsonOutputError, AgentOutputTruncatedError } from './errors.ts';
