@@ -10,7 +10,7 @@
  * dependency on this workspace.
  */
 export type GatewaySurface =
-  // Chat's own model loop, including its /summarize call.
+  // Chat's own model loop.
   | 'chat'
   // The Chat-owned read-only investigation loop.
   | 'chat_investigation'

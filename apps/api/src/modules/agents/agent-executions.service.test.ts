@@ -84,7 +84,7 @@ describe('run_host_command runtime tool', () => {
 });
 
 describe('chatTurnNotificationBody', () => {
-  const message = (role: 'user' | 'assistant', content: string, kind?: 'summary_divider') => ({ id: `msg_${content}`, role, content, createdAt: '2026-01-01T00:00:00.000Z', ...(kind ? { kind } : {}) });
+  const message = (role: 'user' | 'assistant', content: string) => ({ id: `msg_${content}`, role, content, createdAt: '2026-01-01T00:00:00.000Z' });
 
   it('reports the pending question for a turn waiting on the user', () => {
     expect(chatTurnNotificationBody({ messages: [message('user', '继续')], pendingQuestion: { id: 'q1', question: '要用哪个目录？', options: [], createdAt: '' }, error: null, errorCode: null }, 'waiting_for_input')).toBe('要用哪个目录？');
@@ -95,8 +95,8 @@ describe('chatTurnNotificationBody', () => {
     expect(chatTurnNotificationBody({ messages: [], pendingQuestion: null, error: null, errorCode: 'provider' }, 'failed')).toBe('provider');
   });
 
-  it('reports the latest spoken reply for a completed turn and ignores summary dividers', () => {
-    expect(chatTurnNotificationBody({ messages: [message('user', '改一下首页'), message('assistant', '已经改好了'), message('assistant', '对话已总结', 'summary_divider')], pendingQuestion: null, error: null, errorCode: null }, 'completed')).toBe('已经改好了');
+  it('reports the latest spoken reply for a completed turn', () => {
+    expect(chatTurnNotificationBody({ messages: [message('user', '改一下首页'), message('assistant', '已经改好了')], pendingQuestion: null, error: null, errorCode: null }, 'completed')).toBe('已经改好了');
   });
 
   it('falls back to the request when the completed turn spoke no reply', () => {

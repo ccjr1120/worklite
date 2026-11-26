@@ -155,16 +155,6 @@ export type WorkflowAgentLoopResult = {
   text: string;
 };
 
-export type StreamTextRequest = {
-  candidates: readonly ModelCandidate[];
-  systemPrompt?: string;
-  messages: readonly GatewayMessage[];
-  temperature?: number;
-  maxOutputTokens?: number;
-  correlation?: GatewayCorrelation;
-  abortSignal?: AbortSignal;
-};
-
 export type ModelUsage = {
   inputTokens: number | null;
   outputTokens: number | null;
@@ -180,13 +170,7 @@ export type ModelResult = {
   finishReason: string | null;
 };
 
-export type ModelStream = {
-  textStream: AsyncIterable<string>;
-  result: Promise<ModelResult>;
-};
-
 export interface ModelGateway {
-  streamText(request: StreamTextRequest): ModelStream;
   generateAgentStep(request: GenerateAgentStepRequest): Promise<AgentStepResult>;
   runWorkflowAgent(request: RunWorkflowAgentRequest): Promise<WorkflowAgentLoopResult>;
 }

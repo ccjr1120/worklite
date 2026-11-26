@@ -28,7 +28,7 @@ function callTimestamp(call: AgentToolCallView, userTimesBySecond: Map<number, n
   return candidates.length ? candidates[candidates.length - 1] : created;
 }
 
-const hiddenMessage = (message: AgentExecutionMessage) => message.agentMessage?.format === 'progress' || Boolean(message.progressReport) || message.kind === 'summary_divider';
+const hiddenMessage = (message: AgentExecutionMessage) => message.agentMessage?.format === 'progress' || Boolean(message.progressReport);
 
 function buildRows(execution: ChatStreamExecution | null, notices: TerminalNotice[], receipts: ChatConversationView['pendingReceipts']): Row[] {
   const rows: Row[] = [];

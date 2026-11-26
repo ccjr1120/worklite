@@ -37,7 +37,6 @@ export function SettingsDialog({ open, section, onOpenChange, onSectionChange }:
   const [modelParameters, setModelParameters] = useState<ModelParameters>({});
   const [saving, setSaving] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
-  const [summarizePrompt, setSummarizePrompt] = useState('');
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [notificationSound, setNotificationSound] = useState(CHAT_TURN_NOTIFICATION_DEFAULT_SOUND);
   const [skillIds, setSkillIds] = useState<string[]>([]);
@@ -49,14 +48,13 @@ export function SettingsDialog({ open, section, onOpenChange, onSectionChange }:
     setSelection(agent.providerId && agent.model ? `${agent.providerId}::${agent.model}` : '');
     setModelParameters(agent.modelParameters ?? {});
     setSystemPrompt(agent.systemPrompt ?? '');
-    setSummarizePrompt(agent.chatConfiguration?.summarizePrompt ?? '');
     setNotificationsEnabled(agent.chatConfiguration?.turnNotificationsEnabled ?? true);
     setNotificationSound(agent.chatConfiguration?.turnNotificationSound ?? CHAT_TURN_NOTIFICATION_DEFAULT_SOUND);
     setSkillIds(agent.chatConfiguration?.skillIds ?? []);
   }
   useEffect(reset, [agentQuery.data]);
 
-  const save = async (next: { selection?: string; prompt?: string; summarize?: string; skillIds?: string[]; notifications?: { enabled: boolean; sound: string }; modelParameters?: ModelParameters } = {}) => {
+  const save = async (next: { selection?: string; prompt?: string; skillIds?: string[]; notifications?: { enabled: boolean; sound: string }; modelParameters?: ModelParameters } = {}) => {
     if (saving) return;
     const value = next.selection ?? selection;
     const separator = value.indexOf('::');
@@ -68,7 +66,7 @@ export function SettingsDialog({ open, section, onOpenChange, onSectionChange }:
         providerId: separator >= 0 ? value.slice(0, separator) : null,
         model: separator >= 0 ? value.slice(separator + 2) : '',
         modelParameters: next.modelParameters ?? modelParameters,
-        systemPrompt: next.prompt ?? systemPrompt, summarizePrompt: next.summarize ?? summarizePrompt,
+        systemPrompt: next.prompt ?? systemPrompt,
         expectedConfigurationRevision: agentQuery.data?.chatConfiguration?.revision,
         turnNotificationsEnabled: notifications.enabled, turnNotificationSound: notifications.sound,
         ...(next.skillIds === undefined ? {} : { skillIds: next.skillIds }),
@@ -111,7 +109,6 @@ export function SettingsDialog({ open, section, onOpenChange, onSectionChange }:
                 selection={selection}
                 onSelectionChange={(value) => { setSelection(value); setModelParameters({}); void save({ selection: value, modelParameters: {} }); }}
                 systemPrompt={systemPrompt} onPromptChange={setSystemPrompt} onPromptSave={() => { if (systemPrompt !== (agentQuery.data?.systemPrompt ?? '')) void save(); }}
-                summarizePrompt={summarizePrompt} onSummarizePromptChange={setSummarizePrompt} onSummarizePromptSave={() => { if (summarizePrompt !== (agentQuery.data?.chatConfiguration?.summarizePrompt ?? '')) void save(); }}
                 turnNotificationsEnabled={notificationsEnabled} turnNotificationSound={notificationSound}
                 onTurnNotificationsChange={(enabled, sound) => { setNotificationsEnabled(enabled); setNotificationSound(sound); void save({ notifications: { enabled, sound } }); }}
                 saving={saving} error={error} loading={agentQuery.isLoading}

@@ -389,9 +389,6 @@ export type StoredAgentDisplayMessage = {
   createdAt: string;
   replyDurationMs?: number;
   progressReport?: import('@worklite/contracts').ChatProgressReport;
-  // A summary divider marks where a /summarize compressed the model context; its content
-  // retains the generated summary so a later summarize can build on it.
-  kind?: 'summary_divider';
   /** The model's visible reasoning for the step that produced this assistant message. */
   reasoning?: string;
 };
@@ -444,8 +441,6 @@ export const chatConfigurations = sqliteTable('chat_bot_configurations', {
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
   revision: integer('revision').notNull(),
   extensionPrompt: text('extension_prompt').notNull().default(''),
-  // Custom /summarize prompt; an empty string falls back to the built-in default at summarize time.
-  summarizePrompt: text('summarize_prompt').notNull().default(''),
   // macOS host notification for a settled Chat conversation turn. An empty sound name delivers silently;
   // both are ignored on every non-darwin host.
   turnNotificationsEnabled: integer('turn_notifications_enabled', { mode: 'boolean' }).notNull().default(true),

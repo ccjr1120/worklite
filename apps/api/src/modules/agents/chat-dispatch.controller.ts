@@ -48,8 +48,6 @@ export class ChatDispatchController {
     return this.executions.terminateConversation(request, 'personal', id);
   }
 
-  @Post('conversations/:id/summarize')
-  summarize(@Req() request: Request, @Param('id') id: string) { return this.conversations.summarize(request, id); }
 
 
   @Post('dispatch')

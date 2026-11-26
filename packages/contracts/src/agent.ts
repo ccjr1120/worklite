@@ -30,7 +30,7 @@ export type AgentView = {
   collaboration?: AgentCollaboration | null;
   /** Execution choice for user-managed Agents; omitted for Chat. */
   runtime?: AgentRuntimeConfiguration;
-  chatConfiguration?: { revision: number; summarizePrompt: string; turnNotificationsEnabled: boolean; turnNotificationSound: string; skillIds: string[] };
+  chatConfiguration?: { revision: number; turnNotificationsEnabled: boolean; turnNotificationSound: string; skillIds: string[] };
   id: string;
   workspaceSlug: string;
   kind: 'system' | 'custom';
@@ -99,9 +99,6 @@ export type AgentExecutionMessage = {
   /** Elapsed wall time from the triggering user input to this reply. */
   replyDurationMs?: number;
   progressReport?: ChatProgressReport;
-  // A summary divider marks where a /summarize compressed the model context; it is a
-  // transcript marker persisted among the display messages, not a spoken message.
-  kind?: 'summary_divider';
   /** The model's visible reasoning (thinking) for the step that produced this message. */
   reasoning?: string;
 };
@@ -380,8 +377,6 @@ export type CreateAgentVersionRequest = Record<string, never>;
 
 export type UpdateAgentRequest = Partial<CreateAgentRequest> & {
   providerId?: string | null;
-  // Custom prompt for /summarize; an omitted key keeps it, an empty string restores the built-in default.
-  summarizePrompt?: string;
   // macOS host notification for a settled Chat conversation turn, and its system sound name; an
   // empty sound name delivers the notification silently.
   turnNotificationsEnabled?: boolean;
