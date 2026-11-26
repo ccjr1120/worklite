@@ -878,21 +878,25 @@ function ChatWorkspace() {
   const visiblePendingAnswer = waitingForInput ? pendingAnswer : null;
   const lastEntry = timeline[timeline.length - 1];
   const showWorkingInLastTurn = running && lastEntry?.kind === 'assistant';
-  const allExecutionCandidates: ExecutionCandidate[] = timeline.flatMap((entry): ExecutionCandidate[] => entry.kind === 'task'
-    ? [{ id: entry.submission.id, kind: 'submission', submission: entry.submission }]
-    : entry.kind === 'agentInvocation' && entry.call.agentInvocation
-      ? [{ id: entry.call.id, kind: 'agent', invocation: entry.call.agentInvocation }]
-      : entry.kind === 'assistant'
-        ? entry.segments.flatMap((segment): ExecutionCandidate[] => segment.kind === 'tool' && segment.item.projectTask ? [{ id: segment.item.projectTask.id, kind: 'project', task: segment.item.projectTask }] : [])
-        : []);
+  const transferredAgentFailures = visibleExecution?.transferredAgentFailures;
+  const runningTasks = useMemo(() => {
+    const allExecutionCandidates: ExecutionCandidate[] = timeline.flatMap((entry): ExecutionCandidate[] => entry.kind === 'task'
+      ? [{ id: entry.submission.id, kind: 'submission', submission: entry.submission }]
+      : entry.kind === 'agentInvocation' && entry.call.agentInvocation
+        ? [{ id: entry.call.id, kind: 'agent', invocation: entry.call.agentInvocation }]
+        : entry.kind === 'assistant'
+          ? entry.segments.flatMap((segment): ExecutionCandidate[] => segment.kind === 'tool' && segment.item.projectTask ? [{ id: segment.item.projectTask.id, kind: 'project', task: segment.item.projectTask }] : [])
+          : []);
 
-  for (const invocation of visibleExecution?.transferredAgentFailures ?? []) {
-    allExecutionCandidates.push({ id: `transferred:${invocation.runId}`, kind: 'agent', invocation });
-  }
+    for (const invocation of transferredAgentFailures ?? []) {
+      allExecutionCandidates.push({ id: `transferred:${invocation.runId}`, kind: 'agent', invocation });
+    }
 
-  // A follow-up wakes the same instance; list its latest task only.
-  const latestAgentTasks = new Map(allExecutionCandidates.flatMap((candidate) => candidate.kind === 'agent' ? [[candidate.invocation.runId, candidate.id] as const] : []));
-  const taskCandidates = allExecutionCandidates.filter((candidate) => candidate.kind !== 'agent' || latestAgentTasks.get(candidate.invocation.runId) === candidate.id);
+    // A follow-up wakes the same instance; list its latest task only.
+    const latestAgentTasks = new Map(allExecutionCandidates.flatMap((candidate) => candidate.kind === 'agent' ? [[candidate.invocation.runId, candidate.id] as const] : []));
+    const candidates = allExecutionCandidates.filter((candidate) => candidate.kind !== 'agent' || latestAgentTasks.get(candidate.invocation.runId) === candidate.id);
+    return <RunningTasks key={selectedConversationId ?? 'new'} candidates={candidates} />;
+  }, [timeline, transferredAgentFailures, selectedConversationId]);
 
   // The header badge reports server aggregate conversation state. A submission the server has
   // not accepted yet is reported by the Send control, not as a running execution.
@@ -929,7 +933,7 @@ function ChatWorkspace() {
         <aside aria-label={t('assistant:history.title')} className="flex min-h-0 w-28 shrink-0 flex-col border-r border-border sm:w-56 lg:w-64">
           <h2 className="flex h-14 shrink-0 items-center border-b border-border px-3 text-sm font-semibold md:px-5">{t('assistant:history.title')}</h2>
           <div className="min-h-24 flex-1 overflow-hidden"><ConversationList selectedId={selectedConversationId} onSelect={selectConversation} variant="sidebar" /></div>
-          <RunningTasks key={selectedConversationId ?? 'new'} candidates={taskCandidates} />
+          {runningTasks}
         </aside>
         <section ref={chatSurfaceRef} className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={t('assistant:title')}>
             <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3 md:px-5">

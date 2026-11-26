@@ -1,14 +1,14 @@
-import { Streamdown, type Components, type UrlTransform } from 'streamdown';
+import { defaultUrlTransform, Streamdown, type Components, type UrlTransform } from 'streamdown';
 import 'streamdown/styles.css';
 import { cn } from '@/lib/utils';
 import { MarkdownImage } from './markdown-image';
 
-type StreamingMarkdownViewProps = {
+export type StreamingMarkdownViewProps = {
   content: string;
   streaming?: boolean;
   className?: string;
   components?: Components;
-  urlTransform?: UrlTransform;
+  createUrlTransform?: (defaultTransform: UrlTransform) => UrlTransform;
 };
 
 function StreamingMarkdownView({
@@ -16,7 +16,7 @@ function StreamingMarkdownView({
   streaming = false,
   className,
   components,
-  urlTransform,
+  createUrlTransform,
 }: StreamingMarkdownViewProps) {
   // Callers can replace any element, but an omitted image component must still
   // resolve to the shared attachment-aware renderer.
@@ -31,7 +31,7 @@ function StreamingMarkdownView({
       dir="auto"
       controls={{ code: { copy: true }, table: { copy: true } }}
       components={resolvedComponents}
-      urlTransform={urlTransform}
+      urlTransform={createUrlTransform?.(defaultUrlTransform)}
       className={cn(
         'min-w-0 break-words text-sm leading-6',
         '[&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0',
