@@ -2511,6 +2511,8 @@ export interface ChatCoder {
   currentActivity?: { phase: 'model' | 'tool'; toolName?: string };
   conversationId: string | null;
   conversationTitle: string;
+  /** Creation time of the execution or project task. Older servers may omit it. */
+  createdAt?: string;
   updatedAt: string;
 }
 export interface TransferChatCoderRequest {

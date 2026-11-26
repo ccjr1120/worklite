@@ -19,10 +19,12 @@ export function executionAgents(view) {
       const update = progress.get(run.runId);
       agents.set(run.runId, { id: run.runId, name: run.agentName, status,
         stage: update?.stage || run.phase, progress: update?.progress, task: run.task, error: run.error,
-        model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity, finishedAt: run.finishedAt });
+        model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity,
+        createdAt: run.createdAt ?? call.createdAt, finishedAt: run.finishedAt });
     } else if (task && (activeStatuses.has(task.status) || terminalStatuses.has(task.status))) {
       agents.set(task.id, { id: task.id, name: ({ codex: 'Codex', claude: 'Claude Code' })[task.executor] || 'Coder',
-        model: task.launch?.model || task.model, status: task.status, stage: task.stage, progress: task.progressText, task: task.goal, error: task.error, finishedAt: task.updatedAt });
+        model: task.launch?.model || task.model, status: task.status, stage: task.stage, progress: task.progressText, task: task.goal, error: task.error,
+        createdAt: task.createdAt, finishedAt: task.updatedAt });
     }
   }
   return [...agents.values()];

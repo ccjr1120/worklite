@@ -19,7 +19,7 @@ function accumulateTokens(previous: number | undefined, phase: string, total: un
 /** Workspace discovery over the existing execution/task owners; no separate coder registry. */
 export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
   const executions = db.select({ id: agentExecutions.id, agentId: agentExecutions.agentId, conversationId: agentExecutions.conversationId,
-    name: agents.name, status: agentExecutions.status, error: agentExecutions.error, stage: agentExecutions.phase, updatedAt: agentExecutions.updatedAt,
+    name: agents.name, status: agentExecutions.status, error: agentExecutions.error, stage: agentExecutions.phase, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
     task: sql<string>`coalesce(json_extract(${displayMessagesColumn}, '$[0].content'), '')` })
     .from(agentExecutions).innerJoin(agents, eq(agents.id, agentExecutions.agentId))
     .where(and(eq(agentExecutions.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID))).orderBy(desc(agentExecutions.updatedAt)).all();
@@ -76,10 +76,11 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     const totalTokens = sessions.has(row.id) ? totals.get(row.id) : usage?.totalTokens;
     const activity = invocation?.metadata.currentActivity as ChatCoder['currentActivity'];
     return { ...row, kind: 'execution', ...(progress ? { progress: progress.progress, stage: progress.stage || row.stage } : {}), ...(model ? { model } : {}),
-      ...(typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0 ? { totalTokens } : {}), conversationTitle: conversations.get(row.conversationId ?? '') ?? '', updatedAt: row.updatedAt.toISOString(),
+      ...(typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0 ? { totalTokens } : {}), conversationTitle: conversations.get(row.conversationId ?? '') ?? '',
+      createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
       ...(row.status === 'running' ? { currentActivity: runtime ? runtimeCurrentActivity(runtime) ?? undefined : tools.length ? { phase: 'tool', toolName: tools.map((call) => call.tool || call.name).join(', ') } : activity } : {}) };
   });
-  const tasks = db.select({ id: chatProjectTasks.id, conversationId: chatProjectTasks.executionId, task: chatProjectTasks.goal, model: chatProjectTasks.model, activities: projectTaskColumns.activities, status: chatProjectTasks.status, error: chatProjectTasks.error, updatedAt: chatProjectTasks.updatedAt })
+  const tasks = db.select({ id: chatProjectTasks.id, conversationId: chatProjectTasks.executionId, task: chatProjectTasks.goal, model: chatProjectTasks.model, activities: projectTaskColumns.activities, status: chatProjectTasks.status, error: chatProjectTasks.error, createdAt: chatProjectTasks.createdAt, updatedAt: chatProjectTasks.updatedAt })
     .from(chatProjectTasks).where(eq(chatProjectTasks.workspaceId, workspaceId)).orderBy(desc(chatProjectTasks.updatedAt)).all();
   for (const task of tasks) {
     const { activities: recorded, ...row } = task;
@@ -96,7 +97,7 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     result.push({ ...row, kind: 'project_task', name: 'Coder', agentId: null, stage: currentActivity?.phase === 'tool' ? 'working' : deriveTaskStage({ status: task.status, activities: recorded }),
       ...(typeof progress === 'string' ? { progress } : {}), ...(totalTokens !== undefined ? { totalTokens } : {}),
       ...(currentActivity ? { currentActivity } : {}),
-      conversationTitle: conversations.get(task.conversationId) ?? '', updatedAt: task.updatedAt.toISOString() });
+      conversationTitle: conversations.get(task.conversationId) ?? '', createdAt: task.createdAt.toISOString(), updatedAt: task.updatedAt.toISOString() });
   }
   return result.sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
 }

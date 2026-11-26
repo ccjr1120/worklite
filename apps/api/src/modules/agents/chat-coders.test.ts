@@ -28,9 +28,12 @@ describe('workspace coders and transfer', () => {
   it('lists global executions with authoritative owner/state and excludes Chat and foreign workspaces', () => {
     db.insert(workspaces).values({ id: 'foreign', slug: 'foreign', name: 'Foreign' }).run();
     db.insert(agentExecutions).values({ id: 'foreign', workspaceId: 'foreign', agentId: 'developer', status: 'running' }).run();
-    expect(listChatCoders(db, workspaceId)).toMatchObject([{ id: 'coder', conversationId: 'source', conversationTitle: 'source chat', status: 'running', task: 'Fix the bug' }]);
+    const createdAt = new Date('2026-11-26T00:00:00Z'), updatedAt = new Date('2026-11-26T00:01:00Z');
+    db.update(agentExecutions).set({ createdAt, updatedAt }).where(eq(agentExecutions.id, 'coder')).run();
+    expect(listChatCoders(db, workspaceId)).toMatchObject([{ id: 'coder', conversationId: 'source', conversationTitle: 'source chat', status: 'running', task: 'Fix the bug',
+      createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString() }]);
     transfer();
-    expect(listChatCoders(db, workspaceId)).toMatchObject([{ id: 'coder', conversationId: 'target', conversationTitle: 'target chat', status: 'running' }]);
+    expect(listChatCoders(db, workspaceId)).toMatchObject([{ id: 'coder', conversationId: 'target', conversationTitle: 'target chat', status: 'running', createdAt: createdAt.toISOString() }]);
   });
 
   it('keeps history and running execution, reroutes messages/progress/results and conversation activity', async () => {
@@ -120,13 +123,14 @@ describe('workspace coders and transfer', () => {
 
   it('moves legacy project-task ownership without moving launch calls and invalidates old subscriptions', async () => {
     db.insert(agentToolCalls).values({ id: 'legacy', workspaceId, agentId: CHAT_AGENT_ID, executionId: 'source', toolCallId: 'legacy', toolName: 'builtin', mcpToolName: 'project_task', workingDirectory: '', status: 'completed' }).run();
-    db.insert(chatProjectTasks).values({ id: 'legacy', workspaceId, executionId: 'source', goal: 'Legacy task', projectDirectory: '/project', model: 'model', snapshot: {} as never, status: 'running' }).run();
+    const createdAt = new Date('2026-11-26T00:00:00Z');
+    db.insert(chatProjectTasks).values({ id: 'legacy', workspaceId, executionId: 'source', goal: 'Legacy task', projectDirectory: '/project', model: 'model', snapshot: {} as never, status: 'running', createdAt }).run();
     db.insert(chatProjectTaskSubscriptions).values({ id: 'old-sub', workspaceId, taskId: 'legacy', subscriberExecutionId: 'source' }).run();
     db.update(chatProjectTasks).set({ activities: [
       { phase: 'codex.usage', usage: { totalTokens: 120 } }, { phase: 'codex.usage', usage: { totalTokens: 120 } },
       { phase: 'codex.item_started', itemId: 'cmd', itemType: 'commandExecution', summary: 'bun test', text: '验证中' },
     ] }).where(eq(chatProjectTasks.id, 'legacy')).run();
-    expect(listChatCoders(db, workspaceId).find((item) => item.id === 'legacy')).toMatchObject({ kind: 'project_task', conversationId: 'source', model: 'model', totalTokens: 120, stage: 'working', progress: '验证中', currentActivity: { phase: 'tool', toolName: 'bun test' } });
+    expect(listChatCoders(db, workspaceId).find((item) => item.id === 'legacy')).toMatchObject({ kind: 'project_task', conversationId: 'source', model: 'model', totalTokens: 120, stage: 'working', progress: '验证中', currentActivity: { phase: 'tool', toolName: 'bun test' }, createdAt: createdAt.toISOString() });
     transfer('legacy', 'target', 'source', 'project_task');
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'legacy')).get()?.executionId).toBe('source');
     expect(db.select().from(chatProjectTasks).get()?.executionId).toBe('target');

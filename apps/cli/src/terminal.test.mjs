@@ -1,4 +1,4 @@
-import { test, expect } from 'bun:test';
+import { test, expect, spyOn } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1064,6 +1064,26 @@ test('global coders retain progress across conversation reset and show owners in
   expect(ui.agentRows.size).toBe(0); expect(ui.selectedAgentId).toBeUndefined();
 }, { width: 120, height: 24 }));
 
+test('running task snapshots refresh elapsed time and reported tokens on the muted second line', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
+  const started = Date.parse('2026-11-26T00:00:00Z');
+  const clock = spyOn(Date, 'now').mockReturnValue(started + 59_000);
+  try {
+    const task = { id: 'live', kind: 'execution', name: 'Coder', task: 'Run checks', status: 'running',
+      createdAt: new Date(started).toISOString(), progress: 'Checking' };
+    ui.setCoders([task]); await flush();
+    const row = ui.agentRows.get('live');
+    expect(taskColumn(captureCharFrame()).slice(row.title.y, row.title.y + 2)).toEqual(['● Coder: Run checks', '  59s · — tokens · Checking']);
+    expect(captureSpans().lines[row.detail.y].spans.find((span) => span.text.includes('— tokens')).fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
+
+    clock.mockReturnValue(started + 61_000);
+    ui.setCoders([{ ...task, totalTokens: 0 }]); await flush();
+    expect(ui.agentRows.get('live')).toBe(row);
+    expect(row.detail.plainText).toBe('1m 1s · 0 tokens · Checking');
+    ui.setCoders([{ ...task, totalTokens: 12345 }]); await flush();
+    expect(row.detail.plainText).toBe('1m 1s · 12.3k tokens · Che...');
+  } finally { clock.mockRestore(); }
+}, { width: 160, height: 24 }));
+
 
 test('wide global panel selects on the left, places details beside chat and preserves editor through refresh and folding', () => screen(async ({ ui, mockMouse, mockInput, resize, flush, captureCharFrame }) => {
   const coders = Array.from({ length: 18 }, (_, i) => ({ id: `coder-${i}`, kind: 'execution', name: `Coder ${i}`, task: `任务 ${i}`, status: 'running', stage: 'skill', progress: '正在验证', model: `model-${i}`, totalTokens: 12345 + i, currentActivity: { phase: 'tool', toolName: 'exec_command' }, conversationTitle: '所属对话' }));
@@ -1074,7 +1094,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(ui.agentList.x + ui.agentList.width).toBeLessThanOrEqual(ui.agentDetailScroll.x);
   expect(ui.agentDetailScroll.x + ui.agentDetailScroll.width).toBeLessThan(ui.chat.x);
   for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
-  expect(taskColumn(captureCharFrame())[row.detail.y]).toBe('  正在验证');
+  expect(taskColumn(captureCharFrame())[row.detail.y]).toBe('  12.3k tokens · 正在验证');
   expect(captureCharFrame()).toContain('Model model-0'); expect(captureCharFrame()).toContain('Token 12,345');
   await mockMouse.click(row.line.x + 3, row.line.y); await flush();
   expect(ui.selectedAgentId).toBe('coder-1'); expect(captureCharFrame()).toContain('Model model-1');

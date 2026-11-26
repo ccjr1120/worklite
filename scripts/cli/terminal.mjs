@@ -25,7 +25,7 @@ export const SPLIT_COMMANDS = {
 export const terminalText = (value) => stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n')).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/\r\n?/g, '\n');
 
 const tokenCount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
-const formatTokens = (count) => count < 1_000 ? tokenCount.format(count) : `${tokenCount.format(count / 1_000)}k`;
+export const formatTokens = (count) => count < 1_000 ? tokenCount.format(count) : `${tokenCount.format(count / 1_000)}k`;
 
 export function chatTokenText(usage) {
   const input = usage?.inputTokens ?? 0;

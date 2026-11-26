@@ -4,7 +4,7 @@ import {
   createClipboard, createHostClipboard, createRendererClipboardAdapter, decodePasteBytes, stripAnsiSequences,
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
-import { chatTokenText, COMMANDS, SPLIT_COMMANDS, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { chatTokenText, COMMANDS, SPLIT_COMMANDS, formatTokens, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { chatToolActivity, coderTranscript, groupToolCalls, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
@@ -28,6 +28,13 @@ const segmenter = new Intl.Segmenter();
 const singleLine = (value) => terminalText(value || '').replace(/\s+/g, ' ').trim();
 const taskTitle = (agent) => [singleLine(agent.name), singleLine(agent.task)].filter(Boolean).join(': ') || singleLine(agent.id);
 const stringWidth = (value) => globalThis.Bun.stringWidth(value);
+
+function taskElapsedText(createdAt, now) {
+  const started = Date.parse(createdAt);
+  if (!Number.isFinite(started)) return '';
+  const seconds = Math.max(0, Math.floor((now - started) / 1_000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
 
 function takeCells(value, width) {
   let head = '', used = 0;
@@ -998,6 +1005,7 @@ export class OpenTuiTerminal extends ChatPane {
       if (ids.has(id)) continue;
       this.agentScroll.remove(row.box); row.box.destroyRecursively(); this.agentRows.delete(id);
     }
+    const now = Date.now();
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
@@ -1011,8 +1019,12 @@ export class OpenTuiTerminal extends ChatPane {
         box.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectAgent(agent.id); } };
       }
       const tool = agent.currentActivity?.phase === 'tool' && singleLine(agent.currentActivity.toolName);
+      const elapsed = taskElapsedText(agent.createdAt, now);
+      const tokens = Number.isSafeInteger(agent.totalTokens) && agent.totalTokens >= 0
+        ? `${formatTokens(agent.totalTokens)} tokens` : elapsed && '— tokens';
+      const progress = singleLine(agent.progress) || (tool ? `Running ${tool}` : '');
       row.rawTitle = taskTitle(agent);
-      row.rawDetail = singleLine(agent.progress) || (tool ? `Running ${tool}` : '');
+      row.rawDetail = [elapsed, tokens, progress].filter(Boolean).join(' · ');
       const color = agent.status !== 'running' ? '#d5a9eb'
         : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
       row.dot.fg = this.noColor ? c.text : color;
