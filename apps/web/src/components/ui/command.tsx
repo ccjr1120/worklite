@@ -88,7 +88,6 @@ function CommandSeparator({ className, ...props }: ComponentProps<typeof Command
 }
 
 export {
-  Command,
   CommandDialog,
   CommandEmpty,
   CommandGroup,
