@@ -9,10 +9,10 @@ import { ChatInvestigationService } from './chat-investigation.service';
 import { localSkillId } from '../skills/local-skill-source';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
-const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn(), runWorkflowAgent: vi.fn() }));
+const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), runWorkflowAgent: vi.fn() }));
 vi.mock('@worklite/model-gateway', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@worklite/model-gateway')>()),
-  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep, streamText: gateway.streamText, runWorkflowAgent: gateway.runWorkflowAgent }),
+  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep, runWorkflowAgent: gateway.runWorkflowAgent }),
 }));
 
 const WORKSPACE_ID = 'workspace_personal';
@@ -26,7 +26,6 @@ afterEach(() => {
   for (const directory of tempDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
   vi.restoreAllMocks();
   gateway.generateAgentStep.mockReset();
-  gateway.streamText.mockReset();
   gateway.runWorkflowAgent.mockReset();
 });
 
@@ -454,7 +453,6 @@ describe('native Chat context and truncated calls', () => {
     gateway.generateAgentStep.mockResolvedValue(done);
     await advance(service);
     expect(db.select(agentExecutionColumns).from(agentExecutions).get()).toMatchObject({ status: 'completed', modelMessages: original });
-    expect(gateway.streamText).not.toHaveBeenCalled();
     expect(gateway.generateAgentStep.mock.calls[0][0]).toMatchObject({ messages: original });
     expect(gateway.generateAgentStep.mock.calls[0][0].onContextCheckpoint).toBeUndefined();
     expect(db.select().from(agentCapabilityResults).all()).toEqual([]);
@@ -468,7 +466,6 @@ describe('native Chat context and truncated calls', () => {
     await advance(service);
     expect(db.select(agentExecutionColumns).from(agentExecutions).get()).toMatchObject({ status: 'failed', modelMessages: original });
     expect(gateway.generateAgentStep).toHaveBeenCalledOnce();
-    expect(gateway.streamText).not.toHaveBeenCalled();
     expect(db.select().from(agentCapabilityResults).all()).toEqual([]);
   });
 

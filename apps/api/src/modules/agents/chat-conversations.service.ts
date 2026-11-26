@@ -6,7 +6,7 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from '@nes
 import { and, desc, eq, isNull, lt, lte, sql, type SQL } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import type { Request } from 'express';
-import { CHAT_AGENT_ID, type AgentExecutionEventData, type AgentExecutionView, type ChatConversationList, type ChatConversationRecords, type ChatConversation, type ChatConversationView } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type AgentExecutionEventData, type ChatConversationList, type ChatConversationRecords, type ChatConversation, type ChatConversationView } from '@worklite/contracts';
 
 import { channelReceipts, channelReceiptCount, submissionViews } from '../connections/chat-channel-records';
 import { DATABASE } from '../../infrastructure/database.module';
@@ -148,10 +148,6 @@ export class ChatConversationsService {
     return readChatBackgroundProgress(this.db, workspace.id, id, taskId);
   }
 
-  async summarize(request: Request, id: string): Promise<AgentExecutionView> {
-    await this.get(request, id);
-    throw new BadRequestException('对话压缩已停用，原始历史保持不变。');
-  }
 
 }
 

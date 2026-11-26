@@ -12,7 +12,7 @@ import { platformInputIssues } from './platform-failure';
 import { ChatConversationsService } from './chat-conversations.service';
 import { WorkspaceService } from '../teams/teams.service';
 
-const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn() }));
+const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn() }));
 vi.mock('@worklite/model-gateway', async (original) => ({
   ...(await original<typeof import('@worklite/model-gateway')>()), createModelGateway: () => gateway,
 }));
@@ -264,19 +264,6 @@ describe('Chat', () => {
     expect(runtime.executeTurn).not.toHaveBeenCalled();
   });
 
-  it('rejects manual compression without modifying history', async () => {
-    const { workspace, resources, runtime } = await setup();
-    gateway.generateAgentStep.mockResolvedValue(reply('Original reply'));
-    const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
-    await settled(first.id);
-    gateway.streamText.mockReturnValue({ result: Promise.resolve({ text: 'Retained summary' }) });
-    const conversations = new ChatConversationsService(db, workspace, executions, resources as never);
-    const before = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.modelMessages;
-    await expect(conversations.summarize(request, first.id)).rejects.toThrow('对话压缩已停用');
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!.modelMessages).toEqual(before);
-    expect(gateway.streamText).not.toHaveBeenCalled();
-    expect(runtime.executeTurn).not.toHaveBeenCalled();
-  });
 });
 
 

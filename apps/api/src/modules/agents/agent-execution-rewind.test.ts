@@ -3,10 +3,10 @@ import { agentExecutionColumns, agentExecutions, agentToolCalls, createDb, initi
 import { AgentExecutionsService } from './agent-executions.service';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
-const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn() }));
+const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn() }));
 vi.mock('@worklite/model-gateway', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@worklite/model-gateway')>()),
-  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep, streamText: gateway.streamText }),
+  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep }),
 }));
 
 const WORKSPACE_ID = 'workspace_personal';

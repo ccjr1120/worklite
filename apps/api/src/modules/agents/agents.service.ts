@@ -66,7 +66,7 @@ export class AgentsService {
     const view = this.toView(row.agent, workspaceSlug, row.agent.providerId ? gatewayNames.get(row.agent.providerId) ?? null : null, assignments);
     if (agentId === CHAT_AGENT_ID) {
       const [configuration] = await this.db.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, team.id)).orderBy(desc(chatConfigurations.revision)).limit(1);
-      if (configuration) view.chatConfiguration = { revision: configuration.revision, summarizePrompt: configuration.summarizePrompt, turnNotificationsEnabled: configuration.turnNotificationsEnabled, turnNotificationSound: configuration.turnNotificationSound, skillIds: configuration.skillIds };
+      if (configuration) view.chatConfiguration = { revision: configuration.revision, turnNotificationsEnabled: configuration.turnNotificationsEnabled, turnNotificationSound: configuration.turnNotificationSound, skillIds: configuration.skillIds };
     }
     if (row.agent.kind === 'custom' && row.agent.collaboration?.subAgentIds.length) {
       view.subAgents = await Promise.all(row.agent.collaboration.subAgentIds.map((id) => this.get(request, workspaceSlug, id, row.agent.id)));
@@ -119,7 +119,7 @@ export class AgentsService {
 
       const isChat = existing.id === CHAT_AGENT_ID;
         // Chat Skills are captured from its revisioned configuration. User MCP servers remain unavailable to Chat.
-        const fields = ['providerId', 'model', 'modelParameters', ...(isChat ? ['skillIds', 'systemPrompt', 'summarizePrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'expectedConfigurationRevision'] : ['mcpServerIds'])];
+        const fields = ['providerId', 'model', 'modelParameters', ...(isChat ? ['skillIds', 'systemPrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'expectedConfigurationRevision'] : ['mcpServerIds'])];
         if (isChat && 'mcpServerIds' in input) throw new BadRequestException('Chat does not accept user MCP server selections.');
       if (Object.keys(input).some((key) => !fields.includes(key))) throw new BadRequestException('Unsupported Chat configuration field.');
       const modelParameters = this.parameters(input.modelParameters === undefined ? existing.modelParameters : input.modelParameters);
@@ -129,7 +129,6 @@ export class AgentsService {
       if (provider && requestedModel && !provider.models.includes(requestedModel)) throw new BadRequestException('The selected model is not configured for this provider.');
       const model = provider ? requestedModel || provider.models[0] || '' : isChat || existing.runtime.kind === 'native' ? '' : requestedModel;
       if (input.systemPrompt !== undefined && (typeof input.systemPrompt !== 'string' || !input.systemPrompt.trim())) throw new BadRequestException('A system prompt must be non-empty text.');
-      if (input.summarizePrompt !== undefined && typeof input.summarizePrompt !== 'string') throw new BadRequestException('A summarize prompt must be text.');
       if (input.turnNotificationsEnabled !== undefined && typeof input.turnNotificationsEnabled !== 'boolean') throw new BadRequestException('The conversation notification switch must be true or false.');
       // A sound name reaches the macOS notification command as a quoted literal; only the names macOS
       // accepts are stored, and an empty name means a silent notification.
@@ -146,7 +145,6 @@ export class AgentsService {
         }
         if (isChat) transaction.insert(chatConfigurations).values({
           workspaceId: team.id, revision: (previous?.revision ?? 0) + 1,
-          summarizePrompt: input.summarizePrompt === undefined ? previous?.summarizePrompt ?? '' : input.summarizePrompt,
           turnNotificationsEnabled: input.turnNotificationsEnabled ?? previous?.turnNotificationsEnabled ?? true,
           turnNotificationSound: input.turnNotificationSound === undefined ? previous?.turnNotificationSound ?? CHAT_TURN_NOTIFICATION_DEFAULT_SOUND : input.turnNotificationSound.trim(),
           providerId: nextProviderId ?? null, model, modelParameters,

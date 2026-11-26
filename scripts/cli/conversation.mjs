@@ -91,7 +91,7 @@ export class Transcript {
       message = { ...message, replyDurationMs: old.replyDurationMs };
     }
     this.messages.set(message.id, message); this.persisted.add(message.id);
-    if (silent || message.kind === 'summary_divider') { this.rendered.set(message.id, content); return; }
+    if (silent) { this.rendered.set(message.id, content); return; }
     this.render(message);
     const changed = !wasPersisted || old?.replyDurationMs !== message.replyDurationMs || old?.content !== content;
     if (this.onReplyComplete && changed && content.trim() && !this.hidden.has(message.id)) {
@@ -120,7 +120,7 @@ export class Transcript {
     }
   }
   finish() { if (this.lastId) this.onBoundary(); this.lastId = null; }
-  assistantMessages() { return [...this.messages.values()].filter((message) => message.role === 'assistant' && message.kind !== 'summary_divider' && !this.hidden.has(message.id)); }
+  assistantMessages() { return [...this.messages.values()].filter((message) => message.role === 'assistant' && !this.hidden.has(message.id)); }
 }
 
 export class Conversation {

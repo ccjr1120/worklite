@@ -11,7 +11,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const props = () => ({
   providers: [], skills: [], selectedSkillIds: [], onSkillIdsChange: vi.fn(), skillsLoading: false, skillsLoadFailed: false,
-  selection: '', onSelectionChange: vi.fn(), systemPrompt: '', onPromptChange: vi.fn(), onPromptSave: vi.fn(), summarizePrompt: '', onSummarizePromptChange: vi.fn(), onSummarizePromptSave: vi.fn(),
+  selection: '', onSelectionChange: vi.fn(), systemPrompt: '', onPromptChange: vi.fn(), onPromptSave: vi.fn(),
   turnNotificationsEnabled: false, turnNotificationSound: '', onTurnNotificationsChange: vi.fn(), saving: false, loading: false, error: '', loadFailed: false, providersLoading: false, providersLoadFailed: false, onReload: vi.fn(),
 });
 

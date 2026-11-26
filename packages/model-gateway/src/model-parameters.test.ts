@@ -47,15 +47,11 @@ describe('parameters selected at each model use site', () => {
     expect(bodies[0]).not.toHaveProperty('service_tier');
   });
 
-  it('also applies parameters to summaries and the managed tool loop', async () => {
+  it('also applies parameters to the managed tool loop', async () => {
     const bodies = capture();
     const candidate: ModelCandidate = { provider: { id: 'p', adapter: 'openai', operation: 'responses', apiKey: 'key' }, model: 'model', modelParameters: parameters };
-    const stream = createModelGateway().streamText({ candidates: [candidate], systemPrompt: 'Summarize.', messages: [{ role: 'user', content: 'Conversation' }] });
-    await stream.result.catch(() => undefined);
-    expect(bodies[0]).toMatchObject({ reasoning: { effort: 'high' }, service_tier: 'fast' });
-    const count = bodies.length;
     await createModelGateway().runWorkflowAgent({ candidates: [candidate], systemPrompt: 'Help.', initialUserContent: 'Hello', skillScripts: [], mcpTools: [], maxToolRounds: 0, executeTool: async () => ({ type: 'text', value: '' }) }).catch(() => undefined);
-    expect(bodies[count]).toMatchObject({ reasoning: { effort: 'high' }, service_tier: 'fast' });
+    expect(bodies[0]).toMatchObject({ reasoning: { effort: 'high' }, service_tier: 'fast' });
   });
 
   it('preserves arbitrary System One parameters and rejects transport overrides', () => {

@@ -8,7 +8,6 @@ import {
   NoOutputGeneratedError,
   Output,
   type PrepareStepFunction,
-  streamText,
   tool,
   type ToolExecutionEndEvent,
   ToolLoopAgent,
@@ -21,10 +20,8 @@ import type {
   GenerateAgentStepRequest,
   ModelCandidate,
   ModelGateway,
-  ModelStream,
   ModelUsage,
   RunWorkflowAgentRequest,
-  StreamTextRequest,
   WorkflowAgentLoopResult,
   WorkflowAgentToolCall,
   WorkflowAgentToolResult,
@@ -32,7 +29,6 @@ import type {
 import { defaultMaxOutputTokens, isResponsesProvider, resolveModel } from './provider.ts';
 import {
   normalizeResponseMessages,
-  toModelMessages,
   toSdkMessages,
   trimAgentMessages,
   withBudgetReminder,
@@ -53,36 +49,6 @@ import {
 import { extractJsonText } from './json-utils.ts';
 
 export class AiSdkModelGateway implements ModelGateway {
-  streamText(request: StreamTextRequest): ModelStream {
-    // No fallback loop here by design, not by omission: ModelStream hands back a synchronous
-    // textStream before any provider failure can occur, so switching candidates after a failed
-    // attempt would mean buffering the whole stream before yielding the first chunk (the
-    // withWorkflowAgentStreamTransport approach), defeating the point of streaming. streamText's
-    // only caller today (Chat's /summarize) resolves exactly one model, so only the first
-    // candidate is attempted; a future caller that needs fallback here should get a buffered
-    // variant rather than bolting a loop onto this streaming path.
-    const first = request.candidates[0]!;
-    const model = resolveModel(first.provider, first.model, request.correlation, first.modelParameters);
-    const messages = toModelMessages(request.messages);
-    const result = streamText({
-      model,
-      system: request.systemPrompt,
-      messages,
-      temperature: request.temperature,
-      maxOutputTokens: request.maxOutputTokens,
-      abortSignal: request.abortSignal,
-    });
-
-    return {
-      textStream: result.textStream,
-      result: Promise.all([result.text, result.usage, result.finishReason]).then(([text, usage, finishReason]) => ({
-        text,
-        usage: normalizeUsage(usage),
-        finishReason,
-      })),
-    };
-  }
-
   async generateAgentStep(request: GenerateAgentStepRequest): Promise<AgentStepResult> {
     const genericScripts = request.skillScripts.filter((script) => !script.tool);
     const typedScripts = new Map(request.skillScripts.flatMap((script) => script.tool ? [[script.tool.name, script] as const] : []));

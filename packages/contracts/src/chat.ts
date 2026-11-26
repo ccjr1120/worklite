@@ -139,8 +139,6 @@ export type ChatConversationRecords = {
   deliveries: Array<{ id: string; messageId: string | null }>;
 };
 
-export type SummarizeChatConversationResponse = AgentExecutionView;
-
 // Single source for Chat memory categories and their prompt-injection behavior;
 // the API, platform tools and Web management surface all derive from this declaration.
 export const CHAT_MEMORY_CATEGORIES = ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'] as const;

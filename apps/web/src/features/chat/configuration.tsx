@@ -23,9 +23,6 @@ type ConfigurationProps = {
   systemPrompt: string;
   onPromptChange: (text: string) => void;
   onPromptSave: () => void;
-  summarizePrompt: string;
-  onSummarizePromptChange: (text: string) => void;
-  onSummarizePromptSave: () => void;
   turnNotificationsEnabled: boolean;
   turnNotificationSound: string;
   onTurnNotificationsChange: (enabled: boolean, sound: string) => void;

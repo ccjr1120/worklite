@@ -147,7 +147,7 @@ export class AgentHistoryService {
       if (!row) {
         const messages = this.db.select({ messages: agentExecutions.displayMessages }).from(agentExecutions).where(and(eq(agentExecutions.id, item.executionId), eq(agentExecutions.workspaceId, workspaceId))).get()?.messages ?? [];
         for (const message of messages) {
-          if (message.role !== 'assistant' || message.kind === 'summary_divider' || message.agentMessage) continue;
+          if (message.role !== 'assistant' || message.agentMessage) continue;
           if (message.reasoning) timeline.push({ at: Date.parse(message.createdAt), activity: { id: `${message.id}:reasoning`, kind: 'reasoning', text: message.reasoning } });
           if (message.content) timeline.push({ at: Date.parse(message.createdAt), activity: { id: message.id, kind: 'message', text: message.content } });
         }

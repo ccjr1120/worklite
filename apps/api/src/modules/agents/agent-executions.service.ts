@@ -2301,7 +2301,7 @@ function normalizeUserMessage(input: unknown): string {
 export function chatTurnNotificationBody(view: Pick<AgentExecutionView, 'messages' | 'pendingQuestion' | 'error' | 'errorCode'>, settled: 'completed' | 'failed' | 'waiting_for_input'): string {
   if (settled === 'waiting_for_input') return view.pendingQuestion?.question?.trim() || 'Chat 正在等待你的回答。';
   if (settled === 'failed') return view.error?.trim() || view.errorCode?.trim() || 'Chat 对话执行失败。';
-  const spoken = view.messages.filter((message) => message.kind !== 'summary_divider' && message.content.trim());
+  const spoken = view.messages.filter((message) => message.content.trim());
   const latest = [...spoken].reverse().find((message) => message.role === 'assistant') ?? spoken.at(-1);
   return latest?.content.trim() || 'Chat 已完成这一轮对话。';
 }
