@@ -13,7 +13,7 @@ export const chatSkill: PlatformSkillModule = {
     systemPrompt: toolString('The single Chat system prompt; replaces the current prompt.'),
     turnNotificationsEnabled: { type: 'boolean', description: 'Post a macOS system notification on the WorkLite host when a Chat conversation turn completes, fails or waits for user input. Enabled by default; it has no effect on a non-macOS host.' },
     turnNotificationSound: { type: 'string', description: 'System sound name for that notification (Glass, Ping, Hero, Submarine, Blow, Bottle, Frog, Funk, Morse, Pop, Purr, Sosumi, Tink); an empty string notifies silently.' },
-    providerId: { type: ['string', 'null'], description: 'Provider id from inspect_workspace, or null for the default.' },
+    providerId: { type: ['string', 'null'], description: 'Provider id from query_platform /portkey-gateway/providers, or null for the default.' },
     model: toolString('Model id offered by the selected Provider.'),
     skillIds: toolStrings('Full replacement list of Skill ids for Chat; every id must exist in this workspace and be valid. Omit to keep the current list.'),
   }, ['expectedConfigurationRevision'])],

@@ -14,9 +14,34 @@ const TOOL_SUMMARIES: Record<string, string> = {
   delete_agent: 'Delete an Agent and its descendants.',
 };
 
+const CHAT_PLATFORM_MODULES = [
+  { name: 'workspace', description: 'Inspect workspace resources and manage shared Skills and MCP servers.', packages: ['worklite-workspace', 'worklite-skills', 'worklite-mcp-servers'] },
+  { name: 'providers', description: 'Configure model providers and add or discover models.', packages: ['worklite-providers'] },
+  { name: 'chat', description: 'Read or change Chat settings and manage conversations.', packages: ['worklite-chat'] },
+  { name: 'projects', description: 'Find local projects and manage aliases.', packages: ['worklite-projects'] },
+  { name: 'artifacts', description: 'Register existing local files and images.', packages: ['worklite-artifacts'] },
+  { name: 'memory', description: 'Search and manage durable workspace memories.', packages: ['worklite-memory'] },
+  { name: 'publishing', description: 'Read and revise WeChat drafts and illustrations.', packages: ['worklite-publishing'] },
+  { name: 'deployment', description: 'Propose, deploy and inspect WorkLite releases.', packages: ['worklite-deployment'] },
+  { name: 'settings', description: 'Change appearance or open WorkLite pages.', packages: ['worklite-settings'] },
+];
+
+type ChatToolSummary = Pick<GatewayToolDefinition, 'name' | 'description'>;
+
+export function chatPlatformToolModules(scripts: readonly { skillName: string; tool: GatewayToolDefinition }[]) {
+  return CHAT_PLATFORM_MODULES.flatMap(({ name, description, packages }) => {
+    const tools = scripts.filter((script) => packages.includes(script.skillName)).map((script) => script.tool);
+    return tools.length ? [{ name, description, tools }] : [];
+  });
+}
+
+export function isChatPlatformToolModule(name: string | undefined): boolean {
+  return CHAT_PLATFORM_MODULES.some((module) => module.name === name);
+}
+
 export const LOAD_CHAT_TOOL: GatewayToolDefinition = {
   name: 'load_tool',
-  description: 'Load one listed tool’s parameters by exact name. Call the selected tool in the next step. Load independent tools together with separate calls.',
+  description: 'Open a listed module to see its operations, or load a tool by exact name to get its parameters for the next step. Load independent tools in parallel.',
   executionMode: 'parallel',
   inputSchema: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string', minLength: 1 } } },
 };
@@ -38,7 +63,9 @@ function workspaceSkillSummaries(skills: readonly ChatSkill[]) {
   });
 }
 
-export function chatToolLoader(tools: readonly GatewayToolDefinition[], skills: readonly ChatSkill[]): GatewayToolDefinition {
+export function chatToolLoader(
+  tools: readonly GatewayToolDefinition[], skills: readonly ChatSkill[], modules: readonly ChatToolSummary[] = [],
+): GatewayToolDefinition {
   const options = tools.map(({ name, description }) => {
     const summary = TOOL_SUMMARIES[name] ?? description.split('. ', 1)[0];
     if (summary.length <= 85) return `${name}: ${summary}`;
@@ -46,6 +73,7 @@ export function chatToolLoader(tools: readonly GatewayToolDefinition[], skills: 
     const wordEnd = prefix.lastIndexOf(' ');
     return `${name}: ${wordEnd > 0 ? prefix.slice(0, wordEnd) : prefix}…`;
   });
+  if (modules.length) options.unshift('Platform modules:\n' + modules.map(({ name, description }) => `${name}: ${description}`).join('\n'));
   if (skills.length) {
     const summaries = workspaceSkillSummaries(skills).map(({ name, description }) => [name, description]);
     options.push('Assigned Skills accessible with read_skill [name, description]: ' + JSON.stringify(summaries));
@@ -78,7 +106,7 @@ export function chatToolHistory(messages: readonly StoredAgentModelMessage[], se
   const latestAssistant = messages.at(-2);
   const latestCalls = !settled && latestResult?.role === 'tool' && latestAssistant?.role === 'assistant'
     ? latestAssistant.content.filter(isToolCall) : [];
-  const latestLoads = latestCalls.every((call) => call.toolName === LOAD_CHAT_TOOL.name) ? latestCalls : [];
+  const latestLoads = latestCalls.filter((call) => call.toolName === LOAD_CHAT_TOOL.name);
   const keep = new Set(latestLoads.map((call) => call.toolCallId));
   const succeeded = new Set(latestResult?.role === 'tool'
     ? latestResult.content.filter((part) => part.output.type === 'text').map((part) => part.toolCallId) : []);

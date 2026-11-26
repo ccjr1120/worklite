@@ -78,7 +78,7 @@ describe('split platform read Skills', () => {
     expect(JSON.parse(result.stdout).data.body).toEqual([{ id: 'artifact' }]);
   });
 
-  it.each(['/portkey-gateway/providers', '/chat/conversations/aex_chat'])('keeps configuration read %s', (path) => {
+  it.each(['/portkey-gateway/providers', '/chat/conversations/aex_chat', '/platform/snapshot', '/skills', '/mcp-servers'])('keeps configuration read %s', (path) => {
     const result = run('query_platform', { path }, { id: 'value' });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });

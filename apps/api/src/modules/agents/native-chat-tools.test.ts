@@ -36,10 +36,20 @@ describe('Chat tool schema selection', () => {
   });
 
   it('handles parallel loads and leaves actual calls and their result pairs intact', () => {
-    const load = assistant(call('yes', 'load_tool', { name: 'inspect_workspace' }), call('no', 'load_tool', { name: 'unknown' }));
+    const load = assistant(call('yes', 'load_tool', { name: 'query_platform' }), call('no', 'load_tool', { name: 'unknown' }));
     const receipts = results(result('yes', 'load_tool'), result('no', 'load_tool', false));
-    expect([...chatToolHistory([user, load, receipts]).loaded]).toEqual(['inspect_workspace']);
-    const execution = [assistant(call('inspect', 'inspect_workspace', {}), call('read', 'read_background_progress', {})), results(result('inspect', 'inspect_workspace'), result('read', 'read_background_progress'))];
+    expect([...chatToolHistory([user, load, receipts]).loaded]).toEqual(['query_platform']);
+    const execution = [assistant(call('inspect', 'query_platform', { path: '/skills' }), call('read', 'read_background_progress', {})), results(result('inspect', 'query_platform'), result('read', 'read_background_progress'))];
     expect(chatToolHistory([user, load, receipts, ...execution]).history).toEqual([user, ...execution]);
+  });
+
+  it('keeps the latest module lookup when a batch also returns a real tool result', () => {
+    const old = [assistant(call('previous', 'load_tool', { name: 'read_background_progress' })), results(result('previous', 'load_tool'))];
+    const mixedCall = assistant(call('progress', 'read_background_progress', {}), call('module', 'load_tool', { name: 'workspace' }));
+    const mixedResults = results(result('progress', 'read_background_progress'), result('module', 'load_tool'));
+    expect(chatToolHistory([user, ...old, mixedCall, mixedResults])).toEqual({
+      history: [user, mixedCall, mixedResults],
+      loaded: new Set(['workspace']),
+    });
   });
 });

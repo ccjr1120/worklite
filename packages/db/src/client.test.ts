@@ -199,7 +199,7 @@ describe('initializeDatabase restart recovery', () => {
       workspaceId: 'workspace_personal',
       agentId: 'agt_system_helper_chat',
       modelMessages: [
-        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'inspect_workspace', input: {} }] },
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'read_background_progress', input: {} }] },
       ],
       displayMessages: [],
     }).run();
@@ -210,7 +210,7 @@ describe('initializeDatabase restart recovery', () => {
       agentId: 'agt_system_helper_chat',
       toolCallId: 'call_restart_test',
       toolName: 'builtin',
-      mcpToolName: 'inspect_workspace',
+      mcpToolName: 'read_background_progress',
       workingDirectory: '/',
       arguments: [],
       packageFiles: [],
@@ -229,13 +229,13 @@ describe('initializeDatabase restart recovery', () => {
     expect(recoveredCall.resultAppended).toBe(true);
     expect(recoveredCall.output).toBe('The API restarted before this Agent tool execution completed.');
     expect(recoveredExecution.modelMessages).toEqual([
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'inspect_workspace', input: {} }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'read_background_progress', input: {} }] },
       {
         role: 'tool',
         content: [{
           type: 'tool-result',
           toolCallId: 'call_restart_test',
-          toolName: 'inspect_workspace',
+          toolName: 'read_background_progress',
           output: { type: 'error-text', value: 'The API restarted before this Agent tool execution completed. Outcome unknown; inspect effects before retrying.' },
         }],
       },
@@ -394,7 +394,7 @@ describe('initializeDatabase restart recovery', () => {
     expect(tools['scripts/query-platform.mjs'].inputSchema.required).toEqual(['path']);
     expect(tools['scripts/query-platform.mjs'].inputSchema.properties.method.enum).toEqual(['GET']);
     expect(ruleReferences()).toContain('query_platform');
-    expect(ruleReferences()).toContain('query_platform');
+    expect(ruleReferences()).toContain('/platform/snapshot for a workspace overview');
   });
 
   it('publishes the general Chat terminal tool and its split from project tasks', async () => {

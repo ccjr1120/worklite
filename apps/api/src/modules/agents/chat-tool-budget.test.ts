@@ -555,16 +555,51 @@ describe('native Chat tools', () => {
     expect(names(first)).toEqual(['load_tool']);
     expect(names(gateway.generateAgentStep.mock.calls[1][0])).toEqual(['run_host_command']);
     expect(names(gateway.generateAgentStep.mock.calls[3][0])).toEqual(['delete_agent']);
-    expect(skillChoices(first, 'load_tool')).toContain('create_provider:');
-    expect(skillChoices(first, 'load_tool')).toContain('search_memories: Search saved facts and preferences by keyword');
-    expect(skillChoices(first, 'load_tool')).toContain('list_memories: Read one saved memory or list all only on request');
-    expect(skillChoices(first, 'load_tool')).toContain('save_memory: Save a durable user-stated preference, fact or correction');
+    expect(skillChoices(first, 'load_tool')).toContain('providers: Configure model providers');
+    expect(skillChoices(first, 'load_tool')).toContain('memory: Search and manage durable workspace memories');
+    expect(skillChoices(first, 'load_tool')).not.toMatch(/create_provider|search_memories|list_memories|save_memory|delete_memory/);
     expect(first.systemPrompt).not.toMatch(/read_background_progress|investigate_chat|ask_question|create_provider|search_memories/);
     for (const [request] of gateway.generateAgentStep.mock.calls) expect(request.systemPrompt).not.toContain('Captured modular Agent rules.');
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[4][0].messages)).not.toContain('load_tool');
   });
 
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
+
+  it('expands just the selected module before exposing one operation and drops both lookups after execution', async () => {
+    const { db, service } = await setup(0);
+    const modules = captureModules(db);
+    const workspace = modules.find((module) => module.name === 'worklite-workspace')!;
+    const manifest = JSON.parse(workspace.files.find((file) => file.path === 'scripts/tools.json')!.content);
+    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
+    const execute = internal.executeToolCall.bind(internal);
+    vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
+      const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, String(args[5]))).get()!;
+      if (call.mcpToolName !== 'query_platform') return execute(...args);
+      db.update(agentToolCalls).set({ status: 'completed', output: 'Requested workspace data.' }).where(eq(agentToolCalls.id, call.id)).run();
+    });
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('open_workspace', 'load_tool', { name: 'workspace' }))
+      .mockResolvedValueOnce(step('load_query', 'load_tool', { name: 'query_platform' }))
+      .mockResolvedValueOnce(step('query', 'query_platform', { path: '/platform/snapshot' }))
+      .mockResolvedValueOnce(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    const [initial, expanded, selected, after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
+    expect(names(initial)).toEqual(['load_tool']);
+    const directory = skillChoices(initial, 'load_tool')!;
+    expect(directory.split('\n').slice(1, 10).map((line) => line.split(':')[0])).toEqual(['workspace', 'providers', 'chat', 'projects', 'artifacts', 'memory', 'publishing', 'deployment', 'settings']);
+    expect(directory).not.toMatch(/query_platform|create_provider|create_mcp_server/);
+    expect(names(expanded)).toEqual(['load_tool']);
+    const options = skillChoices(expanded, 'load_tool')!;
+    expect(options.split('\n').map((line) => line.split(':')[0]).sort()).toEqual(['create_mcp_server', 'create_skill', 'delete_mcp_server', 'query_platform']);
+    expect(JSON.stringify(expanded.messages)).toContain('open_workspace');
+    expect(names(selected)).toEqual(['query_platform']);
+    expect(selected.skillScripts[0].tool).toEqual(manifest['scripts/query-platform.mjs']);
+    expect(JSON.stringify(selected.messages)).not.toContain('open_workspace');
+    expect(JSON.stringify(selected.messages)).toContain('load_query');
+    expect(JSON.stringify(after.messages)).not.toContain('load_tool');
+    expect(JSON.stringify(after.messages)).toContain('Requested workspace data.');
+  });
 
   it('does not let Chat deliver notes through the Agent delivery tool', async () => {
     const { db, service } = await setup(0);
@@ -664,7 +699,8 @@ describe('native Chat tools', () => {
     expect(names(first)).toEqual(['load_tool']);
     expect(names(first)).not.toContain('upload_local_images');
     expect(first.systemPrompt).not.toContain('upload_local_images');
-    expect(skillChoices(first, 'load_tool')).toContain('upload_local_images: Register existing local images');
+    expect(skillChoices(first, 'load_tool')).toContain('workspace: Inspect workspace resources');
+    expect(skillChoices(first, 'load_tool')).not.toContain('upload_local_images');
     expect(skillChoices(first, 'load_tool')).not.toContain('Existing absolute image path on the API host');
     const manifest = JSON.parse(files.find((file) => file.path === 'scripts/tools.json')!.content);
     expect(first.systemPrompt.length).toBeLessThan(JSON.stringify(Object.values(manifest)).length / 3);
@@ -842,7 +878,7 @@ describe('native Chat tools', () => {
       expect(names(request)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
       expect(names(request)).not.toContain('upload_local_images');
       expect(request.systemPrompt).not.toContain('upload_local_images');
-      expect(skillChoices(request, 'load_tool')).toContain('upload_local_images: Register existing local images');
+      expect(skillChoices(request, 'load_tool')).not.toContain('upload_local_images');
     }
     expect(db.select().from(agentToolCalls).all()).toEqual([]);
   });

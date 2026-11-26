@@ -12,7 +12,7 @@ import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
 import { ASK_QUESTION_TOOL, SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatToolHistory, chatToolLoader, chatToolLoadName, chatWorkspaceSkillTool } from './native-chat-tools';
+import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatPlatformToolModules, chatToolHistory, chatToolLoader, chatToolLoadName, chatWorkspaceSkillTool, isChatPlatformToolModule } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -976,15 +976,19 @@ export class AgentExecutionsService implements OnModuleInit {
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
     const chatPlatformScripts = new Map(agent.id === CHAT_AGENT_ID ? skillScripts.flatMap((script) =>
       script.tool ? [[script.tool.name, { ...script, tool: script.tool }] as const] : []) : []);
-    const availableSkillScripts = agent.id === CHAT_AGENT_ID ? [...chatPlatformScripts.values()] : skillScripts;
+    const platformScripts = [...chatPlatformScripts.values()];
+    const availableSkillScripts = agent.id === CHAT_AGENT_ID ? platformScripts : skillScripts;
     const availableMcpTools = mcpTools;
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
-    const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
+    const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
       ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT,
         ...(hostCommandTool ? [hostCommandTool] : []), ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [SEND_CHAT_MESSAGE_TOOL];
+    const platformModules = chatPlatformToolModules(platformScripts);
+    const groupedToolNames = new Set(platformModules.flatMap((module) => module.tools.map((tool) => tool.name)));
     const chatToolCatalog = agent.id === CHAT_AGENT_ID
-      ? new Set([...builtinToolDefinitions.map((tool) => tool.name), ...chatPlatformScripts.keys()]) : new Set<string>();
+      ? new Set([...builtinToolDefinitions.map((tool) => tool.name), ...chatPlatformScripts.keys(), ...platformModules.map((module) => module.name)])
+      : new Set<string>();
     const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = (agent.id === CHAT_AGENT_ID ? [] : availableSkillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
@@ -1060,11 +1064,16 @@ export class AgentExecutionsService implements OnModuleInit {
       const toolHistory = agent.id === CHAT_AGENT_ID ? chatToolHistory(modelMessagesBeforeInference) : undefined;
       const loadedTools = toolHistory?.loaded;
       const modelScripts = loadedTools ? availableSkillScripts.filter((script) => script.tool && loadedTools.has(script.tool.name)) : availableSkillScripts;
-      const modelBuiltins = loadedTools
-        ? loadedTools.size
-          ? builtinToolDefinitions.filter((tool) => loadedTools.has(tool.name))
-          : [chatToolLoader([...builtinToolDefinitions, ...[...chatPlatformScripts.values()].map((script) => script.tool)], userSkills)]
-        : builtinToolDefinitions;
+      const modelBuiltins = loadedTools ? builtinToolDefinitions.filter((tool) => loadedTools.has(tool.name)) : builtinToolDefinitions;
+      if (loadedTools) {
+        const moduleTools = platformModules.filter((module) => loadedTools.has(module.name)).flatMap((module) => module.tools);
+        if (moduleTools.length) {
+          modelBuiltins.push(chatToolLoader(moduleTools, []));
+        } else if (!modelScripts.length && !modelBuiltins.length) {
+          const ungrouped = platformScripts.filter((script) => !groupedToolNames.has(script.tool.name)).map((script) => script.tool);
+          modelBuiltins.push(chatToolLoader([...builtinToolDefinitions, ...ungrouped], userSkills, platformModules));
+        }
+      }
       const requestMessages = (toolHistory?.history ?? modelMessagesBeforeInference).map((message) => message.role === 'user' && message.displayMessageId
         ? { role: 'user' as const, content: message.content } : message);
       const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(requestMessages, diagnosticCalls));
@@ -1192,7 +1201,7 @@ export class AgentExecutionsService implements OnModuleInit {
               failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', { fields });
               rejection = JSON.stringify(failure);
             } else if (loadingTool && !chatToolCatalog.has(chatToolLoadName(modelCall.input) ?? '')) {
-              failure = platformFailure('admission', 'TOOL_UNKNOWN', 'not_started', { evidence: { reason: 'Select a name listed in load_tool.' } });
+              failure = platformFailure('admission', 'TOOL_UNKNOWN', 'not_started', { evidence: { reason: 'Select an available module or tool by exact name.' } });
               rejection = JSON.stringify(failure);
             }
           }
@@ -1367,7 +1376,10 @@ export class AgentExecutionsService implements OnModuleInit {
         const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
         result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === LOAD_CHAT_TOOL.name) {
-        result = { status: 'completed', output: 'Parameters loaded. Call the selected tool now.', result: null, exitCode: null, commandExecutionId: null };
+        const output = isChatPlatformToolModule(chatToolLoadName(call.input))
+          ? 'Module opened. Use load_tool to select one of its listed operations.'
+          : 'Parameters loaded. Call the selected tool now.';
+        result = { status: 'completed', output, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_CHAT_SKILL.name) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
