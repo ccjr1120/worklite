@@ -9,6 +9,7 @@ import { ChatInvestigationService } from './chat-investigation.service';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { localSkillId } from '../skills/local-skill-source';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
+import * as webSearch from '../web-search/tavily-search';
 
 const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), runWorkflowAgent: vi.fn() }));
 vi.mock('@worklite/model-gateway', async (importOriginal) => ({
@@ -505,6 +506,34 @@ describe('native Chat tools', () => {
     db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills } }).run();
     return skills;
   }
+
+  it('keeps the built-in web search schema on demand and saves only the search call and result', async () => {
+    const { db, service } = await setup(0);
+    captureModules(db);
+    const results = [{ title: 'Node.js docs', url: 'https://nodejs.org/api/globals.html', excerpt: 'AbortSignal' }];
+    const search = vi.spyOn(webSearch, 'searchWeb').mockResolvedValue({ results });
+    const query = 'Node.js AbortSignal';
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('load_search', 'load_tool', { name: 'web_search' }))
+      .mockResolvedValueOnce(step('search_web', 'web_search', { query }))
+      .mockResolvedValueOnce(done);
+
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+
+    const [initial, selected, after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
+    expect(names(initial)).toEqual(['load_tool']);
+    expect(skillChoices(initial, 'load_tool')).toContain('web_search: Search the public web');
+    expect(skillChoices(initial, 'load_tool')).not.toMatch(/read_skill|tavily|"query"/);
+    expect(names(selected)).toEqual(['web_search']);
+    expect(selected.builtinTools[0].inputSchema.required).toEqual(['query']);
+    expect(search).toHaveBeenCalledExactlyOnceWith(query, expect.any(AbortSignal));
+    const history = JSON.stringify(after.messages);
+    expect(history).not.toContain('load_search');
+    expect(history).toContain('search_web');
+    expect(history).toContain(results[0]!.url);
+    expect(JSON.stringify(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages)).not.toContain('load_search');
+  });
 
   it('automatically captures every protected module and excludes a user-root namesake', async () => {
     const { db, service } = await setup(0);

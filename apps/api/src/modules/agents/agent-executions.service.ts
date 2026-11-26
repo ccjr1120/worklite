@@ -13,6 +13,7 @@ import { ASK_QUESTION_TOOL, SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
 import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatPlatformToolModules, chatToolHistory, chatToolLoader, chatToolLoadName, chatWorkspaceSkillTool, isChatPlatformToolModule } from './native-chat-tools';
+import { WEB_SEARCH_TOOL, searchWeb } from '../web-search/tavily-search';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -981,7 +982,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableMcpTools = mcpTools;
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
-      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT,
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, WEB_SEARCH_TOOL,
         ...(hostCommandTool ? [hostCommandTool] : []), ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [SEND_CHAT_MESSAGE_TOOL];
     const platformModules = chatPlatformToolModules(platformScripts);
@@ -1380,6 +1381,10 @@ export class AgentExecutionsService implements OnModuleInit {
           ? 'Module opened. Use load_tool to select one of its listed operations.'
           : 'Parameters loaded. Call the selected tool now.';
         result = { status: 'completed', output, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === WEB_SEARCH_TOOL.name) {
+        const { query } = call.input as { query: string };
+        const output = await searchWeb(query, this.activeNativeBatches.get(executionId)?.signal);
+        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_CHAT_SKILL.name) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
@@ -1488,7 +1493,9 @@ export class AgentExecutionsService implements OnModuleInit {
     } catch (error) {
       this.activeMcpRequests.delete(callId);
       const systemCode = asRecord(error)?.code;
-      failure = platformFailure(commandExecutionId ? 'execution' : phase, commandExecutionId ? 'PLATFORM_EXECUTION_INTERRUPTED' : 'PLATFORM_START_FAILED', !commandExecutionId && (error instanceof BadRequestException || error instanceof ConflictException) ? 'not_started' : 'unknown', { evidence: { exceptionType: error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name) ? error.name : 'Unknown', systemCode: typeof systemCode === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/.test(systemCode) ? systemCode : null, ...(error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException ? { message: error.message } : {}) } });
+      const safeMessage = error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
+        || (call.toolName === 'builtin' && call.mcpToolName === WEB_SEARCH_TOOL.name && error instanceof ServiceUnavailableException);
+      failure = platformFailure(commandExecutionId ? 'execution' : phase, commandExecutionId ? 'PLATFORM_EXECUTION_INTERRUPTED' : 'PLATFORM_START_FAILED', !commandExecutionId && (error instanceof BadRequestException || error instanceof ConflictException) ? 'not_started' : 'unknown', { evidence: { exceptionType: error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name) ? error.name : 'Unknown', systemCode: typeof systemCode === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/.test(systemCode) ? systemCode : null, ...(safeMessage ? { message: error.message } : {}) } });
       result = { status: 'failed', output: error instanceof BadRequestException || error instanceof ConflictException || error instanceof ServiceUnavailableException ? error.message : 'Host execution could not be started.', result: null, exitCode: null, commandExecutionId };
     }
     if (failure) result.output = JSON.stringify({ failure, commandExecutionId: result.commandExecutionId });
