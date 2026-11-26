@@ -589,7 +589,9 @@ test('Chat groups adjacent tools, shows compact usage beside the model, and keep
   expect(ui.toolGroupsByCallId.get(call.id)).toBe(group);
   expect(frame).toContain('● shell · Completed');
   expect(frame).toContain('rg readme');
-  expect(frame).toContain('2 tools');
+  expect(frame).toMatch(/● shell · Completed +2 tools/);
+  expect(frame).toMatch(/rg readme\s*\n\s*\n/);
+  expect(frame).toMatch(/● lookup · Completed +1 tool\n/);
   expect(frame).not.toContain('read_doc');
   expect(frame).toContain('● lookup · Completed');
   expect(frame.match(/Took 2.5 s/g)).toHaveLength(1);
@@ -1265,13 +1267,14 @@ test('running agent detail groups tools in three rows and preserves sanitized Ma
   const toolFrame = () => captureCharFrame().split('\n').slice(tool.box.y, tool.box.y + 3)
     .map((line) => line.slice(tool.box.x, tool.box.x + tool.box.width).trim());
   expect(tool.box.height).toBe(3);
-  expect(toolFrame()).toEqual(['● commandExecution · Running', expect.stringMatching(/^pnpm test/), expect.stringMatching(/^\S.* +2 tools$/)]);
+  expect(toolFrame()).toEqual([expect.stringMatching(/^● commandExecution · Running +2 tools$/), expect.stringMatching(/^pnpm test/), expect.stringMatching(/^\S/)]);
+  expect(toolFrame()[2]).not.toContain('tools');
   resize(220, 40); await flush();
   expect(tool.box.height).toBe(3);
-  expect(toolFrame()[2]).toMatch(/^\S.* +2 tools$/);
+  expect(toolFrame()[0]).toMatch(/^● commandExecution · Running +2 tools$/);
+  expect(toolFrame()[2]).toMatch(/fifteen$/);
   resize(140, 40); await flush();
-  expect(toolFrame()[0]).toMatch(/^● .* · Running$/);
-  expect(toolFrame()[2]).toMatch(/2 tools$/);
+  expect(toolFrame()[0]).toMatch(/^● .* · Running +2 tools$/);
   resize(200, 40); await flush();
   detail.run.activities[3].status = 'completed';
   ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);

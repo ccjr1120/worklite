@@ -149,7 +149,7 @@ export class ChatTerminal {
     const { title, summary } = toolTranscript(entry);
     const cleanTitle = terminalText(title).replace(/\s+/g, ' ').trim();
     const count = `${entry.count} ${entry.count === 1 ? 'tool' : 'tools'}`;
-    this.print([cleanTitle, summary && `  ${summary}`, `  ${count}`].filter(Boolean).join('\n'));
+    this.print([`${cleanTitle} · ${count}`, summary && `  ${summary}`].filter(Boolean).join('\n'));
   }
   setExecution(view) {
     if (view?.status !== 'running') this.flushTools();

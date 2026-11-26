@@ -53,13 +53,13 @@ function truncateEnd(value, width) {
   return `${takeCells(value, width - 3).trimEnd()}...`;
 }
 
-function toolSummaryLines(summary, count, width) {
-  const label = `${count} ${count === 1 ? 'tool' : 'tools'}`;
-  if (width < stringWidth(label)) return `\n${truncateEnd(label, width)}`;
+const toolCountText = (count) => `${count} ${count === 1 ? 'tool' : 'tools'}`;
+
+function toolSummaryLines(summary, width) {
+  if (!summary || width <= 0) return [];
   const first = takeCells(summary, width);
-  const second = truncateEnd(summary.slice(first.length).trimStart(), width - stringWidth(label) - 1);
-  const gap = Math.max(0, width - stringWidth(second) - stringWidth(label));
-  return `${first}\n${second}${' '.repeat(gap)}${label}`;
+  const rest = summary.slice(first.length).trimStart();
+  return rest ? [first, truncateEnd(rest, width)] : [first];
 }
 
 // Select's built-in painter reserves a leading cell even with its arrow disabled.
@@ -633,18 +633,30 @@ class ChatPane {
     const options = { width: '100%', wrapMode: 'none', flexShrink: 0 };
     const box = new BoxRenderable(this.renderer, { flexDirection: 'column', width: '100%', flexShrink: 0 });
     const title = new TextRenderable(this.renderer, { ...options, height: 1 });
-    const body = new TextRenderable(this.renderer, { ...options, height: 2, paddingLeft: 2 });
+    const body = new TextRenderable(this.renderer, { ...options, height: 1, paddingLeft: 2 });
     box.add(title); box.add(body);
     return { box, title, body };
   }
   renderGroupedTool(row, width, tool = toolTranscript(row.entry)) {
     const status = ` · ${singleLine(tool.status)}`;
-    row.title.content = stringWidth(status) < width
-      ? `${truncateEnd(singleLine(`● ${row.entry.toolName}`), width - stringWidth(status))}${status}`
-      : truncateEnd(singleLine(tool.title), width);
-    row.title.fg = row.entry.status === 'failed' ? this.colors.error : this.colors.accent;
+    const heading = (room) => stringWidth(status) < room
+      ? `${truncateEnd(singleLine(`● ${row.entry.toolName}`), room - stringWidth(status))}${status}`
+      : truncateEnd(singleLine(tool.title), room);
+    const label = toolCountText(row.entry.count), room = width - stringWidth(label) - 1;
+    const titleFg = RGBA.fromHex(row.entry.status === 'failed' ? this.colors.error : this.colors.accent);
+    // Keep the count on the title row; drop it only when the row cannot also fit the status.
+    if (room > stringWidth(status) + 2) {
+      const head = heading(room);
+      row.title.content = new StyledText([
+        { __isChunk: true, text: `${head}${' '.repeat(width - stringWidth(head) - stringWidth(label))}`, fg: titleFg },
+        { __isChunk: true, text: label, fg: RGBA.fromHex(this.colors.muted) },
+      ]);
+    } else row.title.content = new StyledText([{ __isChunk: true, text: heading(width), fg: titleFg }]);
+    const lines = toolSummaryLines(singleLine(tool.summary), width - 2);
     row.body.fg = this.colors.muted;
-    row.body.content = toolSummaryLines(singleLine(tool.summary), row.entry.count, width - 2);
+    row.body.content = lines.join('\n');
+    row.body.height = lines.length;
+    row.body.visible = lines.length > 0;
   }
   chunk(text) {
     if (this.closed || !text) return;

@@ -684,7 +684,7 @@ test('plain interactive Chat prints a tool group, final reply duration, and comp
   const ui = await interactiveFixture(t, f, ['chat', '--plain']);
   ui.line('Find it');
   await waitFor(() => ui.text().includes('Chat tokens 1.2k (in 1.2k · out 4)'));
-  assert.match(ui.text(), /● read · Completed\n {2}2 tools[\s\S]*Found it\.\nTook 1\.3 s/);
+  assert.match(ui.text(), /● read · Completed · 2 tools\n[\s\S]*Found it\.\nTook 1\.3 s/);
   assert.doesNotMatch(ui.text(), /● lookup/);
   assert.equal(ui.text().match(/Took /g).length, 1);
   ui.line('/new');
