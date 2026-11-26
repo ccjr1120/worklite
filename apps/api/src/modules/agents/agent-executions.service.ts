@@ -12,7 +12,7 @@ import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
 import { ASK_QUESTION_TOOL, SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, capturedChatRuleContents, CHAT_PLATFORM_SKILL, chatPlatformSkillsPrompt, READ_CHAT_SKILL, chatSkillsPrompt } from './native-chat-tools';
+import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillTool, isChatAgentSkill, resolveChatAgentSkill, capturedChatRuleContents, CHAT_PLATFORM_SKILL, chatPlatformSkillTool, READ_CHAT_SKILL, chatWorkspaceSkillTool } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -982,19 +982,17 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableMcpTools = mcpTools;
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
-      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, CHAT_AGENT_SKILL_TOOL, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT,
-        ...(hostCommandTool ? [hostCommandTool] : []), ...(chatPlatformScripts.size ? [CHAT_PLATFORM_SKILL] : []), ...(userSkills.length ? [READ_CHAT_SKILL] : [])]
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, chatAgentSkillTool(agentSkillCatalog), READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT,
+        ...(hostCommandTool ? [hostCommandTool] : []),
+        ...(chatPlatformScripts.size ? [chatPlatformSkillTool([...chatPlatformScripts.values()].map((script) => script.tool))] : []),
+        ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [SEND_CHAT_MESSAGE_TOOL];
-    const skillInstructions = agent.id === CHAT_AGENT_ID
-      ? chatSkillsPrompt(userSkills)
-      : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
+    const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = availableSkillScripts.filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
       agent.id === CHAT_AGENT_ID ? CHAT_REPLY_POLICY : chatDeliveryPolicy(assignedSkills),
       agent.systemPrompt.trim(),
-      agent.id === CHAT_AGENT_ID ? chatAgentSkillsPrompt(agentSkillCatalog) : '',
-      chatPlatformSkillsPrompt([...chatPlatformScripts.values()].map((script) => script.tool)),
-      skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
+      skillInstructions ? `Assigned Skill instructions:\n\n${skillInstructions}` : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
       availableMcpTools.length > 0 ? `Assigned MCP tools:\n${availableMcpTools.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}` : '',

@@ -5,7 +5,7 @@ import type { GatewayToolDefinition } from '@worklite/model-gateway';
 
 const RUN_AGENT_DISPATCH_RULE = 'Distinguish tasks by their delivery goal. Use mode=new for a new independent deliverable, even if it concerns the same project or topic or references prior results. Use mode=continue with the original executionId only when the user asks to continue, correct, or supplement that task.';
 
-// Metadata is independent of function schemas; executable contracts stay in the captured catalog.
+// Only short summaries are sent with the tool. Executable contracts stay in the captured catalog.
 const AGENT_OPERATION_SKILLS: Record<string, string> = {
   query_agents: 'Read Agent settings, private children and authorization status.',
   inspect_agents: 'List top-level Agents and responsibilities.',
@@ -34,9 +34,9 @@ export function chatAgentSkillCatalog(catalog: readonly GatewayToolDefinition[])
     .map(([name, description]) => ({ name, description }));
 }
 
-export function chatAgentSkillsPrompt(catalog: readonly GatewayToolDefinition[]): string {
-  const skills = chatAgentSkillCatalog(catalog);
-  return skills.length ? 'Agent operation Skills (agent_skill):\n' + skills.map(({ name, description }) => `${name}: ${description}`).join('\n') : '';
+export function chatAgentSkillTool(catalog: readonly GatewayToolDefinition[]): GatewayToolDefinition {
+  const skills = chatAgentSkillCatalog(catalog).map(({ name, description }) => `${name}: ${description}`);
+  return withSkillChoices(CHAT_AGENT_SKILL_TOOL, 'name', skills.join('\n'));
 }
 
 export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[], input: unknown, ruleContents?: Readonly<Record<string, string>>) {
@@ -65,8 +65,7 @@ export const CHAT_PLATFORM_SKILL: GatewayToolDefinition = {
   } },
 };
 
-export function chatPlatformSkillsPrompt(definitions: readonly GatewayToolDefinition[]): string {
-  if (!definitions.length) return '';
+export function chatPlatformSkillTool(definitions: readonly GatewayToolDefinition[]): GatewayToolDefinition {
   const skills = definitions.map(({ name, description }) => {
     const summary = description.split('. ', 1)[0];
     if (summary.length <= 72) return `${name}: ${summary}`;
@@ -74,7 +73,7 @@ export function chatPlatformSkillsPrompt(definitions: readonly GatewayToolDefini
     const wordEnd = prefix.lastIndexOf(' ');
     return `${name}: ${wordEnd > 0 ? prefix.slice(0, wordEnd) : prefix}…`;
   });
-  return 'Platform Skills (platform_skill):\n' + skills.join('\n');
+  return withSkillChoices(CHAT_PLATFORM_SKILL, 'name', skills.join('\n'));
 }
 
 export const READ_CHAT_SKILL: GatewayToolDefinition = {
@@ -92,13 +91,19 @@ export function capturedChatRuleContents(files: readonly { path: string; content
 
 type ChatSkill = { id: string; name: string; instructions: string };
 
-export function chatSkillsPrompt(skills: readonly ChatSkill[]): string {
-  if (!skills.length) return '';
+export function chatWorkspaceSkillTool(skills: readonly ChatSkill[]): GatewayToolDefinition {
   const summaries = skills.map(({ id, name, instructions }) => {
     let description = '';
     try { description = parseSkillFrontmatter(instructions).description?.trim() ?? ''; }
     catch { /* Skills without valid frontmatter remain readable by id. */ }
     return [id, name, description.length > 240 ? description.slice(0, 239) + '…' : description];
   });
-  return 'Workspace Skills [id, name, description]:\n' + JSON.stringify(summaries);
+  const choices = summaries.length ? '[id, name, description]:\n' + JSON.stringify(summaries) : '';
+  return withSkillChoices(READ_CHAT_SKILL, 'skillId', choices);
+}
+
+function withSkillChoices(tool: GatewayToolDefinition, key: 'name' | 'skillId', description: string): GatewayToolDefinition {
+  if (!description) return tool;
+  const properties = tool.inputSchema.properties as Record<string, Record<string, unknown>>;
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...properties, [key]: { ...properties[key], description } } } };
 }

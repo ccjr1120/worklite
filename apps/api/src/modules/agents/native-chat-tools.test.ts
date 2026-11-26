@@ -1,10 +1,14 @@
 import { CHAT_RULES } from '@worklite/db';
 import { describe, expect, it } from 'vitest';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
-import { chatAgentSkillCatalog, chatAgentSkillsPrompt, resolveChatAgentSkill, capturedChatRuleContents, chatSkillsPrompt } from './native-chat-tools';
+import { chatAgentSkillCatalog, chatAgentSkillTool, resolveChatAgentSkill, capturedChatRuleContents, chatWorkspaceSkillTool } from './native-chat-tools';
 
 const tool = (name: string): GatewayToolDefinition => ({ name, description: 'Exact tool contract.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } });
 const catalog = ['query_platform', 'run_agent'].map(tool);
+
+const choices = (definition: GatewayToolDefinition, key: 'name' | 'skillId') => (
+  definition.inputSchema.properties as Record<string, { description?: string }>
+)[key]?.description;
 
 describe('native Chat Skills', () => {
   it('advertises Agent metadata without schemas', () => {
@@ -13,8 +17,8 @@ describe('native Chat Skills', () => {
     expect(chatAgentSkillCatalog(all).map((skill) => skill.name)).toEqual(expect.arrayContaining(names));
     expect(chatAgentSkillCatalog(all)).toHaveLength(names.length);
     for (const skill of chatAgentSkillCatalog(all)) expect(Object.keys(skill)).toEqual(['name', 'description']);
-    expect(chatAgentSkillsPrompt(all)).not.toMatch(/inputSchema|properties|Exact tool contract/);
-    expect(chatAgentSkillsPrompt([])).toBe('');
+    expect(choices(chatAgentSkillTool(all), 'name')).not.toMatch(/inputSchema|properties|Exact tool contract/);
+    expect(choices(chatAgentSkillTool([]), 'name')).toBeUndefined();
   });
   it('routes Agent reads through their Skill with Agent rules and the original contract', () => {
     const definition = tool('query_agents');
@@ -68,15 +72,15 @@ describe('native Chat Skills', () => {
       { id: 'search', name: 'search', instructions: '---\nname: search\ndescription: >-\n  Search the web\n  for current facts.\n---\nCaptured search body.' },
       { id: 'legacy', name: 'legacy', instructions: 'Legacy private body.' },
     ];
-    const prompt = chatSkillsPrompt(skills);
-    expect(prompt).toContain('Search the web for current facts.');
-    expect(prompt).toContain('legacy');
-    expect(prompt).not.toContain('Captured search body.');
-    expect(prompt).not.toContain('Legacy private body.');
-    expect(chatSkillsPrompt([])).toBe('');
+    const summary = choices(chatWorkspaceSkillTool(skills), 'skillId');
+    expect(summary).toContain('Search the web for current facts.');
+    expect(summary).toContain('legacy');
+    expect(summary).not.toContain('Captured search body.');
+    expect(summary).not.toContain('Legacy private body.');
+    expect(choices(chatWorkspaceSkillTool([]), 'skillId')).toBeUndefined();
   });
   it('bounds resident workspace Skill descriptions', () => {
     const skills = [{ id: 'long', name: 'long', instructions: `---\nname: long\ndescription: ${'Detailed trigger. '.repeat(100)}\n---\nFull body.` }];
-    expect(chatSkillsPrompt(skills).length).toBeLessThan(500);
+    expect(choices(chatWorkspaceSkillTool(skills), 'skillId')?.length).toBeLessThan(500);
   });
 });

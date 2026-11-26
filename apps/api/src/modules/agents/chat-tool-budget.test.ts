@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, agents, auditLogs, chatSubmissions, chatBackgroundTasks, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatInvestigationService } from './chat-investigation.service';
+import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { localSkillId } from '../skills/local-skill-source';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
@@ -68,6 +69,11 @@ async function setup(priorToolCalls: number, path = ':memory:') {
 async function advance(service: AgentExecutionsService) {
   return (service as unknown as { advance(request: unknown, slug: string, id: string): Promise<{ status: string; error: string | null }> })
     .advance({}, 'personal', 'aex_budget');
+}
+
+function skillChoices(request: { builtinTools: readonly GatewayToolDefinition[] }, name: string, key = 'name') {
+  const properties = request.builtinTools.find((tool) => tool.name === name)?.inputSchema.properties as Record<string, { description?: string }> | undefined;
+  return properties?.[key]?.description;
 }
 
 describe('Chat tool execution', () => {
@@ -135,11 +141,12 @@ describe('Chat tool execution', () => {
 
     await advance(service);
 
-    const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: Array<{ name: string; description: string }> };
+    const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: GatewayToolDefinition[] };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
     expect(request.systemPrompt).not.toContain('search_memories');
-    expect(request.systemPrompt).toContain('Agent operation Skills (agent_skill)');
+    expect(request.systemPrompt).not.toContain('run_agent');
+    expect(skillChoices(request, 'agent_skill')).toContain('run_agent: Delegate the original request');
     expect(request.systemPrompt).not.toContain('inputSchema');
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(CORE_CHAT_TOOLS);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
@@ -548,11 +555,11 @@ describe('native Chat tools', () => {
     expect(saved.packageFiles.some((file) => file.path === 'scripts/create-provider.mjs')).toBe(false);
     const first = gateway.generateAgentStep.mock.calls[0][0];
     expect(names(first)).toEqual(expect.arrayContaining(['run_host_command', 'platform_skill']));
-    expect(first.systemPrompt).toContain('create_provider:');
-    expect(first.systemPrompt).toContain('search_memories: Search saved facts and preferences by keyword');
-    expect(first.systemPrompt).toContain('list_memories: Read one saved memory or list all only on request');
-    expect(first.systemPrompt).toContain('save_memory: Save a durable user-stated preference, fact or correction');
-    expect(first.systemPrompt).not.toMatch(/read_background_progress|investigate_chat|ask_question/);
+    expect(skillChoices(first, 'platform_skill')).toContain('create_provider:');
+    expect(skillChoices(first, 'platform_skill')).toContain('search_memories: Search saved facts and preferences by keyword');
+    expect(skillChoices(first, 'platform_skill')).toContain('list_memories: Read one saved memory or list all only on request');
+    expect(skillChoices(first, 'platform_skill')).toContain('save_memory: Save a durable user-stated preference, fact or correction');
+    expect(first.systemPrompt).not.toMatch(/read_background_progress|investigate_chat|ask_question|create_provider|search_memories/);
     for (const [request] of gateway.generateAgentStep.mock.calls) {
       expect(request.systemPrompt).not.toContain('Captured modular Agent rules.');
       expect(names(request)).not.toContain('delete_agent');
@@ -613,12 +620,15 @@ describe('native Chat tools', () => {
       expect(request.systemPrompt).not.toContain('Conversation-owned project tasks');
       expect(request.systemPrompt).not.toContain('Bound conversation tasks');
       expect(request.systemPrompt).not.toContain('Keep my selected Skill.');
-      expect(request.systemPrompt).toContain('selected-user-skill');
-      expect(request.systemPrompt).toContain('Use for selected user tasks.');
+      expect(request.systemPrompt).not.toContain('selected-user-skill');
+      expect(skillChoices(request, 'read_skill', 'skillId')).toContain('selected_user_skill');
+      expect(skillChoices(request, 'read_skill', 'skillId')).toContain('Use for selected user tasks.');
+      expect(skillChoices(request, 'read_skill', 'skillId')).not.toContain('Keep my selected Skill.');
       expect(request.systemPrompt).not.toContain(CHAT_RULES.delivery.content);
       expect(names(request)).toContain('platform_skill');
       expect(names(request)).not.toContain('upload_local_images');
-      expect(request.systemPrompt).toContain('upload_local_images: Register existing local images');
+      expect(request.systemPrompt).not.toContain('upload_local_images');
+      expect(skillChoices(request, 'platform_skill')).toContain('upload_local_images: Register existing local images');
     }
     const read = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read_selected_skill')).get()!;
     expect(read).toMatchObject({ status: 'completed', output: expect.stringContaining('Keep my selected Skill.') });
@@ -651,9 +661,9 @@ describe('native Chat tools', () => {
     const first = gateway.generateAgentStep.mock.calls[0][0];
     expect(names(first)).toContain('platform_skill');
     expect(names(first)).not.toContain('upload_local_images');
-    expect(first.systemPrompt).toContain('upload_local_images: Register existing local images');
-    expect(first.systemPrompt).not.toContain('upload_local_images(');
-    expect(first.systemPrompt).not.toContain('Existing absolute image path on the API host');
+    expect(first.systemPrompt).not.toContain('upload_local_images');
+    expect(skillChoices(first, 'platform_skill')).toContain('upload_local_images: Register existing local images');
+    expect(skillChoices(first, 'platform_skill')).not.toContain('Existing absolute image path on the API host');
     const manifest = JSON.parse(files.find((file) => file.path === 'scripts/tools.json')!.content);
     expect(first.systemPrompt.length).toBeLessThan(JSON.stringify(Object.values(manifest)).length / 3);
     const read = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read_contract')).get()!;
@@ -829,7 +839,8 @@ describe('native Chat tools', () => {
       expect(names(request)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
       expect(names(request)).toContain('platform_skill');
       expect(names(request)).not.toContain('upload_local_images');
-      expect(request.systemPrompt).toContain('upload_local_images: Register existing local images');
+      expect(request.systemPrompt).not.toContain('upload_local_images');
+      expect(skillChoices(request, 'platform_skill')).toContain('upload_local_images: Register existing local images');
     }
     expect(db.select().from(agentToolCalls).all()).toEqual([]);
   });
