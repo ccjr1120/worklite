@@ -15,6 +15,11 @@ export const COMMANDS = {
   '/clear': 'Clear screen (keeps session)', '/reload': 'Reload CLI (keeps server tasks)', '/exit': 'Exit CLI (keeps server tasks)',
 };
 
+export const SPLIT_COMMANDS = {
+  '/split': 'Open the lower chat pane',
+  '/unsplit': 'Hide the lower chat pane',
+};
+
 // Untrusted model/user strings must never inject terminal escape sequences.
 // eslint-disable-next-line no-control-regex
 export const terminalText = (value) => stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n')).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/\r\n?/g, '\n');

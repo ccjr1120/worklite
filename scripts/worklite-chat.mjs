@@ -5,7 +5,7 @@ import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
-import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
+import { ChatTerminal, COMMANDS, SPLIT_COMMANDS, terminalText } from './cli/terminal.mjs';
 import { launchChat, RELOAD_EXIT_CODE } from './cli/launch.mjs';
 import { CliError, HELP, parseArgs } from './cli/options.mjs';
 
@@ -73,14 +73,76 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
 async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
   const terminal = await terminalFactory({ input, output, env, apiBase: conversation.client.baseUrl, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
-  let watchController, watching, transcript, generation = 0, busy = false, operation = false, exiting = false, questionSignature = '', lastInterrupt = 0, sending, stopping;
-  let coders = [], coderSelection = [];
+  const lifecycle = new AbortController();
+  const paneSignal = AbortSignal.any([signal, lifecycle.signal]);
+  const panes = new Map();
+  let finish, exitCode = 0, modelInfo, coders = [];
+  const done = new Promise((resolve) => { finish = resolve; });
+  const detailPoll = terminal.setCoderDetail ? pollCoderDetail(conversation.client,
+    (id, detail, kind) => terminal.setCoderDetail(id, detail, kind),
+    { signal: paneSignal, onError: (id) => terminal.setCoderDetailError?.(id) }) : null;
+  terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
+  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal: paneSignal });
+
+  const exit = (code = 0) => {
+    if (lifecycle.signal.aborted) return;
+    exitCode = code;
+    lifecycle.abort(); coderPoll.stop(); detailPoll?.stop(); terminal.close(); finish();
+  };
+  const setModelInfo = (agent) => {
+    const revision = agent?.chatConfiguration?.revision;
+    if (revision < modelInfo?.chatConfiguration?.revision) return;
+    modelInfo = agent;
+    for (const pane of panes.keys()) pane.setModelInfo?.(agent);
+  };
+  const canSplit = Boolean(terminal.split && terminal.unsplit);
+  const handleSplitCommand = (command, arg) => {
+    if (!canSplit || !Object.hasOwn(SPLIT_COMMANDS, command)) return false;
+    if (arg) throw new CliError(`Usage: ${command}`);
+    if (command === '/unsplit') terminal.unsplit();
+    else {
+      const pane = terminal.split();
+      // The primary pane owns --continue; opening or using a second session must not overwrite it.
+      if (!panes.has(pane)) attachPane(pane, new Conversation(conversation.client, { save() {} }));
+    }
+    return true;
+  };
+  const attachPane = (pane, session) => {
+    const stop = startInteractivePane(session, pane, {
+      signal: paneSignal, exit, coderPoll, getCoders: () => coders, setModelInfo, canSplit, handleSplitCommand,
+      sessionInOtherPane: (id) => [...panes.values()].some(({ session: other }) => other !== session && other.id === id),
+    });
+    panes.set(pane, { session, stop });
+    if (modelInfo) pane.setModelInfo?.(modelInfo);
+  };
+
+  const abort = () => exit();
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    attachPane(terminal, conversation);
+    terminal.start();
+    if (terminal.setModelInfo) {
+      void conversation.client.request(chatAgentPath, { signal: paneSignal, timeout: 5000 })
+        .then((agent) => { if (!modelInfo && !paneSignal.aborted) setModelInfo(agent); }).catch(() => {});
+    }
+    if (prompt) await terminal.onLine(prompt);
+    await done;
+  } finally {
+    signal.removeEventListener('abort', abort);
+    exit();
+    await Promise.all([...panes.values()].map(({ stop }) => stop()));
+    await terminal.whenClosed;
+  }
+  return exitCode;
+}
+
+function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, getCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
+  let watchController, watching, transcript, generation = 0, busy = false, operation = false, questionSignature = '', lastInterrupt = 0, sending, stopping;
+  let coderSelection = [];
   const reportedFailures = new Set();
-  let modelChoices = [], modelInfoUpdated = false;
+  let modelChoices = [];
   let page, search = '', queue = new MessageQueue(), delivering, withdrawing = false, queuePaused = false;
   queue.reconcile(conversation.view);
-  let finish, exitCode = 0;
-  const done = new Promise((resolve) => { finish = resolve; });
   const warn = (error) => terminal.print(`Error: ${readableError(error).message}`);
   terminal.onPasteImage = async ({ bytes, mimeType, fileName }) => {
     const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[mimeType];
@@ -120,13 +182,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   };
   const watch = (afterSequence = conversation.sequence) => {
     stopWatch();
+    terminal.setSession?.(conversation.id);
     const current = generation;
     watchController = new AbortController();
     const watchSignal = AbortSignal.any([signal, watchController.signal]);
     setBusy(isBusy(conversation.view) || !conversation.view);
     watching = conversation.observe(transcript, { signal: watchSignal, afterSequence, observeWhileWaiting: true,
       onState: (view) => {
-        if (current !== generation || exiting) return;
+        if (current !== generation || signal.aborted) return;
         setBusy(isBusy(view), isBusy(view) && view.phase === 'model');
         showExecution(view);
         if (view.status === 'failed') {
@@ -148,42 +211,37 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       },
       onReconnect: (attempt, ms) => { if (current === generation) terminal.print(`Connection lost, reconnecting in ${ms / 1000}s (${attempt}/5)…`); },
     }).then((view) => {
-      if (current !== generation || exiting) return;
+      if (current !== generation || signal.aborted) return;
       setBusy(false); showQuestion();
       if (view.status === 'cancelled') terminal.print('Stopped.');
     }).catch((error) => {
-      if (watchSignal.aborted || current !== generation || exiting) return;
+      if (watchSignal.aborted || current !== generation || signal.aborted) return;
       transcript.finish(); setBusy(false); warn(error);
     });
   };
-  const detailPoll = terminal.setCoderDetail ? pollCoderDetail(conversation.client,
-    (id, detail, kind) => terminal.setCoderDetail(id, detail, kind),
-    { signal, onError: (id) => terminal.setCoderDetailError?.(id) }) : null;
-  terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
-  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal });
-  const exit = () => { if (exiting) return; exiting = true; coderPoll.stop(); detailPoll?.stop(); stopWatch(); terminal.close(); finish(); };
   const send = async (text, extra) => {
     queuePaused = false; setBusy(true); questionSignature = '';
     sending = conversation.send(text, signal, extra);
     let reference;
     try { reference = await sending; }
     finally { sending = undefined; }
-    if (!stopping) watch(reference.afterSequence || 0);
+    if (stopping) terminal.setSession?.(conversation.id);
+    else watch(reference.afterSequence || 0);
   };
   // Serialize only transport, not user input. The server queue owns actual consumption.
   const deliverQueue = () => {
-    if (delivering || withdrawing || operation || sending || exiting || queuePaused || !conversation.id) return;
+    if (delivering || withdrawing || operation || sending || signal.aborted || queuePaused || !conversation.id) return;
     if (!['running', 'completed'].includes(conversation.view?.status) || conversation.view?.pendingQuestion) return;
     const currentQueue = queue, id = conversation.id, pending = queue.pending;
     if (!pending.length) return;
     delivering = (async () => {
       for (const entry of pending) {
-        if (exiting || withdrawing || queuePaused || queue !== currentQueue || conversation.id !== id) break;
+        if (signal.aborted || withdrawing || queuePaused || queue !== currentQueue || conversation.id !== id) break;
         if (currentQueue.entries.get(entry.id)?.status !== 'queued') continue;
         entry.attempted = true;
         try {
           const view = await conversation.queue(entry, signal);
-          if (queue !== currentQueue || exiting || conversation.id !== id) break;
+          if (queue !== currentQueue || signal.aborted || conversation.id !== id) break;
           if (queuePaused) { queue.reconcile(await conversation.refresh(signal)); showQueue(); break; }
           // A live snapshot may have already confirmed consumption before this HTTP receipt.
           if (entry.status === 'queued') { entry.status = 'delivered'; entry.error = undefined; }
@@ -191,7 +249,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           // Reconcile canonical state and reconnect even when the previous observer settled.
           watch();
         } catch (error) {
-          if (signal.aborted || exiting || queue !== currentQueue) break;
+          if (signal.aborted || queue !== currentQueue) break;
           // Reconcile uncertain acceptance before offering an idempotent retry.
           try { queue.reconcile(await conversation.refresh(signal)); } catch { /* Keep the receipt and its stable ID. */ }
           if (queuePaused) { showQueue(); break; }
@@ -214,13 +272,13 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       if (entry.attempted || entry.status === 'delivered') {
         // Let an in-flight POST settle before trying to withdraw the same ID.
         await delivering;
-        if (exiting || queue !== currentQueue || conversation.id !== id) return;
+        if (signal.aborted || queue !== currentQueue || conversation.id !== id) return;
         if (queue.entries.get(entry.id)?.status === 'consumed') throw new CliError('This queued message has already started.');
         try { view = await conversation.removeQueuedMessage(entry.id, signal); }
         catch (error) {
           // A lost response or a queue boundary may race the removal. Read the persisted ID before restoring a draft.
           view = await conversation.readSession(id, signal);
-          if (exiting || queue !== currentQueue || conversation.id !== id) return;
+          if (signal.aborted || queue !== currentQueue || conversation.id !== id) return;
           queue.reconcile(view); showQueue();
           if (view.messages.some((message) => message.id === entry.id) || queue.entries.get(entry.id)?.status === 'consumed') {
             throw new CliError('This queued message has already started.');
@@ -231,14 +289,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
             throw new CliError('Queue delivery is unconfirmed. Could not safely restore this message.');
           }
         }
-        if (exiting || queue !== currentQueue || conversation.id !== id) return;
+        if (signal.aborted || queue !== currentQueue || conversation.id !== id) return;
       }
       const retrying = Boolean(queue.entries.get(entry.id)?.error);
       queue.withdraw(entry.id);
       queue.reconcile(view); showQueue();
       if (retrying) queuePaused = false;
       terminal.restoreDraft(entry.text);
-    } catch (error) { if (!exiting) warn(error); }
+    } catch (error) { if (!signal.aborted) warn(error); }
     finally { withdrawing = false; void deliverQueue(); }
   };
   const showSessions = async (cursor) => {
@@ -254,14 +312,13 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       conversation.client.request(chatAgentPath, { signal }),
       conversation.client.request('/portkey-gateway/providers', { signal }),
     ]);
-    if (exiting) return;
+    if (signal.aborted) return;
     const choices = providers.filter((provider) => provider.status === 'connected').flatMap((provider) =>
       provider.models.map((model) => ({
         providerId: provider.id, model, label: `${provider.name}/${model}`,
         current: provider.id === agent.providerId && model === agent.model,
       })));
-    modelInfoUpdated = true;
-    terminal.setModelInfo?.(agent);
+    setModelInfo(agent);
     if (!choices.length) throw new CliError('No models available. Configure a model provider first.');
     if (!arg) {
       modelChoices = choices;
@@ -282,27 +339,34 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       method: 'PATCH', signal,
       body: JSON.stringify({ providerId: choice.providerId, model: choice.model, modelParameters: {}, expectedConfigurationRevision: agent.chatConfiguration?.revision }),
     });
-    if (exiting) return;
-    terminal.setModelInfo?.(saved);
+    if (signal.aborted) return;
+    setModelInfo(saved);
     terminal.print(`Chat model switched to ${choice.label} (applies next turn).`);
   };
   terminal.onLine = async (line) => {
     const text = line.trim();
-    if (!text || exiting) return;
+    if (!text || signal.aborted) return;
     const match = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text);
     const command = match?.[1], arg = match?.[2] || '';
-    if (command === '/reload') { exitCode = RELOAD_EXIT_CODE; exit(); return; }
+    if (command === '/reload') { exit(RELOAD_EXIT_CODE); return; }
     if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
-    if (command === '/help') { terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; input history is kept for this process.'); return; }
+    if (command === '/help') {
+      const commands = canSplit ? { ...COMMANDS, ...SPLIT_COMMANDS } : COMMANDS;
+      const shortcuts = canSplit ? '\nF6 or click a pane to focus it · Page Up/Down scrolls the focused chat' : '';
+      terminal.print(Object.entries(commands).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; input history is kept for this process.' + shortcuts);
+      return;
+    }
+    try { if (handleSplitCommand(command, arg)) return; }
+    catch (error) { warn(error); return; }
     if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     // A message entered during cancellation starts a new turn once the stop is acknowledged.
     // The cancelled turn clears its queue, so wait before sending the new message.
     if (!command && stopping) {
       try { await stopping; }
-      catch { if (!exiting) terminal.restoreDraft(line); return; }
-      if (exiting) return;
+      catch { if (!signal.aborted) terminal.restoreDraft(line); return; }
+      if (signal.aborted) return;
     }
     // A completed snapshot can still have accepted follow-ups waiting for the runner.
     const queueHasWork = queue.pending.length > 0 || (conversation.view?.status === 'completed' && Boolean(queue.latest));
@@ -329,7 +393,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
         if (sending) throw new CliError('Message submission in progress. Try transferring again shortly.');
         const [selector, target, ...extra] = arg.trim().split(/\s+/);
         if (!selector || !target || extra.length) throw new CliError('Usage: /transfer <index|id> <sessionId|here> (/coders, /sessions).');
-        const coder = /^\d+$/.test(selector) ? coderSelection[Number(selector) - 1] : coders.find((item) => item.id === selector);
+        const coder = /^\d+$/.test(selector) ? coderSelection[Number(selector) - 1] : getCoders().find((item) => item.id === selector);
         if (!coder) throw new CliError('Coder not found. Run /coders to refresh.');
         let conversationId = target === 'here' ? conversation.id : target;
         if (!conversationId && target === 'here') {
@@ -357,7 +421,8 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           const id = /^\d+$/.test(arg) ? page?.items[Number(arg) - 1]?.id : arg;
           if (!id) throw new CliError('Invalid session index. Run /sessions first.');
           const view = await conversation.readSession(id, signal);
-          if (exiting) return;
+          if (signal.aborted) return;
+          if (sessionInOtherPane(id)) throw new CliError('This session is already open in the other chat pane.');
           stopWatch();
           conversation.selectSession(id, view);
           const pending = queue.pending; queue = new MessageQueue();
@@ -366,7 +431,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
           terminal.print('Session resumed.'); transcript.snapshot(conversation.view); transcript.finish(); watch();
         }
       } else if (command === '/new') {
-        stopWatch(); transcript.finish(); conversation.fresh(); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('Started a new session. Previous sessions remain in history.');
+        stopWatch(); transcript.finish(); conversation.fresh(); terminal.setSession?.(null); queue = new MessageQueue(); queuePaused = false; terminal.resetConversation?.(); showExecution(null); transcript = makeTranscript(); questionSignature = ''; setBusy(false); terminal.print('Started a new session. Previous sessions remain in history.');
       } else if (command === '/retry') {
         if (busy) throw new CliError('A run is still active. Wait or run /cancel first.');
         if (conversation.failedSubmission) { const ref = await conversation.submit(conversation.failedSubmission, signal); watch(ref.afterSequence || 0); }
@@ -383,7 +448,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       else {
         await send(line);
       }
-    } catch (error) { if (!signal.aborted && !exiting) { setBusy(isBusy(conversation.view)); warn(error); } }
+    } catch (error) { if (!signal.aborted) { setBusy(isBusy(conversation.view)); warn(error); } }
     finally { operation = false; void deliverQueue(); }
   };
   terminal.onEscape = () => {
@@ -404,34 +469,24 @@ async function interactive(conversation, options, prompt, { input, output, env, 
       const submission = sending;
       stopping = (async () => {
         await submission;
-        if (exiting) return;
+        if (signal.aborted) return;
         await conversation.cancel(signal);
         stopWatch(); transcript.snapshot(conversation.view); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.');
       })().finally(() => { stopping = undefined; });
       try { await stopping; }
-      catch (error) { if (!exiting) warn(error); }
+      catch (error) { if (!signal.aborted) warn(error); }
     } else if (explicit) terminal.print('No active run; pending queue cleared.');
     else exit();
   };
   terminal.onClose = exit;
-  const abort = () => exit();
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    terminal.print('WorkLite · /help commands · /exit quit');
-    transcript = makeTranscript();
-    if (conversation.view) { terminal.print('Resumed previous session.'); transcript.snapshot(conversation.view); transcript.finish(); }
-    terminal.setChatUsage?.(conversation.view?.usage);
-    terminal.start();
-    if (queue.latest) showQueue();
-    if (terminal.setModelInfo) {
-      void conversation.client.request(chatAgentPath, { signal, timeout: 5000 })
-        .then((agent) => { if (!modelInfoUpdated && !exiting) terminal.setModelInfo(agent); }).catch(() => {});
-    }
-    if (conversation.id) watch();
-    if (prompt) await terminal.onLine(prompt);
-    await done;
-  } finally { signal.removeEventListener('abort', abort); exit(); await watching; await terminal.whenClosed; }
-  return exitCode;
+  terminal.print('WorkLite · /help commands · /exit quit');
+  terminal.setSession?.(conversation.id);
+  transcript = makeTranscript();
+  if (conversation.view) { terminal.print('Resumed previous session.'); transcript.snapshot(conversation.view); transcript.finish(); }
+  terminal.setChatUsage?.(conversation.view?.usage);
+  if (queue.latest) showQueue();
+  if (conversation.id) watch();
+  return () => { stopWatch(); return watching; };
 }
 
 export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env, terminalFactory = (settings) => new ChatTerminal(settings) } = {}) {
