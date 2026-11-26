@@ -556,6 +556,14 @@ export const chatBackgroundTasks = sqliteTable('chat_background_tasks', {
   uniqueIndex('chat_background_tasks_active_idx').on(table.executionId).where(sql`${table.status} in ('queued', 'running', 'waiting_for_input')`),
 ]);
 
+export const chatTaskProgress = sqliteTable('chat_task_progress', {
+  taskId: text('task_id').primaryKey(),
+  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),
+  items: text('items', { mode: 'json' }).$type<import('@worklite/contracts').ChatProgressReport['items']>().notNull(),
+  updatedAt: timestamp('updated_at'),
+});
+
 export const agentExecutionEvents = sqliteTable('agent_execution_events', {
   executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),
   sequence: integer('sequence').notNull(),

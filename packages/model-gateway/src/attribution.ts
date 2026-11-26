@@ -12,6 +12,8 @@
 export type GatewaySurface =
   // Chat's own model loop, including its /summarize call.
   | 'chat'
+  // The Chat-owned read-only investigation loop.
+  | 'chat_investigation'
   // A Chat-owned project task running in Claude Code or Codex.
   | 'chat_project_task'
   // A non-Chat Agent execution.
@@ -58,7 +60,7 @@ export type GatewayCorrelation = {
  * keep working; it is always derived from the surface, so the two cannot disagree.
  */
 function logSourceForSurface(surface: GatewaySurface): string {
-  if (surface === 'chat' || surface === 'chat_project_task') return 'chat';
+  if (surface === 'chat' || surface === 'chat_project_task' || surface === 'chat_investigation') return 'chat';
   if (surface === 'coder' || surface === 'coder_project_task') return 'coder';
   if (surface === 'workflow') return 'workflow';
   if (surface === 'agent') return 'agent';

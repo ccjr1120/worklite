@@ -118,6 +118,7 @@
     "surfaces": {
       "chat": "Chat 主对话",
       "chat_project_task": "Chat 项目任务",
+      "chat_investigation": "Chat 调查",
       "agent": "独立 Agent",
       "workflow": "Workflow 节点",
       "coder": "Coder 角色",

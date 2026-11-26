@@ -1,3 +1,4 @@
+import { saveChatTaskProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
 import { Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -101,6 +102,10 @@ export class ChatMessageChannelService {
       const lastSeq = Math.max(0, ...last.map((row) => Number(row.metadata.seq) || 0));
       if (source.seq !== undefined && source.seq <= lastSeq) return rejected('out_of_order', source.seq);
       const seq = source.seq ?? lastSeq + 1;
+      const progressUpdate = input.format === 'progress' ? input.payload : undefined;
+      const progressTaskId = progressUpdate && !source.projectTaskId
+        ? backgroundTask?.id ?? (execution.agentId !== CHAT_AGENT_ID && binding ? execution.id : undefined)
+        : undefined;
       const lastProgress = last.find((row) => row.metadata.format === 'progress' && row.metadata.conversationId === conversationId && row.metadata.backgroundTaskId === source.backgroundTaskId);
       const merged = input.format === 'progress' && !!lastProgress && Date.now() - Number(lastProgress.metadata.publishedAt ?? lastProgress.createdAt.getTime()) < 60_000;
       if (merged && input.format === 'progress') {
@@ -126,7 +131,7 @@ export class ChatMessageChannelService {
       const agentName = source.agentName ?? tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
       const previousId = merged ? lastProgress!.metadata.messageId as string : undefined;
       const messageId = previousId ?? `msg_${randomUUID()}`;
-      const envelope: ChatAgentMessage = { ...input, agentName, executionId: execution.id, ...(source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, late, ...(merged ? { merged: true } : {}) };
+      const envelope: ChatAgentMessage = { ...input, agentName, executionId: execution.id, ...(progressTaskId ? { backgroundTaskId: progressTaskId } : source.backgroundTaskId ? { backgroundTaskId: source.backgroundTaskId } : {}), seq, late, ...(merged ? { merged: true } : {}) };
       const now = new Date();
       const userMessage = execution.displayMessages.filter((message) => message.role === 'user').at(-1);
       const startedAt = userMessage ? Date.parse(userMessage.createdAt) : execution.id === conversationId ? NaN : execution.createdAt.getTime();
@@ -134,6 +139,7 @@ export class ChatMessageChannelService {
       const message: StoredAgentDisplayMessage = { id: messageId, role: 'assistant', content: content.trim(), createdAt: now.toISOString(), replyDurationMs, agentMessage: envelope, ...(input.format === 'progress' ? { progressReport: input.payload } : {}) };
       const existing = conversation.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
+      if (progressTaskId && progressUpdate) saveChatTaskProgress(tx, source.workspaceId, execution.id, progressTaskId, progressUpdate, now);
       tx.update(agentExecutions).set(executionUpdates(conversationId, { displayMessages: existing ? conversation.displayMessages.map((item) => item.id === messageId ? message : item) : appendExecutionMessages(conversationId, 'display', [message]), updatedAt: new Date() })).where(eq(agentExecutions.id, conversationId)).run();
       if (input.format === 'question') {
         const question = { id: messageId, chatMessageExecutionId: execution.id, question: input.payload.question, options: input.payload.options ?? [], recovery: input.payload.recovery, createdAt: message.createdAt };

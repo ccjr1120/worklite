@@ -564,7 +564,7 @@ export type ChatProjectOperationDetailView = {
 };
 
 export type AgentToolCallView = {
-  agentInvocation?: { agentId: string; agentName: string; runId: string; task: string; status?: AgentExecutionStatus | 'paused'; phase?: AgentExecutionPhase; error?: string | null; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
+  agentInvocation?: { agentId: string; agentName: string; runId: string; executionId?: string; task: string; status?: AgentExecutionStatus | 'paused'; phase?: AgentExecutionPhase; error?: string | null; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
   shell?: { command: string; state: 'awaiting_confirmation' | 'authorized' | 'reserved' | 'uncertain' | 'settled'; authorizationId?: string; approvedAt?: string };
   projectTask?: ChatProjectTaskView;
   /** Present only for a Chat `ask_user` call: the stored question and the user's accepted answer, if any. */
@@ -635,6 +635,23 @@ export type ChatAgentBackgroundTask = BackgroundTaskState & {
 };
 
 export type ChatBackgroundTask = ChatTurnBackgroundTask | ChatAgentBackgroundTask;
+
+/** Latest reported progress, with status supplied by the task owner. */
+export type ChatBackgroundTaskProgress = {
+  taskId: string;
+  kind: ChatBackgroundTask['kind'];
+  agentId?: string;
+  agentName?: string;
+  status: BackgroundTaskState['status'];
+  updatedAt: string | null;
+  items: ChatProgressReport['items'];
+  truncated?: true;
+};
+
+export type ChatBackgroundProgressResponse = {
+  items: ChatBackgroundTaskProgress[];
+  hasMore: boolean;
+};
 
 export type AgentExecutionView = {
   backgroundTask?: ChatTurnBackgroundTask;
@@ -873,6 +890,7 @@ export type GatewayTimeRange = {
 export const GATEWAY_SURFACES = [
   'chat',
   'chat_project_task',
+  'chat_investigation',
   'agent',
   'workflow',
   'coder',

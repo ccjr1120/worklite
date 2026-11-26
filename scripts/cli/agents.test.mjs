@@ -72,3 +72,21 @@ test('selected details include only recorded model and valid token totals', () =
   for (const totalTokens of [undefined, null, NaN, -1, 1.5]) assert.ok(!agentDetails({ status: 'running', totalTokens }).some((line) => line.startsWith('Token ')));
   assert.ok(agentDetails({ status: 'running', totalTokens: 0 }).includes('Token 0'));
 });
+
+
+test('shows the newest task-owned progress even when its item does not repeat the dispatch ID', () => {
+  const view = {
+    toolCalls: [{ agentInvocation: { executionId: 'aex_worker', runId: 'air_worker', status: 'running' } }],
+    messages: [
+      { agentMessage: { format: 'progress', backgroundTaskId: 'aex_worker', seq: 3,
+        payload: { items: [{ id: 'verification', stage: 'Test', progress: 'Newest' }] } } },
+      { agentMessage: { format: 'progress', backgroundTaskId: 'aex_worker', seq: 2,
+        payload: { items: [{ id: 'verification', progress: 'Previous' }] } } },
+      { agentMessage: { format: 'progress', backgroundTaskId: 'aex_other', seq: 9,
+        payload: { items: [{ id: 'air_worker', progress: 'Unrelated' }] } } },
+    ],
+  };
+  assert.equal(executionAgents(view)[0].progress, 'Newest');
+  assert.equal(executionAgents(view)[0].stage, 'Test');
+  assert.equal(executionAgents(view)[0].status, 'running');
+});

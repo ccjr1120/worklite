@@ -1,4 +1,5 @@
 {
+  "backgroundProgress": "任务进展",
   "title": "Chat",
   "stream": {
     "reconnecting": "正在重连（{{attempt}}/{{max}}）",
@@ -500,6 +501,7 @@
     "surfaces": {
       "chat": "Chat 主对话",
       "chat_project_task": "Chat 项目任务",
+      "chat_investigation": "Chat 调查",
       "agent": "独立 Agent",
       "workflow": "Agent 节点",
       "coder": "Coder 角色",

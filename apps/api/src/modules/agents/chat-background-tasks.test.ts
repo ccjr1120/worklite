@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
 import { CHAT_AGENT_ID, type AgentExecutionEvent } from '@worklite/contracts';
 import { agents, agentExecutions, agentExecutionEvents, agentToolCalls, auditLogs, chatBackgroundTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { compactChatBackgroundProgress, readChatBackgroundProgress } from './chat-background-tasks';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatConversationsService } from './chat-conversations.service';
@@ -84,6 +86,48 @@ describe('Chat background task lifecycle', () => {
     expect(tasks()).toHaveLength(2);
     expect(tasks()[0]).toMatchObject({ id: backgroundTaskId, status: 'completed' });
     expect((await conversations.backgroundTasks(request, executionId)).items.map((task) => task.id)).toEqual([next.backgroundTask!.id, backgroundTaskId]);
+  });
+
+  it('stores task-bound progress across reports and serves the owner’s status after a transfer', async () => {
+    db.insert(agents).values({ id: 'worker_agent', workspaceId, name: 'Worker', kind: 'custom', responsibility: 'Verify changes', model: 'model' }).run();
+    db.insert(agentExecutions).values([
+      { id: 'chat_source', workspaceId, agentId: CHAT_AGENT_ID, status: 'completed', modelMessages: [{ role: 'user', content: 'private context' }] },
+      { id: 'chat_target', workspaceId, agentId: CHAT_AGENT_ID, status: 'completed' },
+      { id: 'aex_worker', workspaceId, agentId: 'worker_agent', status: 'running' },
+    ]).run();
+    db.insert(auditLogs).values({ id: 'binding', workspaceId, action: 'chat_agent.dispatched', resource: 'aex_worker',
+      metadata: { conversationId: 'chat_source', invocationId: 'air_worker' } }).run();
+    const scope = { workspaceId, executionId: 'aex_worker' };
+    const channel = new ChatMessageChannelService(db);
+    const report = { format: 'progress' as const, payload: { items: [
+      { kind: 'task' as const, id: 'check', title: 'Check', status: 'completed', progress: 'First result' },
+      { kind: 'task' as const, id: 'review', title: 'Review', status: 'running', progress: 'Initial review' },
+    ] } };
+    const receipt = await channel.send(scope, report);
+    expect(receipt).toMatchObject({ status: 'accepted' });
+    await channel.send(scope, { format: 'progress', payload: { items: [{ ...report.payload.items[1]!, progress: 'x'.repeat(4000) }] } });
+    expect(await channel.send(scope, report)).toEqual(receipt);
+
+    const before = await conversations.backgroundProgress(request, 'chat_source', 'air_worker');
+    expect(before.items).toHaveLength(1);
+    expect(before.items[0]).toMatchObject({ taskId: 'aex_worker', agentName: 'Worker', status: 'running',
+      items: [{ id: 'check', progress: 'First result' }, { id: 'review', progress: 'x'.repeat(4000) }] });
+    expect(JSON.stringify(compactChatBackgroundProgress(before, true))).not.toContain('x'.repeat(451));
+    expect(compactChatBackgroundProgress(before, true).items[0]?.truncated).toBe(true);
+    expect(JSON.stringify(before)).not.toContain('private context');
+    expect(readChatBackgroundProgress(db, 'other_workspace', 'chat_source').items).toEqual([]);
+
+    // Existing structured messages can reconstruct the block on an upgraded database.
+    db.$client.exec('DROP TABLE chat_task_progress');
+    db.$client.exec(readFileSync('packages/db/drizzle/0090_chat_task_progress.sql', 'utf8'));
+    expect((await conversations.backgroundProgress(request, 'chat_source', 'aex_worker')).items).toEqual(before.items);
+
+    await executions.transferCoder(request, 'personal', 'aex_worker', { kind: 'execution', expectedConversationId: null, conversationId: 'chat_target' });
+    expect((await conversations.backgroundProgress(request, 'chat_source')).items).toEqual([]);
+    db.update(agentExecutions).set({ status: 'failed' }).where(eq(agentExecutions.id, 'aex_worker')).run();
+    expect((await conversations.backgroundProgress(request, 'chat_target', 'aex_worker')).items).toEqual([
+      { ...before.items[0], status: 'failed' },
+    ]);
   });
 
   it('delivers identical results in separate jobs while keeping retries within a job idempotent', async () => {

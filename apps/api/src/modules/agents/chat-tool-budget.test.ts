@@ -3,20 +3,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, chatBackgroundTasks, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
+import { ChatInvestigationService } from './chat-investigation.service';
 import type { ChatProjectTasksService } from './chat-project-tasks.service';
 import { localSkillId } from '../skills/local-skill-source';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
-const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn() }));
+const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn(), runWorkflowAgent: vi.fn() }));
 vi.mock('@worklite/model-gateway', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@worklite/model-gateway')>()),
-  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep, streamText: gateway.streamText }),
+  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep, streamText: gateway.streamText, runWorkflowAgent: gateway.runWorkflowAgent }),
 }));
 
 const WORKSPACE_ID = 'workspace_personal';
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
+const CORE_CHAT_TOOLS = ['send_chat_message', 'agent_skill', 'discover_tools', 'read_background_progress', 'investigate_chat'];
 const dbs: Database[] = [];
 const tempDirectories: string[] = [];
 
@@ -26,6 +28,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   gateway.generateAgentStep.mockReset();
   gateway.streamText.mockReset();
+  gateway.runWorkflowAgent.mockReset();
 });
 
 async function setup(priorToolCalls: number, path = ':memory:') {
@@ -57,8 +60,10 @@ async function setup(priorToolCalls: number, path = ':memory:') {
   const hostNotifications = { notify: () => {} } as unknown as HostNotificationsService;
   const mcpRuntime = { discover: async () => [] };
   const unused = {} as never;
-  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, projectTasks, attachments as never, unused, hostNotifications, unused);
-  return { db, service: restartService(), restartService };
+  const logs = vi.fn();
+  const investigation = new ChatInvestigationService(db, { requestLogs: logs } as never, { list: () => [] } as never);
+  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, projectTasks, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation);
+  return { db, service: restartService(), restartService, logs };
 }
 
 async function advance(service: AgentExecutionsService) {
@@ -137,10 +142,60 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).toContain('search_memories');
     expect(request.systemPrompt).toContain('Agent operation Skills (name and description only)');
     expect(request.systemPrompt).not.toContain('inputSchema');
-    expect(request.builtinTools.map((tool) => tool.name)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+    expect(request.builtinTools.map((tool) => tool.name)).toEqual(CORE_CHAT_TOOLS);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
     expect(CHAT_RULES.agents.content).toContain('cancellation does not delete the instance');
     expect(CHAT_RULES.agents.content).toContain('the same execution reads the current Agent model and Provider settings');
+  });
+
+  it('reads task progress directly without a second model or loading saved execution output', async () => {
+    const { db, service } = await setup(0);
+    db.insert(chatBackgroundTasks).values({ id: 'cbt_prior', workspaceId: WORKSPACE_ID, executionId: 'aex_budget',
+      userMessageId: 'prior', status: 'completed', error: 'raw-execution-canary' }).run();
+    db.insert(chatTaskProgress).values({ taskId: 'cbt_prior', workspaceId: WORKSPACE_ID, executionId: 'aex_budget',
+      items: [{ id: 'checks', kind: 'task', title: 'Checks', status: 'completed', progress: 'Tests passed' }] }).run();
+    const call = { toolCallId: 'progress', toolName: 'read_background_progress', input: { taskId: 'cbt_prior' } };
+    gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', ...call }] }],
+      toolCalls: [call], finishReason: 'tool-calls', contextDropped: 0 }).mockResolvedValueOnce({ text: 'Tests passed.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
+
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed'));
+    const parent = JSON.stringify(gateway.generateAgentStep.mock.calls[1]![0].messages);
+    expect(parent).toContain('Tests passed');
+    expect(parent).not.toContain('raw-execution-canary');
+    expect(gateway.runWorkflowAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps investigator tool calls, raw evidence and sandbox state out of the Chat model history', async () => {
+    const { db, service, logs } = await setup(0);
+    const input = { question: 'Why did the latest Gateway call fail?' };
+    const call = { toolCallId: 'investigation', toolName: 'investigate_chat', input };
+    gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', ...call }] }],
+      toolCalls: [call], finishReason: 'tool-calls', contextDropped: 0 }).mockResolvedValueOnce({ text: 'Gateway returned HTTP 503.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
+    logs.mockResolvedValue({ items: [{ id: 'raw-log-id', provider: 'provider', status: 503, request: { private: 'raw-prompt-canary' } }], retentionHours: 12 });
+    gateway.runWorkflowAgent.mockImplementationOnce(async (request) => {
+      expect(request.correlation).toEqual({ surface: 'chat_investigation', conversationId: 'aex_budget' });
+      expect(request.initialUserContent).toContain(input.question);
+      expect(request.initialUserContent).not.toContain('conditional tasks');
+      expect(request.initialMessages).toBeUndefined();
+      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'workspace_inventory', 'read_execution_evidence', 'search_gateway_logs']);
+      expect(request.skillScripts).toEqual([]);
+      expect(request.mcpTools).toEqual([]);
+      const evidence = await request.executeTool({ toolName: 'search_gateway_logs', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z' } });
+      expect(evidence.value).toContain('raw-log-id');
+      expect(evidence.value).not.toContain('raw-prompt-canary');
+      expect(await request.executeTool({ toolName: 'run_agent', input: {} })).toMatchObject({ type: 'error-text' });
+      return { text: 'Gateway returned HTTP 503.' };
+    });
+
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed'));
+    expect(logs).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'aex_budget' }), expect.objectContaining({ startGateway: false }));
+    expect(gateway.runWorkflowAgent).toHaveBeenCalledOnce();
+    const parent = JSON.stringify(gateway.generateAgentStep.mock.calls[1]![0].messages);
+    expect(parent).toContain('Gateway returned HTTP 503.');
+    expect(parent).not.toMatch(/search_gateway_logs|raw-log-id|raw-prompt-canary/);
+    expect(db.select().from(agentToolCalls).all().map((tool) => tool.mcpToolName)).toEqual(['investigate_chat']);
   });
 
   it.each([11, 12, 30])('keeps accepting tools after %i prior calls', async (count) => {
@@ -530,7 +585,7 @@ describe('native Chat progressive tool exposure', () => {
     gateway.generateAgentStep.mockResolvedValueOnce(step('discover_files', 'discover_tools', { groups: ['files'] })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(CORE_CHAT_TOOLS);
     expect(gateway.generateAgentStep.mock.calls[0][0].systemPrompt).not.toContain('Legacy platform rules');
     expect(gateway.generateAgentStep.mock.calls[1][0].systemPrompt).not.toContain(CHAT_RULES.files.content);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Local image');
@@ -682,7 +737,7 @@ describe('native Chat progressive tool exposure', () => {
     }
     for (const [request] of gateway.generateAgentStep.mock.calls) {
       expect(names(request)).not.toContain(name);
-      expect(names(request)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+      expect(names(request)).toEqual(CORE_CHAT_TOOLS);
       expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     }
     const response = gateway.generateAgentStep.mock.calls[1][0].messages.find((message: { role: string }) => message.role === 'tool');
@@ -703,7 +758,7 @@ describe('native Chat progressive tool exposure', () => {
     expect(read).toMatchObject({ mcpToolName: 'agent_skill', status: 'completed', commandExecutionId: null });
     expect(JSON.parse(read.output)).toMatchObject({ name: 'run_agent', inputSchema: { required: ['agentId', 'task', 'mode'] }, instructions: expect.stringContaining('Captured Agent instructions.') });
     for (const [request] of gateway.generateAgentStep.mock.calls) {
-      expect(names(request)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+      expect(names(request)).toEqual(CORE_CHAT_TOOLS);
       expect(request.systemPrompt).not.toContain('Captured Agent instructions.');
     }
   });
@@ -802,7 +857,7 @@ describe('native Chat progressive tool exposure', () => {
     for (const [request] of gateway.generateAgentStep.mock.calls) {
       expect(request.systemPrompt).not.toContain('Captured Agent operation rules.');
       expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
-      expect(names(request)).toEqual(['send_chat_message', 'agent_skill', 'discover_tools']);
+      expect(names(request)).toEqual(CORE_CHAT_TOOLS);
       expect(names(request)).not.toContain('upload_local_images');
     }
     expect(db.select().from(agentToolCalls).all()).toEqual([]);

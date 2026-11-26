@@ -181,7 +181,7 @@ describe('coder runtime metrics', () => {
     db.insert(agentExecutions).values({ id: 'other-coder', workspaceId, agentId: 'developer', conversationId: 'source', status: 'running' }).run();
     expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'other-coder')?.progress).toBeUndefined();
     transfer();
-    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'coder')!.progress).toBeUndefined();
+    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'coder')).toMatchObject({ conversationId: 'target', progress: '正在测试' });
     await channel.send({ workspaceId, executionId: 'coder' }, { format: 'progress', payload: { items: [{ id: 'work', kind: 'coder', title: 'Fix', status: 'running', progress: '转交后继续' }] } });
     expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'coder')).toMatchObject({ conversationId: 'target', progress: '转交后继续' });
   });

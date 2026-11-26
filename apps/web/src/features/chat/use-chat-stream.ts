@@ -97,7 +97,12 @@ export function mergeChatSnapshot(current: ChatStreamExecution | null, next: Age
   const ids = new Set(next.messages.map((entry) => entry.id));
   const drafts = current.messages.filter((entry) => entry.role === 'assistant' && !ids.has(entry.id) && !persistedIds.has(entry.id));
   const streamingReplyId = next.status === 'running' && drafts.some((entry) => entry.id === current.streamingReplyId) ? current.streamingReplyId : undefined;
-  return { ...next, messages: [...next.messages, ...drafts], streamingReplyId };
+  const progress = new Map(current.messages.filter((entry) => entry.agentMessage?.format === 'progress').map((entry) => [entry.id, entry]));
+  const messages = next.messages.map((entry) => {
+    const live = progress.get(entry.id);
+    return entry.agentMessage?.format === 'progress' && live?.agentMessage && live.agentMessage.seq > entry.agentMessage.seq ? live : entry;
+  });
+  return { ...next, messages: [...messages, ...drafts], streamingReplyId };
 }
 
 // Snapshot/REST messages are already persisted in full. Their earlier replayed deltas

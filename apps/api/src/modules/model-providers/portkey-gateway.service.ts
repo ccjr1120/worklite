@@ -208,8 +208,8 @@ export class PortkeyGatewayService implements OnModuleInit, OnModuleDestroy {
     return this.gatewayJson<PortkeyGatewayStats>(`/worklite/stats${suffix}`, options?.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : undefined);
   }
 
-  async requestLogs(query: GatewayRequestLogQuery): Promise<GatewayRequestLogList> {
-    await this.ensureGatewayForDiscovery();
+  async requestLogs(query: GatewayRequestLogQuery, options?: { signal?: AbortSignal; startGateway?: boolean }): Promise<GatewayRequestLogList> {
+    if (options?.startGateway !== false) await this.ensureGatewayForDiscovery();
     const search = new URLSearchParams();
     if (query.from?.trim()) search.set('from', query.from.trim());
     if (query.to?.trim()) search.set('to', query.to.trim());
@@ -220,7 +220,7 @@ export class PortkeyGatewayService implements OnModuleInit, OnModuleDestroy {
     if (query.limit) search.set('limit', String(query.limit));
     if (query.cursor?.trim()) search.set('cursor', query.cursor.trim());
     const suffix = search.size > 0 ? `?${search.toString()}` : '';
-    return this.gatewayJson<GatewayRequestLogList>(`/worklite/request-logs${suffix}`);
+    return this.gatewayJson<GatewayRequestLogList>(`/worklite/request-logs${suffix}`, options?.signal ? { signal: options.signal } : undefined);
   }
 
   // Compact request start times and tokens for the given Runs or nodes; at least one id filter is required.

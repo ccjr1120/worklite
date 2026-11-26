@@ -282,14 +282,14 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, streaming
 // compact default when the conversation changes or the page reloads.
 export const ProgressReportExpansionContext = createContext<{ expanded: boolean; toggle: () => void }>({ expanded: false, toggle: () => undefined });
 
-function ProgressReportCard({ report, streaming }: {
+function ProgressReportCard({ message, report, streaming }: {
   message: TranscriptMessage;
   report: NonNullable<TranscriptMessage['progressReport']>;
   streaming: boolean;
   markdownEnabled: boolean;
 }) {
   const { t } = useTranslation('assistant');
-  return <div className="my-2 space-y-2" aria-busy={streaming || undefined}>
+  return <div className="my-2 space-y-2" role="group" aria-label={t('backgroundProgress')} data-background-task-id={message.agentMessage?.backgroundTaskId} aria-busy={streaming || undefined}>
     {report.items.map((item) => item.kind === 'agent' && item.agentId && item.runId ? <AgentTaskCard key={`${item.kind}:${item.id}`} agentId={item.agentId} runId={item.runId} agentName={item.title} task={item.task} status={item.status} progress={[item.stage, item.progress].filter(Boolean).join(' — ')} /> : <article key={`${item.kind}:${item.id}`} className="rounded-lg border border-border bg-surface px-3 py-2.5">
       <div className="flex items-start justify-between gap-3">
         <p className="min-w-0 break-words text-sm font-medium">{item.kind === 'agent' && item.agentId && item.runId ? <Link to="/agents/$agentId" params={{ agentId: item.agentId }} search={{ runId: item.runId }} className="text-brand-text hover:underline">@{item.title}</Link> : item.title}</p>

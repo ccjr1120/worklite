@@ -12,9 +12,8 @@ describe('module platform Skills', () => {
     expect(packages.map((pkg) => pkg.name)).toEqual(WORKLITE_MODULE_SKILL_NAMES);
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
-    // Baseline updated to remove the Chat runtime setting. Includes names, descriptions, schemas,
-    // script bodies and return envelopes; update only for an intentional contract change.
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('79a151e787390741d9ee6e652a34df31416cf370db168ab81c89f6acada0d02c');
+    // The diagnostics filters include the separate Chat investigation attribution surface.
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('8826b85ad83c1c1565e6c00d4962b7ed077cd579a2129c39120779172df7249d');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);

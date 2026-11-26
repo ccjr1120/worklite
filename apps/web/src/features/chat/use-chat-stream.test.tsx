@@ -124,6 +124,22 @@ describe('Chat replay state', () => {
     const current = applyChatStreamEvent(view(), snapshot, fresh)!;
     expect(applyChatStreamEvent(current, delta('你好'), fresh)!.messages).toEqual([message]);
   });
+  it('keeps the current task progress block when an older snapshot or event arrives', () => {
+    const progress = (seq: number, text: string): AgentExecutionEvent => ({
+      executionId: 'chat', sequence: seq, createdAt: '2026-11-15T00:00:00Z',
+      data: { kind: 'agent_message', format: 'progress', backgroundTaskId: 'aex_worker', messageId: 'block',
+        agentName: 'Worker', executionId: 'aex_worker', seq, late: false, content: text,
+        payload: { items: [{ id: 'check', kind: 'task', status: 'running', title: 'Check', progress: text }] } },
+    });
+    const ids = new Set<string>();
+    const old = applyChatStreamEvent(view(), progress(1, 'Checking'), ids)!;
+    const live = applyChatStreamEvent(old, progress(2, 'Checked'), ids)!;
+    expect(applyChatStreamEvent(live, progress(1, 'Checking'), ids)).toBe(live);
+    const snapshot: AgentExecutionEvent = { ...progress(1, 'Checking'), data: { kind: 'snapshot', execution: old } };
+    const result = applyChatStreamEvent(live, snapshot, ids)!;
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({ id: 'block', agentMessage: { backgroundTaskId: 'aex_worker' }, progressReport: { items: [{ progress: 'Checked' }] } });
+  });
   it('preserves in-flight text across snapshots and replaces it with the final persisted message by ID', () => {
     const ids = new Set<string>();
     let current = applyChatStreamEvent(view(), delta('你'), ids)!;

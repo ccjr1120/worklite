@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type AgentExecutionMessage, type AgentRunActivityView, type ChatCoder, type TransferChatCoderRequest } from '@worklite/contracts';
-import { agentExecutions, agents, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agentToolCalls, auditLogs, chatConversationSessions, chatProjectTasks, chatProjectTaskSubscriptions, displayMessagesColumn, projectTaskColumns, type Database } from '@worklite/db';
+import { agentExecutions, agents, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agentToolCalls, auditLogs, chatConversationSessions, chatProjectTasks, chatProjectTaskSubscriptions, chatTaskProgress, displayMessagesColumn, projectTaskColumns, type Database } from '@worklite/db';
 import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { conversationState } from './chat-conversation-lifecycle';
 import { deriveTaskStage } from './chat-project-tasks.service';
@@ -29,6 +29,9 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
   const conversations = new Map(conversationRows.map((row) => [row.id, row.title]));
   const reports = new Map(conversationRows.map((row) => [row.id, JSON.parse(row.reports) as AgentExecutionMessage[]]));
   const executionIds = executions.map((row) => row.id);
+  const taskProgress = new Map(db.select({ taskId: chatTaskProgress.taskId, items: chatTaskProgress.items }).from(chatTaskProgress)
+    .innerJoin(agentExecutions, eq(agentExecutions.id, chatTaskProgress.taskId))
+    .where(eq(chatTaskProgress.workspaceId, workspaceId)).all().map((block) => [block.taskId, block.items]));
   const sessions = new Map(db.select({ id: agentRuntimeSessions.id, launch: agentRuntimeSessions.launch }).from(agentRuntimeSessions)
     .where(eq(agentRuntimeSessions.workspaceId, workspaceId)).all().map((row) => [row.id, row.launch]));
   const totals = new Map<string, number>();
@@ -66,10 +69,12 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     const tools = calls.filter((call) => call.executionId === row.id);
     const invocation = invocations.find((entry) => entry.executionId === row.id && !entry.metadata.parentRunId);
     const runId = typeof invocation?.metadata.id === 'string' ? invocation.metadata.id : row.id;
-    const progress = (reports.get(row.conversationId ?? '') ?? []).flatMap((message) => {
+    const pushed = taskProgress.get(row.id)?.slice().reverse();
+    const matching = (item: NonNullable<AgentExecutionMessage['progressReport']>['items'][number]) =>
+      item.runId === row.id || item.runId === runId || item.id === row.id;
+    const progress = pushed?.find(matching) ?? pushed?.find((item) => item.progress || item.stage) ?? (reports.get(row.conversationId ?? '') ?? []).flatMap((message) => {
       const items = message.progressReport?.items ?? [];
-      return items.filter((item) => item.runId === row.id || item.runId === runId || item.id === row.id
-        || (message.agentMessage?.executionId === row.id && items.length === 1));
+      return items.filter((item) => matching(item) || (message.agentMessage?.executionId === row.id && items.length === 1));
     }).at(-1);
     const model = sessions.get(row.id)?.model || (typeof invocation?.metadata.model === 'string' ? invocation.metadata.model : undefined);
     const usage = invocation?.metadata.usage as { totalTokens?: number | null } | undefined;

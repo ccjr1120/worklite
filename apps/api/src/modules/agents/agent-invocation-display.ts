@@ -24,7 +24,7 @@ export function agentInvocationDisplays(
     const details = { ...(currentActivity ? { currentActivity } : {}), ...(typeof bound?.finishedAt === 'string' ? { finishedAt: bound.finishedAt } : {}) };
     const state = background ? { status: background.status, phase: background.phase, error: background.error, ...(['completed', 'failed', 'cancelled'].includes(background.status) && background.updatedAt ? { finishedAt: background.updatedAt.toISOString() } : {}) } : {};
     if (typeof input.__backgroundExecutionId === 'string' && typeof input.__agentInvocationId === 'string' && typeof input.__agentName === 'string') {
-      result.set(call.id, { agentId: input.agentId, agentName: input.__agentName, runId: input.__agentInvocationId, task, ...details, ...state });
+      result.set(call.id, { agentId: input.agentId, agentName: input.__agentName, runId: input.__agentInvocationId, executionId: input.__backgroundExecutionId, task, ...details, ...state });
       continue;
     }
     const next = dispatches[index + 1];

@@ -1,4 +1,4 @@
-import { listChatBackgroundTasks } from './chat-background-tasks';
+import { listChatBackgroundTasks, readChatBackgroundProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
 import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatSubmissions, type Database } from '@worklite/db';
 
@@ -181,6 +181,14 @@ export class ChatConversationsService {
       .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
     if (!conversation) throw new NotFoundException('Chat conversation not found.');
     return listChatBackgroundTasks(this.db, workspace.id, id, cursor);
+  }
+
+  async backgroundProgress(request: Request, id: string, taskId?: string) {
+    const workspace = await this.workspaces.getWorkspace(request, 'personal');
+    const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+      .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
+    if (!conversation) throw new NotFoundException('Chat conversation not found.');
+    return readChatBackgroundProgress(this.db, workspace.id, id, taskId);
   }
 
   async summarize(request: Request, id: string): Promise<AgentExecutionView> {

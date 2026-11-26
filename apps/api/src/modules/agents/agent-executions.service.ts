@@ -1,5 +1,6 @@
+import { ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS } from './chat-investigation.service';
 import { chatBackgroundTasks } from '@worklite/db';
-import { checkpointChatBackgroundTask, findChatAgentBackgroundTask, latestChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
+import { compactChatBackgroundProgress, readChatBackgroundProgress, checkpointChatBackgroundTask, findChatAgentBackgroundTask, latestChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
@@ -209,6 +210,7 @@ export class AgentExecutionsService implements OnModuleInit {
     private readonly agentRuntime: AgentRuntimeService,
     private readonly collaboration?: AgentCollaborationService,
     private readonly messageChannel?: ChatMessageChannelService,
+    private readonly investigation?: ChatInvestigationService,
   ) {}
 
   private fallbackMessageChannel?: ChatMessageChannelService;
@@ -1151,7 +1153,7 @@ export class AgentExecutionsService implements OnModuleInit {
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
-    const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
+    const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
     const discoveries = agent.id === CHAT_AGENT_ID ? this.db.select({ output: agentToolCalls.output }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.mcpToolName, 'discover_tools'), eq(agentToolCalls.status, 'completed'))).all() : [];
     const loadedNames = loadedChatToolNames(nativeChatTurnKey(execution), discoveries.map((call) => call.output));
     const visibleTools = new Map(visibleChatTools(catalog, loadedNames).map((tool) => [tool.name, tool]));
@@ -1159,7 +1161,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableSkillScripts = agent.id === CHAT_AGENT_ID ? skillScripts.filter((script) => script.tool && visibleNames.has(script.tool.name)).map((script) => ({ ...script, tool: visibleTools.get(script.tool!.name)! })) : skillScripts;
     const availableMcpTools = mcpTools;
     const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
-      ? [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
+      ? [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
       : [SEND_CHAT_MESSAGE_TOOL];
     const skillInstructions = agent.id === CHAT_AGENT_ID
       ? chatSkillsPrompt(assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)))
@@ -1566,7 +1568,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const platformSkills = capturedSkills.filter((skill) => isProtectedPlatformSkillId(workspaceId, skill.id));
         const ruleContents = capturedChatRuleContents(platformSkills.flatMap((skill) => skill.files));
         const definitions = platformSkills.flatMap((skill) => Object.entries(platformToolManifest(skill.files)).filter(([path, tool]) => path.startsWith('scripts/') ? skill.files.some((file) => file.path === path && file.content.startsWith('#!')) : tool.name === 'run_host_command').map(([, tool]) => tool));
-        const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...definitions];
+        const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT, ...definitions];
         if (call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name) {
           // Calls with input are resolved at admission into the existing builtin/script path.
           // A retained wrapper call only reads the captured Skill, without any side effect.
@@ -1579,6 +1581,30 @@ export class AgentExecutionsService implements OnModuleInit {
           catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid tool discovery request.'); }
           result = { status: 'completed', output: JSON.stringify(discovered), result: null, exitCode: null, commandExecutionId: null };
         }
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_BACKGROUND_PROGRESS.name) {
+        if (platformInputIssues(call.input, READ_BACKGROUND_PROGRESS.inputSchema).length) throw new BadRequestException('Invalid background progress request.');
+        const input = call.input as { conversationId?: string; taskId?: string };
+        const conversationId = input.conversationId ?? executionId;
+        const ownTaskId = conversationId === executionId && !input.taskId ? latestChatBackgroundTask(this.db, workspaceId, executionId)?.id : undefined;
+        const progress = readChatBackgroundProgress(this.db, workspaceId, conversationId, input.taskId, ownTaskId);
+        result = { status: 'completed', output: JSON.stringify(compactChatBackgroundProgress(progress, !!input.taskId)), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === INVESTIGATE_CHAT.name) {
+        if (platformInputIssues(call.input, INVESTIGATE_CHAT.inputSchema).length) throw new BadRequestException('Invalid investigation request.');
+        const signal = this.activeNativeBatches.get(executionId)?.signal ?? new AbortController().signal;
+        const turn = await this.loadExecution(workspaceId, agentId, executionId);
+        const agent = turn.capabilitySnapshot?.agent ?? (await this.requireExecutableAgent(workspaceId, agentId)).agent;
+        const selection = turn.capabilitySnapshot?.modelSelection;
+        const providerId = selection ? selection.providerId : agent.providerId;
+        const publicModel = providerId ? undefined : selection?.publicModels?.[0];
+        const runtime = publicModel
+          ? await this.resources.publicModelRuntime(workspaceId, publicModel)
+          : providerId ? await this.resources.providerRuntime(request, workspaceSlug, providerId, selection?.model ?? agent.model) : undefined;
+        signal.throwIfAborted();
+        const output = runtime && this.investigation
+          ? await this.investigation.investigate({ workspaceId, conversationId: executionId }, (call.input as { question: string }).question,
+            { provider: runtime.provider, model: runtime.model }, signal)
+          : { status: 'unavailable', reason: 'No Chat investigation model is available.' };
+        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
         const input = asRecord(call.input);
         result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 12000))), result: null, exitCode: null, commandExecutionId: null };

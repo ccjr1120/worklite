@@ -9,6 +9,7 @@
 const GATEWAY_SURFACES = [
   'chat',
   'chat_project_task',
+  'chat_investigation',
   'agent',
   'workflow',
   'coder',

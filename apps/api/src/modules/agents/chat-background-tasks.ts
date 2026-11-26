@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { and, desc, eq, inArray, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView } from '@worklite/contracts';
-import { displayMessagesColumn, agentExecutions, agents, auditLogs, chatBackgroundTasks, type Database } from '@worklite/db';
+import { CHAT_AGENT_ID, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatProgressReport } from '@worklite/contracts';
+import { displayMessagesColumn, agentExecutions, agents, auditLogs, chatBackgroundTasks, chatTaskProgress, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
 type AgentTaskReader = Pick<Database, 'selectDistinct'>;
@@ -144,4 +144,71 @@ export function listChatBackgroundTasks(db: Reader & AgentTaskReader, workspaceI
   const last = page.at(-1);
   return { items: page.map(({ task }) => task), nextCursor: last && rows.length > TASK_PAGE_SIZE
     ? Buffer.from(JSON.stringify({ id: conversationId, before: last.rowid, createdAt: last.createdAt, kind: last.task.kind })).toString('base64url') : null };
+}
+
+
+type ProgressTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+export function saveChatTaskProgress(tx: ProgressTransaction, workspaceId: string, executionId: string, taskId: string, report: ChatProgressReport, now: Date) {
+  const prior = tx.select({ items: chatTaskProgress.items }).from(chatTaskProgress)
+    .where(and(eq(chatTaskProgress.workspaceId, workspaceId), eq(chatTaskProgress.taskId, taskId))).get();
+  const key = (item: ChatProgressReport['items'][number]) => `${item.kind}:${item.id}`;
+  const items = new Map(prior?.items.map((item) => [key(item), item]));
+  for (const item of report.items) {
+    items.delete(key(item));
+    items.set(key(item), item);
+  }
+  const latest = { items: [...items.values()].slice(-100), updatedAt: now };
+  tx.insert(chatTaskProgress).values({ workspaceId, executionId, taskId, ...latest })
+    .onConflictDoUpdate({ target: chatTaskProgress.taskId, set: latest }).run();
+}
+
+export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspaceId: string, conversationId: string, taskId?: string, ignoreChatTaskId?: string): ChatBackgroundProgressResponse {
+  const limit = 6;
+  const activeFirst = (status: SQLWrapper) => sql`case when ${status} in ('queued', 'running', 'waiting_for_input') then 0 else 1 end`;
+  const turns = db.select({ taskId: chatBackgroundTasks.id, status: chatBackgroundTasks.status, updatedAt: chatBackgroundTasks.updatedAt }).from(chatBackgroundTasks)
+    .where(and(eq(chatBackgroundTasks.workspaceId, workspaceId), eq(chatBackgroundTasks.executionId, conversationId),
+      taskId ? eq(chatBackgroundTasks.id, taskId) : ignoreChatTaskId ? ne(chatBackgroundTasks.id, ignoreChatTaskId) : undefined))
+    .orderBy(activeFirst(chatBackgroundTasks.status), desc(chatBackgroundTasks.updatedAt), desc(turnRowId)).limit(limit + 1).all();
+  const agentTasks = db.selectDistinct({ taskId: agentExecutions.id, rowid: agentRowId, agentId: agentExecutions.agentId,
+    status: agentExecutions.status, updatedAt: agentExecutions.updatedAt }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
+    .where(and(eq(auditLogs.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentConversationId, conversationId),
+      taskId ? sql`(${agentExecutions.id} = ${taskId} or json_extract(${auditLogs.metadata}, '$.invocationId') = ${taskId})` : undefined))
+    .orderBy(activeFirst(agentExecutions.status), desc(agentExecutions.updatedAt), desc(agentRowId)).limit(limit + 1).all();
+  const tasks = [
+    ...turns.map((task) => ({ ...task, kind: 'chat' as const })),
+    ...agentTasks.map((task) => ({ taskId: task.taskId, kind: 'agent' as const, agentId: task.agentId, status: task.status, updatedAt: task.updatedAt })),
+  ].sort((a, b) => Number(terminal(a.status)) - Number(terminal(b.status)) || b.updatedAt.getTime() - a.updatedAt.getTime());
+  const page = tasks.slice(0, limit);
+  const agentIds = page.flatMap((task) => 'agentId' in task ? [task.agentId] : []);
+  const names = new Map(agentIds.length ? db.select({ id: agents.id, name: agents.name }).from(agents)
+    .where(and(eq(agents.workspaceId, workspaceId), inArray(agents.id, agentIds))).all().map((agent) => [agent.id, agent.name]) : []);
+  const blocks = new Map(page.length ? db.select({ taskId: chatTaskProgress.taskId, items: chatTaskProgress.items, updatedAt: chatTaskProgress.updatedAt }).from(chatTaskProgress)
+    .where(and(eq(chatTaskProgress.workspaceId, workspaceId), inArray(chatTaskProgress.taskId, page.map((task) => task.taskId)))).all().map((block) => [block.taskId, block]) : []);
+  return {
+    items: page.map(({ updatedAt: _stateUpdatedAt, ...task }) => {
+      const block = blocks.get(task.taskId);
+      return { ...task, ...('agentId' in task ? { agentName: names.get(task.agentId) } : {}),
+        updatedAt: block?.updatedAt.toISOString() ?? null, items: block?.items ?? [] };
+    }),
+    hasMore: tasks.length > limit,
+  };
+}
+
+/** Context payloads are bounded independently of the complete report used by clients. */
+export function compactChatBackgroundProgress(response: ChatBackgroundProgressResponse, focused: boolean): ChatBackgroundProgressResponse {
+  const maxItems = focused ? 6 : 2;
+  return { ...response, items: response.items.map((task) => {
+    let truncated = task.items.length > maxItems;
+    const clip = (text: string | undefined, limit: number) => {
+      if (text && text.length > limit) { truncated = true; return `${text.slice(0, limit - 1)}…`; }
+      return text;
+    };
+    const items = task.items.slice(-maxItems).map((item) => ({
+      id: clip(item.id, 96)!, kind: item.kind, title: clip(item.title, 96)!, status: clip(item.status, 48)!,
+      runId: clip(item.runId, 96), stage: clip(item.stage, 96), progress: clip(item.progress, focused ? 450 : 240), updatedAt: clip(item.updatedAt, 40),
+    }));
+    const agentName = clip(task.agentName, 96);
+    return { ...task, agentName, items, ...(truncated ? { truncated: true as const } : {}) };
+  }) };
 }

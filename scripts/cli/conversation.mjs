@@ -104,7 +104,8 @@ export class Transcript {
     const wasPersisted = this.persisted.has(message.id);
     const content = message.content || '';
     // Ignore an older snapshot that would truncate a live message.
-    if (old && old.content.startsWith(content) && old.content !== content && !canonical) return;
+    if (old?.agentMessage && message.agentMessage && old.agentMessage.seq > message.agentMessage.seq) return;
+    if (old && !message.agentMessage && old.content.startsWith(content) && old.content !== content && !canonical) return;
     if (wasPersisted && Number.isFinite(old?.replyDurationMs) && !Number.isFinite(message.replyDurationMs)) {
       message = { ...message, replyDurationMs: old.replyDurationMs };
     }

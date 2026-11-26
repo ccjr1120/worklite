@@ -28,7 +28,7 @@ describe('Chat Agent invocation mentions', () => {
 
   it('links a background launch to its independent run before a result is available', () => {
     const calls = [{ id: 'dispatch', mcpToolName: 'run_agent', input: { agentId: 'agent', __agentName: 'qcoder', __backgroundExecutionId: 'aex_background', __agentInvocationId: 'air_background' }, createdAt: new Date() }];
-    expect(agentInvocationDisplays(calls, [], []).get('dispatch')).toEqual({ agentId: 'agent', agentName: 'qcoder', runId: 'air_background', task: '' });
+    expect(agentInvocationDisplays(calls, [], []).get('dispatch')).toEqual({ agentId: 'agent', agentName: 'qcoder', runId: 'air_background', executionId: 'aex_background', task: '' });
   });
 
   const call = { id: 'call', mcpToolName: 'run_agent', input: { agentId: 'agent' }, createdAt: new Date('2026-11-04T00:00:00Z') };

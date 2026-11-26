@@ -5,9 +5,18 @@ const activeStatuses = new Set(['running', 'waiting_for_input', 'waiting_for_rec
 export function executionAgents(view) {
   if (!view) return [];
   const progress = new Map();
+  const taskProgress = new Map();
   for (const message of view.messages || []) {
     const report = message.agentMessage?.format === 'progress' ? message.agentMessage.payload : message.progressReport;
-    for (const item of report?.items || []) progress.set(item.runId || item.id, item);
+    const delivery = message.agentMessage;
+    const taskId = delivery?.format === 'progress' ? delivery.backgroundTaskId : undefined;
+    if (taskId) {
+      const updates = taskProgress.get(taskId) ?? [];
+      updates.push(delivery);
+      taskProgress.set(taskId, updates);
+    } else {
+      for (const item of report?.items || []) progress.set(item.runId || item.id, item);
+    }
   }
   const agents = new Map();
   for (const call of view.toolCalls || []) {
@@ -16,7 +25,11 @@ export function executionAgents(view) {
     if (run) {
       const status = run.status || call.status;
       if (!activeStatuses.has(status) && !terminalStatuses.has(status)) continue;
-      const update = progress.get(run.runId);
+      const updates = (taskProgress.get(run.executionId) || []).toSorted((a, b) => b.seq - a.seq);
+      const identifiers = new Set([run.runId, run.executionId].filter(Boolean));
+      const update = updates.map(({ payload: { items } }) => items.find((item) =>
+        identifiers.has(item.runId) || identifiers.has(item.id)) ?? items.findLast((item) => item.progress || item.stage))
+        .find(Boolean) ?? progress.get(run.runId);
       agents.set(run.runId, { id: run.runId, name: run.agentName, status,
         stage: update?.stage || run.phase, progress: update?.progress, task: run.task, error: run.error,
         model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity,
