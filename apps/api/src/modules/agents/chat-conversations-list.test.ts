@@ -96,7 +96,7 @@ describe('ChatConversationsService.list paging', () => {
     expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['aex_004', 'AEX-005']));
     expect(items.map((item) => item.id)).not.toEqual(expect.arrayContaining(['oc_waiting', 'wechat:waiting']));
     await expect(service.get(request, 'oc_bound')).rejects.toThrow('not found');
-    await expect(service.recordPage(request, 'wechat:bound', 'receipts')).rejects.toThrow('not found');
+    await expect(service.records(request, 'wechat:bound')).rejects.toThrow('not found');
   });
 
   it('reads conversation state only from its own workspace and defaults legacy rows to active', async () => {

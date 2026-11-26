@@ -3,16 +3,16 @@ import { conversationState } from './chat-conversation-lifecycle';
 import { displayMessagesColumn, agentExecutionEvents, agentExecutions, chatConversationSessions, chatSubmissions, type Database } from '@worklite/db';
 
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt, lte, sql, type SQL } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import type { Request } from 'express';
-import { CHAT_AGENT_ID, type AgentExecutionEventData, type AgentExecutionView, type ChatConversationList, type ChatConversationRecords, type ChatConversationRecordPage, type ChatConversationRecordSection, type ChatConversation, type ChatConversationView } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type AgentExecutionEventData, type AgentExecutionView, type ChatConversationList, type ChatConversationRecords, type ChatConversation, type ChatConversationView } from '@worklite/contracts';
 
 import { channelReceipts, channelReceiptCount, submissionViews } from '../connections/chat-channel-records';
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
-import { AgentExecutionsService, toExecutionEvent } from './agent-executions.service';
+import { AgentExecutionsService } from './agent-executions.service';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
 
 @Injectable()
@@ -79,16 +79,16 @@ export class ChatConversationsService {
     return { items: page, nextCursor: filtered.length > page.length && last ? Buffer.from(JSON.stringify({ updatedAt: last.updatedAt, id: last.id })).toString('base64url') : null };
   }
 
-  async get(request: Request, id: string, recordsOverview = false): Promise<ChatConversationView> {
+  async get(request: Request, id: string): Promise<ChatConversationView> {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     const [row] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(eq(agentExecutions.id, id), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
     const [standalone] = !row ? await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.id, id), eq(chatSubmissions.workspaceId, workspace.id), isNull(chatSubmissions.executionId), isNull(chatSubmissions.chatId))).limit(1) : [];
     if (!row && !standalone) throw new NotFoundException('Chat conversation not found.');
-    const execution = row ? recordsOverview ? await this.executions.recordsOverview(request, row.id) : await this.executions.get(request, 'personal', CHAT_AGENT_ID, row.id) : null;
+    const execution = row ? await this.executions.get(request, 'personal', CHAT_AGENT_ID, row.id) : null;
     // The conversation read model retains streamed text that an interrupted turn never committed
     // to displayMessages. It does not alter model context or scheduler state, and only an
     // interrupted turn can hold such deltas, so settled and live turns skip the event scan.
-    if (!recordsOverview && execution && (execution.status === 'failed' || execution.status === 'cancelled')) {
+    if (execution && (execution.status === 'failed' || execution.status === 'cancelled')) {
       const savedIds = new Set(execution.messages.map((message) => message.id));
       const partial = new Map<string, typeof execution.messages[number]>();
       const deltas = await this.db.select().from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), eq(agentExecutionEvents.kind, 'message_delta'))).orderBy(agentExecutionEvents.sequence);
@@ -102,7 +102,7 @@ export class ChatConversationsService {
       }
       execution.messages = [...execution.messages, ...partial.values()].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     }
-    const pendingReceipts = !recordsOverview && row ? channelReceipts(this.db, workspace.id, row.id, { pending: true }).reverse()
+    const pendingReceipts = row ? channelReceipts(this.db, workspace.id, row.id, { pending: true }).reverse()
       .map((receipt) => ({ id: receipt.id, text: receipt.payload.text as string, status: receipt.status as 'queued' | 'failed', error: receipt.error, createdAt: receipt.createdAt })) : [];
     const conversation: ChatConversation = {
       id, ...(execution ? { state: conversationState(this.db, workspace.id, id) } : {}), executionId: execution?.id ?? null,
@@ -110,19 +110,15 @@ export class ChatConversationsService {
       status: execution?.conversationStatus ?? execution?.status ?? (standalone!.error ? 'failed' : 'task'),
       createdAt: execution?.createdAt ?? standalone!.createdAt.toISOString(), updatedAt: execution?.updatedAt ?? standalone!.updatedAt.toISOString(),
     };
-    const submissions = recordsOverview ? [] : await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id),
+    const submissions = await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id),
       standalone ? eq(chatSubmissions.id, standalone.id) : eq(chatSubmissions.executionId, row.id),
     )).orderBy(chatSubmissions.createdAt);
     return { conversation, execution, pendingReceipts, submissions: submissionViews(this.db, workspace.id, submissions) };
   }
 
-  async records(request: Request, id: string, overview = false): Promise<ChatConversationRecords> {
+  async records(request: Request, id: string): Promise<ChatConversationRecords> {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const { conversation, execution, submissions } = await this.get(request, id, overview);
-    if (overview) return {
-      conversation, execution: execution ? { ...execution, messages: [], toolCalls: [], queuedMessages: [] } : null,
-      submissions: [], receipts: [], receiptsTotal: 0, events: [], deliveries: [],
-    };
+    const { conversation, execution, submissions } = await this.get(request, id);
     const receipts = conversation.executionId ? channelReceipts(this.db, workspace.id, conversation.executionId, { limit: RECORD_RECEIPT_LIMIT }).reverse() : [];
     const receiptsTotal = conversation.executionId ? channelReceiptCount(this.db, workspace.id, conversation.executionId) : 0;
     return {
@@ -134,49 +130,6 @@ export class ChatConversationsService {
       submissions,
       deliveries: [],
     };
-  }
-
-  async recordPage(request: Request, id: string, section: ChatConversationRecordSection, cursor?: string): Promise<ChatConversationRecordPage> {
-    if (!['events', 'receipts', 'submissions', 'deliveries'].includes(section)) throw new BadRequestException('Invalid record section.');
-    let before: number | string | undefined;
-    let beforeAt: Date | undefined;
-    if (cursor) {
-      try {
-        const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-        if (parsed.id !== id || parsed.section !== section ||
-          (section === 'events' ? !Number.isSafeInteger(parsed.before) || parsed.before < 0 : typeof parsed.before !== 'string' || !parsed.before)) throw new Error();
-        before = parsed.before;
-        if (section === 'submissions' || section === 'receipts') {
-          if (!Number.isSafeInteger(parsed.at) || !Number.isFinite(new Date(parsed.at).getTime())) throw new Error();
-          beforeAt = new Date(parsed.at);
-        }
-      } catch { throw new BadRequestException('Invalid record cursor.'); }
-    }
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const [execution] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(eq(agentExecutions.id, id), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
-    const [standalone] = !execution ? await this.db.select({ id: chatSubmissions.id }).from(chatSubmissions).where(and(eq(chatSubmissions.id, id), eq(chatSubmissions.workspaceId, workspace.id), isNull(chatSubmissions.executionId), isNull(chatSubmissions.chatId))).limit(1) : [];
-    if (!execution && !standalone) throw new NotFoundException('Chat conversation not found.');
-    const limit = 50;
-    const page = <T>(rows: T[], key: (row: T) => number | string, time?: (row: T) => number) => {
-      const items = rows.slice(0, limit);
-      return { items, nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ id, section, before: key(items.at(-1)!), at: time?.(items.at(-1)!) })).toString('base64url') : null };
-    };
-    if (section === 'events') {
-      if (!execution) return { items: [], nextCursor: null };
-      const [snapshot] = await this.db.select({ sequence: agentExecutionEvents.sequence }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), eq(agentExecutionEvents.kind, 'snapshot'))).orderBy(desc(agentExecutionEvents.sequence)).limit(1);
-      const rows = await this.db.select().from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, execution.id), before === undefined ? undefined : lt(agentExecutionEvents.sequence, Number(before)), or(sql`${agentExecutionEvents.kind} <> 'snapshot'`, eq(agentExecutionEvents.sequence, snapshot?.sequence ?? -1)))).orderBy(desc(agentExecutionEvents.sequence)).limit(limit + 1);
-      return page(rows.map(toExecutionEvent), (row) => row.sequence);
-    }
-    if (section === 'submissions') {
-      const rows = await this.db.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), standalone ? eq(chatSubmissions.id, standalone.id) : eq(chatSubmissions.executionId, execution!.id), beforeAt ? or(lt(chatSubmissions.createdAt, beforeAt), and(eq(chatSubmissions.createdAt, beforeAt), lt(chatSubmissions.id, String(before)))) : undefined)).orderBy(desc(chatSubmissions.createdAt), desc(chatSubmissions.id)).limit(limit + 1);
-      return page(submissionViews(this.db, workspace.id, rows), (row) => row.id, (row) => Date.parse(row.createdAt));
-    }
-    if (!execution) return { items: [], nextCursor: null };
-    if (section === 'receipts') {
-      const rows = channelReceipts(this.db, workspace.id, execution.id, { limit: limit + 1, before: beforeAt ? { at: beforeAt.getTime(), id: String(before) } : undefined });
-      return page(rows, (row) => row.id, (row) => Date.parse(row.createdAt));
-    }
-    return { items: [], nextCursor: null };
   }
 
   async backgroundTasks(request: Request, id: string, cursor?: string) {
@@ -196,7 +149,7 @@ export class ChatConversationsService {
   }
 
   async summarize(request: Request, id: string): Promise<AgentExecutionView> {
-    await this.get(request, id, true);
+    await this.get(request, id);
     throw new BadRequestException('对话压缩已停用，原始历史保持不变。');
   }
 

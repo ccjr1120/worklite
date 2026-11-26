@@ -1,6 +1,4 @@
 export * from './chat-message.ts';
-export { chatSuggestionContext } from './chat-suggestions.ts';
-export type { ChatSuggestion, ChatSuggestionResponse } from './chat-suggestions.ts';
 export * from './model-parameters.ts';
 export * from './common.ts';
 export * from './chat.ts';
