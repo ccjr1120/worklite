@@ -407,7 +407,7 @@ function codexTokenUsage(total: Record<string, unknown>): ProjectExecutorActivit
  */
 function attributionHeaders(request: ProjectExecutorRequest): Record<string, string> {
   const correlation = request.correlation
-    ?? { surface: request.owner === 'agent' ? 'agent' as const : request.owner === 'coder' ? 'coder_project_task' as const : 'chat_project_task' as const };
+    ?? { surface: request.owner === 'agent' ? 'agent' as const : 'coder_project_task' as const };
   return gatewayAttributionHeaders({ ...correlation, executor: 'codex' });
 }
 

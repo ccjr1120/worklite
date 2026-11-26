@@ -52,25 +52,24 @@ function chatBackgroundTaskView(row: Task): ChatTurnBackgroundTask {
     startedAt: row.startedAt?.toISOString() ?? null, finishedAt: row.finishedAt?.toISOString() ?? null };
 }
 
-const agentConversationId = sql<string>`coalesce(${agentExecutions.conversationId}, json_extract(${auditLogs.metadata}, '$.conversationId'))`;
+const agentConversationId = agentExecutions.conversationId;
 const agentRowId = sql<number>`${agentExecutions}.rowid`;
 const turnRowId = sql<number>`${chatBackgroundTasks}.rowid`;
 
 const agentTaskBinding = and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.workspaceId, agentExecutions.workspaceId), eq(auditLogs.resource, agentExecutions.id));
 
 function chatAgentTaskRows(db: AgentTaskReader, workspaceId: string, ...filters: (SQL | undefined)[]) {
-  // The execution is the task and owns its current state. Older bindings may only
-  // carry the conversation in the audit record.
+  // The execution is the task and owns its current state.
   return db.selectDistinct({
     id: agentExecutions.id, rowid: agentRowId, conversationId: agentConversationId, agentId: agentExecutions.agentId,
     status: agentExecutions.status, phase: agentExecutions.phase, errorCode: agentExecutions.errorCode, error: agentExecutions.error,
     createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
   }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
-    .where(and(eq(auditLogs.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID), ...filters));
+    .where(and(eq(auditLogs.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID), isNotNull(agentExecutions.conversationId), ...filters));
 }
 
 function chatAgentTaskView(row: ReturnType<ReturnType<typeof chatAgentTaskRows>['all']>[number]): ChatAgentBackgroundTask {
-  return { kind: 'agent', id: row.id, executionId: row.id, conversationId: row.conversationId, agentId: row.agentId,
+  return { kind: 'agent', id: row.id, executionId: row.id, conversationId: row.conversationId!, agentId: row.agentId,
     status: row.status, phase: row.phase, errorCode: row.errorCode, error: row.error,
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), startedAt: row.createdAt.toISOString(),
     finishedAt: terminal(row.status) ? row.updatedAt.toISOString() : null };

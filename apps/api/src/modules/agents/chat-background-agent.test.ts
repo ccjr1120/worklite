@@ -1,6 +1,6 @@
-import { agentExecutionColumns, agentCapabilityResults, agentExecutions, agents, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, agentExecutions, agents, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 
 import { CHAT_AGENT_ID, type AgentExecutionStatus } from '@worklite/contracts';
 import type { AgentCollaborationService } from './agent-collaboration.service';
@@ -16,6 +16,7 @@ afterEach(async () => { await new Promise((resolve) => setTimeout(resolve, 20));
 async function setup() {
   db = createDb(':memory:'); await initializeDatabase(db);
   db.insert(agents).values({ id: 'lead', workspaceId: 'workspace_personal', name: 'qcoder', kind: 'custom', responsibility: 'Investigate', systemPrompt: 'Investigate', model: 'provider/model', collaboration: { subAgentIds: [], capabilities: [], publicModels: ['provider/model'] } }).run();
+  db.insert(chatConversationSessions).values({ id: 'chat', workspaceId: 'workspace_personal' }).run();
   db.insert(agentExecutions).values({ id: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, status: 'running', phase: 'skill', capabilitySnapshot: { agent: { id: CHAT_AGENT_ID, providerId: 'provider', model: 'model', systemPrompt: 'Chat' }, skills: [] } as never, modelMessages: [{ role: 'user', content: 'Do the task' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'model-call', toolName: 'run_agent', input: { agentId: 'lead', task: 'Investigate', mode: 'new' } }] }] }).run();
   db.insert(agentToolCalls).values({ id: 'dispatch', executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, toolCallId: 'model-call', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'lead', task: 'Investigate', mode: 'new' }, status: 'running' }).run();
   let finish!: (value: string) => void;
@@ -24,7 +25,7 @@ async function setup() {
   const collaboration = { message: vi.fn(() => ({ status: 'queued', messageId: 'dispatch' })), list: () => [{ id: 'lead', name: 'qcoder' }], run: vi.fn<AgentCollaborationService['run']>(() => work) };
   const resources = { reconcileWorkspaceSkills: async () => {}, providerRuntime: async () => ({ provider: { id: 'provider', adapter: 'openai', apiKey: 'key' }, model: 'model', protocol: 'openai/responses' }) };
   const unused = {} as never;
-  service = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources as never, unused, { discover: async () => [] } as never, unused, unused, unused, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, { describe: () => undefined, load: () => undefined } as never, unused, { notify: () => {} } as never, unused, collaboration as never);
+  service = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources as never, unused, { discover: async () => [] } as never, unused, unused, unused, { describe: () => undefined, load: () => undefined } as never, unused, { notify: () => {} } as never, unused, collaboration as never);
   gateway.generateAgentStep.mockResolvedValue({ text: 'Accepted.', responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: 'Accepted.' }] }], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
   const internal = service as unknown as {
     executeToolCall(request: unknown, slug: string, workspace: string, agent: string, execution: string, call: string): Promise<void>;
@@ -37,6 +38,7 @@ async function setup() {
 describe('background Agent dispatch from Chat', () => {
   function bindChannel(channel: 'wechat', workspaceId = 'workspace_personal') {
     db.insert(externalChats).values({ id: 'bound-chat', workspaceId, channel, externalId: 'user', userId: 'user', executionId: 'chat' }).run();
+    db.update(chatConversationSessions).set({ instanceId: channel }).where(and(eq(chatConversationSessions.id, 'chat'), eq(chatConversationSessions.workspaceId, workspaceId))).run();
   }
 
   it('forwards child-control instructions to the original Agent without continuing or cancelling its execution', async () => {
@@ -228,7 +230,7 @@ describe('background Agent dispatch from Chat', () => {
   async function savedInstance(status: AgentExecutionStatus = 'failed') {
     const context = await setup();
     vi.spyOn(service, 'schedule').mockImplementation(() => {});
-    db.insert(agentExecutions).values({ id: 'saved', workspaceId: 'workspace_personal', agentId: 'lead', status, modelMessages: [{ role: 'user', content: 'Original article' }, { role: 'assistant', content: [{ type: 'text', text: 'Research complete' }] }], displayMessages: [{ id: 'original', role: 'user', content: 'Original article', createdAt: new Date().toISOString() }] }).run();
+    db.insert(agentExecutions).values({ id: 'saved', workspaceId: 'workspace_personal', agentId: 'lead', conversationId: 'chat', status, modelMessages: [{ role: 'user', content: 'Original article' }, { role: 'assistant', content: [{ type: 'text', text: 'Research complete' }] }], displayMessages: [{ id: 'original', role: 'user', content: 'Original article', createdAt: new Date().toISOString() }] }).run();
     db.insert(agentToolCalls).values({ id: 'research', executionId: 'saved', workspaceId: 'workspace_personal', agentId: 'lead', toolCallId: 'research', toolName: 'builtin', mcpToolName: 'run_sub_agent', workingDirectory: '', status: 'completed', resultAppended: true, output: '{"resultRef":"saved-research"}' }).run();
     db.insert(auditLogs).values({ id: 'saved-binding', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'saved', metadata: { conversationId: 'chat', invocationId: 'air_saved', reportedStatus: status, reportedKey: status } }).run();
     db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Continue writing', mode: 'continue', continuationReason: 'Revise the same article', resumeCancelled: true, executionId: 'saved' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
@@ -275,7 +277,7 @@ describe('background Agent dispatch from Chat', () => {
     const { internal } = await savedInstance('running');
     vi.spyOn(internal, 'scheduleBackgroundAgentReports').mockImplementation(() => {});
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
-    db.insert(agentExecutions).values({ id: 'second', workspaceId: 'workspace_personal', agentId: 'lead', status: 'running' }).run();
+    db.insert(agentExecutions).values({ id: 'second', workspaceId: 'workspace_personal', agentId: 'lead', conversationId: 'chat', status: 'running' }).run();
     db.insert(auditLogs).values({ id: 'second-binding', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'second', metadata: { conversationId: 'chat', reportedStatus: 'completed' } }).run();
     for (const status of ['completed', 'failed', 'cancelled'] as const) {
       db.update(agentExecutions).set({ status }).where(eq(agentExecutions.id, 'saved')).run();
@@ -317,7 +319,6 @@ describe('background Agent dispatch from Chat', () => {
     expect(saved.status).toBe('running');
     expect(saved.modelMessages[0]).toEqual({ role: 'user', content: 'Original article' });
     expect(saved.modelMessages).toHaveLength(3);
-    expect(JSON.stringify(saved.modelMessages)).not.toContain('[Saved instance tool evidence]');
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'research')).get()!.output).toContain('saved-research');
     expect(saved.modelMessages.at(-1)).toEqual({ role: 'user', content: 'Continue writing' });
     const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!;
@@ -356,27 +357,6 @@ describe('background Agent dispatch from Chat', () => {
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'saved')).get()!.status).toBe('cancelled');
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.status).toBe('failed');
-  });
-
-  it('archives legacy evidence once, retains user requirements and scopes archive reads', async () => {
-    const { internal } = await savedInstance();
-    const legacy = '[Saved instance tool evidence] [{"callId":"research"}]\nContinue this instance with the saved results and resultRef references.';
-    db.update(agentExecutions).set({ modelMessages: [{ role: 'user', content: 'Original article' }, { role: 'user', content: legacy }, { role: 'user', content: legacy }] }).where(eq(agentExecutions.id, 'saved')).run();
-    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
-    const saved = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'saved')).get()!;
-    expect(JSON.stringify(saved.modelMessages)).not.toContain(legacy);
-    expect(saved.modelMessages.at(-1)).toEqual({ role: 'user', content: 'Continue writing' });
-    const archives = db.select().from(agentCapabilityResults).all();
-    expect(archives).toHaveLength(1);
-    const page = await service.readHistoryArchive({} as never, 'personal', 'lead', 'saved', archives[0]!.id, 0, 50);
-    expect(page.text).toHaveLength(50);
-    expect(page.nextOffset).toBe(50);
-    await expect(service.readHistoryArchive({} as never, 'personal', CHAT_AGENT_ID, 'chat', archives[0]!.id)).rejects.toThrow('not found');
-    await expect(service.readHistoryArchive({} as never, 'personal', 'lead', 'saved', archives[0]!.id, -1)).rejects.toThrow('Invalid');
-    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'saved')).run();
-    await service.continue({} as never, 'personal', 'lead', 'saved', { message: 'Another correction' });
-    expect(db.select().from(agentCapabilityResults).all()).toHaveLength(1);
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'saved')).get()!.modelMessages.at(-1)).toEqual({ role: 'user', content: 'Another correction' });
   });
 
   it('honors an instance-bound @mention even when the model omits executionId', async () => {

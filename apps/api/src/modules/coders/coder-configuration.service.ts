@@ -24,7 +24,6 @@ import {
   CODER_PROCESS_VERSION,
   CODER_ROLE_INSTRUCTIONS,
   CODER_ROUTER_ROLE,
-  RETIRED_AGENT_TEAM_IDS,
   agentTeamEntryPoints,
   isValidAgentTeamRoleId,
 } from './coder-configuration';
@@ -42,18 +41,11 @@ export class AgentTeamConfigurationService {
   ) {}
 
   async getTeam(workspaceId: string, coderId: string): Promise<AgentTeam> {
-    this.validateNotRetiredTeamId(coderId);
     await this.resources.reconcileWorkspaceSkills(workspaceId);
     const [team] = await this.db.select().from(coders)
       .where(and(eq(coders.id, coderId), eq(coders.workspaceId, workspaceId))).limit(1);
     if (!team) throw new NotFoundException('Coder not found.');
     return team;
-  }
-
-  private validateNotRetiredTeamId(coderId: string): void {
-    if ((RETIRED_AGENT_TEAM_IDS as readonly string[]).includes(coderId)) {
-      throw new BadRequestException(`This Coder (${coderId}) has been retired and is no longer available.`);
-    }
   }
 
   async reconcileSkills(workspaceId: string): Promise<void> {
@@ -192,9 +184,6 @@ export class AgentTeamConfigurationService {
       if (Object.keys(value).some((key) => !(ROLE_CONFIGURATION_KEYS as readonly string[]).includes(key))) throw new BadRequestException('A Coder role configuration contains an unsupported field.');
       if (!isValidAgentTeamRoleId(value.role) || byRole.has(value.role)) throw new BadRequestException('Coder role ids must be unique lowercase identifiers.');
       byRole.set(value.role, value);
-    }
-    if (['dispatcher', 'executor-manager', 'worktree-manager'].some((role) => byRole.has(role))) {
-      throw new BadRequestException('Dispatcher, Executor Manager, and Worktree Manager roles are retired; Router coordinates work roles.');
     }
     const normalized: Array<Omit<StoredAgentTeamRoleConfiguration, 'skills' | 'mcpServers'>> = [];
     for (const [role, value] of byRole) {

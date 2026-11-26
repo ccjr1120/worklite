@@ -45,11 +45,10 @@ import { toSingleLine } from '@/lib/single-line';
 import { AgentRunError } from './agent-run-transcript';
 import { messagePreview } from './attachment-preview';
 import { ExecutionChecklist, parseChecklistProgress } from './execution-checklist';
-import { CodexToolCallPanel } from './project-task-panel';
 
 type TranscriptMessage = AgentExecutionView['messages'][number];
 
-type TurnSegment = { kind: 'message'; item: TranscriptMessage } | { kind: 'tool'; item: AgentToolCallView } | { kind: 'question'; item: AgentToolCallView; text: string };
+type TurnSegment = { kind: 'message'; item: TranscriptMessage } | { kind: 'tool'; item: AgentToolCallView };
 
 type PendingReceipt = ChatConversationView['pendingReceipts'][number];
 
@@ -95,12 +94,7 @@ function buildTimeline(sources: {
   }
   for (const item of execution?.toolCalls ?? []) {
     if (item.agentInvocation) { push(item.createdAt, { kind: 'agentInvocation', call: item }); continue; }
-    if (!item.question) { push(item.createdAt, { kind: 'segment', segment: { kind: 'tool', item } }); continue; }
-    // An active question is represented only by the pending question note. A settled one stays
-    // as an exchange: its question line in the asking turn and the answer as a user message.
-    if (item.status === 'running') continue;
-    push(item.createdAt, { kind: 'segment', segment: { kind: 'question', item, text: item.question.text } });
-    if (item.question.answer) push(item.finishedAt ?? item.createdAt, { kind: 'segment', segment: { kind: 'message', item: { id: `${item.id}:answer`, role: 'user', content: item.question.answer, createdAt: item.finishedAt ?? item.createdAt } } });
+    push(item.createdAt, { kind: 'segment', segment: { kind: 'tool', item } });
   }
   for (const submission of sources.submissions) {
     if (submission.reference?.kind !== 'conversation' && (submission.reference || submission.error)) push(submission.createdAt, { kind: 'task', submission });
@@ -241,9 +235,7 @@ const AssistantTurn = memo(function AssistantTurn({ segments, working, streaming
                   {segment.item.reasoning ? <ReasoningDisclosure text={segment.item.reasoning} /> : null}
                   <MessageResponse content={segment.item.content} enabled={markdownEnabled} className={segment.item.id === streamingReplyId ? 'wl-caret' : undefined} />
                 </div>
-            : segment.kind === 'question'
-              ? <AskedQuestion key={segment.item.id} text={segment.text} />
-              : <ToolCallPanel key={segment.item.id} call={segment.item} />)}
+            : <ToolCallPanel key={segment.item.id} call={segment.item} />)}
           {showWorkingNote ? <WorkingNote contextCompaction={contextCompaction} /> : null}
           {regenerable && !working && lastMessageSegment?.kind === 'message' ? (
             <Button type="button" variant="ghost" size="compact" className="mt-1 h-6 px-1.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRegenerate?.(lastMessageSegment.item.id)}>
@@ -303,7 +295,7 @@ function BackgroundAgentResult({ content, markdownEnabled }: { content: string; 
 
 function AgentDeliveredMessage({ message, markdownEnabled, executionId }: { message: TranscriptMessage; markdownEnabled: boolean; executionId?: string }) {
   const event = message.agentMessage!;
-  // Automatic terminal reports were stored as notes, including historical failure reports.
+  // Automatic terminal reports arrive as platform notes; delivered results come from other executions.
   const backgroundResult = event.executionId !== executionId && (
     event.format === 'result' ||
     event.format === 'note' && /^platform:(completed|failed|cancelled):/.test(event.dedupeKey ?? '')
@@ -357,13 +349,12 @@ function TranscriptSkeleton() {
   );
 }
 
-function QuestionNote({ question, onAnswer, busy }: { question: NonNullable<AgentExecutionView['pendingQuestion']>; onAnswer: (answer: string, authorization?: { recoveryDecision?: 'adopt_command' | 'mark_failed'; newConversation?: boolean }) => void; busy: boolean }) {
+function QuestionNote({ question, onAnswer, busy }: { question: NonNullable<AgentExecutionView['pendingQuestion']>; onAnswer: (answer: string, authorization?: { recoveryDecision?: 'adopt_command' | 'mark_failed' }) => void; busy: boolean }) {
   const [selected, setSelected] = useState<string | null>(null);
   const { t } = useTranslation('assistant');
   return (
     <div className="wl-enter my-3 rounded-xl border border-warning/30 bg-warning-subtle px-4 py-3" role="status">
       <p className="flex items-start gap-2 text-sm font-medium"><Hourglass className="wl-breathe mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />{question.question}</p>
-      {question.action === 'new_conversation' ? <Button type="button" variant="secondary" size="compact" className="mt-2" disabled={busy} onClick={() => onAnswer(t('history.new'), { newConversation: true })}>{busy ? <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" /> : null}{t('history.new')}</Button> : null}
       {question.recovery ? <div className="mt-2 flex flex-wrap gap-2">
         {question.recovery.commandExecutionId ? <Button type="button" variant="secondary" size="compact" disabled={busy} onClick={() => onAnswer(t('codex.adopt'), { recoveryDecision: 'adopt_command' })}>{t('codex.adopt')}</Button> : null}
         <Button type="button" variant="secondary" size="compact" disabled={busy} onClick={() => onAnswer(t('codex.markFailed'), { recoveryDecision: 'mark_failed' })}>{t('codex.markFailed')}</Button>
@@ -527,7 +518,6 @@ function AgentInvocationMessage({ call }: { call: AgentToolCallView }) {
 
 function ToolCallPanel({ call }: { call: AgentToolCallView }) {
   if (call.agentInvocation) return <AgentInvocationMessage call={call} />;
-  if (call.projectTask) return <CodexToolCallPanel task={call.projectTask} />;
   return <StandardToolCallPanel call={call} />;
 }
 
@@ -553,7 +543,7 @@ function StandardToolCallPanel({ call }: { call: AgentToolCallView }) {
       >
         <span className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-surface-subtle"><FileCode2 className="size-3.5 text-muted-foreground" aria-hidden="true" /></span>
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
-          {call.shell ? 'Shell' : call.projectTask ? t('codex.panel') : call.skillName || t('tool.label')} <span className="font-mono text-xs font-normal text-muted-foreground">/ {scriptName}</span>
+          {call.skillName || t('tool.label')} <span className="font-mono text-xs font-normal text-muted-foreground">/ {scriptName}</span>
         </span>
         {finished && call.exitCode !== null ? <span className="hidden shrink-0 font-mono text-xs text-muted-foreground sm:inline">{t('tool.exitCode', { code: call.exitCode })}</span> : null}
         <StatusBadge status={statusKey} label={t(`tool.status.${call.status}`)} />
@@ -562,7 +552,7 @@ function StandardToolCallPanel({ call }: { call: AgentToolCallView }) {
       {expanded ? (
         <div className="wl-fade border-t border-border px-3 pb-3 pt-2.5">
           <dl className="grid gap-3 text-xs sm:grid-cols-2">
-            <div><dt className="font-medium text-muted-foreground">{t(call.shell ? 'shell.command' : 'tool.script')}</dt><dd className="mt-1 whitespace-pre-wrap break-all font-mono">{call.shell?.command ?? call.scriptPath}</dd></div>
+            <div><dt className="font-medium text-muted-foreground">{t('tool.script')}</dt><dd className="mt-1 whitespace-pre-wrap break-all font-mono">{call.scriptPath}</dd></div>
             <div><dt className="font-medium text-muted-foreground">{t('tool.workingDirectory')}</dt><dd className="mt-1 break-all font-mono">{call.workingDirectory}</dd></div>
             <div><dt className="font-medium text-muted-foreground">{t('tool.toolCallId')}</dt><dd className="mt-1 break-all font-mono">{call.id}</dd></div>
             <div><dt className="font-medium text-muted-foreground">{t('tool.commandExecutionId')}</dt><dd className="mt-1 break-all font-mono">{call.commandExecutionId || t('tool.none')}</dd></div>
@@ -571,9 +561,9 @@ function StandardToolCallPanel({ call }: { call: AgentToolCallView }) {
               <dd><pre className="mt-1 overflow-x-auto rounded-md border border-border bg-background p-2.5 font-mono"><code>{JSON.stringify(call.arguments)}</code></pre></dd>
             </div>
           </dl>
-          {!call.shell ? <p className="mt-3 flex items-start gap-2 text-[13px] text-warning">
+          <p className="mt-3 flex items-start gap-2 text-[13px] text-warning">
             <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />{t('tool.warning')}
-          </p> : null}
+          </p>
           {finished ? (
             <div className="mt-3">
               <p className="text-xs font-medium text-muted-foreground">{t('tool.output', { code: call.exitCode ?? t('tool.noExitCode') })}</p>
@@ -593,4 +583,4 @@ function StandardToolCallPanel({ call }: { call: AgentToolCallView }) {
   );
 }
 
-export { AgentInvocationMessage, ToolCallPanel, AssistantTurn, buildTimeline, CancelledNote, CodexToolCallPanel, FailureNote, QuestionNote, QueueRows, SummaryDivider, TranscriptSkeleton, UserMessage };
+export { AgentInvocationMessage, ToolCallPanel, AssistantTurn, buildTimeline, CancelledNote, FailureNote, QuestionNote, QueueRows, SummaryDivider, TranscriptSkeleton, UserMessage };

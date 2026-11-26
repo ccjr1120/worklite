@@ -12,7 +12,7 @@ export function agentInvocationDisplays(
   const result = new Map<string, NonNullable<AgentToolCallView['agentInvocation']>>();
   const runs = rows.map((row): Record<string, unknown> & { id: string } => ({ ...record(row.metadata), id: row.id })).filter((run) => !run.parentRunId);
   const dispatches = calls.filter((call) => call.mcpToolName === 'run_agent');
-  for (const [index, call] of dispatches.entries()) {
+  for (const call of dispatches) {
     const input = record(call.input);
     if (typeof input.agentId !== 'string') continue;
     const task = typeof input.task === 'string' ? input.task : input.task == null ? '' : JSON.stringify(input.task);
@@ -27,11 +27,7 @@ export function agentInvocationDisplays(
       result.set(call.id, { agentId: input.agentId, agentName: input.__agentName, runId: input.__agentInvocationId, executionId: input.__backgroundExecutionId, task, ...details, ...state });
       continue;
     }
-    const next = dispatches[index + 1];
-    // Older calls predate explicit invocation binding. Match only within this dispatch's
-    // time interval, never a child invocation or a later dispatch of the same Agent.
-    const run = runs.find((item) => item.agentId === input.agentId && item.id === input.__agentInvocationId)
-      ?? runs.find((item) => item.agentId === input.agentId && typeof item.createdAt === 'string' && Date.parse(item.createdAt) >= call.createdAt.getTime() && (!next || Date.parse(item.createdAt) < next.createdAt.getTime()));
+    const run = runs.find((item) => item.agentId === input.agentId && item.id === input.__agentInvocationId);
     if (!bound && run) {
       const activity = record(run.currentActivity);
       if (activity.phase === 'model' || activity.phase === 'tool') details.currentActivity = { phase: activity.phase, ...(typeof activity.toolName === 'string' ? { toolName: activity.toolName } : {}) };

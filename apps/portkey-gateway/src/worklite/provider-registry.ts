@@ -43,7 +43,6 @@ type GatewayAttributionQuery = {
   conversationId?: string;
   agentRunId?: string;
   agentExecutionId?: string;
-  projectTaskId?: string;
   executor?: string;
   coderId?: string;
   /** One id, or a comma-separated list of ids so a page of Runs is one query. */
@@ -184,7 +183,7 @@ function getDatabase(): BetterSqlite3.Database {
       updated_at INTEGER
     );
     CREATE UNIQUE INDEX IF NOT EXISTS gateway_providers_name_idx ON gateway_providers(name);
-    CREATE TABLE IF NOT EXISTS retired_codex_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+    DROP TABLE IF EXISTS retired_codex_providers;
     CREATE TABLE IF NOT EXISTS gateway_request_stats (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       occurred_at INTEGER NOT NULL,
@@ -201,7 +200,6 @@ function getDatabase(): BetterSqlite3.Database {
       total_tokens INTEGER,
       surface TEXT,
       conversation_id TEXT,
-      project_task_id TEXT,
       executor TEXT,
       workflow_id TEXT,
       workflow_run_id TEXT,
@@ -221,10 +219,8 @@ function getDatabase(): BetterSqlite3.Database {
       status INTEGER NOT NULL,
       duration_ms INTEGER NOT NULL,
       streaming INTEGER NOT NULL DEFAULT 0,
-      source TEXT,
       surface TEXT,
       conversation_id TEXT,
-      project_task_id TEXT,
       executor TEXT,
       workflow_id TEXT,
       workflow_run_id TEXT,
@@ -262,7 +258,6 @@ const ATTRIBUTION_COLUMNS: Array<[string, string]> = [
   // Historical rows stay NULL: time-window overlap is not run attribution.
   ['agent_run_id', 'TEXT'],
   ['agent_execution_id', 'TEXT'],
-  ['project_task_id', 'TEXT'],
   ['executor', 'TEXT'],
   ['workflow_id', 'TEXT'],
   ['workflow_run_id', 'TEXT'],
@@ -274,45 +269,7 @@ const ATTRIBUTION_COLUMNS: Array<[string, string]> = [
   ['node_run_id', 'TEXT'],
 ];
 
-// Coder/coder_project_task renamed from executor_category/executor_category_project_task;
-// quick_coder/company_coder renamed from agent_team_direct/agent_team_bmad_tea. Both
-// surface values and the two built-in ids can be stored in existing rows.
-const SURFACE_RENAMES: Array<[string, string]> = [
-  ['executor_category', 'coder'],
-  ['executor_category_project_task', 'coder_project_task'],
-];
-const BUILT_IN_ID_RENAMES: Array<[string, string]> = [
-  ['agent_team_direct', 'quick_coder'],
-  ['agent_team_bmad_tea', 'company_coder'],
-];
-
-/**
- * Renames `executor_category_id` to `coder_id` in an existing table when the old column
- * is still present, carrying its values across (SQLite RENAME COLUMN keeps data), then
- * rewrites the renamed surface values and the two built-in ids stored in that column and
- * in `surface`. A fresh database created by the CREATE TABLE above never has the old
- * column, so this is a no-op for it.
- */
-function upgradeCoderAttribution(database: BetterSqlite3.Database, table: string): void {
-  const columns = new Set(database.prepare(`PRAGMA table_info(${table})`).all().map((column) => (column as { name: string }).name));
-  if (!columns.has('executor_category_id') || columns.has('coder_id')) return;
-  database.transaction(() => {
-    database.prepare(`ALTER TABLE ${table} RENAME COLUMN executor_category_id TO coder_id`).run();
-    if (columns.has('surface')) {
-      for (const [from, to] of SURFACE_RENAMES) {
-        database.prepare(`UPDATE ${table} SET surface = ? WHERE surface = ?`).run(to, from);
-      }
-    }
-    for (const [from, to] of BUILT_IN_ID_RENAMES) {
-      database.prepare(`UPDATE ${table} SET coder_id = ? WHERE coder_id = ?`).run(to, from);
-    }
-  })();
-}
-
 function addMissingRequestStatColumns(database: BetterSqlite3.Database): void {
-  // Rename before adding missing columns: adding coder_id first would strand the old
-  // executor_category_id values.
-  upgradeCoderAttribution(database, 'gateway_request_stats');
   const columns = new Set(database.prepare('PRAGMA table_info(gateway_request_stats)').all().map((column) => (column as { name: string }).name));
   const additions: Array<[string, string]> = [
     ['input_token_semantics', 'TEXT'],
@@ -325,8 +282,8 @@ function addMissingRequestStatColumns(database: BetterSqlite3.Database): void {
   }
   // Rows recorded before attribution existed stay NULL rather than being backfilled
   // to a surface nobody observed; `requestStats` reports them as 'unattributed'.
+  if (columns.has('project_task_id')) database.prepare('ALTER TABLE gateway_request_stats DROP COLUMN project_task_id').run();
   database.exec(`
-    DROP INDEX IF EXISTS gateway_request_stats_executor_category_idx;
     CREATE INDEX IF NOT EXISTS gateway_request_stats_surface_idx ON gateway_request_stats(surface, occurred_at);
     CREATE INDEX IF NOT EXISTS gateway_request_stats_conversation_idx ON gateway_request_stats(conversation_id, occurred_at);
     CREATE INDEX IF NOT EXISTS gateway_request_stats_agent_run_idx ON gateway_request_stats(agent_run_id, occurred_at);
@@ -339,7 +296,6 @@ function addMissingRequestStatColumns(database: BetterSqlite3.Database): void {
 }
 
 function addMissingRequestLogColumns(database: BetterSqlite3.Database): void {
-  upgradeCoderAttribution(database, 'gateway_request_logs');
   const columns = new Set(database.prepare('PRAGMA table_info(gateway_request_logs)').all().map((column) => (column as { name: string }).name));
   const additions: Array<[string, string]> = [
     ['team_run_id', 'TEXT'],
@@ -353,6 +309,9 @@ function addMissingRequestLogColumns(database: BetterSqlite3.Database): void {
   for (const [name, type] of additions) {
     if (!columns.has(name)) { database.prepare(`ALTER TABLE gateway_request_logs ADD COLUMN ${name} ${type}`).run(); columns.add(name); }
   }
+  // `source` was replaced by `surface`; drop the column structurally.
+  if (columns.has('source')) database.prepare('ALTER TABLE gateway_request_logs DROP COLUMN source').run();
+  if (columns.has('project_task_id')) database.prepare('ALTER TABLE gateway_request_logs DROP COLUMN project_task_id').run();
   database.exec(`
     CREATE INDEX IF NOT EXISTS gateway_request_logs_team_run_idx ON gateway_request_logs(team_run_id);
     CREATE INDEX IF NOT EXISTS gateway_request_logs_surface_idx ON gateway_request_logs(surface, occurred_at);
@@ -710,7 +669,7 @@ export function recordRequestStat(input: {
   attribution?: GatewayAttribution;
 }): void {
   const attribution = input.attribution;
-  getDatabase().prepare(`INSERT INTO gateway_request_stats (occurred_at, provider_name, model, endpoint, status, duration_ms, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, surface, conversation_id, project_task_id, executor, workflow_id, workflow_run_id, coder_id, team_run_id, team_role, node_run_id, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  getDatabase().prepare(`INSERT INTO gateway_request_stats (occurred_at, provider_name, model, endpoint, status, duration_ms, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, surface, conversation_id, executor, workflow_id, workflow_run_id, coder_id, team_run_id, team_role, node_run_id, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     Date.now(),
     input.provider || 'Unknown',
     input.model || 'Unknown',
@@ -725,7 +684,6 @@ export function recordRequestStat(input: {
     input.totalTokens ?? null,
     attribution?.surface ?? UNATTRIBUTED_SURFACE,
     attribution?.conversationId ?? null,
-    attribution?.projectTaskId ?? null,
     attribution?.executor ?? null,
     attribution?.workflowId ?? null,
     attribution?.workflowRunId ?? null,
@@ -851,7 +809,6 @@ function attributionConditions(query: GatewayAttributionQuery): { conditions: st
   const columns: Array<[string, string | undefined]> = [
     ['conversation_id', query.conversationId],
     ['agent_execution_id', query.agentExecutionId],
-    ['project_task_id', query.projectTaskId],
     ['executor', query.executor],
     ['coder_id', query.coderId],
     ['workflow_id', query.workflowId],
@@ -1096,12 +1053,10 @@ type GatewayRequestLogRow = {
   status: number;
   duration_ms: number;
   streaming: number;
-  source: string | null;
   surface: string | null;
   conversation_id: string | null;
   agent_run_id: string | null;
   agent_execution_id: string | null;
-  project_task_id: string | null;
   executor: string | null;
   workflow_id: string | null;
   workflow_run_id: string | null;
@@ -1126,7 +1081,7 @@ type GatewayRequestLogListRow = Omit<GatewayRequestLogRow, 'request_body' | 'res
 
 // The list view never reads the captured bodies: selecting them pulled ~25 MB from
 // disk per page. Only the single-log detail query fetches them.
-const REQUEST_LOG_LIST_COLUMNS = 'id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, source, surface, conversation_id, agent_run_id, agent_execution_id, project_task_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, response_kind';
+const REQUEST_LOG_LIST_COLUMNS = 'id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, agent_run_id, agent_execution_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, response_kind';
 
 export function recordRequestLog(input: {
   id?: string | null;
@@ -1149,7 +1104,7 @@ export function recordRequestLog(input: {
   const database = getDatabase();
   const id = input.id?.trim() || `glog_${randomUUID()}`;
   const attribution = input.attribution;
-  database.prepare(`INSERT INTO gateway_request_logs (id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, source, surface, conversation_id, project_task_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, request_body, response_kind, response_body, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  database.prepare(`INSERT INTO gateway_request_logs (id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, request_body, response_kind, response_body, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     id,
     Date.now(),
     input.provider || 'Unknown',
@@ -1158,10 +1113,8 @@ export function recordRequestLog(input: {
     input.status,
     Math.max(0, Math.round(input.durationMs)),
     input.streaming ? 1 : 0,
-    attribution?.source ?? null,
     attribution?.surface ?? UNATTRIBUTED_SURFACE,
     attribution?.conversationId ?? null,
-    attribution?.projectTaskId ?? null,
     attribution?.executor ?? null,
     attribution?.workflowId ?? null,
     attribution?.workflowRunId ?? null,
@@ -1240,14 +1193,12 @@ function requestLogListItem(row: GatewayRequestLogListRow) {
     status: row.status,
     durationMs: row.duration_ms,
     streaming: row.streaming === 1,
-    source: row.source,
     // Rows captured before surfaces existed carry no surface; they are reported as
     // 'unattributed' rather than guessed from their other identifiers.
     surface: (row.surface ?? UNATTRIBUTED_SURFACE) as GatewaySurface,
     conversationId: row.conversation_id,
     agentRunId: row.agent_run_id,
     agentExecutionId: row.agent_execution_id,
-    projectTaskId: row.project_task_id,
     executor: row.executor,
     workflowId: row.workflow_id,
     workflowRunId: row.workflow_run_id,

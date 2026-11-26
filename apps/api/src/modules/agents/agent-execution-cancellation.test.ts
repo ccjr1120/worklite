@@ -17,7 +17,7 @@ async function setup() {
   const execute = vi.fn<(request: Invocation) => Promise<string>>();
   const resources = { resolveSkillIds: async (_workspace: string, ids: string[]) => ids, reconcileWorkspaceSkills: async () => {}, workflowMcpRuntimes: async () => [] } as never;
   const collaboration = new AgentCollaborationService(db, resources, { execute } as never, {} as never);
-  const executions = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources, {} as never, {} as never, {} as never, {} as never, {} as never, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, {} as never, {} as never, {} as never, {} as never, collaboration);
+  const executions = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, collaboration);
   const controller = new AgentsController({} as never, executions, {} as never);
   return { executions, collaboration, execute, controller };
 }
@@ -83,18 +83,6 @@ describe('user Agent execution cancellation', () => {
     finish();
     expect((await cancellation).status).toBe('cancelled');
     expect(runs()[0]).toMatchObject({ status: 'cancelled', output: '' });
-  });
-
-  it('cancels a waiting recovery question, closes its tool result and retains previous evidence', async () => {
-    const { executions, execute } = await setup();
-    db.insert(agentExecutions).values({ id: 'waiting', agentId: 'lead', workspaceId: 'workspace_personal', status: 'waiting_for_input', pendingQuestion: { id: 'question', question: 'Recover?', options: [], shellCallId: 'call', recovery: { operationKey: 'call' }, createdAt: new Date().toISOString() }, modelMessages: [{ role: 'user', content: 'work' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tool', toolName: 'bash', input: {} }] }], displayMessages: [{ id: 'message', role: 'assistant', content: 'Saved output', createdAt: new Date().toISOString() }] }).run();
-    db.insert(agentToolCalls).values({ id: 'call', executionId: 'waiting', agentId: 'lead', workspaceId: 'workspace_personal', toolCallId: 'tool', toolName: 'builtin', mcpToolName: 'bash', workingDirectory: '', status: 'failed', output: 'Saved command evidence', resultAppended: false }).run();
-    const result = await executions.cancel(request, 'personal', 'lead', 'waiting');
-    expect(result).toMatchObject({ status: 'cancelled', pendingQuestion: null, messages: [expect.objectContaining({ content: 'Saved output' })] });
-    expect(result.toolCalls[0]).toMatchObject({ status: 'failed', output: 'Saved command evidence' });
-    expect(db.select().from(agentToolCalls).get()!.resultAppended).toBe(true);
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'waiting')).get()!.modelMessages.at(-1)).toMatchObject({ role: 'tool', content: [expect.objectContaining({ output: { type: 'error-text', value: 'Saved command evidence' } })] });
-    expect(execute).not.toHaveBeenCalled();
   });
 
   it('cancels one native child without stopping its lead or sibling, and enforces ownership', async () => {

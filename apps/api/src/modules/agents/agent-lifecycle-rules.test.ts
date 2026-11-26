@@ -4,7 +4,7 @@ import { resolve, join } from 'node:path';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agents, agentExecutions, modelProviders, scheduledAgentTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, agentExecutions, scheduledAgentTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { initializeAgentFiles } from './agent-file-store';
 import { AgentsController } from './agents.controller';
@@ -42,19 +42,6 @@ async function setup() {
   return { service, catalog, root, lead, resources };
 }
 
-async function assertLegacyProviderMigration() {
-  const { service, catalog, root } = await setup();
-  const agent = await service.create(request, 'personal', { ...definition, name: 'legacy' });
-  const path = join(root, 'legacy', 'AGENT.md');
-  writeFileSync(path, `---\nid: ${agent.id}\nname: legacy\nresponsibility: Work\nproviderId: codex-provider\nmodel: gpt-test\nruntime: {kind: native}\n---\n\nKeep the original instructions.`);
-  catalog.refresh(workspace);
-  const migrated = await service.get(request, 'personal', agent.id);
-  expect(migrated).toMatchObject({ providerId: null, model: 'gpt-test', runtime: { kind: 'codex' }, systemPrompt: 'Keep the original instructions.' });
-  expect(readFileSync(path, 'utf8')).not.toContain('codex-provider');
-  initializeAgentFiles(db, root);
-  expect((await service.get(request, 'personal', agent.id)).runtime?.kind).toBe('codex');
-}
-
 describe('Agent ownership and transactional package lifecycle', () => {
   it.each(['agt_c245b098-2306-491f-b780-1c06f280549e', 'agt_41ff4510f047af4743729f20cf1d15c4'])('deletes a scoped child with either historical id format: %s', async (id) => {
     const { service, catalog, lead } = await setup();
@@ -79,37 +66,6 @@ describe('Agent ownership and transactional package lifecycle', () => {
     expect((await service.get(request, 'personal', agent.id)).id).toBe(agent.id);
     initializeAgentFiles(db, root);
     expect((await service.get(request, 'personal', agent.id)).runtime).toMatchObject({ kind, projectDirectory: directory });
-  });
-
-  it('rewrites an existing file-backed Codex Provider reference without resurrecting it in SQL', async () => {
-    await assertLegacyProviderMigration();
-  });
-
-  it('isolates file-backed migration from an ambient active Gateway Provider', async () => {
-    mkdirSync('.data', { recursive: true });
-    const ambientDirectory = mkdtempSync(resolve('.data/test-ambient-gateway-'));
-    const gatewayPath = join(ambientDirectory, 'gateway.db');
-    const gateway = createDb(gatewayPath);
-    try {
-      gateway.$client.exec("CREATE TABLE gateway_providers(id TEXT PRIMARY KEY, name TEXT, protocol TEXT); INSERT INTO gateway_providers VALUES ('codex-provider', 'codex', 'codex/responses')");
-    } finally { gateway.$client.close(); }
-    vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', gatewayPath);
-    try { await assertLegacyProviderMigration(); }
-    finally { rmSync(ambientDirectory, { recursive: true, force: true }); }
-  });
-
-  it('keeps a restored active Codex Provider selection when importing the Agent file again', async () => {
-    const { service, catalog, root } = await setup();
-    db.insert(modelProviders).values({ id: 'codex-provider', workspaceId: workspace, name: 'codex', protocol: 'codex/responses', models: ['gpt-test'] }).run();
-    const agent = await service.create(request, 'personal', { ...definition, name: 'proxy' });
-    const path = join(root, 'proxy', 'AGENT.md');
-    const content = `---\nid: ${agent.id}\nname: proxy\nresponsibility: Work\nproviderId: codex-provider\nmodel: gpt-test\nruntime: {kind: native}\ncollaboration: {publicModels: [codex/gpt-test], capabilities: []}\n---\n\nKeep using the reverse proxy.`;
-    writeFileSync(path, content);
-    catalog.refresh(workspace);
-    initializeAgentFiles(db, root);
-    const restored = await service.get(request, 'personal', agent.id);
-    expect(restored).toMatchObject({ providerId: 'codex-provider', model: 'gpt-test', runtime: { kind: 'native' }, collaboration: { publicModels: ['codex/gpt-test'] } });
-    expect(readFileSync(path, 'utf8')).toBe(content);
   });
 
   it('keeps engine-owned tool scripts available when migrating an adapter package', async () => {

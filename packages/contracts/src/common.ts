@@ -58,7 +58,6 @@ export type WorkliteUpgradeView = {
 };
 
 export type WorkliteFixedNavigationTarget =
-  | 'home'
   | 'chat'
   | 'skills'
   | 'mcp-servers'
@@ -69,7 +68,7 @@ export type WorkliteFixedNavigationTarget =
   | 'settings-usage'
   | 'settings-audit-log';
 
-// A Workflow editor target addresses one workflow by id, such as `/workflows/wf_...`.
+// An Agent target addresses one Agent by id, such as `/agents/agt_...`.
 export type WorkliteNavigationTarget = WorkliteFixedNavigationTarget | `/agents/${string}`;
 
 export type WorkspaceSettingsView = {

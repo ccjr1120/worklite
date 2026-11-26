@@ -1,6 +1,6 @@
 # Chat 本地图片产物
 
-受保护的 `worklite-platform` 工具 `upload_local_images` 将 API 主机上已有的图片登记到当前工作区的 Artifacts。它不生成图片，也不创建临时静态目录。Web Chat 使用现有 Markdown 图片组件渲染返回的引用。
+受保护的 `worklite-artifacts` 工具 `upload_local_images` 将 API 主机上已有的图片登记到当前工作区的 Artifacts。它不生成图片，也不创建临时静态目录。Web Chat 使用现有 Markdown 图片组件渲染返回的引用。
 
 调用示例（工具输入，也就是 `POST /api/artifacts/local-images` 的 JSON 请求体）：
 

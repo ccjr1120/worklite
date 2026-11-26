@@ -554,7 +554,7 @@ describe('WorkflowsService Canvas Render node validation', () => {
       defaults: { errorPolicy: 'stop' },
       nodes: [
         { id: 'input', position: { x: 0, y: 0 }, type: 'worklite/input', typeVersion: '1', config: {}, errorPolicy: 'stop' },
-        { id: 'artifact', position: { x: 300, y: 0 }, type: 'worklite/artifact', typeVersion: '1', config: { name: 'summary', type: 'text' }, errorPolicy: 'stop' },
+        { id: 'artifact', position: { x: 300, y: 0 }, type: 'worklite/artifact', typeVersion: '1', config: { name: 'summary', format: 'text' }, errorPolicy: 'stop' },
       ],
       edges: [{ id: 'edge-artifact', sourceNodeId: 'input', sourcePort: 'output', targetNodeId: 'artifact', targetPort: 'data' }],
     };
@@ -601,7 +601,7 @@ describe('WorkflowsService node label and description validation', () => {
     expect(node(updated, 'agent-1').config).toMatchObject({ label: '选题调研', description: '把输入想法整理成可核查的研究问题。' });
   });
 
-  it('keeps legacy definitions without label or description valid', async () => {
+  it('accepts definitions without label or description', async () => {
     const { created } = await setup();
     expect(node(created, 'agent-1').config).not.toHaveProperty('label');
     expect(node(created, 'agent-1').config).not.toHaveProperty('description');

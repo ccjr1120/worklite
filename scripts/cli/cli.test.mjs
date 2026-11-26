@@ -35,7 +35,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
       ? json(response, { message: attachmentError }, 413)
       : json(response, { id: 'att_clipboard', markdown: '![clipboard.png](/api/chat/attachments/att_clipboard)' });
     if (request.url === '/api/chat/coders') return json(response, { items: coders });
-    if (coderDetail && (request.url.includes('/history/') || request.url.startsWith('/api/chat/project-tasks/'))) return json(response, coderDetail(request.url));
+    if (coderDetail && (request.url.includes('/history/'))) return json(response, coderDetail(request.url));
     if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
     if (request.url === '/api/health') return json(response, { status: 'ok' });
     if (request.url === '/api/portkey-gateway/providers') return json(response, providers);
@@ -115,12 +115,10 @@ test('API config validates protocols, ports, and credentials', () => {
   assert.equal(deploymentPath().endsWith('/work-lite/.data/deployment/runtime/current.json'), true);
 });
 
-test('session state is isolated by endpoint, atomic and private, and migrates legacy state', (t) => {
+test('session state is isolated by endpoint, atomic and private', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'cli-state-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
   const a = new SessionStore('http://a/api', directory), b = new SessionStore('http://b/api', directory);
   writeFileSync(a.path, '{broken'); assert.equal(a.load(), null);
-  writeFileSync(a.path, JSON.stringify({ conversationId: 'legacy' }));
-  assert.equal(a.load(), null); assert.equal(new SessionStore('http://a/api', directory, true).load(), 'legacy');
   a.save('one'); b.save('two'); assert.equal(a.load(), 'one'); assert.equal(b.load(), 'two');
   assert.equal(statSync(a.path).mode & 0o777, 0o600);
   assert.deepEqual(JSON.parse(readFileSync(a.path)).servers, { 'http://a/api': 'one', 'http://b/api': 'two' });
@@ -261,7 +259,7 @@ test('answering a resumed question binds its id and maps numbered choices', asyn
 });
 
 test('settlement reconciles REST even with stale running background tool state', async (t) => {
-  const f = await fixture(t, { initial: view('running', [], { conversationStatus: 'running', toolCalls: [{ projectTask: { status: 'running' } }] }),
+  const f = await fixture(t, { initial: view('running', [], { conversationStatus: 'running', toolCalls: [{ id: 'bg', status: 'running', agentInvocation: { agentId: 'a', agentName: 'A', runId: 'r', task: 't', status: 'running' } }] }),
     events: [event(11, { kind: 'status', status: 'completed' })], final: view('completed', [message('m', 'done')]) });
   const result = await f.execute(['chat', '-p', 'hello']); assert.equal(result.code, 0, result.stderr); assert.equal(result.stdout, 'done\n');
 });
@@ -331,32 +329,6 @@ test('help, status and sessions are usable without entering chat', async (t) => 
 
 test('terminal output strips escape injection while preserving Unicode and newlines', () => {
   assert.equal(terminalText('\x1b[2J你好\r\n👋\x07'), '你好\n👋');
-});
-
-test('canonical Chat results and echoed final text render once without hiding other agents or turns', () => {
-  let output = '';
-  const transcript = new Transcript({ onText: (text) => { output += text; } });
-  const result = { ...message('canonical', 'CLI_OK'), agentMessage: { format: 'result', executionId: 'chat-1', seq: 1 } };
-  transcript.snapshot(view('running', [result]));
-  transcript.apply(event(1, { kind: 'message_delta', messageId: 'echo', delta: 'CLI_' }));
-  transcript.apply(event(2, { kind: 'message_delta', messageId: 'echo', delta: 'OK' }));
-  transcript.snapshot(view('completed', [result, message('echo', 'CLI_OK')]));
-  assert.equal(output, 'CLI_OK'); assert.equal(transcript.assistantMessages().length, 1);
-  transcript.snapshot(view('completed', [result, message('echo', 'CLI_OK'), message('user-2', 'repeat', 'user'), message('next', 'CLI_OK')]));
-  assert.equal(output, 'CLI_OKCLI_OK');
-  transcript.snapshot(view('completed', [{ ...message('other', 'CLI_OK'), agentMessage: { format: 'result', executionId: 'other-agent' } }, message('other-echo', 'CLI_OK')]));
-  assert.equal(output, 'CLI_OKCLI_OKCLI_OKCLI_OK');
-});
-
-test('a delivered result owns the reply even when the model final text differs', () => {
-  let output = '';
-  const transcript = new Transcript({ onText: (text) => { output += text; } });
-  transcript.snapshot(view('running', [{ ...message('canonical', 'Hello world'), agentMessage: { format: 'result', executionId: 'chat-1', seq: 1 } }]));
-  transcript.apply(event(1, { kind: 'message_delta', messageId: 'new', delta: 'Hello' }));
-  assert.equal(output, 'Hello world');
-  transcript.apply(event(2, { kind: 'message_delta', messageId: 'new', delta: ' again' }));
-  assert.equal(output, 'Hello world');
-  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['canonical']);
 });
 
 test('piped UTF-8 remains intact across byte boundaries', async () => {
@@ -563,55 +535,6 @@ test('interactive questions accept numbered choices; unknown commands never disp
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
-
-test('legacy two-message turns prefer own delivered results independent of text, preserving updates and next-turn fallbacks', () => {
-  let output = '';
-  const transcript = new Transcript({ onText: (text) => { output += text; } });
-  const result = (id, text) => ({ ...message(id, text), agentMessage: { format: 'result', executionId: 'chat-1' } });
-  transcript.snapshot(view('completed', [
-    message('u1', '你好', 'user'), result('r1', '你好！我是 Chat，可以帮你做这些事…'), message('f1', '你好！有什么可以帮你的吗？'),
-    message('u2', '第二轮', 'user'), result('r2', '已投递的第二轮结果'),
-    { ...message('update', '阶段更新'), agentMessage: { format: 'note', executionId: 'chat-1' } }, message('f2', '另一份模型最终文本'),
-    message('u3', '第三轮', 'user'), message('f3', '无投递时的最终文本'),
-    { ...message('worker', '后台 Agent 结果'), agentMessage: { format: 'result', executionId: 'worker' } }, message('f4', 'Chat 后续回复'),
-  ]));
-  assert.equal(output, '你好！我是 Chat，可以帮你做这些事…已投递的第二轮结果阶段更新无投递时的最终文本后台 Agent 结果Chat 后续回复');
-  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), ['r1', 'r2', 'update', 'f3', 'worker', 'f4']);
-});
-
-test('live result events suppress different final-text deltas and their REST replay', () => {
-  let output = '';
-  const transcript = new Transcript({ onText: (text) => { output += text; } });
-  transcript.apply(event(1, { kind: 'agent_message', format: 'result', executionId: 'chat-1', messageId: 'result', seq: 1, content: '投递结果' }));
-  transcript.apply(event(2, { kind: 'message_delta', messageId: 'final', delta: '另一种' }));
-  transcript.apply(event(3, { kind: 'message_delta', messageId: 'final', delta: '最终说法' }));
-  transcript.snapshot(view('completed', [
-    { ...message('result', '投递结果'), agentMessage: { format: 'result', executionId: 'chat-1' } }, message('final', '另一种最终说法'),
-  ]));
-  assert.equal(output, '投递结果');
-  assert.deepEqual(transcript.assistantMessages().map((message) => message.content), ['投递结果']);
-});
-
-
-for (const format of ['note', 'progress']) test(`${format} delivery follows body visibility while a different final reply still appears`, () => {
-  let output = '';
-  const transcript = new Transcript({ onText: (text) => { output += text; } });
-  const delivered = { ...message('delivered', '已准备完成'), agentMessage: { executionId: 'chat-1', format } };
-  transcript.snapshot(view('running', [delivered]));
-  transcript.apply(event(1, { kind: 'message_delta', messageId: 'echo', delta: '已准备' }));
-  assert.equal(output, format === 'progress' ? '' : '已准备完成');
-  transcript.apply(event(2, { kind: 'message_delta', messageId: 'echo', delta: '完成' }));
-  transcript.snapshot(view('completed', [delivered, message('echo', '已准备完成')]));
-  assert.equal(output, format === 'progress' ? '' : '已准备完成');
-  assert.deepEqual(transcript.assistantMessages().map((message) => message.id), format === 'progress' ? [] : ['delivered']);
-  transcript.apply(event(3, { kind: 'message_delta', messageId: 'different', delta: '已准备' }));
-  transcript.apply(event(4, { kind: 'message_delta', messageId: 'different', delta: '好其他内容' }));
-  assert.equal(output, `${format === 'progress' ? '' : '已准备完成'}已准备好其他内容`);
-  // A shorter, complete reply must be released even while it is a prefix of the update.
-  transcript.apply(event(5, { kind: 'message_delta', messageId: 'short', delta: '已准' }));
-  transcript.snapshot(view('completed', [delivered, message('short', '已准')]));
-  assert.equal(output, `${format === 'progress' ? '' : '已准备完成'}已准备好其他内容已准`);
-});
 
 test('/history replays each role through the same renderer as resumed and live messages', async (t) => {
   const f = await fixture(t, { initial: view('waiting_for_input', [message('user', '历史输入\n第二行', 'user'), message('reply', '历史回复')], { pendingQuestion: { id: 'question', question: '继续？', options: ['继续'] } }) });
@@ -1127,10 +1050,10 @@ test('transfer here creates an empty CLI conversation before adopting a running 
 
 test('blank interactive Chat loads selected coder transcripts independently of conversation changes', async (t) => {
   const coders = [{ id: 'coder-1', kind: 'execution', agentId: 'developer', name: 'Coder', status: 'running' },
-    { id: 'legacy', kind: 'project_task', name: 'Legacy', status: 'running' }];
-  const f = await fixture(t, { coders, coderDetail: (path) => path.includes('/history/')
+    { id: 'coder-2', kind: 'execution', agentId: 'reviewer', name: 'Reviewer', status: 'running' }];
+  const f = await fixture(t, { coders, coderDetail: (path) => path.includes('/developer/')
     ? { run: { activities: [{ id: 'tool', kind: 'tool', toolName: 'Bash', status: 'completed', output: '通过' }] } }
-    : { activities: [{ phase: 'claude.reasoning', text: '检查项目' }] } });
+    : { run: { activities: [{ id: 'r', kind: 'reasoning', text: '检查项目' }] } } });
   const input = new PassThrough(), output = new PassThrough(); input.isTTY = output.isTTY = true;
   const details = []; let terminal;
   const result = run(parseArgs([]), { input, output, env: { WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory }, terminalFactory: () => {
@@ -1143,8 +1066,8 @@ test('blank interactive Chat loads selected coder transcripts independently of c
   assert.equal(details[0][0], 'coder-1'); assert.equal(details[0][1].run.activities[0].output, '通过');
   await terminal.onLine('/new'); terminal.onAgentSelect(coders[1]);
   await waitFor(() => details.length === 2);
-  assert.equal(details[1][0], 'legacy'); assert.equal(details[1][2], 'project_task');
-  assert.ok(f.calls.some((call) => call.path === '/api/chat/project-tasks/legacy?activities=full'));
+  assert.equal(details[1][0], 'coder-2');
+  assert.ok(f.calls.some((call) => call.path === '/api/agents/reviewer/history/coder-2'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/dispatch')), false);
   await terminal.onLine('/exit'); assert.equal(await result, 0);
 });
@@ -1154,10 +1077,10 @@ test('progress stays as evidence across SSE and history while results, questions
   const shown = [];
   const transcript = new Transcript({ onText: (_text, message) => shown.push(message.id) });
   const progressReport = { items: [{ id: 'run', runId: 'run', stage: '验证', progress: '正在测试' }] };
-  transcript.apply(event(1, { kind: 'message_delta', messageId: 'legacy', delta: '旧进度', progressReport }));
-  transcript.apply(event(2, { kind: 'message_delta', messageId: 'legacy', delta: '继续' }));
+  transcript.apply(event(1, { kind: 'message_delta', messageId: 'reported', delta: '旧进度', progressReport }));
+  transcript.apply(event(2, { kind: 'message_delta', messageId: 'reported', delta: '继续' }));
   const progress = { ...message('progress', '正在测试'), agentMessage: { format: 'progress', executionId: 'coder', payload: progressReport } };
-  transcript.snapshot(view('completed', [progress, { ...message('legacy', '旧进度继续'), progressReport },
+  transcript.snapshot(view('completed', [progress, { ...message('reported', '旧进度继续'), progressReport },
     { ...message('exception', '必要异常'), agentMessage: { format: 'note', executionId: 'coder' } },
     { ...message('question', '需要用户决定'), agentMessage: { format: 'question', executionId: 'coder' } },
     { ...message('result', '交付结果'), agentMessage: { format: 'result', executionId: 'coder' } },

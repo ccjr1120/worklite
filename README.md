@@ -54,11 +54,11 @@ worklite --help
 
 追问显示可选择的选项，输入为空时 ↑↓ 选择、Enter 确认，也可输入序号或直接回答。`/sessions` 打开会话选择器，可输入文字筛选当前页、↑↓ 选择、Enter 恢复，Esc 返回原草稿；`/sessions 关键词` 搜索服务端会话。其他渠道的会话可以查看；服务端仍按原有渠道规则限制发送，CLI 不会绕过该限制。连接断开后会按事件游标重连并去重，重试耗尽时可用 `/retry`，不会自动重启模型任务。OpenTUI 在独立的全屏区域显示对话，退出时恢复原终端；消息在应用内滚动。`--plain` 保留线性文本交互。
 
-终端宽度达到 100 列时，左侧常驻任务区域以列表展示全局 coder（独立 Agent execution 和旧项目任务，不包含 Chat），显示名称、任务、状态及所属对话。数据通过 `GET /chat/coders` 在进入 CLI 时立即获取，此后每 2 秒串行刷新，与当前对话 SSE 分离；切换会话或进入尚未发送消息的新对话时仍保留全局列表。列表在最左侧，点击或 Alt+↑/↓ 选择 coder；至少 140 列且 12 行时，在列表与 Chat 之间并排展示所选 coder 的执行转录：任务、状态、模型和已消耗 token，以及按执行顺序排列的说明、思考摘要、工具调用与输出。仅刷新当前所选 coder 的已有详情接口，工具输出默认预览 4 行，点击工具记录展开参数和完整输出，再次点击收起；新记录自动跟随到底部，向上滚动阅读时保留位置，详情和列表分别滚动。侧栏最多占一半宽度，列表至少保留 32 列；100–139 列或较矮窗口收起详情，高度允许时模型和 token 在栏顶显示，少于 100 列或 8 行时隐藏侧栏，放宽窗口后恢复选择。输入焦点、草稿和原有快捷键保持不变。模型和 token 取自已有运行启动快照、原生调用账本和引擎 usage 事件；未知字段不显示，Codex 累计快照不重复相加。全局列表为空时展示居中的字符机器人插画。活动任务全部显示，已结束任务（completed / succeeded / failed / cancelled）移出侧栏；选中任务结束后自动选择剩余第一项。`/coders` 可查看包含历史记录的完整列表和转交所需的 ID。
+终端宽度达到 100 列时，左侧常驻任务区域以列表展示全局 coder（独立 Agent execution，不包含 Chat），显示名称、任务、状态及所属对话。数据通过 `GET /chat/coders` 在进入 CLI 时立即获取，此后每 2 秒串行刷新，与当前对话 SSE 分离；切换会话或进入尚未发送消息的新对话时仍保留全局列表。列表在最左侧，点击或 Alt+↑/↓ 选择 coder；至少 140 列且 12 行时，在列表与 Chat 之间并排展示所选 coder 的执行转录：任务、状态、模型和已消耗 token，以及按执行顺序排列的说明、思考摘要、工具调用与输出。仅刷新当前所选 coder 的已有详情接口，工具输出默认预览 4 行，点击工具记录展开参数和完整输出，再次点击收起；新记录自动跟随到底部，向上滚动阅读时保留位置，详情和列表分别滚动。侧栏最多占一半宽度，列表至少保留 32 列；100–139 列或较矮窗口收起详情，高度允许时模型和 token 在栏顶显示，少于 100 列或 8 行时隐藏侧栏，放宽窗口后恢复选择。输入焦点、草稿和原有快捷键保持不变。模型和 token 取自已有运行启动快照、原生调用账本和引擎 usage 事件；未知字段不显示，Codex 累计快照不重复相加。全局列表为空时展示居中的字符机器人插画。活动任务全部显示，已结束任务（completed / succeeded / failed / cancelled）移出侧栏；选中任务结束后自动选择剩余第一项。`/coders` 可查看包含历史记录的完整列表和转交所需的 ID。
 
-先用 `/coders` 查看 coder 序号，用 `/sessions` 查目标会话 ID，再执行 `/transfer 1 <会话ID>`，或用 `/transfer <coderID> here` 接到当前对话。`/resume` 和 `/new` 均保留服务端运行任务。转交调用 `POST /chat/coders/:id/transfer`，请求体为 `{kind: "execution" | "project_task", conversationId, expectedConversationId}`；会校验同一工作区、目标会话存在且未结束、coder 仍在运行及归属未被别人修改。同一目标的重试不会重复转交。等待回答中的 coder 需先回答再转交。
+先用 `/coders` 查看 coder 序号，用 `/sessions` 查目标会话 ID，再执行 `/transfer 1 <会话ID>`，或用 `/transfer <coderID> here` 接到当前对话。`/resume` 和 `/new` 均保留服务端运行任务。转交调用 `POST /chat/coders/:id/transfer`，请求体为 `{kind: "execution", conversationId, expectedConversationId}`；会校验同一工作区、目标会话存在且未结束、coder 仍在运行及归属未被别人修改。同一目标的重试不会重复转交。等待回答中的 coder 需先回答再转交。
 
-转交不重启执行，不移动已有消息或派发调用，不向对话插入额外痕迹；后续进度、提问和结果投递给目标会话。归属更新复用 `agent_executions.conversation_id`、`chat_agent.dispatched` 绑定或旧项目任务的 `execution_id`，同时记录 `chat_coder.transferred` 审计，无需数据库迁移。旧项目任务对原会话的订阅也会移除，避免转出后再次回报原会话。
+转交不重启执行，不移动已有消息或派发调用，不向对话插入额外痕迹；后续进度、提问和结果投递给目标会话。归属更新复用 `agent_executions.conversation_id` 和 `chat_agent.dispatched` 绑定，同时记录 `chat_coder.transferred` 审计，无需数据库迁移。
 
 消息队列不再显示已消费的条目；仅有投递回执仍保留，服务端将同 ID 排队消息写入用户消息记录、确认消费后立即移出列表，无需等待回复。内部保留消费回执以防旧快照恢复条目或重复发送，最后一条移除后隐藏队列区域；Agent 的完成记录继续按上述策略保留。
 
@@ -86,7 +86,7 @@ CLI 回归测试：`pnpm test:cli`，包含 Node 子进程和 HTTP/SSE 测试，
 
 ## Agent 配置文件
 
-Agent 配置保存在 `~/.worklite/agents/`，可用 `WORKLITE_AGENTS_DIR` 指定其他绝对目录。配置目录独立于部署版本。首次启动会将已有 Agent、子 Agent、已分配的 Skills 和私有 Tools 迁移成文件，保留原 ID、执行记录和引擎会话。
+Agent 配置保存在 `~/.worklite/agents/`，可用 `WORKLITE_AGENTS_DIR` 指定其他绝对目录。配置目录独立于部署版本，启动时从该目录读取全部 Agent 配置。
 
 ```text
 ~/.worklite/agents/qcoder/
@@ -121,7 +121,7 @@ collaboration:
 
 平台列表和 Chat 的 `@` 入口只显示顶层 Agent。通过主 Agent 配置管理子 Agent；子 Agent API 使用 `/api/agents/:parentId/sub-agents/:childId`，不能从全局入口直接运行。配置页面的保存操作也写入这些文件；手工编辑文件在后续读取/调用时生效，正在执行的任务继续使用已捕获的配置。删除配置文件不会从数据库恢复旧定义；删除主 Agent 会一次级联删除其全部后代，不需要先清空子 Agent；删除操作保留历史执行数据并停用被删除 Agent 的定时任务。数据库 Agent 行仅为运行索引，不能再作为配置来源直接编辑。
 
-迁移状态记录在数据库中。移动目录时需要同时调整 `WORKLITE_AGENTS_DIR` 和迁移记录中的根路径；只修改环境变量会拒绝启动，避免误导入另一套配置。
+移动配置目录时只需调整 `WORKLITE_AGENTS_DIR`。
 
 ## Chat 会话生命周期
 
@@ -151,13 +151,13 @@ Chat 历史过长时会先压缩上下文。网页显示当前压缩轮次及已
 
 Chat 在空输入框中提供推荐输入：新对话可从梳理目标开始；任务运行中可追问进展，结束后可检查结果、排查失败或讨论下一步。同一对话中的多个任务会一起参与推荐，已结束任务不会从上下文中移除。按 Tab 将推荐填入草稿，按 Enter 发送，按 Esc 忽略；任务状态变化后可产生新的推荐。
 
-Chat 通过配置的 Provider 和模型使用内置模型循环。Chat 没有运行时选项：配置接口及 Skill 不再接受或返回 `runtime`，新执行快照也不保存该字段。历史数据库列仅为兼容保留，不新增数据迁移。每轮捕获当前选择的 Skills、提示词和模型配置；平台工具按需发现。旧 Codex/Claude Chat 会话沿用已有启动兼容逻辑转为内置模型循环，保留历史消息、工具证据和后台 Agent；未完成的引擎操作标记为中断且不会自动重放。原先使用本机默认模型的 Chat 需要先配置 Provider 和模型。
+Chat 通过配置的 Provider 和模型使用内置模型循环。Chat 没有运行时选项，配置接口、Skill 和执行快照均不包含 `runtime`。每轮捕获当前选择的 Skills、提示词和模型配置；平台工具按需发现。Chat 需要先配置 Provider 和模型。
 
 Codex App Server 和 Claude Agent SDK 是内置 Agent 运行时，无需插件配置。Codex 使用主机上可用的 `codex` 命令和 `CODEX_HOME`（默认 `~/.codex`）配置；显式选择 Gateway 模型时注入本次执行的 Responses Provider。旧会话保留已捕获的启动配置。Codex 的 `service_tier = "fast"` 会在本次进程中覆盖为上游接受的 `priority`，不会修改用户的 `config.toml`。Claude 默认配置位于 `~/.worklite/claude`；也可直接选择 `anthropic/messages` 的 Gateway 模型。
 
 Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求后会先中断当前轮并等待引擎收尾，再沿用同一 `executionId` 和 Codex thread / Claude session 继续；历史、部分回复和已有项目产出保留。Chat 中已派发的独立后台 Agent 不受改方向影响；要修改其任务，使用 `run_agent mode=continue` 指定原 `executionId`。显式停止优先于尚在等待收尾的新消息，停止后仍可按原执行继续。待回答的问题继续使用原回答入口。
 
-`codex/responses` Provider 反代与 Codex App Server / Claude Agent SDK 引擎运行时共存。Provider 页面可创建该协议，也可通过 Codex 账号池登录或导入 OAuth 账号；账号连接后会自动同步默认 `codex` Provider 及模型目录。反代转发 Responses、模型发现和图片生成，在上游边界把 `service_tier: "fast"` 转为 `priority`。已存在及新建的活动 Provider 不会再被启动迁移删除或强制切换运行时；旧退役身份、已完成的迁移标记和已经切换到引擎的配置继续保留。尚未完成的退役身份迁移仍修正 Chat、Agent、版本、执行快照及 Agent 文件配置；保留历史消息、工具证据及引擎支持的推理强度/服务档位；旧 Provider 请求 JSON 参数不适用于引擎，迁移时移除。拥有子 Agent 或能力工具的旧 Agent 通过受限 MCP 保留其委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
+`codex/responses` Provider 反代与 Codex App Server / Claude Agent SDK 引擎运行时共存。Provider 页面可创建该协议，也可通过 Codex 账号池登录或导入 OAuth 账号；账号连接后会自动同步默认 `codex` Provider 及模型目录。反代转发 Responses、模型发现和图片生成，在上游边界把 `service_tier: "fast"` 转为 `priority`。拥有子 Agent 或能力工具的引擎 Agent 通过受限 MCP 获得委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
 
 ### Antigravity Agent 运行时
 
@@ -182,9 +182,9 @@ docker compose -f infra/docker/cliproxyapi.compose.yaml up -d
 
 Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝请求或停用该账号的 Antigravity 访问。 [CLIProxyAPI 登录文档](https://help.router-for.me/configuration/provider/antigravity) · [Google Antigravity 服务条款](https://antigravity.google/terms)
 
-验证：`pnpm typecheck`；构建使用 `pnpm --filter @portkey-ai/gateway build`、API 的 `nest build --builder webpack --webpackPath webpack.config.js` 和 Web 的 `vite build`。可选真实引擎冒烟：设置 `WORKLITE_LIVE_CODEX_SMOKE=1` 运行 `chat-runtime-live.smoke.test.ts`；设置 `WORKLITE_LIVE_CLAUDE_MODEL=<Provider名>/<模型>` 运行 `chat-runtime-claude-live.smoke.test.ts`。两者均只调用临时 MCP 工具，不改项目代码。
+验证：`pnpm typecheck`；构建使用 `pnpm --filter @portkey-ai/gateway build`、API 的 `nest build --builder webpack --webpackPath webpack.config.js` 和 Web 的 `vite build`。
 
-微信私聊在 Chat 的“渠道”中配置。公众号登录在具备 `wechat-official-account/publish` 能力的 Agent 配置页管理，公众号会话仍由工作区共享。数据库升级会将微信凭据和连接状态从旧插件表迁移到渠道表，保留公众号会话和历史记录；独立 Codex CLI Chat 已移除。
+微信私聊在 Chat 的“渠道”中配置。公众号登录在具备 `wechat-official-account/publish` 能力的 Agent 配置页管理，公众号会话由工作区共享。
 
 公众号登录默认在 WorkLite 所在主机打开真实的 `mp.weixin.qq.com` 官方登录浏览器，优先使用已安装的 Chrome/Edge，失败时尝试内置 Chromium。请在该窗口完成登录；平台保存登录态并续接原任务，将文章保存进草稿箱。等待窗口最多保留 15 分钟，关闭或过期后需要重新发起登录。对话与微信返回官方登录入口，不再为登录创建自定义扫码页。发布确认使用的历史扫码页仍可读取。
 
@@ -197,7 +197,7 @@ Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝�
 | --- | --- | --- |
 | 命令输出 | 3 天后仅保留 stdout/stderr 合计末尾 16 KiB | `COMMAND_STREAM_RETENTION_DAYS`、`COMMAND_STREAM_TAIL_KILOBYTES` |
 | 已结束命令及其事件 | 30 天后删除，工具结果仍保留 | `COMMAND_HISTORY_RETENTION_DAYS` |
-| 执行、运行时事件与已结束项目任务活动 | 7 天；保留最新快照、会话重连序号和任务轮次/steer 记录 | `RUN_EVENT_RETENTION_DAYS` |
+| 执行与运行时事件 | 7 天；保留最新快照和会话重连序号 | `RUN_EVENT_RETENTION_DAYS` |
 | 已成功消费的工具包副本 | 所属执行完成后，清除超过 7 天的副本；失败和活跃执行保留以供重试 | `TOOL_PACKAGE_RETENTION_DAYS` |
 | API 请求日志 | 1 天 | `API_REQUEST_LOG_RETENTION_DAYS` |
 | Gateway 请求和响应正文 | 12 小时 | `GATEWAY_REQUEST_LOG_RETENTION_HOURS` |
@@ -205,8 +205,8 @@ Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝�
 
 所有保留期设为 `0` 均可关闭对应清理。清除频率由 `SQLITE_MAINTENANCE_INTERVAL_MINUTES` 设置，积压重试间隔由 `SQLITE_MAINTENANCE_CATCH_UP_SECONDS` 设置，批量大小由 `SQLITE_MAINTENANCE_BATCH_ROWS` 设置。完整默认值见 `.env.example`。过期的回放和请求明细不等于没有发生过请求；Agent 历史、保存的对话、结果、产物和运行时用量摘要继续保留。超过 Gateway 统计保留期的用量应以已保存的运行时摘要为准，两者不能相加。
 
-旧数据会在后台分批处理：会话消息和项目活动迁到逐条存储，Skill 包、能力快照、工具输出和大事件正文无损压缩；兼容读取原有 JSON。迁移不会自动重试任务。新安装在建表前启用增量空间回收；历史 `auto_vacuum=NONE` 数据库不会在线执行全库 `VACUUM`，需要安排停机转换；已有 `INCREMENTAL` 数据库会自动归还空闲页。
+新安装在建表前启用增量空间回收；`auto_vacuum=NONE` 的数据库不会在线执行全库 `VACUUM`，需要安排停机转换；`INCREMENTAL` 数据库会自动归还空闲页。
 
-需要立即处理存量时，可在仓库根目录运行 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite.db --catch-up`，Gateway 使用 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite-gateway.db --gateway --catch-up`。使用新存储格式前应先启动已升级版本以完成迁移；仍在运行旧版本时加 `--legacy-safe`，仅执行旧格式兼容的过期清理和空间回收。命令使用独立连接，遵循相同保留期，不启动或重启服务。不要同时对同一数据库运行多个维护命令。
+需要立即处理积压时，可在仓库根目录运行 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite.db --catch-up`，Gateway 使用 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite-gateway.db --gateway --catch-up`。命令使用独立连接，遵循相同保留期，不启动或重启服务。不要同时对同一数据库运行多个维护命令。
 
 本地全量回归使用 `pnpm test`，覆盖工作区测试与 Gateway 的 WorkLite/纯工具单元测试。Gateway 也可单独运行 `pnpm --filter @portkey-ai/gateway test:gateway`。第三方上游 Jest 测试保留在 `test:upstream`、`test:plugins` 中，真实服务集成测试需配置各自凭据；不会混入本地 Vitest 回归。真实 Codex/Claude 冒烟仍需显式设置对应环境变量。

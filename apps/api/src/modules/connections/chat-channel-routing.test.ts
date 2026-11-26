@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
-import { agentExecutions, auditLogs, chatSubmissions, createDb, externalChats, initializeDatabase, workspaces, type Database } from '@worklite/db';
+import { agentExecutions, auditLogs, chatConversationSessions, chatSubmissions, createDb, externalChats, initializeDatabase, workspaces, type Database } from '@worklite/db';
 import { conversationChannelBindings, queueAgentDispatch, queueAuthorizationNotice } from './chat-channel-routing';
 
 let db: Database;
@@ -15,6 +15,7 @@ beforeEach(async () => {
     { id: 'wx2', workspaceId, channel: 'wechat', externalId: 'u2', userId: 'u2', executionId: 'conversation' },
     { id: 'foreign-wx', workspaceId: 'foreign', channel: 'wechat', externalId: 'u4', userId: 'u4', executionId: 'conversation' },
   ]).run();
+  db.insert(chatConversationSessions).values({ id: 'conversation', workspaceId, instanceId: 'wechat' }).run();
 });
 afterEach(() => db.$client.close());
 

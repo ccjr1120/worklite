@@ -29,7 +29,7 @@ describe('workflow node identity schema', () => {
     }
   });
 
-  it('keeps label and description optional so legacy node configs stay valid', () => {
+  it('keeps label and description optional', () => {
     for (const capability of capabilities) {
       const required = capability.configSchema.required;
       expect(Array.isArray(required) ? required : [], capability.id).not.toContain('label');

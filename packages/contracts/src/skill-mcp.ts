@@ -1,6 +1,3 @@
-export const WORKLITE_PLATFORM_SKILL_NAME = 'worklite-platform';
-
-// The legacy name remains reserved for immutable snapshots and persisted ID aliases.
 export const WORKLITE_MODULE_SKILL_NAMES = [
   'worklite-agents',
   'worklite-artifacts',
@@ -10,7 +7,6 @@ export const WORKLITE_MODULE_SKILL_NAMES = [
   'worklite-providers',
   'worklite-chat',
   'worklite-projects',
-  'worklite-tasks',
   'worklite-diagnostics',
   'worklite-publishing',
   'worklite-deployment',
@@ -19,7 +15,7 @@ export const WORKLITE_MODULE_SKILL_NAMES = [
   'worklite-terminal',
 ] as const;
 
-export const WORKLITE_PROTECTED_SKILL_NAMES: readonly string[] = [WORKLITE_PLATFORM_SKILL_NAME, ...WORKLITE_MODULE_SKILL_NAMES];
+export const WORKLITE_PROTECTED_SKILL_NAMES: readonly string[] = WORKLITE_MODULE_SKILL_NAMES;
 
 export type SkillRoot = 'agents' | 'platform';
 

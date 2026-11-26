@@ -49,8 +49,8 @@ describe('Coder task output', () => {
       .toMatchObject({ routerPlan: { action: 'finish' } });
   });
 
-  it('rejects output fields from the retired dispatch and handoff protocol', () => {
-    for (const field of ['handoff', 'dispatchDecision', 'developmentAssignments', 'repairRequests']) {
+  it('rejects unsupported output fields', () => {
+    for (const field of ['notes', 'nextSteps']) {
       expect(() => parseTaskOutput(JSON.stringify({ ...completed, [field]: {} }), 'task'))
         .toThrow(`unsupported field: ${field}`);
     }
@@ -72,7 +72,7 @@ describe('Coder task output', () => {
       finishCoderOutput: vi.fn(async (_request, _workspace, _attempt, taskKey, output) => parseTaskOutput(output, taskKey)),
     });
     const role = { role: 'implementer', executor: 'claude', publicModelId: 'provider/model', instructions: '', skills: [], mcpServers: [] };
-    const version = { snapshot: { orchestrationVersion: 12, roles: [role], projectExecutorLaunches: { implementer: { executor: 'claude' } } } };
+    const version = { snapshot: { roles: [role], projectExecutorLaunches: { implementer: { executor: 'claude' } } } };
     const request = { runId: 'run', projectDirectory: '/project', outputDirectory: '/output', intent: 'Fix', scopeRevision: 1, projectInstructions: [], upstream: [], groupContext: { groupId: 'group', initialMessageId: 'message', initialMessage: 'Fix', targetRole: 'router', repositories: [], memories: [] }, taskDefinition: { role: 'implementer', taskKey: 'task' } };
     const execute = Reflect.get(AgentTeamRuntimeService.prototype, 'executeTask');
     await expect(execute.call(runtime, 'workspace', version, request)).resolves.toMatchObject(completed);

@@ -43,8 +43,8 @@ type PreparedArtifactNode = {
 };
 
 // Streaming deltas are merged before persistence: one row per flush instead of one
-// row per token, which previously made every Agent run hold the database write lock
-// almost continuously. Replay concatenates the same text either way.
+// row per token, so an Agent run does not hold the database write lock almost
+// continuously. Replay concatenates the same text either way.
 const DELTA_FLUSH_MS = 250;
 const DELTA_FLUSH_CHARS = 64 * 1024;
 
@@ -147,11 +147,7 @@ export class RunsService {
         if (!Array.isArray(config.mcpServerIds) || config.mcpServerIds.some((id) => typeof id !== 'string')) throw new Error('Agent node requires valid MCP server identifiers.');
         if (config.requiredSkillIds !== undefined && (!Array.isArray(config.requiredSkillIds) || config.requiredSkillIds.some((id) => typeof id !== 'string' || !id.trim()))) throw new Error('Agent node requiredSkillIds must be Skill identifiers.');
         const context = inputs && Object.prototype.hasOwnProperty.call(inputs, 'context') ? inputs.context : request.context.variables.workflowInput;
-        // Draft Skill ids may be retired aliases; the script activity reports the
-        // canonical id, so the requirement is canonicalized the same way.
-        const requiredSkillIds = Array.isArray(config.requiredSkillIds) && config.requiredSkillIds.length > 0
-          ? await this.agentExecutions.resolveWorkflowSkillIds(request.context.workspaceId, config.requiredSkillIds as string[])
-          : [];
+        const requiredSkillIds = Array.isArray(config.requiredSkillIds) ? config.requiredSkillIds as string[] : [];
         const skillScriptCalls: SkillScriptCallRecord[] = [];
         let response: string;
         try {
@@ -1117,7 +1113,7 @@ export class RunsService {
     if (node.type !== 'worklite/artifact') return null;
     const config = asRecord(node.config);
     if (!config || typeof config.name !== 'string' || !config.name.trim()) throw new Error('Artifact node requires a name.');
-    const formatOverride = config.format ?? config.type;
+    const formatOverride = config.format;
     if (formatOverride !== undefined && formatOverride !== 'text' && formatOverride !== 'markdown' && formatOverride !== 'json' && formatOverride !== 'image') {
       throw new Error('Artifact format override must be text, markdown, json, or image.');
     }
@@ -1125,7 +1121,7 @@ export class RunsService {
     const images = collectGeneratedWorkflowImages(output);
     const inferredFormat = inferArtifactFormat(output, images.length > 0);
     const format = formatOverride ?? inferredFormat;
-    const configuredPlacement = config.placement ?? config.imageRole;
+    const configuredPlacement = config.placement;
     if (configuredPlacement !== undefined && configuredPlacement !== 'inline' && configuredPlacement !== 'asset') throw new Error('Artifact placement must be inline or asset.');
     if (configuredPlacement !== undefined && format !== 'image') throw new Error('Artifact placement can only be used with the image format.');
     if (format !== 'image') {
@@ -1493,7 +1489,7 @@ function inferArtifactFormat(output: unknown, hasGeneratedImages: boolean): 'tex
 }
 
 // An Agent node's model configuration is one public model id, or an ordered list of fallback
-// candidates; a historical row only ever holds a single string.
+// candidates.
 function modelOrList(value: unknown): string | string[] | null {
   if (typeof value === 'string') return value;
   if (Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === 'string')) return value as string[];

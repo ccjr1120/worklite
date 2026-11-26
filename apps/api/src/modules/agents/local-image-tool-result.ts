@@ -16,16 +16,8 @@ export function localImageToolOutput(stdout: string): string | null {
   let wire: Record<string, unknown> | null;
   try { wire = record(JSON.parse(stdout)); } catch { return null; }
   if (!wire) return null;
-  let payload = wire;
-  if ('worklite' in wire || 'data' in wire) {
-    // Older captured packages can still emit the standard snapshot envelope.
-    // It is transport metadata, never the upload tool's model-facing result.
-    const metadata = record(wire.worklite);
-    if (!onlyKeys(wire, ['worklite', 'data', 'workliteEvidence']) || !metadata || !onlyKeys(metadata, ['type']) || metadata.type !== 'snapshot') return null;
-    const data = record(wire.data);
-    if (!data || !onlyKeys(data, ['images'])) return null;
-    payload = data;
-  } else if (!onlyKeys(wire, ['images', 'workliteEvidence'])) return null;
+  if (!onlyKeys(wire, ['images', 'workliteEvidence'])) return null;
+  const payload = wire;
   const images = payload.images;
   if (!Array.isArray(images) || images.length < 1 || images.length > 8) return null;
   const ids = new Set<string>();

@@ -6,7 +6,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } fr
 import type { ProjectExecutorMcpServer } from './project-executor.types';
 
 type ChatRuntimeTool = { name: string; description: string; inputSchema: Record<string, unknown> };
-export type ChatRuntimeQuestion = { options?: string[]; action?: 'new_conversation' };
+export type ChatRuntimeQuestion = { options?: string[] };
 type AskChatRuntime = (question: string, details?: ChatRuntimeQuestion) => Promise<string>;
 type ChatRuntimeTools = {
   definitions: ChatRuntimeTool[];

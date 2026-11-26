@@ -137,9 +137,6 @@ export type AgentPendingQuestion = {
   chatMessageExecutionId?: string;
   ownerExecutionId?: string;
   runtimeInteractionId?: string;
-  action?: 'new_conversation' | 'confirm_execution';
-  projectTaskId?: string;
-  shellCallId?: string;
   recovery?: { operationKey: string; commandExecutionId?: string };
   id: string;
   question: string;
@@ -182,63 +179,8 @@ export function splitChatAttachmentImages(markdown: string): { text: string; ima
   return { text, images };
 }
 
-// A user-submitted mid-run correction, an increment on the captured goal rather than a replacement.
-// 'delivered' reached the live Codex turn through turn/steer; 'queued' is waiting for the task's
-// next round boundary (Claude Code, or a Codex turn that could not accept it); 'consumed' was
-// injected into the input of the round that started at that boundary. `seq`, `source`, `consumedAt`
-// and `consumedTurn` are absent on instructions recorded before they existed; consumedTurn is the
-// 1-based round of the task in which the instruction was applied.
-export type ProjectTaskSteerInstruction = {
-  id: string;
-  seq?: number;
-  source?: 'user';
-  text: string;
-  createdAt: string;
-  status: 'delivered' | 'queued' | 'consumed';
-  consumedAt?: string;
-  consumedTurn?: number;
-};
-
-export type SteerProjectTaskRequest = {
-  text: string;
-};
-
-export type ChatProjectTaskView = {
-  executor: ProjectExecutor | null;
-  launch?: ProjectExecutorLaunchView;
-  id: string; executionId: string; goal: string; projectDirectory: string; model: string;
-  status: 'running' | 'waiting_for_input' | 'waiting_for_recovery' | 'succeeded' | 'failed' | 'cancelled';
-  stage: 'starting' | 'working' | 'responding' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
-  configurationRevision: number; pendingQuestion: AgentPendingQuestion | null;
-  activityCount: number; activityPhases: Record<string, number>; activities: Array<Record<string, unknown>>; activitiesTruncated?: boolean; result: string; error: string | null;
-  progressText: string;
-  // Submitted mid-run corrections, newest last. A steerable task (running, not yet waiting for a
-  // question) accepts another; a settled task's queue is read-only evidence.
-  steerQueue: ProjectTaskSteerInstruction[];
-  operationCount: number; operationStatuses: Record<string, number>;
-  operations: Array<{ key: string; toolName: string; status: 'reserved' | 'completed' | 'uncertain' | 'failed'; commandExecutionId: string | null; inputSummary: string | null; failureReason: string | null }>;
-  // Historical WorkLite-managed worktree isolation; new project tasks leave these fields empty.
-  worktreePath?: string | null; worktreeBranch?: string | null; baseBranch?: string | null; baseCommit?: string | null;
-  mergeStatus?: 'not_attempted' | 'merging' | 'merged' | 'merged_cleanup_pending' | 'conflict' | 'skipped_not_git' | 'skipped_read_only'; mergeError?: string | null;
-  createdAt: string; updatedAt: string;
-};
-
-export type ChatProjectOperationDetailView = {
-  taskId: string;
-  key: string;
-  toolName: string;
-  status: 'reserved' | 'completed' | 'uncertain' | 'failed';
-  commandExecutionId: string | null;
-  result: unknown;
-  failureReason: string | null;
-};
-
 export type AgentToolCallView = {
   agentInvocation?: { agentId: string; agentName: string; runId: string; executionId?: string; task: string; status?: AgentExecutionStatus | 'paused'; phase?: AgentExecutionPhase; error?: string | null; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
-  shell?: { command: string; state: 'awaiting_confirmation' | 'authorized' | 'reserved' | 'uncertain' | 'settled'; authorizationId?: string; approvedAt?: string };
-  projectTask?: ChatProjectTaskView;
-  /** Present only for a Chat `ask_user` call: the stored question and the user's accepted answer, if any. */
-  question?: { text: string; answer: string | null };
   id: string;
   workingDirectory: string;
   skillId: string | null;
@@ -254,11 +196,6 @@ export type AgentToolCallView = {
   result: WorkliteScriptResult | null;
   createdAt: string;
   finishedAt: string | null;
-};
-
-export type ChatExecutionAuthorization = {
-  id: string; questionId: string; proposal: string;
-  status: 'pending' | 'approved' | 'declined'; approvedAt: string | null; createdAt: string;
 };
 
 export type QueuedAgentMessage = {
@@ -328,7 +265,6 @@ export type AgentExecutionView = {
   transferredAgentFailures?: NonNullable<AgentToolCallView['agentInvocation']>[];
   contextCompaction?: ChatContextCompactionProgress;
   queuedMessages?: QueuedAgentMessage[];
-  executionAuthorization: ChatExecutionAuthorization | null;
   id: string;
   agentId: string;
   status: AgentExecutionStatus;
@@ -340,7 +276,6 @@ export type AgentExecutionView = {
   messages: AgentExecutionMessage[];
   toolCalls: AgentToolCallView[];
   error: string | null;
-  plan: AgentPlanStep[];
   pendingQuestion: AgentPendingQuestion | null;
   contextDropped: number;
   /** Native executions only: token totals of this execution's own model requests. */

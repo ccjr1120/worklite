@@ -1,4 +1,4 @@
-import type { ChatConversationRecordPage, ChatConversationRecordSection, AgentView, AgentTeamDocumentView, AgentTeamMemoryView, AgentTeamRunView, AgentTeamRunListPage, AgentTeamRunStatusCount, ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, RunListPage, AgentTeamRunNodeTree, AgentTeamView, AgentTeamRoleConfiguration, UpdateAgentTeamRequest, AnswerAgentTeamRunRequest, RecoverAgentTeamOperationRequest, AgentTeamRunActionResponse, AgentTeamGroupView, AgentTeamGroupControlRequest, AgentExecutionView, ChatSuggestionResponse, AgentRunListView, AgentRunDetailView, AnswerAgentQuestionRequest, RewindAgentExecutionRequest, ChatProjectOperationDetailView, ChatProjectTaskView, SteerProjectTaskRequest, ChatMemoryList, ChatMemoryView, UpdateChatMemoryRequest, CreateRunRequest, RerunWorkflowNodeRequest, CreateWorkflowRequest, CreateHomeBoardCategoryRequest, UpdateHomeBoardCategoryRequest, AssignHomeBoardRequest, HomeBoardPreferencesView, ApplyWorkflowDraftOperationsRequest, WorkflowDetailView, WorkflowVersionView, UpdateAgentRequest, ArtifactDetailView, ArtifactListPageView, ArtifactListQuery, AuditEventView, GatewayRequestLogDetail, GatewayRequestLogList, GatewayAttributionFilters, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, CreateMcpServerRequest, DeleteMcpServerResult, McpServerReferenceReport, UpdateMcpServerRequest, CreateModelProviderRequest, UpdateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, ImportSkillRequest, McpServerView, McpServerTestResult, ModelProviderTestResult, SystemOneTestInput, TestModelProviderRequest, ModelProviderView, RunView, SkillView, DeleteSkillResult, UsageRow, WorkflowView, CommandExecutionEvent, AgentExecutionEvent, CommandExecutionView, ExecuteSkillScriptRequest, UpdateWorkspaceSettingsRequest, WorkspaceSettingsView, PortkeyGatewayView, CodexAccountUsageSnapshot, CodexAuthStatus, PortkeyGatewayStats, ChatChannelConfigurationView, UpdateChatChannelRequest, WechatOfficialAccountView, WechatLoginView, DispatchChatRequest, DispatchChatResponse, ChatChannelView, ChatConversationList, ChatConversationView, ChatConversationRecords, SummarizeChatConversationResponse, ChatAttachmentView, WorkliteUpgradeView, WorkflowScheduleView, ImportWorkflowRequest, PortableWorkflowDocument } from '@worklite/contracts';
+import type { ChatConversationRecordPage, ChatConversationRecordSection, AgentView, AgentTeamDocumentView, AgentTeamRunView, ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, RunListPage, AnswerAgentTeamRunRequest, RecoverAgentTeamOperationRequest, AgentTeamRunActionResponse, AgentTeamGroupView, AgentTeamGroupControlRequest, AgentExecutionView, ChatSuggestionResponse, AgentRunListView, AgentRunDetailView, AnswerAgentQuestionRequest, RewindAgentExecutionRequest, ChatMemoryList, ChatMemoryView, UpdateChatMemoryRequest, CreateRunRequest, RerunWorkflowNodeRequest, CreateWorkflowRequest, CreateHomeBoardCategoryRequest, UpdateHomeBoardCategoryRequest, AssignHomeBoardRequest, HomeBoardPreferencesView, ApplyWorkflowDraftOperationsRequest, WorkflowDetailView, WorkflowVersionView, UpdateAgentRequest, ArtifactDetailView, ArtifactListPageView, ArtifactListQuery, AuditEventView, GatewayRequestLogDetail, GatewayRequestLogList, GatewayAttributionFilters, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, CreateMcpServerRequest, DeleteMcpServerResult, McpServerReferenceReport, UpdateMcpServerRequest, CreateModelProviderRequest, UpdateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, ImportSkillRequest, McpServerView, McpServerTestResult, ModelProviderTestResult, SystemOneTestInput, TestModelProviderRequest, ModelProviderView, RunView, SkillView, DeleteSkillResult, UsageRow, WorkflowView, CommandExecutionEvent, AgentExecutionEvent, CommandExecutionView, ExecuteSkillScriptRequest, UpdateWorkspaceSettingsRequest, WorkspaceSettingsView, PortkeyGatewayView, CodexAccountUsageSnapshot, CodexAuthStatus, PortkeyGatewayStats, ChatChannelConfigurationView, UpdateChatChannelRequest, WechatOfficialAccountView, WechatLoginView, DispatchChatRequest, DispatchChatResponse, ChatChannelView, ChatConversationList, ChatConversationView, ChatConversationRecords, SummarizeChatConversationResponse, ChatAttachmentView, WorkliteUpgradeView, WorkflowScheduleView, ImportWorkflowRequest, PortableWorkflowDocument } from '@worklite/contracts';
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly requestLogId?: string, public readonly testInput?: SystemOneTestInput, public readonly references?: McpServerReferenceReport, public readonly code?: string) {
@@ -48,7 +48,6 @@ function appendGatewayAttribution(search: URLSearchParams, filters: GatewayAttri
     ['conversationId', filters.conversationId],
     ['agentRunId', filters.agentRunId],
     ['agentExecutionId', filters.agentExecutionId],
-    ['projectTaskId', filters.projectTaskId],
     ['executor', filters.executor],
     ['coderId', filters.coderId],
     ['teamRunId', filters.teamRunId],
@@ -114,11 +113,6 @@ export const api = {
     return apiGet<ChatConversationRecordPage<K>>(`/api/chat/conversations/${encodeURIComponent(id)}/records/entries?${query}`);
   },
   summarizeChatConversation: (id: string) => apiPost<SummarizeChatConversationResponse>(`/api/chat/conversations/${encodeURIComponent(id)}/summarize`),
-  chatProjectTask: (taskId: string, activities?: 'full') => apiGet<ChatProjectTaskView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}${activities === 'full' ? '?activities=full' : ''}`),
-  chatProjectOperation: (taskId: string, operationKey: string) => apiGet<ChatProjectOperationDetailView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}?operationKey=${encodeURIComponent(operationKey)}`),
-  answerChatProjectTask: (taskId: string, input: AnswerAgentQuestionRequest) => apiPost<ChatProjectTaskView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}/answer`, input),
-  cancelChatProjectTask: (taskId: string) => apiPost<ChatProjectTaskView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}/cancel`),
-  steerChatProjectTask: (taskId: string, input: SteerProjectTaskRequest) => apiPost<ChatProjectTaskView>(`/api/chat/project-tasks/${encodeURIComponent(taskId)}/steer`, input),
   // Inbound composer images use the same attachment store as executor-produced report images: the
   // raw bytes are the request body and the returned Markdown is what the message carries.
   uploadChatAttachment: (file: Blob, options: { fileName: string; conversationId?: string | null }) => {
@@ -247,27 +241,7 @@ export const api = {
   apiRequestLogs: (query: ApiRequestLogQuery = {}) => apiGet<ApiRequestLogList>(`/api/api-request-logs${apiRequestLogSearch(query)}`),
   apiRequestLogStats: (query: ApiRequestLogQuery = {}) => apiGet<ApiRequestLogStats>(`/api/api-request-logs/stats${apiRequestLogSearch(query)}`),
   gatewayRequestLog: (requestLogId: string) => apiGet<GatewayRequestLogDetail>(`/api/portkey-gateway/request-logs/${encodeURIComponent(requestLogId)}`),
-  executors: () => apiGet<AgentTeamView[]>('/api/coders'),
-  agentTeamRunList: (query: { coderIds?: string[]; cursor?: string; limit?: number }) => {
-    const search = new URLSearchParams();
-    if (query.coderIds?.length) {
-      query.coderIds.forEach(id => search.append('coderId', id));
-    }
-    if (query.cursor?.trim()) search.set('cursor', query.cursor.trim());
-    if (query.limit) search.set('limit', String(query.limit));
-    const suffix = search.size > 0 ? `?${search.toString()}` : '';
-    return apiGet<AgentTeamRunListPage>(`/api/coder-runs${suffix}`);
-  },
-  coderRunStatusCounts: () => apiGet<AgentTeamRunStatusCount[]>('/api/coder-runs/status-counts'),
-  agentTeamRunNodes: (runIds: string[]) => apiGet<AgentTeamRunNodeTree>(`/api/coder-runs/nodes?runIds=${encodeURIComponent(runIds.join(','))}`),
-  executor: (coderId: string) => apiGet<AgentTeamView>(`/api/coders/${encodeURIComponent(coderId)}`),
-  updateCoder: (coderId: string, input: UpdateAgentTeamRequest) => apiPatch<AgentTeamView>(`/api/coders/${encodeURIComponent(coderId)}`, input),
-  updateCoderRole: (coderId: string, roleId: string, input: Partial<Omit<AgentTeamRoleConfiguration, 'role'>>) =>
-    apiPatch<AgentTeamView>(`/api/coders/${encodeURIComponent(coderId)}/roles/${encodeURIComponent(roleId)}`, input),
-  coderMemories: (coderId: string) => apiGet<AgentTeamMemoryView[]>(`/api/coders/${encodeURIComponent(coderId)}/memories`),
-  agentTeamGroup: (groupId: string) => apiGet<AgentTeamGroupView>(`/api/coder-groups/${encodeURIComponent(groupId)}`),
   controlAgentTeamGroup: (groupId: string, input: AgentTeamGroupControlRequest) => apiPost<AgentTeamGroupView>(`/api/coder-groups/${encodeURIComponent(groupId)}/controls`, input),
-  coderGroupEventsUrl: (groupId: string) => `/api/coder-groups/${encodeURIComponent(groupId)}/events`,
   coderDocument: (documentId: string) => apiGet<AgentTeamDocumentView>(`/api/coder-documents/${encodeURIComponent(documentId)}`),
   downloadCoderDocument: async (documentId: string): Promise<Blob> => {
     const response = await fetch(`/api/coder-documents/${encodeURIComponent(documentId)}/download`, {

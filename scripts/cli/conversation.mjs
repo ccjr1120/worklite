@@ -32,28 +32,9 @@ export class Transcript {
     // Rich renderers use the canonical message to replace revised text in place.
     this.onText(text, message, streaming);
   }
-  render(message, final = false, streaming = false) {
-    // Keep progress as evidence for Running Task, including legacy reports, but never print it.
+  render(message, streaming = false) {
+    // Keep progress as evidence for Running Task, but never print it.
     if (this.hidden.has(message.id) || message.agentMessage?.format === 'progress' || message.progressReport) { this.hidden.add(message.id); return; }
-    const before = [...this.messages.values()].slice(0, [...this.messages.keys()].indexOf(message.id));
-    const previous = before.at(-1);
-    const ownResult = (entry) => entry?.agentMessage?.format === 'result' && entry.agentMessage.executionId === this.executionId;
-    // Old servers saved both a delivered result and independently generated final text.
-    // Provenance and the user-turn boundary, rather than text equality, choose the reply.
-    const turn = before.slice(before.map((entry) => entry.role).lastIndexOf('user') + 1);
-    const hasResult = turn.some(ownResult);
-    const echoedUpdate = turn.some((entry) => entry.agentMessage?.executionId === this.executionId
-      && ['note', 'progress'].includes(entry.agentMessage.format)
-      && (final ? entry.content.trim() === message.content.trim() : entry.content.trim().startsWith(message.content.trim())));
-    if (!message.agentMessage && (hasResult || echoedUpdate)) {
-      if (final || hasResult) this.hidden.add(message.id);
-      return;
-    }
-    const mirrored = previous?.role === 'assistant' && ownResult(message) && !previous.agentMessage;
-    if (mirrored && final && previous.content === message.content) {
-      if (final) this.hidden.add(message.id);
-      return;
-    }
     const shown = this.rendered.get(message.id) || '';
     const content = message.content || '';
     const suffix = content.startsWith(shown) ? content.slice(shown.length) : `\n${content}`;
@@ -111,7 +92,7 @@ export class Transcript {
     }
     this.messages.set(message.id, message); this.persisted.add(message.id);
     if (silent || message.kind === 'summary_divider') { this.rendered.set(message.id, content); return; }
-    this.render(message, true);
+    this.render(message);
     const changed = !wasPersisted || old?.replyDurationMs !== message.replyDurationMs || old?.content !== content;
     if (this.onReplyComplete && changed && content.trim() && !this.hidden.has(message.id)) {
       this.onReplyComplete(message);
@@ -130,7 +111,7 @@ export class Transcript {
       }
       const old = this.messages.get(data.messageId);
       this.messages.set(data.messageId, { id: data.messageId, role: 'assistant', content: (old?.content || '') + data.delta, ...(data.progressReport || old?.progressReport ? { progressReport: data.progressReport || old.progressReport } : {}) });
-      this.render(this.messages.get(data.messageId), false, true);
+      this.render(this.messages.get(data.messageId), true);
     }
     if (data.kind === 'agent_message') {
       const old = this.messages.get(data.messageId);

@@ -6,9 +6,6 @@ export const QUICK_CODER_ID = 'quick_coder';
 export const CODER_PROCESS_ID = 'bmad-tea';
 export const CODER_PROCESS_VERSION = '1';
 
-// Retired Coder IDs for backward compatibility with historical data
-export const RETIRED_AGENT_TEAM_IDS = ['agent_team_application'] as const;
-
 export const DEFAULT_PROJECT_GIT_POLICY = 'Follow the user\'s explicit instructions and the target repository\'s applicable instructions before team defaults. Inspect the actual branch and worktree state before choosing a strategy. Use the repository\'s required worktree location when one is needed; do not assume main or .wt. Preserve unrelated changes and protected branches. Commit, merge, push, and clean up only when authorized by the request and applicable repository instructions.';
 
 // Display name of QuickCoder's implementation role; its role id is `implementer`.

@@ -84,6 +84,13 @@ describe('gateway usage storage', () => {
     rmSync(testDirectory, { recursive: true, force: true });
   });
 
+  it('drops the request log source column', () => {
+    const verificationDatabase = new BetterSqlite3(testDatabasePath, { readonly: true });
+    const columns = verificationDatabase.prepare('PRAGMA table_info(gateway_request_logs)').all().map((column) => (column as { name: string }).name);
+    verificationDatabase.close();
+    expect(columns).not.toContain('source');
+  });
+
   it('extends the old schema without rewriting legacy rows and returns normalized values', () => {
     const from = new Date(Date.now() - 60_000).toISOString();
     const to = new Date(Date.now() + 60_000).toISOString();

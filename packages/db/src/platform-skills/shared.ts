@@ -149,20 +149,19 @@ export const toolStrings = (description?: string) => ({ type: 'array', items: { 
 
 export const toolInput = (properties: Record<string, unknown> = {}, required: string[] = []) => ({ type: 'object', additionalProperties: false, properties, required });
 
-export const NAVIGATION_TARGETS = ['home', 'chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log'];
+export const NAVIGATION_TARGETS = ['chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log'];
 
 export const ABSOLUTE_INSTANT = 'Absolute ISO-8601 instant with timezone, such as 2026-10-09T08:00:00+08:00.';
 
-const GATEWAY_SURFACES = ['chat', 'chat_project_task', 'chat_investigation', 'agent', 'workflow', 'coder', 'coder_project_task', 'provider_test', 'external', 'unattributed'];
+const GATEWAY_SURFACES = ['chat', 'chat_investigation', 'agent', 'workflow', 'coder', 'coder_project_task', 'provider_test', 'external', 'unattributed'];
 
 export const GATEWAY_STATS_GROUP_BYS = ['surface', 'conversation', 'executor', 'coder', 'workflow', 'team_run', 'node_run', 'agent_run'];
 
 export const GATEWAY_ATTRIBUTION_TOOL_FILTERS = {
-  surface: { type: 'string', enum: [...GATEWAY_SURFACES], description: 'Platform feature the request came from. chat is the Chat model loop, chat_project_task its historical project tasks, chat_investigation its read-only investigator, coder a Coder role loop, coder_project_task a Coder role running on an execution engine, unattributed a request that reached the Gateway without attribution.' },
-  conversationId: toolString('Chat conversation (Agent execution) id; matches both its model loop and its project tasks.'),
+  surface: { type: 'string', enum: [...GATEWAY_SURFACES], description: 'Platform feature the request came from. chat is the Chat model loop, chat_investigation its read-only investigator, coder a Coder role loop, coder_project_task a Coder role running on an execution engine, unattributed a request that reached the Gateway without attribution.' },
+  conversationId: toolString('Chat conversation (Agent execution) id.'),
   agentRunId: toolString('Exact Agent invocation id (air_..., or aex_... for direct execution), or comma-separated ids. Does not implicitly include descendants.'),
   agentExecutionId: toolString('Owning Agent execution id (aex_...); includes its model loops and executors across the invocation tree.'),
-  projectTaskId: toolString('Chat project task id.'),
   executor: { type: 'string', enum: ['claude', 'codex'], description: 'Execution engine that issued the request.' },
   coderId: toolString('Coder id from inspect_coders.'),
   teamRunId: toolString('Coder Run id, or a comma-separated list of Run ids.'),

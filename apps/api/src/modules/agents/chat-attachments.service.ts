@@ -67,7 +67,7 @@ export class ChatAttachmentsService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async create(workspaceId: string, input: { mimeType: string; body: Buffer; fileName?: string; conversationId?: string; projectTaskId?: string }): Promise<ChatAttachmentView> {
+  async create(workspaceId: string, input: { mimeType: string; body: Buffer; fileName?: string; conversationId?: string }): Promise<ChatAttachmentView> {
     const mimeType = input.mimeType.split(';')[0]!.trim().toLowerCase();
     const extension = ATTACHMENT_MIME_TYPES[mimeType];
     if (!extension) throw new UnsupportedMediaTypeException('仅支持 PNG、JPEG、GIF 或 WebP 图片。');
@@ -83,7 +83,7 @@ export class ChatAttachmentsService implements OnModuleInit, OnModuleDestroy {
     try {
       this.db.insert(chatAttachments).values({
         id, workspaceId, fileName, mimeType, size: input.body.length,
-        conversationId: input.conversationId || null, projectTaskId: input.projectTaskId || null, createdAt, expiresAt,
+        conversationId: input.conversationId || null, createdAt, expiresAt,
       }).run();
     } catch (error) {
       await rm(path, { force: true });
@@ -101,15 +101,13 @@ export class ChatAttachmentsService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Describes a live attachment without reading its file, for a consumer that must judge the
-   * image before loading it: projectTaskId identifies an executor-produced report image, while a
-   * null one is an image the user uploaded themselves. Expired and unknown ids return null, so a
-   * reference whose record is already pruned is simply of unknown origin rather than an error.
+   * image before loading it. Expired and unknown ids return null.
    */
-  describe(workspaceId: string, id: string): { id: string; fileName: string; mimeType: string; size: number; projectTaskId: string | null } | null {
+  describe(workspaceId: string, id: string): { id: string; fileName: string; mimeType: string; size: number } | null {
     let attachment: Attachment;
     try { attachment = this.open(workspaceId, id).attachment; }
     catch { return null; }
-    return { id: attachment.id, fileName: attachment.fileName, mimeType: attachment.mimeType, size: attachment.size, projectTaskId: attachment.projectTaskId };
+    return { id: attachment.id, fileName: attachment.fileName, mimeType: attachment.mimeType, size: attachment.size };
   }
 
   /**

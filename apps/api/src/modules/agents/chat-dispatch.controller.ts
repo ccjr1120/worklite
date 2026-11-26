@@ -1,17 +1,16 @@
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, BadRequestException } from '@nestjs/common';
 import type { Request } from 'express';
-import type { ChatInboundEnvelope, ChatConversationRecordSection, AnswerAgentQuestionRequest, DispatchChatRequest, SaveChatMemoryRequest, SteerProjectTaskRequest, UpdateChatMemoryRequest, TransferChatCoderRequest } from '@worklite/contracts';
+import type { ChatInboundEnvelope, ChatConversationRecordSection, DispatchChatRequest, SaveChatMemoryRequest, UpdateChatMemoryRequest, TransferChatCoderRequest } from '@worklite/contracts';
 import { ChatDispatchService } from './chat-dispatch.service';
 import { ChatConversationsService } from './chat-conversations.service';
 import { ChatMemoriesService } from './chat-memories.service';
-import { ChatProjectTasksService } from './chat-project-tasks.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { WorkspaceService } from '../teams/teams.service';
 import { ChatSuggestionsService } from './chat-suggestions.service';
 
 @Controller('chat')
 export class ChatDispatchController {
-  constructor(private readonly dispatches: ChatDispatchService, private readonly conversations: ChatConversationsService, private readonly projectTasks: ChatProjectTasksService, private readonly executions: AgentExecutionsService, private readonly workspaces: WorkspaceService, private readonly memories: ChatMemoriesService, private readonly suggestions: ChatSuggestionsService) {}
+  constructor(private readonly dispatches: ChatDispatchService, private readonly conversations: ChatConversationsService, private readonly executions: AgentExecutionsService, private readonly workspaces: WorkspaceService, private readonly memories: ChatMemoriesService, private readonly suggestions: ChatSuggestionsService) {}
 
   @Get('coders')
   listCoders(@Req() request: Request) { return this.executions.listCoders(request, 'personal'); }
@@ -19,47 +18,6 @@ export class ChatDispatchController {
   @Post('coders/:id/transfer')
   transferCoder(@Req() request: Request, @Param('id') id: string, @Body() input: TransferChatCoderRequest) {
     return this.executions.transferCoder(request, 'personal', id, input);
-  }
-
-  @Get('project-tasks')
-  async listProjectTasks(@Req() request: Request, @Query('status') status?: string, @Query('limit') limit?: string) {
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const filter = status === 'active' || status === 'settled' ? status : 'all';
-    return this.projectTasks.listWorkspace(workspace.id, { status: filter, limit: limit ? Number(limit) : undefined });
-  }
-
-  @Post('project-tasks/:id/subscribe')
-  async subscribeProjectTask(@Req() request: Request, @Param('id') id: string, @Body() input: { executionId?: string }) {
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const executionId = typeof input?.executionId === 'string' ? input.executionId.trim() : '';
-    if (!executionId) throw new BadRequestException('executionId is required.');
-    const result = this.projectTasks.subscribe(workspace.id, id, executionId);
-    this.executions.scheduleSettledSubscriptionReports(workspace.id, id);
-    return result;
-  }
-
-  @Get('project-tasks/:id')
-  async projectTask(@Req() request: Request, @Param('id') id: string, @Query('operationKey') operationKey?: string, @Query('activities') activities?: string) {
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    if (operationKey) return this.projectTasks.operation(id, operationKey, workspace.id);
-    return this.projectTasks.view(id, workspace.id, { activities: activities === 'full' ? 'full' : 'recent' });
-  }
-
-  @Post('project-tasks/:id/answer')
-  answerProjectTask(@Req() request: Request, @Param('id') id: string, @Body() input: AnswerAgentQuestionRequest) {
-    return this.executions.answerProjectTask(request, 'personal', id, input);
-  }
-
-  @Post('project-tasks/:id/cancel')
-  cancelProjectTask(@Req() request: Request, @Param('id') id: string) {
-    return this.executions.cancelProjectTask(request, 'personal', id);
-  }
-
-  @Post('project-tasks/:id/steer')
-  steerProjectTask(@Req() request: Request, @Param('id') id: string, @Body() input: SteerProjectTaskRequest) {
-    const text = typeof input?.text === 'string' ? input.text : '';
-    if (!text.trim()) throw new BadRequestException('text is required.');
-    return this.executions.steerProjectTask(request, 'personal', id, text);
   }
 
   @Post('conversations')

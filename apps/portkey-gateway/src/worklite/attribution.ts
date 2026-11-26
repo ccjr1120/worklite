@@ -8,7 +8,6 @@
  */
 const GATEWAY_SURFACES = [
   'chat',
-  'chat_project_task',
   'chat_investigation',
   'agent',
   'workflow',
@@ -23,11 +22,9 @@ export type GatewaySurface = (typeof GATEWAY_SURFACES)[number];
 
 export type GatewayAttribution = {
   surface: GatewaySurface;
-  source: string | null;
   conversationId: string | null;
   agentRunId?: string | null;
   agentExecutionId?: string | null;
-  projectTaskId: string | null;
   executor: string | null;
   workflowId: string | null;
   workflowRunId: string | null;
@@ -45,36 +42,20 @@ function isSurface(value: string | null): value is GatewaySurface {
   return value !== null && (GATEWAY_SURFACES as readonly string[]).includes(value);
 }
 
-/**
- * Maps a legacy `x-worklite-log-source` onto a surface for a caller that does not yet
- * send `x-worklite-surface`. 'chat' resolves to the Chat model loop and never to a
- * project task: the legacy header cannot distinguish them, and choosing the finer
- * surface would be a guess.
- */
-function surfaceForSource(source: string | null): GatewaySurface | null {
-  if (!source) return null;
-  if (isSurface(source) && source !== 'unattributed') return source;
-  if (source === 'proxy') return 'external';
-  return null;
-}
-
 type HeaderReader = (name: string) => string | null;
 
 /**
  * Reads attribution from a request's headers. The surface is always decided: an
- * explicit `x-worklite-surface`, else the legacy source, else 'unattributed' — so an
+ * explicit `x-worklite-surface`, else 'unattributed' — so an
  * unattributed request is visible as its own group instead of being absent.
  */
 export function readAttribution(header: HeaderReader): GatewayAttribution {
-  const source = header('x-worklite-log-source');
   const declared = header('x-worklite-surface');
   return {
-    surface: isSurface(declared) ? declared : surfaceForSource(source) ?? UNATTRIBUTED_SURFACE,
-    source,
+    surface: isSurface(declared) ? declared : UNATTRIBUTED_SURFACE,
     conversationId: header('x-worklite-conversation-id'),
     agentRunId: header('x-worklite-agent-run-id'),
     agentExecutionId: header('x-worklite-agent-execution-id'),
-    projectTaskId: header('x-worklite-project-task-id'),
     executor: header('x-worklite-executor'),
     workflowId: header('x-worklite-workflow-id'),
     workflowRunId: header('x-worklite-workflow-run-id'),

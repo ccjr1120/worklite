@@ -157,8 +157,8 @@ describe('Chat replay state', () => {
 
 describe('Chat background task status events', () => {
   it('updates the persisted task state without appending a chat message', () => {
-    const current: AgentExecutionView = { id: 'chat', agentId: 'agt_system_helper_chat', status: 'running', phase: 'model', executionAuthorization: null,
-      errorCode: null, error: null, messages: [], toolCalls: [], plan: [], pendingQuestion: null, contextDropped: 0, createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z' };
+    const current: AgentExecutionView = { id: 'chat', agentId: 'agt_system_helper_chat', status: 'running', phase: 'model',
+      errorCode: null, error: null, messages: [], toolCalls: [], pendingQuestion: null, contextDropped: 0, createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z' };
     const task = { kind: 'chat' as const, id: 'cbt_task', executionId: 'chat', userMessageId: 'user', status: 'waiting_for_input' as const, phase: 'skill' as const,
       errorCode: null, error: null, createdAt: current.createdAt, updatedAt: current.updatedAt, startedAt: current.createdAt, finishedAt: null };
     const event: AgentExecutionEvent = { sequence: 1, executionId: 'chat', createdAt: current.createdAt, data: { kind: 'background_task', task } };

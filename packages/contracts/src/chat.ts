@@ -1,4 +1,3 @@
-import type { AgentTeamRoleId } from './agent-team.ts';
 import type { AgentExecutionEvent, AgentExecutionStatus, AgentExecutionView } from './agent.ts';
 
 export type ChatChannelConfigurationView = {
@@ -41,14 +40,10 @@ export type UpdateChatChannelRequest = {
 };
 
 export type ChatTarget =
-  | { kind: 'conversation' }
-  | { kind: 'coder'; coderId: string; projectDirectory: string; role?: AgentTeamRoleId }
-  | { kind: 'workflow'; workflowId: string };
+  | { kind: 'conversation' };
 
 export type ChatTaskReference =
   | { kind: 'conversation'; executionId: string; backgroundTaskId?: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string }
-  | { kind: 'coder'; coderId: string; runId: string; groupId?: string }
-  | { kind: 'workflow'; runId: string; workflowVersionId: string }
   | { kind: 'upgrade'; jobId: string };
 
 /** Canonical input is owned by Chat. Channels translate native events without inferring intent. */
@@ -67,7 +62,6 @@ export type DispatchChatRequest = {
   target: ChatTarget;
   executionId?: string | null;
   questionId?: string;
-  newConversation?: boolean;
   recoveryDecision?: 'adopt_command' | 'mark_failed';
 };
 
@@ -204,7 +198,7 @@ export type UpdateChatMemoryRequest = {
 /** Live workspace coder ownership; historical launch messages remain in the original Chat. */
 export interface ChatCoder {
   id: string;
-  kind: 'execution' | 'project_task';
+  kind: 'execution';
   agentId: string | null;
   name: string;
   task: string;

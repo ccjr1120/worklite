@@ -28,7 +28,7 @@ type Json = Record<string, unknown>;
 type Submission = typeof chatSubmissions.$inferSelect;
 // WeChat plain-text answers only bind to Chat conversation questions; Coder/Workflow controls
 // stay on their authoritative surfaces and are announced as text notifications.
-type WechatAction = { kind: 'agent_answer'; executionId: string; questionId: string; answer?: string; newConversation?: boolean; recoveryDecision?: 'adopt_command' | 'mark_failed' };
+type WechatAction = { kind: 'agent_answer'; executionId: string; questionId: string; answer?: string; recoveryDecision?: 'adopt_command' | 'mark_failed' };
 type LoginSession = {
   id: string;
   status: 'pending' | 'scanned' | 'confirmed' | 'expired' | 'error';
@@ -248,7 +248,6 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       await this.configuration.updateWechat({ wechatStatus: 'disconnected', wechatLastError: null });
       return;
     }
-    await this.retireSupersededQueues();
     this.stopped = false;
     this.allowedUserId = config.wechatAllowedUserId;
     this.workspaceId = config.workspaceId;
@@ -368,14 +367,12 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     if (execution?.pendingQuestion && (!execution.pendingQuestion.background
       || await this.deliveryReceipt(`question:${chatId}:${execution.pendingQuestion.id}:part:0`))) {
       const question = execution.pendingQuestion;
-      const startNewConversation = question.action === 'new_conversation' && isWechatNewConversationCommand(message.text);
       // Recovery decisions have no buttons here; the two exact texts map to the domain decision.
       const recoveryDecision = question.recovery
         ? message.text === '采用已有命令结果' ? 'adopt_command' as const : message.text === '标记操作失败' ? 'mark_failed' as const : undefined
         : undefined;
       boundAction = {
         kind: 'agent_answer', executionId: execution.id, questionId: question.id,
-        ...(startNewConversation ? { newConversation: true } : {}),
         ...(recoveryDecision ? { recoveryDecision } : {}),
       };
     }
@@ -398,27 +395,6 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     void this.work();
   }
 
-  // Repair windows left open by versions that only detached the execution binding.
-  private async retireSupersededQueues(): Promise<void> {
-    // Retire legacy tool-start chatter too; actual messages and task dispatches keep their windows.
-    await this.db.update(chatSubmissions).set({ settled: true, updatedAt: new Date() }).where(and(
-      eq(chatSubmissions.settled, false), sql`(substr(${chatSubmissions.id}, 1, 10) = 'toolstart_' or substr(${chatSubmissions.id}, 1, 13) = 'toolprogress_')`,
-    ));
-    await this.db.update(chatSubmissions).set({ settled: true, updatedAt: new Date() }).where(and(
-      eq(chatSubmissions.settled, false),
-      sql`exists (select 1 from wechat_events reset where reset.chat_id = ${chatSubmissions.chatId}
-        and json_extract(reset.payload, '$.command') = 'new_conversation'
-        and (case when json_type(reset.payload, '$.submissionBoundary') = 'integer'
-          then chat_submissions.rowid <= json_extract(reset.payload, '$.submissionBoundary')
-          else reset.created_at >= ${chatSubmissions.createdAt} + 1000 end))`,
-    ));
-    await this.db.update(wechatEvents).set({ status: 'done' }).where(and(
-      eq(wechatEvents.status, 'queued'),
-      sql`exists (select 1 from wechat_events reset where reset.chat_id = ${wechatEvents.chatId}
-        and json_extract(reset.payload, '$.command') = 'new_conversation' and reset.rowid > wechat_events.rowid)`,
-    ));
-  }
-
   // WeChat has one session slot: stop the entire old session before releasing its route.
   private async startNewConversationFromCommand(chat: typeof externalChats.$inferSelect, message: ILinkInboundMessage): Promise<void> {
     const eventId = `message:${message.messageId}`;
@@ -426,12 +402,10 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     if (chat.executionId) await this.executions.terminateConversation(request, 'personal', chat.executionId);
     let accepted = false;
     this.db.transaction((transaction) => {
-      const boundary = transaction.select({ value: sql<number>`coalesce(max(chat_submissions.rowid), 0)` }).from(chatSubmissions).where(eq(chatSubmissions.chatId, chat.id)).get()!.value;
       const receipt = transaction.insert(wechatEvents).values({
         id: eventId, chatId: chat.id, status: 'done', createdAt: new Date(),
         payload: {
           command: 'new_conversation',
-          submissionBoundary: boundary,
           text: message.text,
           context: {
             messageId: message.messageId, createTimeMs: message.createTimeMs,
@@ -550,18 +524,13 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     const answer = string(form.answer).trim();
     const [accepted] = await this.db.select({ reference: chatSubmissions.reference }).from(chatSubmissions).where(eq(chatSubmissions.id, eventId)).limit(1);
     if (accepted?.reference) {
-      if (action.newConversation && accepted.reference.kind === 'conversation') await this.db.update(externalChats).set({ executionId: accepted.reference.executionId, updatedAt: new Date() }).where(and(eq(externalChats.id, chatId), eq(externalChats.executionId, action.executionId)));
       return;
     }
     const current = await this.executions.get(request, 'personal', CHAT_AGENT_ID, action.executionId);
     const chat = this.db.select({ workspaceId: externalChats.workspaceId }).from(externalChats).where(eq(externalChats.id, chatId)).get()!;
     if (current.pendingQuestion?.id !== action.questionId && !backgroundChatQuestions(this.db, chat.workspaceId, [action.executionId])
       .some(({ question }) => question.id === action.questionId)) throw new ConflictException('该问题已失效，请直接发送新的请求。');
-    await this.dispatchFromChannel({ submissionId: eventId, message: action.answer ?? answer, target: { kind: 'conversation' }, executionId: action.executionId, questionId: action.questionId, recoveryDecision: action.recoveryDecision, newConversation: action.newConversation }, chatId);
-    if (action.newConversation) {
-      const [acceptedAnswer] = await this.db.select({ reference: chatSubmissions.reference }).from(chatSubmissions).where(eq(chatSubmissions.id, eventId)).limit(1);
-      if (acceptedAnswer?.reference?.kind === 'conversation') await this.db.update(externalChats).set({ executionId: acceptedAnswer.reference.executionId, updatedAt: new Date() }).where(and(eq(externalChats.id, chatId), eq(externalChats.executionId, action.executionId)));
-    }
+    await this.dispatchFromChannel({ submissionId: eventId, message: action.answer ?? answer, target: { kind: 'conversation' }, executionId: action.executionId, questionId: action.questionId, recoveryDecision: action.recoveryDecision }, chatId);
   }
 
   private async replyMediaKind(chat: typeof externalChats.$inferSelect, reference: WechatReplyImage): Promise<'image' | 'file'> {
@@ -627,9 +596,9 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       terminal = true;
     } else if (reference?.kind === 'upgrade') {
       const job = this.upgrades.view(reference.jobId);
-      const statuses: Record<string, string> = { proposed: '等待重新部署指令', authorized: '部署已启动', preflighting: '正在预检', draining: '正在交接任务', frozen: '即将切换', switching: '正在切换', recovering: '正在恢复旧版本', succeeded: '部署完成', rolled_back: '已恢复旧版本', failed: '部署未完成' };
+      const statuses: Record<string, string> = { proposed: '等待重新部署指令', authorized: '部署已启动', preflighting: '正在预检', draining: '正在交接任务', frozen: '即将切换', switching: '正在切换', succeeded: '部署完成', failed: '部署未完成' };
       text = `【WorkLite 部署】${statuses[job.phase] ?? job.phase}\n版本：${job.releaseHash.slice(0, 12)}${job.error ? `\n${job.error}` : ''}`;
-      terminal = ['proposed', 'succeeded', 'rolled_back', 'failed'].includes(job.phase);
+      terminal = ['proposed', 'succeeded', 'failed'].includes(job.phase);
     } else if (reference?.kind === 'conversation' && reference.agentMessageId) {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
       const message = execution.messages.find((item) => item.id === reference.agentMessageId);
@@ -679,8 +648,8 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       terminal = ['completed', 'failed', 'cancelled'].includes(executionStatus);
       if (terminal && !reference.completionStatus) await this.db.update(chatSubmissions).set({ reference: { ...reference, untilMessageId: execution.messages.at(-1)?.id ?? null, completionStatus: execution.status, completionError: execution.error } }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false)));
       if (terminal) {
-        // Other Agents' reports only replace the empty completion notice. A legacy Chat
-        // result for this turn already carries its own final reply.
+        // Other Agents' reports only replace the empty completion notice. When Chat replied,
+        // only a result reported for this execution (and background task) already covers the turn.
         const alreadyReported = messages.some(({ agentMessage }) => {
           if (!agentMessage) return false;
           if (!replies.length) return agentMessage.format === 'result' || agentMessage.format === 'question' || agentMessage.dedupeKey?.startsWith('platform:');
@@ -704,14 +673,10 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
         // open for settlement, but never send the same question through a second route.
         if (execution.messages.some((message) => message.id === question.id && message.agentMessage?.format === 'question')) return;
         questionId = question.id;
-        if (question.action === 'new_conversation') {
-          text = '请回复「新对话」开始新对话。';
-        } else {
-          text = question.question;
-          if (question.options.length) text += `\n\n${question.options.map((option, index) => `${index + 1}. ${option}`).join('\n')}`;
-          if (question.recovery) text += `\n\n请回复「采用已有命令结果」或「标记操作失败」。${question.recovery.commandExecutionId ? '也可回复其他内容说明处理方式。' : ''}`;
-          else text += '\n\n请直接回复你的答案。';
-        }
+        text = question.question;
+        if (question.options.length) text += `\n\n${question.options.map((option, index) => `${index + 1}. ${option}`).join('\n')}`;
+        if (question.recovery) text += `\n\n请回复「采用已有命令结果」或「标记操作失败」。${question.recovery.commandExecutionId ? '也可回复其他内容说明处理方式。' : ''}`;
+        else text += '\n\n请直接回复你的答案。';
       } else if (execution.contextCompaction) {
         const progress = execution.contextCompaction;
         if (progress.status === 'running') {
@@ -747,7 +712,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     // The client id derives from the submission and content, so a retry after an uncertain
     // send replays the same platform idempotency key instead of producing a duplicate.
     const clientId = digest(`wechat:${submission.id}:${fingerprint}`).slice(0, 32);
-    // Legacy/retried report windows share the immutable question identity too.
+    // Retried report windows share the immutable question identity too.
     const key = questionId ? `question:${chatId}:${questionId}` : `${submission.id}:${fingerprint.slice(0, 16)}`;
     try {
       let lastMessageId = '';

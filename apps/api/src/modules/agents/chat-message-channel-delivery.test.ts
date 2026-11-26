@@ -20,6 +20,7 @@ beforeEach(async () => {
   db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected' }).run();
   db.insert(agentExecutions).values({ id: executionId, workspaceId, agentId: CHAT_AGENT_ID, status: 'running' }).run();
   db.insert(externalChats).values({ id: 'wx', workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId }).run();
+  db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).onConflictDoUpdate({ target: chatConversationSessions.id, set: { instanceId: 'wechat' } }).run();
 });
 afterEach(() => db.$client.close());
 function wechat(load = get) {
@@ -79,7 +80,7 @@ describe('structured delivery windows', () => {
   });
 
   it('keeps Web output in Web even with a stale WeChat route and durable delivery window', async () => {
-    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'web' }).run();
+    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'web' }).onConflictDoUpdate({ target: chatConversationSessions.id, set: { instanceId: 'web' } }).run();
     const channel = new ChatMessageChannelService(db);
     const receipt = await channel.send({ workspaceId, executionId }, { format: 'note', payload: { text: 'Web only' } });
     expect(receipt.status).toBe('accepted');
@@ -94,7 +95,7 @@ describe('structured delivery windows', () => {
   });
 
   it('exposes WeChat input, replies and attachment references in Web without copying messages or routes', async () => {
-    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).run();
+    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).onConflictDoUpdate({ target: chatConversationSessions.id, set: { instanceId: 'wechat' } }).run();
     db.update(agentExecutions).set({ displayMessages: [{ id: 'wechat-input', role: 'user', content: '微信问题', createdAt: new Date().toISOString() }] }).run();
     const channel = new ChatMessageChannelService(db);
     await channel.send({ workspaceId, executionId }, { format: 'note', payload: { text: '微信回复\n![图片](/api/chat/attachments/image/content)' } });
@@ -109,7 +110,7 @@ describe('structured delivery windows', () => {
   });
 
   it('delivers a Coder result and the following native Chat reply exactly once', async () => {
-    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).run();
+    db.insert(chatConversationSessions).values({ id: executionId, workspaceId, instanceId: 'wechat' }).onConflictDoUpdate({ target: chatConversationSessions.id, set: { instanceId: 'wechat' } }).run();
     const append = (id: string, role: 'user' | 'assistant', content: string) => appendExecutionMessages(executionId, 'display', [{ id, role, content, createdAt: new Date().toISOString() }]);
     db.update(agentExecutions).set(executionUpdates(executionId, { displayMessages: append('user-input', 'user', '微信问题') })).run();
     db.insert(chatSubmissions).values({ id: 'incoming', workspaceId, chatId: 'wx', executionId, message: '微信问题', target: { kind: 'conversation' },
@@ -142,7 +143,7 @@ describe('structured delivery windows', () => {
     expect((await views.get({} as never, executionId)).execution?.messages.map((message) => message.content)).toEqual(['微信问题', 'Coder 报告', 'Chat 正文']);
   });
 
-  it('still sends only the delivered result for a legacy Chat turn that also saved model text', async () => {
+  it('sends only the delivered result when the turn also saved model text', async () => {
     db.insert(chatSubmissions).values({ id: 'legacy-input', workspaceId, chatId: 'wx', executionId, message: 'Question', target: { kind: 'conversation' },
       reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
     const channel = new ChatMessageChannelService(db);

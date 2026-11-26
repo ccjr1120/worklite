@@ -194,10 +194,7 @@ export class AgentsController {
       }
       if (closed) return;
       const latest = await this.executions.get(request, 'personal', agentId, executionId);
-      // Background project tasks outlive the turn; keep delivering their progress and the
-      // automatic report turn, matching the browser's observation rule.
-      const activeProjectTasks = latest.toolCalls.some((call) => call.projectTask && (call.projectTask.status === 'running' || call.projectTask.status === 'waiting_for_input'));
-      if (request.query?.follow !== '1' && (latest.status === 'completed' || latest.status === 'failed' || latest.status === 'cancelled') && !activeProjectTasks && latest.conversationStatus !== 'running' && latest.conversationStatus !== 'waiting_for_input') {
+      if (request.query?.follow !== '1' && (latest.status === 'completed' || latest.status === 'failed' || latest.status === 'cancelled') && latest.conversationStatus !== 'running' && latest.conversationStatus !== 'waiting_for_input') {
         ending = true;
         flushPending();
       }

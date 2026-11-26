@@ -1,10 +1,10 @@
 import { CHAT_DELEGATION_RULE, CHAT_RULES } from '@worklite/db';
 import { describe, expect, it } from 'vitest';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
-import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillCatalog, chatAgentSkillsPrompt, resolveChatAgentSkill, DISCOVER_CHAT_TOOLS, capturedChatRuleContents, CHAT_TOOL_DISCOVERY_PROMPT, chatSkillsPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, visibleChatTools } from './native-chat-tools';
+import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillCatalog, chatAgentSkillsPrompt, resolveChatAgentSkill, DISCOVER_CHAT_TOOLS, capturedChatRuleContents, CHAT_TOOL_DISCOVERY_PROMPT, chatSkillsPrompt, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, visibleChatTools } from './native-chat-tools';
 
 const tool = (name: string): GatewayToolDefinition => ({ name, description: 'Exact tool contract.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } });
-const catalog = [CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...['ask_user', 'query_platform', 'run_agent', 'upload_local_images', 'upload_local_files', 'update_chat', 'wait_chat_conversation', 'custom_future_tool'].map(tool)];
+const catalog = [CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...['query_platform', 'run_agent', 'upload_local_images', 'upload_local_files', 'update_chat', 'wait_chat_conversation', 'custom_future_tool'].map(tool)];
 
 describe('native Chat tool discovery', () => {
   it('loads memory tools on demand without changing contracts', () => {
@@ -22,7 +22,7 @@ describe('native Chat tool discovery', () => {
     expect('groups' in result ? result.groups : undefined).toContainEqual(expect.objectContaining({ name: 'files', tools: ['upload_local_files', 'upload_local_images'] }));
     expect('otherTools' in result ? result.otherTools : undefined).toContain('custom_future_tool');
   });
-  it('keeps Agent schemas hidden even after old discovery results and advertises metadata only', () => {
+  it('keeps Agent schemas hidden even after discovery and advertises metadata only', () => {
     const names = ['query_agents', 'inspect_agents', 'run_agent', 'inspect_agent_run', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent'];
     const all = [CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...names.map(tool)];
     expect(visibleChatTools(all, new Set(names))).toEqual([CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS]);
@@ -76,20 +76,6 @@ describe('native Chat tool discovery', () => {
   it.each([{ ruleTopics: ['unknown'] }, { ruleTopics: null }, { ruleTopics: 'agents' }, { ruleTopics: ['agents', 'files', 'chat', 'usage', 'memory'] }, { groups: ['unknown'] }, { groups: 'files' }, { groups: null }, { toolNames: ['unassigned'] }, { toolNames: [1] }, { execute: true }, [], null])('rejects invalid discovery atomically (%j)', (input) => {
     expect(() => discoverChatTools(catalog, input, 'turn')).toThrow();
   });
-  it('cannot restore removed tools from old discovery results or prompt snapshots', () => {
-    const oldCatalog = [...catalog, tool('web_fetch'), tool('update_plan'), tool('ask_user'), tool('control_agent_instance')];
-    const loaded = new Set(['web_fetch', 'update_plan', 'ask_user', 'control_agent_instance']);
-    expect(visibleChatTools(oldCatalog, loaded).some((entry) => loaded.has(entry.name))).toBe(false);
-    expect(JSON.stringify(discoverChatTools(oldCatalog, {}, 'turn'))).not.toMatch(/web_fetch|update_plan|ask_user|control_agent_instance/);
-    for (const name of loaded) expect(() => discoverChatTools(oldCatalog, { toolNames: [name] }, 'turn')).toThrow('unavailable');
-    expect(nativeChatInstructions('Ask questions with ask_user; users answer in text.')).not.toContain('ask_user');
-    expect(nativeChatInstructions('Use the tools currently supplied. For other abilities call discover_tools with a group or exact toolNames, then use the loaded tool in the next model step.')).toContain('Use agent_skill for Agent operations');
-    expect(nativeChatInstructions('Read public page URLs with web_fetch. Other instructions. web_fetch reads public page URLs directly.')).not.toContain('web_fetch');
-    const oldControl = 'For a requested pause or resume of one active execution sub-Agent, read the lead history to find its exact child runId and use control_agent_instance with the owning Agent id, executionId and that runId. Do not cancel the lead, dispatch replacement work or affect sibling instances. Controls require a saved engine session and a live owning execution; they do not survive an API restart.';
-    expect(nativeChatInstructions(oldControl)).not.toContain('control_agent_instance');
-    expect(nativeChatInstructions(oldControl)).toContain('run_agent mode=message');
-    expect(CHAT_RULES.agents.content).toContain('cancel_sub_agent');
-  });
   it('lists rule topics without rule bodies, and can read every topic without loading tools', () => {
     const index = discoverChatTools(catalog, {}, 'turn');
     expect(index.rules).toEqual([]);
@@ -97,7 +83,7 @@ describe('native Chat tool discovery', () => {
     for (const topic of Object.keys(CHAT_RULES)) {
       const result = discoverChatTools(catalog, { ruleTopics: [topic] }, 'turn');
       expect(result.toolNames).toEqual([]);
-      expect(result.rules.find((rule) => rule.topic === topic)?.content).toBe(nativeChatInstructions(CHAT_RULES[topic as keyof typeof CHAT_RULES].content));
+      expect(result.rules.find((rule) => rule.topic === topic)?.content).toBe(CHAT_RULES[topic as keyof typeof CHAT_RULES].content);
     }
   });
   it('uses the captured original contract for optional reading and immediate execution', () => {

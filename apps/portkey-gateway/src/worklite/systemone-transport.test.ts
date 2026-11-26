@@ -114,7 +114,7 @@ describe('typesafe/systemone provider connection test', () => {
       model: TEST_MODEL,
       endpoint: '/v1/systemone',
       status: 401,
-      source: 'provider_test',
+      surface: 'provider_test',
       response: { kind: 'json', body: { error: 'Invalid API key' } },
     }));
   });
@@ -137,6 +137,6 @@ describe('typesafe/systemone provider connection test', () => {
     });
 
     const log = payload.requestLogId ? requestLog(payload.requestLogId) : null;
-    expect(log).toEqual(expect.objectContaining({ status: 200, source: 'provider_test' }));
+    expect(log).toEqual(expect.objectContaining({ status: 200, surface: 'provider_test' }));
   });
 });

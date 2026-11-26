@@ -25,7 +25,6 @@ function appendAttributionFilters(search: URLSearchParams, filters: GatewayAttri
     ['conversationId', filters.conversationId],
     ['agentRunId', filters.agentRunId],
     ['agentExecutionId', filters.agentExecutionId],
-    ['projectTaskId', filters.projectTaskId],
     ['executor', filters.executor],
     ['coderId', filters.coderId],
     ['teamRunId', filters.teamRunId],

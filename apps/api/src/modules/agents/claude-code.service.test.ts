@@ -107,7 +107,7 @@ function resultError(subtype: 'error_during_execution' | 'error_max_turns', erro
 
 function buildRequest(overrides: Partial<ProjectExecutorRequest> = {}): { request: ProjectExecutorRequest; prepared: PreparedProjectExecution } {
   const request: ProjectExecutorRequest = {
-    owner: 'chat',
+    owner: 'agent',
     workspaceId: 'ws',
     launch: { executor: 'claude', commandArguments: [], baseUrl: 'http://127.0.0.1:23392', model: null },
     model: null,
@@ -192,7 +192,7 @@ describe('ClaudeCodeService', () => {
 
   it('passes bypassPermissions, the claude_code system prompt preset and Gateway settings for a Gateway model', async () => {
     fakeQuery.impl = () => new FakeQuery([systemInit(), assistantText('ok'), resultSuccess('ok')]);
-    const { request, prepared } = buildRequest({ model: 'pp-cc/claude-sonnet-5', correlation: { surface: 'chat_project_task', executor: 'claude' } });
+    const { request, prepared } = buildRequest({ model: 'pp-cc/claude-sonnet-5', correlation: { surface: 'agent', executor: 'claude' } });
     await service().execute(request, prepared);
     const options = captured.lastOptions!;
     expect(options.permissionMode).toBe('bypassPermissions');
@@ -207,7 +207,7 @@ describe('ClaudeCodeService', () => {
     const settingsEnv = (options.settings as { env: Record<string, string> }).env;
     expect(settingsEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:23392');
     expect(settingsEnv.ANTHROPIC_AUTH_TOKEN).toBe('worklite');
-    expect(settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toContain('x-worklite-surface: chat_project_task');
+    expect(settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toContain('x-worklite-surface: agent');
     expect(settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toContain('x-worklite-executor: claude');
   });
 

@@ -32,7 +32,7 @@ export const diagnosticsSkill: PlatformSkillModule = {
   files: [
     ['scripts/inspect-gateway-stats.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print, stringValue } from './lib.mjs';
-const ATTRIBUTION = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'projectTaskId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'];
+const ATTRIBUTION = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'];
 const raw = input(); exactKeys(raw, ['from', 'to', 'groupBy', ...ATTRIBUTION]);
 const query = new URLSearchParams();
 for (const key of ['from', 'to']) {
@@ -48,7 +48,7 @@ print({ worklite: { type: 'snapshot' }, data });
 `],
     ['scripts/inspect-gateway-request-logs.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print, stringValue } from './lib.mjs';
-const ATTRIBUTION = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'projectTaskId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'];
+const ATTRIBUTION = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'];
 const raw = input(); exactKeys(raw, ['from', 'to', 'provider', 'model', 'statusClass', ...ATTRIBUTION, 'limit', 'cursor']);
 const query = new URLSearchParams();
 for (const key of ['from', 'to']) {

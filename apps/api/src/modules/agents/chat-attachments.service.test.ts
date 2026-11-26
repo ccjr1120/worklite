@@ -37,7 +37,7 @@ afterEach(() => {
 describe('ChatAttachmentsService', () => {
   it('stores an uploaded image under the data directory and reads it back', async () => {
     const attachments = service();
-    const view = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG, fileName: 'shot.png', projectTaskId: 'acall_task' });
+    const view = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG, fileName: 'shot.png' });
 
     expect(view.id).toMatch(/^att_/);
     expect(view.url).toBe(`/api/chat/attachments/${view.id}`);
@@ -47,7 +47,7 @@ describe('ChatAttachmentsService', () => {
     const { attachment, path } = attachments.open(WORKSPACE_ID, view.id);
     expect(path).toBe(join(dataDirectory, 'chat-attachments', view.id));
     expect(readFileSync(path)).toEqual(PNG);
-    expect(attachment).toMatchObject({ fileName: 'shot.png', mimeType: 'image/png', size: PNG.length, projectTaskId: 'acall_task', conversationId: null });
+    expect(attachment).toMatchObject({ fileName: 'shot.png', mimeType: 'image/png', size: PNG.length, conversationId: null });
   });
 
   it('rejects unsupported media types, empty bodies and oversized images', async () => {

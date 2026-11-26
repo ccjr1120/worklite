@@ -8,7 +8,7 @@ export type ChatSuggestionResponse = {
 };
 
 type SuggestionTask = Pick<NonNullable<AgentToolCallView['agentInvocation']>, 'runId' | 'agentId' | 'agentName' | 'task'> & {
-  status?: NonNullable<AgentToolCallView['agentInvocation']>['status'] | 'waiting_for_recovery';
+  status?: NonNullable<AgentToolCallView['agentInvocation']>['status'];
   result?: string;
 };
 
@@ -18,12 +18,7 @@ const singleLine = (text: string, limit: number) => text.replace(/\s+/g, ' ').tr
 export function chatSuggestionContext(execution: AgentExecutionView | null) {
   const latest = new Map<string, SuggestionTask>();
   for (const call of execution?.toolCalls ?? []) {
-    const project = call.projectTask;
-    const task: SuggestionTask | undefined = project ? {
-      runId: project.id, agentId: '', agentName: '', task: project.goal,
-      status: project.status === 'succeeded' ? 'completed' : project.status,
-      result: singleLine(project.result || project.error || '', 400),
-    } : call.agentInvocation;
+    const task: SuggestionTask | undefined = call.agentInvocation;
     if (task?.status) {
       // A continued run belongs at its most recent appearance, without duplicating it.
       latest.delete(task.runId);
@@ -68,7 +63,7 @@ export function chatSuggestionContext(execution: AgentExecutionView | null) {
         add('failure', `${target}失败的原因是什么，接下来可以怎么处理？`);
       } else if (task.status === 'cancelled') {
         add('cancelled', `${target}取消前完成了哪些工作，还有哪些未完成？`);
-      } else if (task.status === 'paused' || task.status === 'waiting_for_recovery') {
+      } else if (task.status === 'paused') {
         add('recovery', `${target}需要确认哪些条件才能继续？`);
       } else {
         if (task.status === 'waiting_for_input') add('input', `${target}需要我补充哪些信息？`);

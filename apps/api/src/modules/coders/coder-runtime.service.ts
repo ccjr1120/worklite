@@ -112,8 +112,6 @@ const PLANNER_INVOCATION_LIMITS = {
   maxToolResultChars: 12_000,
   builtinOutput: { readLines: 300, grepLines: 150 },
 } as const;
-// All created and executable Coding Team Runs use the current Router graph.
-const CURRENT_GROUP_ORCHESTRATION_VERSION = 12;
 
 // Run statuses that hold or wait for one of the team's parallel execution slots.
 const SLOT_ACTIVE_STATUSES = ['running', 'waiting_for_input'] as const;
@@ -457,9 +455,8 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
       if (!next) return;
       const run = await this.getRun(next.id);
       if (run.desiredControlState !== 'none') return;
-      const version = await this.getVersion(run);
-      if (version.snapshot.orchestrationVersion !== CURRENT_GROUP_ORCHESTRATION_VERSION || !run.groupContext) {
-        await this.failStaleAttempts(run.id, 'This Run uses a retired orchestration version and cannot be started.');
+      if (!run.groupContext) {
+        await this.failStaleAttempts(run.id, 'This Router Run has no captured group context and cannot be started.');
         await this.setRunStatus(run.id, 'failed');
         continue;
       }
@@ -533,7 +530,6 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
         coderName: version.snapshot.coderName,
         createdAt: version.createdAt.toISOString(),
         projectExecutorLaunches: version.snapshot.projectExecutorLaunches,
-        orchestrationVersion: version.snapshot.orchestrationVersion,
       },
       status: run.status,
       intent: run.intent,
@@ -941,9 +937,8 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
 
   async assertRouterRun(runId: string): Promise<void> {
     const run = await this.getRun(runId);
-    const version = await this.getVersion(run);
-    if (version.snapshot.orchestrationVersion !== CURRENT_GROUP_ORCHESTRATION_VERSION || run.groupContext?.targetRole !== CODER_ROUTER_ROLE) {
-      throw new BadRequestException('This operation is available only for v12 Router-coordinated Runs.');
+    if (run.groupContext?.targetRole !== CODER_ROUTER_ROLE) {
+      throw new BadRequestException('This operation is available only for Router-coordinated Runs.');
     }
   }
 
@@ -1055,7 +1050,6 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
       processVersion: CODER_PROCESS_VERSION,
       processFiles,
       projectExecutorLaunches,
-      orchestrationVersion: CURRENT_GROUP_ORCHESTRATION_VERSION,
       // The Coder name is captured by value so a later rename only affects new Runs.
       coderName,
       workingPractice,
@@ -1139,9 +1133,8 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async reconcileInterruptedRun(run: AgentTeamRun): Promise<void> {
-    const version = await this.getVersion(run);
-    if (version.snapshot.orchestrationVersion !== CURRENT_GROUP_ORCHESTRATION_VERSION || !run.groupContext) {
-      await this.failStaleAttempts(run.id, 'This Run uses a retired orchestration version and cannot be resumed.');
+    if (!run.groupContext) {
+      await this.failStaleAttempts(run.id, 'This Router Run has no captured group context and cannot be resumed.');
       await this.setRunStatus(run.id, 'failed');
       await this.maybeStartQueuedRuns(run.coderId);
       return;
@@ -1158,7 +1151,7 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const graph = this.createGraph(run, version);
+    const graph = this.createGraph(run, await this.getVersion(run));
     const snapshot = await graph.getState({ configurable: { thread_id: run.langGraphThreadId } });
     const groupState = snapshot.values as AgentTeamGroupGraphState | undefined;
     const validGroupState = isUsableGroupGraphState(groupState, run);
@@ -1281,9 +1274,6 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
 
   private createGraph(run: AgentTeamRun, version: AgentTeamVersion) {
     const snapshot = version.snapshot;
-    if (snapshot.orchestrationVersion !== CURRENT_GROUP_ORCHESTRATION_VERSION) {
-      throw new BadRequestException('This Run uses a retired orchestration version and cannot continue or recover. Start a new Router Run.');
-    }
     if (!run.groupContext) throw new BadRequestException('This Router Run has no captured group context. Start a new Run.');
     const initial: AgentTeamGroupGraphInitial = {
       runId: run.id,
@@ -1293,7 +1283,6 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
       scopeRevision: run.scopeRevision,
       projectInstructions: run.projectInstructions,
       groupContext: run.groupContext as AgentTeamGroupRunContext,
-      orchestrationVersion: CURRENT_GROUP_ORCHESTRATION_VERSION,
       writeCapableRoles: snapshot.roles.filter((role) => role.executor || role.toolNames.includes('write') || role.toolNames.includes('bash')).map((role) => role.role),
     };
     return createAgentTeamGroupGraph({
@@ -1311,8 +1300,8 @@ export class AgentTeamRuntimeService implements OnModuleInit, OnModuleDestroy {
   ): Promise<AgentTeamTaskResult> {
     const run = await this.getRun(request.runId);
     const { role: taskRole, taskKey } = request.taskDefinition;
-    if (version.snapshot.orchestrationVersion !== CURRENT_GROUP_ORCHESTRATION_VERSION || !request.groupContext) {
-      throw new BadRequestException('This Run uses a retired orchestration version and cannot execute tasks.');
+    if (!request.groupContext) {
+      throw new BadRequestException('This Router Run has no captured group context and cannot execute tasks.');
     }
     const role = version.snapshot.roles.find((item) => item.role === taskRole);
     if (!role) throw new Error(`Coder role ${taskRole} was not captured by this version.`);
@@ -2617,7 +2606,6 @@ export function rolePromptAddition(
   snapshot: StoredAgentTeamVersionSnapshot,
   _request?: AgentTeamTaskRequest,
 ): string | undefined {
-  if (snapshot.orchestrationVersion !== CURRENT_GROUP_ORCHESTRATION_VERSION) return undefined;
   const projectGitPolicy = snapshot.projectGitPolicy?.trim();
   if (role === CODER_ROUTER_ROLE) {
     const capabilities = snapshot.roles.filter((item) => item.role !== CODER_ROUTER_ROLE).map((item) => {

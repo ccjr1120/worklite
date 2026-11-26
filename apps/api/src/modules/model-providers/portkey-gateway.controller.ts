@@ -27,7 +27,6 @@ function attributionFilters(query: RawQuery): GatewayAttributionFilters {
     conversationId: queryText(query.conversationId),
     agentRunId: queryText(query.agentRunId),
     agentExecutionId: queryText(query.agentExecutionId),
-    projectTaskId: queryText(query.projectTaskId),
     executor: queryText(query.executor),
     coderId: queryText(query.coderId),
     teamRunId: queryText(query.teamRunId),

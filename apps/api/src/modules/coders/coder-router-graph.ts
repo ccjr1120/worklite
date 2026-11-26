@@ -26,7 +26,6 @@ export type AgentTeamGroupGraphInitial = {
   scopeRevision: number;
   projectInstructions: readonly AgentTeamProjectInstructionFile[];
   groupContext: AgentTeamGroupRunContext;
-  orchestrationVersion: 12;
   writeCapableRoles?: readonly AgentTeamRoleId[];
 };
 

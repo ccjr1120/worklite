@@ -22,10 +22,10 @@ export class ChatAttachmentsController {
   constructor(private readonly attachments: ChatAttachmentsService, private readonly workspaces: WorkspaceService) {}
 
   @Post()
-  async upload(@Req() request: Request, @Query() query: { fileName?: string; conversationId?: string; projectTaskId?: string }): Promise<ChatAttachmentView> {
+  async upload(@Req() request: Request, @Query() query: { fileName?: string; conversationId?: string }): Promise<ChatAttachmentView> {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     const body = await readImageBody(request);
-    return this.attachments.create(workspace.id, { mimeType: request.headers['content-type'] ?? '', body, fileName: query.fileName, conversationId: query.conversationId, projectTaskId: query.projectTaskId });
+    return this.attachments.create(workspace.id, { mimeType: request.headers['content-type'] ?? '', body, fileName: query.fileName, conversationId: query.conversationId });
   }
 
   @Get(':id')

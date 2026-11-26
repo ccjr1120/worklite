@@ -79,7 +79,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   let finish, exitCode = 0, modelInfo, coders = [];
   const done = new Promise((resolve) => { finish = resolve; });
   const detailPoll = terminal.setCoderDetail ? pollCoderDetail(conversation.client,
-    (id, detail, kind) => terminal.setCoderDetail(id, detail, kind),
+    (id, detail) => terminal.setCoderDetail(id, detail),
     { signal: paneSignal, onError: (id) => terminal.setCoderDetailError?.(id) }) : null;
   terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
   const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal: paneSignal });
@@ -492,7 +492,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
 export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env, terminalFactory = (settings) => new ChatTerminal(settings) } = {}) {
   const baseUrl = apiBaseUrl(options.apiUrl, env);
   const client = new ApiClient(baseUrl);
-  const store = new SessionStore(baseUrl, env.WORKLITE_CLI_HOME, !options.apiUrl && !env.WORKLITE_API_URL);
+  const store = new SessionStore(baseUrl, env.WORKLITE_CLI_HOME);
   const conversation = new Conversation(client, store, { onWarning: (text) => errorOutput.write(`${text}\n`) });
   const single = Boolean(options.print || options.json || options.noInput || !input.isTTY || !output.isTTY);
   const controller = new AbortController();

@@ -21,7 +21,6 @@ export function executionAgents(view) {
   const agents = new Map();
   for (const call of view.toolCalls || []) {
     const run = call.agentInvocation;
-    const task = call.projectTask;
     if (run) {
       const status = run.status || call.status;
       if (!activeStatuses.has(status) && !terminalStatuses.has(status)) continue;
@@ -34,10 +33,6 @@ export function executionAgents(view) {
         stage: update?.stage || run.phase, progress: update?.progress, task: run.task, error: run.error,
         model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity,
         createdAt: run.createdAt ?? call.createdAt, finishedAt: run.finishedAt });
-    } else if (task && (activeStatuses.has(task.status) || terminalStatuses.has(task.status))) {
-      agents.set(task.id, { id: task.id, name: ({ codex: 'Codex', claude: 'Claude Code' })[task.executor] || 'Coder',
-        model: task.launch?.model || task.model, status: task.status, stage: task.stage, progress: task.progressText, task: task.goal, error: task.error,
-        createdAt: task.createdAt, finishedAt: task.updatedAt });
     }
   }
   return [...agents.values()];

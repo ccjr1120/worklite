@@ -215,15 +215,13 @@ describe('Agent history', () => {
     expect(detail.run.currentActivity).toBeFalsy();
   });
 
-  it('shows historical Chat delegations with unknown usage and paginates the directory', async () => {
-    db.insert(agentToolCalls).values({ id: 'legacy', executionId: 'execution', workspaceId, agentId: 'lead', toolCallId: 'legacy', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'child', task: 'Old task' }, output: 'Old result', status: 'completed' }).run();
-    expect((await service.detail(request, 'child', 'legacy')).run).toMatchObject({ task: 'Old task', output: 'Old result', usage: null });
+  it('paginates the run directory', async () => {
     db.insert(agentExecutions).values({ id: 'new-execution', workspaceId, agentId: 'lead', status: 'completed' }).run();
     for (let i = 0; i < 22; i++) record(`run-${i}`, 'child', null, 'new-execution');
     const first = await service.list(request, 'child');
     const next = await service.list(request, 'child', 20);
     expect(first.items).toHaveLength(20); expect(first.hasMore).toBe(true);
-    expect(next.items).toHaveLength(3); expect(next.hasMore).toBe(false);
-    expect(new Set([...first.items, ...next.items].map((run) => run.id)).size).toBe(23);
+    expect(next.items).toHaveLength(2); expect(next.hasMore).toBe(false);
+    expect(new Set([...first.items, ...next.items].map((run) => run.id)).size).toBe(22);
   });
 });

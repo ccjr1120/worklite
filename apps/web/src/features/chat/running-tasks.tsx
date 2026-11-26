@@ -10,8 +10,6 @@ import { TruncatedText } from '@/components/ui/truncated-text';
 import { cn } from '@/lib/utils';
 import { agentTaskStatus, useExecutionRowState, type ExecutionCandidate } from './execution-state';
 import { TaskCard } from './task-messages';
-import { CoderRunDetail } from '@/features/coders/coder-run-detail';
-import { ProjectTaskTranscript } from './project-task-transcript';
 import { AgentRunError, AgentRunTranscript } from './agent-run-transcript';
 
 export function RunningTasks({ candidates }: { candidates: ExecutionCandidate[] }) {
@@ -74,10 +72,8 @@ function RunningTaskRow({ candidate, selected, onVisibility, onSelect }: {
 
 function TaskDetail({ candidate }: { candidate: ExecutionCandidate }) {
   if (candidate.kind === 'agent') return <AgentTaskDetail candidate={candidate} />;
-  if (candidate.kind === 'project') return <ProjectTaskTranscript task={candidate.task} />;
   if (candidate.kind === 'submission') {
-    const reference = candidate.submission.reference;
-    return reference?.kind === 'coder' ? <CoderRunDetail runId={reference.runId} /> : <TaskCard submission={candidate.submission} />;
+    return <TaskCard submission={candidate.submission} />;
   }
   return null;
 }

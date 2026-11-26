@@ -43,7 +43,6 @@
     "copy": "复制全文",
     "copied": "已复制全文",
     "copyFailed": "无法复制产物内容。",
-    "viewRun": "查看来源运行",
     "unresolvedImages": "该产物保留了未解析的内嵌图占位符，真实图片见公众号草稿。",
     "imagePlaceholder": "内嵌图占位符未解析"
   },
@@ -56,7 +55,6 @@
     "emptyContent": "本次运行没有为该产物生成内容。",
     "imagePreview": "图片预览",
     "openImage": "查看原图",
-    "noRun": "未关联运行",
     "unsupported": "此内容无法在页面中预览。",
     "run": "运行记录 {{value}}"
   },

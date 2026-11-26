@@ -100,7 +100,7 @@ function ChatWorkspace() {
     return api.dispatchChat({ ...input, submissionId: pendingDispatch.current.id });
   }, []);
   const [scrollToBottomKey, setScrollToBottomKey] = useState(0);
-  const sendConversation = useCallback(async (message: string, executionId: string | null, questionId?: string, submissionId?: string, authorization?: Pick<DispatchChatRequest, 'recoveryDecision' | 'newConversation'>) => {
+  const sendConversation = useCallback(async (message: string, executionId: string | null, questionId?: string, submissionId?: string, authorization?: Pick<DispatchChatRequest, 'recoveryDecision'>) => {
     setScrollToBottomKey((value) => value + 1);
     const input = { message, target: { kind: 'conversation' as const }, executionId, ...(questionId ? { questionId } : {}), ...authorization };
     const result = submissionId ? await api.dispatchChat({ ...input, submissionId }) : await dispatchRequest(input);
@@ -361,8 +361,7 @@ function ChatWorkspace() {
   const drainingQueue = visibleExecution?.status === 'completed' && Boolean(visibleExecution.queuedMessages?.length);
   const conversationStatus = visibleExecution?.conversationStatus ?? visibleExecution?.status;
   // Unfinished background work keeps the stream open after its Chat turn settles.
-  const activeProjectTasks = Boolean(visibleExecution?.toolCalls.some((call) => call.projectTask && (call.projectTask.status === 'running' || call.projectTask.status === 'waiting_for_input')));
-  const observingExecution = running || waitingForInput || drainingQueue || activeProjectTasks || conversationStatus === 'running' || conversationStatus === 'waiting_for_input';
+  const observingExecution = running || waitingForInput || drainingQueue || conversationStatus === 'running' || conversationStatus === 'waiting_for_input';
   const mentionMatch = !selectedAgent ? /(?:^|\s)@([^\s@]*)$/.exec(draft) : null;
   const mentionQuery = mentionMatch?.[1]?.toLocaleLowerCase() ?? '';
   const eligibleAgents = useMemo(() => {
@@ -614,7 +613,7 @@ function ChatWorkspace() {
   }
 
   async function cancelExecution() {
-    if (cancelling || !visibleExecution || (!['running', 'waiting_for_input'].includes(visibleExecution.status) && !activeProjectTasks) || visibleExecution.pendingQuestion?.recovery) return;
+    if (cancelling || !visibleExecution || !['running', 'waiting_for_input'].includes(visibleExecution.status) || visibleExecution.pendingQuestion?.recovery) return;
     const generation = ++mainRequestGenerationRef.current;
     setCancelling(true); setError(''); setQueuePaused(true);
     try {
@@ -843,16 +842,14 @@ function ChatWorkspace() {
     setActiveValue(values[(currentIndex + offset + values.length) % values.length]);
   }
 
-  async function answerChoice(questionId: string, answer: string, authorization?: Pick<DispatchChatRequest, 'recoveryDecision' | 'newConversation'>) {
+  async function answerChoice(questionId: string, answer: string, authorization?: Pick<DispatchChatRequest, 'recoveryDecision'>) {
     if (execution?.pendingQuestion?.id !== questionId || busy) return;
     const generation = mainRequestGenerationRef.current;
     setBusy(true); setError('');
-    // Accepting a new conversation is navigation, not an answer, so it has no answer message.
-    if (!authorization?.newConversation) showPendingAnswer(answer);
+    showPendingAnswer(answer);
     try {
       const next = await sendConversation(answer, execution.id, questionId, undefined, authorization);
       if (generation !== mainRequestGenerationRef.current) return;
-      if (authorization?.newConversation) { selectConversation(next.id); return; }
       setExecution((current) => mergeChatSnapshot(current, next, persistedMessagesRef.current.ids)); setQueuePaused(false);
       void queryClient.invalidateQueries({ queryKey: chatConversationsQueryKey });
     } catch (cause) { if (generation === mainRequestGenerationRef.current) setError(apiErrorMessage(cause, t('assistant:execution.answerFailed'))); }
@@ -884,9 +881,7 @@ function ChatWorkspace() {
       ? [{ id: entry.submission.id, kind: 'submission', submission: entry.submission }]
       : entry.kind === 'agentInvocation' && entry.call.agentInvocation
         ? [{ id: entry.call.id, kind: 'agent', invocation: entry.call.agentInvocation }]
-        : entry.kind === 'assistant'
-          ? entry.segments.flatMap((segment): ExecutionCandidate[] => segment.kind === 'tool' && segment.item.projectTask ? [{ id: segment.item.projectTask.id, kind: 'project', task: segment.item.projectTask }] : [])
-          : []);
+        : []);
 
     for (const invocation of transferredAgentFailures ?? []) {
       allExecutionCandidates.push({ id: `transferred:${invocation.runId}`, kind: 'agent', invocation });
@@ -908,7 +903,7 @@ function ChatWorkspace() {
         : conversationStatus === 'completed' ? { key: 'completed', label: t('assistant:status.completed') }
           : conversationStatus === 'waiting_for_input' ? { key: 'waiting_for_input', label: t('assistant:status.waiting_for_input') }
             : conversationStatus === 'running' ? { key: 'running', label: t('assistant:status.running') } : null;
-  const canCancel = Boolean((running || visibleExecution?.status === 'waiting_for_input' || activeProjectTasks) && !visibleExecution?.pendingQuestion?.recovery);
+  const canCancel = Boolean((running || visibleExecution?.status === 'waiting_for_input') && !visibleExecution?.pendingQuestion?.recovery);
   const composerAvailable = Boolean(isConfigured || canCancel || waitingForInput);
   const composerLoading = agentQuery.isLoading || agentsQuery.isLoading;
   const stopTarget = running && !waitingForInput;

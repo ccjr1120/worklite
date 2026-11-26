@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, chatSubmissions, chatBackgroundTasks, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatInvestigationService } from './chat-investigation.service';
-import type { ChatProjectTasksService } from './chat-project-tasks.service';
 import { localSkillId } from '../skills/local-skill-source';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
@@ -55,14 +54,13 @@ async function setup(priorToolCalls: number, path = ':memory:') {
   }
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal' }) };
   const resources = { providerRuntime: async () => ({ provider: { id: 'provider', adapter: 'openai', apiKey: 'key' }, model: 'model', protocol: 'openai/responses' }) };
-  const projectTasks = { subscriptionsFor: () => [], list: () => [], activeForExecution: () => [] } as unknown as ChatProjectTasksService;
   const attachments = { describe: () => undefined, load: () => undefined };
   const hostNotifications = { notify: () => {} } as unknown as HostNotificationsService;
   const mcpRuntime = { discover: async () => [] };
   const unused = {} as never;
   const logs = vi.fn();
   const investigation = new ChatInvestigationService(db, { requestLogs: logs } as never, { list: () => [] } as never);
-  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, projectTasks, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation);
+  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation);
   return { db, service: restartService(), restartService, logs };
 }
 
@@ -323,7 +321,8 @@ describe('native Chat message queues', () => {
     expect(gateway.generateAgentStep.mock.calls[2][0].messages.at(-1).content).toBe('later');
   });
 
-  it.each(['follow_up', 'steering'] as const)('keeps CLI input with stored mode %s queued until the current turn has replied', async (mode) => {
+  it('keeps CLI follow-up input queued until the current turn has replied', async () => {
+    const mode = 'follow_up' as const;
     const { db, service } = await setup(0);
     const { chatConversationSessions } = await import('@worklite/db');
     db.insert(chatConversationSessions).values({ id: 'aex_budget', workspaceId: WORKSPACE_ID, instanceId: 'cli' }).run();
@@ -470,7 +469,7 @@ describe('native Chat progressive tool exposure', () => {
   const done = { text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 };
   const step = (id: string, toolName: string, input: unknown) => ({ text: '', responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: id, toolName, input }] }], toolCalls: [{ toolCallId: id, toolName, input }], finishReason: 'tool-calls', contextDropped: 0 });
   function capturePlatform(db: Database) {
-    const skill = { id: 'sk_worklite_platform', name: 'worklite-platform', instructions: 'Legacy platform rules must not be eagerly injected.' };
+    const skill = { id: localSkillId(WORKSPACE_ID, 'worklite-workspace', 'platform'), name: 'worklite-workspace', instructions: 'Platform rules must not be eagerly injected.' };
     const files = platformSkillPackageFiles();
     const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
     db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills: [{ id: skill.id, name: skill.name, instructions: skill.instructions, files }] } }).run();
@@ -583,7 +582,7 @@ describe('native Chat progressive tool exposure', () => {
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     expect(names(gateway.generateAgentStep.mock.calls[0][0])).toEqual(CORE_CHAT_TOOLS);
-    expect(gateway.generateAgentStep.mock.calls[0][0].systemPrompt).not.toContain('Legacy platform rules');
+    expect(gateway.generateAgentStep.mock.calls[0][0].systemPrompt).not.toContain('Platform rules must not be eagerly injected');
     expect(gateway.generateAgentStep.mock.calls[1][0].systemPrompt).not.toContain(CHAT_RULES.files.content);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Local image');
     expect(names(gateway.generateAgentStep.mock.calls[0][0])).not.toContain('upload_local_images');
@@ -650,27 +649,6 @@ describe('native Chat progressive tool exposure', () => {
     db.update(agentExecutions).set(executionUpdates('aex_budget', { status: 'running', displayMessages: [{ id: 'user2', role: 'user', content: 'Next request', createdAt: new Date().toISOString() }], modelMessages: [{ role: 'user', content: 'Next request' }] })).run();
     await advance(restartService());
     expect(names(gateway.generateAgentStep.mock.calls.at(-1)![0])).not.toContain('upload_local_images');
-  });
-
-  it.each(['web_fetch', 'update_plan', 'ask_user'])('removes %s from the catalog, discovery and execution', async (removed) => {
-    const { db, service } = await setup(0);
-    const { skill } = capturePlatform(db);
-    const attempted = removed === 'ask_user'
-      ? { toolCallId: 'removed_call', toolName: removed, input: { question: 'Do you agree?' } }
-      : removed === 'update_plan'
-      ? { toolCallId: 'removed_call', toolName: removed, input: { steps: [{ step: 'Work', status: 'in_progress' }, { step: 'Report', status: 'pending' }] } }
-      : { toolCallId: 'removed_call', toolName: 'skill_script', modelToolName: removed, skillId: skill.id, scriptPath: 'scripts/web-fetch.mjs', input: { url: 'https://example.com' }, arguments: ['{"url":"https://example.com"}'] };
-    gateway.generateAgentStep.mockResolvedValueOnce(step('catalog', 'discover_tools', {}))
-      .mockResolvedValueOnce(step('reload_removed', 'discover_tools', { toolNames: [removed] }))
-      .mockResolvedValueOnce({ ...step('removed_call', removed, attempted.input), toolCalls: [attempted] })
-      .mockResolvedValue(done);
-    await advance(service);
-    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    for (const [request] of gateway.generateAgentStep.mock.calls) expect(names(request)).not.toContain(removed);
-    expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.plan).toEqual([]);
-    const catalog = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'catalog')).get()!;
-    expect(catalog.output).not.toContain(removed);
-    for (const id of ['reload_removed', 'removed_call']) expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, id)).get()).toMatchObject({ status: 'failed', commandExecutionId: null, resultAppended: true });
   });
 
   it('executes a discovered tool with its captured contract and keeps discovery failures recoverable', async () => {

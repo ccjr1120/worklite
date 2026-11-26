@@ -186,20 +186,7 @@ function ArtifactDetailsPage() {
       <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-muted-foreground">
         <Badge variant="brand">{artifact.format === 'image' ? t('list.imageFormat') : artifact.format}</Badge>
         {artifact.format === 'image' && artifact.placement ? <span>{artifact.placement === 'inline' ? t('list.inlinePlacement') : t('list.assetPlacement')}</span> : null}
-        {artifact.workflowId ? (
-          <Link to="/workflows/$workflowId" params={{ workflowId: artifact.workflowId }} className="truncate font-medium text-brand-text underline-offset-2 hover:underline">
-            {artifact.workflowName}
-          </Link>
-        ) : (
-          <span className="truncate">{artifact.workflowName}</span>
-        )}
-        {artifact.runId ? (
-          <Link to="/runs/$runId" params={{ runId: artifact.runId }} className="font-medium text-brand-text underline-offset-2 hover:underline">
-            {t('reader.viewRun')}
-          </Link>
-        ) : (
-          <span>{t('details.noRun')}</span>
-        )}
+        <span className="truncate">{artifact.workflowName}</span>
         <span className="tabular-nums">{formatDateTime(artifact.createdAt, locale)}</span>
         <span className="tabular-nums">{artifact.size}</span>
         {artifact.format === 'image'

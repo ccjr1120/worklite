@@ -217,7 +217,7 @@ describe('Codex task result semantics', () => {
     await expect(peer.service.execute(runtimeRequest(), prepared)).resolves.toBe('Verified answer');
   });
 
-  it.each(['chat', 'agent'] as const)('requires result evidence for an empty %s session, even with commentary', async (owner) => {
+  it.each(['agent'] as const)('requires result evidence for an empty %s session, even with commentary', async (owner) => {
     const peer = rpcPeer(undefined, [message('Still investigating', 'commentary')], 'completed', { closingText: '' });
     await expect(peer.service.execute({ ...runtimeRequest(), owner, runtimeSession: { onSession: async () => {} } }, prepared)).rejects.toThrow('empty task result');
   });

@@ -71,8 +71,6 @@ const WORKFLOW_NODE_CAPABILITIES: WorkflowNodeCapability[] = [
         name: { type: 'string', minLength: 1 },
         format: { type: 'string', enum: ['text', 'markdown', 'json', 'image'], description: 'Optional format override; omitted formats are inferred from the input.' },
         placement: { type: 'string', enum: ['inline', 'asset'], description: 'Optional image placement metadata; inline images can resolve Markdown image placeholders.' },
-        type: { type: 'string', enum: ['text', 'markdown', 'json', 'image'], deprecated: true, description: 'Legacy format override retained for existing workflow versions.' },
-        imageRole: { type: 'string', enum: ['inline', 'asset'], deprecated: true, description: 'Legacy image placement field retained for existing workflow versions.' },
       },
     },
   },

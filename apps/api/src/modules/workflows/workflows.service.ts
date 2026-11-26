@@ -63,7 +63,6 @@ export class WorkflowsService {
     await this.resources.reconcileWorkspaceSkills(workspace.id);
     const row = await this.findWorkflow(workspace.id, workflowId);
     if (!row) throw new NotFoundException('Workflow not found');
-    await this.ensureDraft(row);
     return this.toDetail(row, workspaceSlug);
   }
 
@@ -91,7 +90,6 @@ export class WorkflowsService {
     await this.resources.reconcileWorkspaceSkills(workspace.id);
     const workflow = await this.findWorkflow(workspace.id, workflowId);
     if (!workflow) throw new NotFoundException('Workflow not found');
-    await this.ensureDraft(workflow);
     const draft = await this.loadDraft(workspace.id, workflowId);
     if (!draft) throw new NotFoundException('Workflow draft not found');
     const skillIds = collectWorkflowResourceIds(draft.definition, 'skillIds');
@@ -235,14 +233,10 @@ export class WorkflowsService {
     await this.resources.reconcileWorkspaceSkills(workspace.id);
     const workflow = await this.findWorkflow(workspace.id, workflowId);
     if (!workflow) throw new NotFoundException('Workflow not found');
-    await this.ensureDraft(workflow);
     const draft = await this.loadDraft(workspace.id, workflowId);
     if (!draft || draft.currentRevisionId !== baseRevisionId) throw new ConflictException('The workflow draft changed. Reload it before applying edits.');
     const currentRevision = await this.loadRevision(workspace.id, baseRevisionId);
     if (!currentRevision) throw new ConflictException('The workflow base revision is unavailable.');
-    // Reconciliation may canonicalize mutable draft Skill ids while immutable edit
-    // revision snapshots retain the historical ids. Apply new edits to the current
-    // draft representation so a migration cannot reintroduce a retired id.
     const { operations, source, sourceInstruction } = await prepare(draft.definition);
     if (operations.length === 0) throw new BadRequestException('At least one workflow operation is required.');
     const nextDefinition = applyOperations(draft.definition, operations);
@@ -272,7 +266,6 @@ export class WorkflowsService {
     await this.resources.reconcileWorkspaceSkills(workspace.id);
     const workflow = await this.findWorkflow(workspace.id, workflowId);
     if (!workflow) throw new NotFoundException('Workflow not found');
-    await this.ensureDraft(workflow);
     const draft = await this.loadDraft(workspace.id, workflowId);
     if (!draft || !draft.currentRevisionId) throw new BadRequestException('The workflow has no draft revision.');
     validateDefinition(draft.definition, true);
@@ -322,7 +315,6 @@ export class WorkflowsService {
     await this.resources.reconcileWorkspaceSkills(workspace.id);
     const workflow = await this.findWorkflow(workspace.id, workflowId);
     if (!workflow) throw new NotFoundException('Workflow not found');
-    await this.ensureDraft(workflow);
     const draft = await this.loadDraft(workspace.id, workflowId);
     if (!draft?.currentRevisionId) return this.get(request, workspaceSlug, workflowId);
     const current = await this.loadRevision(workspace.id, draft.currentRevisionId);
@@ -358,17 +350,6 @@ export class WorkflowsService {
     return row;
   }
 
-  private async ensureDraft(workflow: typeof workflows.$inferSelect): Promise<void> {
-    const [existing] = await this.db.select({ id: workflowDrafts.id }).from(workflowDrafts).where(eq(workflowDrafts.workflowId, workflow.id)).limit(1);
-    if (existing) return;
-    const draftId = `wfd_${randomUUID()}`;
-    const revisionId = `wfr_${randomUUID()}`;
-    await this.db.transaction((transaction) => {
-      transaction.insert(workflowEditRevisions).values({ id: revisionId, workspaceId: workflow.workspaceId, workflowId: workflow.id, draftId, parentRevisionId: null, source: 'migration', sourceInstruction: 'Initialized from the existing workflow definition.', operations: [], snapshot: emptyWorkflowDefinition }).run();
-      transaction.insert(workflowDrafts).values({ id: draftId, workspaceId: workflow.workspaceId, workflowId: workflow.id, currentRevisionId: revisionId, definition: emptyWorkflowDefinition }).run();
-    });
-  }
-
   private async loadDraft(workspaceId: string, workflowId: string) {
     const [draft] = await this.db.select().from(workflowDrafts).where(and(eq(workflowDrafts.workspaceId, workspaceId), eq(workflowDrafts.workflowId, workflowId))).limit(1);
     return draft;
@@ -401,7 +382,7 @@ export class WorkflowsService {
 
 function normalizeDefinition(input: WorkflowDefinition | StoredWorkflowDefinition): StoredWorkflowDefinition {
   const definition = structuredClone(input) as StoredWorkflowDefinition;
-  return { schemaVersion: definition.schemaVersion ?? 4, input: definition.input ?? {}, defaults: definition.defaults ?? { errorPolicy: 'stop' }, nodes: definition.nodes ?? [], edges: definition.edges ?? [] };
+  return { schemaVersion: definition.schemaVersion, input: definition.input ?? {}, defaults: definition.defaults ?? { errorPolicy: 'stop' }, nodes: definition.nodes ?? [], edges: definition.edges ?? [] };
 }
 
 function buildPlanOperations(current: StoredWorkflowDefinition, plan: WorkflowPlan): WorkflowEditOperation[] {
@@ -883,15 +864,9 @@ function validateNodeConfig(value: unknown, capability: WorkflowNodeCapability, 
   if (type === 'worklite/artifact') {
     if (typeof value.name !== 'string' || !value.name.trim()) throw new BadRequestException('Artifact node name must be a non-empty string.');
     const formatValues = ['text', 'markdown', 'json', 'image'];
-    const configuredFormat = value.format ?? value.type;
     if (value.format !== undefined && !formatValues.includes(value.format as string)) throw new BadRequestException('Artifact format override must be text, markdown, json, or image.');
-    if (value.type !== undefined && !formatValues.includes(value.type as string)) throw new BadRequestException('Legacy Artifact format override must be text, markdown, json, or image.');
-    if (value.format !== undefined && value.type !== undefined && value.format !== value.type) throw new BadRequestException('Artifact format and legacy type overrides must match when both are supplied.');
-    const placement = value.placement ?? value.imageRole;
     if (value.placement !== undefined && value.placement !== 'inline' && value.placement !== 'asset') throw new BadRequestException('Artifact placement must be inline or asset.');
-    if (value.imageRole !== undefined && value.imageRole !== 'inline' && value.imageRole !== 'asset') throw new BadRequestException('Legacy imageRole must be inline or asset.');
-    if (value.placement !== undefined && value.imageRole !== undefined && value.placement !== value.imageRole) throw new BadRequestException('Artifact placement and legacy imageRole must match when both are supplied.');
-    if (placement !== undefined && configuredFormat !== undefined && configuredFormat !== 'image') throw new BadRequestException('Artifact placement can only be used with the image format.');
+    if (value.placement !== undefined && value.format !== undefined && value.format !== 'image') throw new BadRequestException('Artifact placement can only be used with the image format.');
   }
   if (type === 'worklite/artifact-query') {
     if (typeof value.name !== 'string' || !value.name.trim()) throw new BadRequestException('Artifact Query name must be a non-empty string.');
@@ -1155,7 +1130,7 @@ function isGeneratedImageConnectionAllowed(
   const isWeChatImageInput = target.type === 'wechat-official-account/publish' && target.typeVersion === '2' && (targetPort === 'coverImage' || targetPort === 'images');
   const isArtifactDataTarget = target.type === 'worklite/artifact' && targetPort === 'data';
   const targetConfig = target.config && typeof target.config === 'object' && !Array.isArray(target.config) ? target.config as Record<string, unknown> : null;
-  const artifactFormat = targetConfig?.format ?? targetConfig?.type;
+  const artifactFormat = targetConfig?.format;
   const isImageArtifactTarget = isArtifactDataTarget && (artifactFormat === undefined || artifactFormat === 'image');
   const isComposeImageInput = target.type === 'worklite/compose-article' && targetPort === 'images';
   const isComposeCoverInput = target.type === 'worklite/compose-article' && targetPort === 'coverImage';
@@ -1171,7 +1146,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // An Agent/TypeSafe System One node's model configuration is one public provider/model id, or an
-// ordered list of fallback candidates; a historical row only ever holds a single string.
+// ordered list of fallback candidates.
 function isPublicModelId(value: unknown): value is string {
   return typeof value === 'string' && /^[^/]+\/.+/.test(value.trim());
 }

@@ -44,7 +44,7 @@ Chat 的 `run_agent` 成功受理后台新任务或继续执行后，若该对�
 
 派发通知与后台任务受理在同一个数据库事务内提交，启动校验失败或事务回滚不入队。通知复用 `conversation` 投递窗口，以工具调用 ID 生成稳定主键 `dispatch_<callId>`，冲突不重复插入；`dispatchNotice` 固定文本快照与 `completionStatus: completed` 使窗口独立于后续对话正文。已受理调用重试时读取持久派发记录，不再次启动任务或重开通知窗口；同一 Agent 的下一次明确继续执行是新的工具调用，可收到新通知。投递沿用现有 `settled=false` 扫描、内容指纹、逐片成功回执与稳定 `client_id`；网络失败或登录失效保留待投递，恢复后续传，重启后不重发已有本地成功回执的内容。API 已接受但本地回执未保存的极小窗口仍依赖服务端对相同 `client_id` 去重，不能保证绝对 exactly-once。
 
-原生工具调用（包括 `run_host_command`、`discover_tools`、`skill_script`）的开始、进度和结束保存在执行记录中，不逐条发送微信通知。渠道连接时会将遗留的 `toolstart_`、`toolprogress_` 待发通知标为已退役，保留原始记录。Agent 派发、授权以及实际进度、问题和结果仍按各自投递窗口发送。
+原生工具调用（包括 `run_host_command`、`discover_tools`、`skill_script`）的开始、进度和结束保存在执行记录中，不逐条发送微信通知。Agent 派发、授权以及实际进度、问题和结果仍按各自投递窗口发送。
 
 派发通知的本地验证使用内存数据库与模拟 iLink 网络：覆盖微信绑定与工作区隔离、新任务和继续执行、派发失败与事务回滚、已受理调用重试、文本概要长度与格式、运行中的 Chat 即时投递、网络/登录失败续传，以及重建服务后沿用成功回执。相关 205 项测试、全仓类型检查、改动文件 ESLint、Gateway/API/Web 构建通过。未向真实微信联系人发消息，未验证手机端最终收件或展示；本次未部署。
 
@@ -77,7 +77,7 @@ Chat 提示词与平台 Skill 使用统一回复规则，不再注入当前渠�
 以上路径均以 `apps/api/src/modules/` 为前缀。其他取消/失败提示分别来自：
 
 - 显式调用 `POST /agents/:agentId/executions/:executionId/cancel`（`agents/agents.controller.ts:197`）也调用 `cancelTurn`，这是需要保留的真实取消通知。
-- `新对话` 命令通过 `connections/wechat/wechat.service.ts:421` 终止整会话、关闭出站与旧窗口，单独发送“旧会话已关闭，已开启新对话。”；不是上述普通新消息中断路径。
+- `新对话` 命令通过 `connections/wechat/wechat.service.ts:361` 终止整会话、关闭出站与旧窗口，单独发送“旧会话已关闭，已开启新对话。”；不是上述普通新消息中断路径。
 - 后台 Agent 终态通过 `agents/agent-executions.service.ts:1660`调用 `chatTerminalSummary`，生成带 Agent 来源的“已取消”或“失败：错误码”。结构化进度也会把条目的 `cancelled` 渲染为“已取消”（`packages/contracts/src/chat-message.ts:30`、`:51`）。这些属于独立 Agent 的真实状态，本次不屏蔽。
 - 入站提交的非重试错误保存到 `submission.error`，微信在 `connections/wechat/wechat.service.ts:621` 发送“请求失败：…”；`already running` 和 `pending answer required` 冲突保留排队，不按请求失败投递（`agents/chat-dispatch.service.ts:118`）。模型/工具异常由 `agent-executions.service.ts:1363` 和 `agent-execution-failure.ts:7` 分类为 `failed`。这些失败不能仅凭中文提示认定为同一个取消问题。
 - 微信长轮询超时/网络错误由 `connections/wechat/wechat.service.ts:322` 更新连接状态并重试；发送失败由 `:776` 保存失败回执并等待续传，都不会直接把 Chat 执行改为 `cancelled`。本次最近两例有新消息、取消审计和出站回执相互印证，没有证据指向超时或微信主动取消。

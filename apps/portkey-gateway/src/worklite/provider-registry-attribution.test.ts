@@ -69,9 +69,8 @@ describe('gateway usage attribution', () => {
     stat({ 'x-worklite-surface': 'chat', 'x-worklite-conversation-id': 'aex_one' }, 100);
     stat({ 'x-worklite-surface': 'chat', 'x-worklite-conversation-id': 'aex_two' }, 200);
     stat({
-      'x-worklite-surface': 'chat_project_task',
+      'x-worklite-surface': 'chat_investigation',
       'x-worklite-conversation-id': 'aex_one',
-      'x-worklite-project-task-id': 'acall_one',
       'x-worklite-executor': 'claude',
     }, 400);
     stat({
@@ -88,11 +87,9 @@ describe('gateway usage attribution', () => {
     rmSync(testDirectory, { recursive: true, force: true });
   });
 
-  it('resolves a surface from the legacy source header and falls back to unattributed', () => {
-    expect(attribution({ 'x-worklite-log-source': 'coder' }).surface).toBe('coder');
-    expect(attribution({ 'x-worklite-log-source': 'proxy' }).surface).toBe('external');
-    // An explicit surface wins over a coarser legacy source that cannot express it.
-    expect(attribution({ 'x-worklite-log-source': 'chat', 'x-worklite-surface': 'chat_project_task' }).surface).toBe('chat_project_task');
+  it('reads the declared surface and falls back to unattributed', () => {
+    expect(attribution({ 'x-worklite-surface': 'chat_investigation' }).surface).toBe('chat_investigation');
+    expect(attribution({ 'x-worklite-surface': 'unknown' }).surface).toBe('unattributed');
     expect(attribution({}).surface).toBe('unattributed');
   });
 
@@ -101,20 +98,20 @@ describe('gateway usage attribution', () => {
     expect(stats.attribution.groupBy).toBe('surface');
     const bySurface = new Map(stats.attribution.groups.map((group) => [group.surface, group]));
     expect(bySurface.get('chat')).toEqual(expect.objectContaining({ requests: 2, totalTokens: 300 }));
-    expect(bySurface.get('chat_project_task')).toEqual(expect.objectContaining({ requests: 1, totalTokens: 400 }));
+    expect(bySurface.get('chat_investigation')).toEqual(expect.objectContaining({ requests: 1, totalTokens: 400 }));
     expect(bySurface.get('coder')).toEqual(expect.objectContaining({ requests: 1, totalTokens: 800 }));
     expect(bySurface.get('unattributed')).toEqual(expect.objectContaining({ requests: 1, totalTokens: 12 }));
     // Surface grouping is total, so its requests add up to the unfiltered summary.
     expect(stats.attribution.groups.reduce((sum, group) => sum + group.requests, 0)).toBe(stats.summary.requests);
   });
 
-  it('keeps a conversation model loop and its project tasks in separate groups', () => {
+  it('keeps a conversation model loop and its investigator in separate groups', () => {
     const stats = requestStats({ from, to, groupBy: 'conversation' });
     const tokensBySurface = new Map(stats.attribution.groups
       .filter((group) => group.conversationId === 'aex_one')
       .map((group) => [group.surface, group.totalTokens]));
     expect(tokensBySurface.get('chat')).toBe(100);
-    expect(tokensBySurface.get('chat_project_task')).toBe(400);
+    expect(tokensBySurface.get('chat_investigation')).toBe(400);
     expect(tokensBySurface.size).toBe(2);
     // Team traffic has no conversation, so it is absent rather than collected into a
     // null-keyed row that reads like a real conversation.
@@ -139,7 +136,7 @@ describe('gateway usage attribution', () => {
 
     const byExecutor = requestStats({ from, to, groupBy: 'executor' });
     expect(byExecutor.attribution.groups).toEqual([
-      expect.objectContaining({ surface: 'chat_project_task', executor: 'claude', requests: 1, totalTokens: 400 }),
+      expect.objectContaining({ surface: 'chat_investigation', executor: 'claude', requests: 1, totalTokens: 400 }),
     ]);
   });
 

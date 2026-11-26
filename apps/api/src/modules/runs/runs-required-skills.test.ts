@@ -33,23 +33,21 @@ function harness(calls: ScriptCall[], response: string | Error = '{"plan":"ok"}'
     if (response instanceof Error) throw response;
     return response;
   });
-  // Retired aliases resolve to the canonical id reported by script activity.
-  const resolveWorkflowSkillIds = vi.fn(async (_workspaceId: string, ids: readonly string[]) => ids.map((id) => (id === 'sk_old_zhihu' ? 'sk_zhihu' : id)));
-  const agentExecutions = { executeWorkflowAgent, resolveWorkflowSkillIds } as unknown as AgentExecutionsService;
+  const agentExecutions = { executeWorkflowAgent } as unknown as AgentExecutionsService;
   const service = new RunsService({} as Database, {} as WorkspaceService, agentExecutions, { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService, {} as PortkeyGatewayService, {} as ArtifactStorageService);
   const published: WorkflowNodeActivityDetail[] = [];
   (service as unknown as { publishActivity: (...args: unknown[]) => Promise<void> }).publishActivity = async (...args: unknown[]) => { published.push(args[3] as WorkflowNodeActivityDetail); };
   const registry = (service as unknown as { registry: NodeTypeRegistry }).registry;
   const execute = (config: Record<string, unknown>) => registry.resolve('worklite/agent', '1').execute({
     input: { context: { topic: 'x' } },
-    config: { model: 'GLM/glm-5.3', systemPrompt: 'research', skillIds: ['sk_tavily', 'sk_github', 'sk_old_zhihu'], mcpServerIds: [], outputFormat: 'json', ...config },
+    config: { model: 'GLM/glm-5.3', systemPrompt: 'research', skillIds: ['sk_tavily', 'sk_github', 'sk_zhihu'], mcpServerIds: [], outputFormat: 'json', ...config },
     context: { workspaceId: 'workspace_personal', workflowId: 'wf', workflowRunId: 'run', workflowVersionId: 'wfv', nodeId: 'research', nodeRunId: 'nr', pendingActionId: 'pa', variables: {} },
     signal: new AbortController().signal,
   } as NodeExecutionRequest);
   return { execute, published, executeWorkflowAgent };
 }
 
-const required = { requiredSkillIds: ['sk_tavily', 'sk_github', 'sk_old_zhihu'] };
+const required = { requiredSkillIds: ['sk_tavily', 'sk_github', 'sk_zhihu'] };
 
 describe('Workflow Agent requiredSkillIds', () => {
   it('passes when every required Skill has a script call that exited 0, including empty results', async () => {

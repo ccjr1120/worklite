@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
-import { agentExecutions, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agents, auditLogs, chatConversationSessions, chatProjectTasks, chatProjectTaskSubscriptions, createDb, initializeDatabase, workspaces, type Database, agentExecutionColumns } from '@worklite/db';
+import { agentExecutions, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agents, auditLogs, chatConversationSessions, createDb, initializeDatabase, workspaces, type Database, agentExecutionColumns } from '@worklite/db';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { listChatBackgroundTasks } from './chat-background-tasks';
@@ -9,7 +9,7 @@ import { activeChatBackgroundExecutionIds } from './chat-conversation-status';
 
 let db: Database;
 const workspaceId = 'workspace_personal';
-const transfer = (id = 'coder', target = 'target', expected: string | null = 'source', kind: 'execution' | 'project_task' = 'execution') => transferChatCoder(db, workspaceId, id, { kind, conversationId: target, expectedConversationId: expected });
+const transfer = (id = 'coder', target = 'target', expected: string | null = 'source') => transferChatCoder(db, workspaceId, id, { kind: 'execution', conversationId: target, expectedConversationId: expected });
 const read = (id: string) => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, id)).get()!;
 
 beforeEach(async () => {
@@ -120,26 +120,6 @@ describe('workspace coders and transfer', () => {
     expect(() => transfer('coder', 'source', 'source')).toThrow('ownership changed');
     transfer('coder', 'source', 'target');
     expect(read('coder').conversationId).toBe('source');
-  });
-
-  it('moves legacy project-task ownership without moving launch calls and invalidates old subscriptions', async () => {
-    db.insert(agentToolCalls).values({ id: 'legacy', workspaceId, agentId: CHAT_AGENT_ID, executionId: 'source', toolCallId: 'legacy', toolName: 'builtin', mcpToolName: 'project_task', workingDirectory: '', status: 'completed' }).run();
-    const createdAt = new Date('2026-11-26T00:00:00Z');
-    db.insert(chatProjectTasks).values({ id: 'legacy', workspaceId, executionId: 'source', goal: 'Legacy task', projectDirectory: '/project', model: 'model', snapshot: {} as never, status: 'running', createdAt }).run();
-    db.insert(chatProjectTaskSubscriptions).values({ id: 'old-sub', workspaceId, taskId: 'legacy', subscriberExecutionId: 'source' }).run();
-    db.update(chatProjectTasks).set({ activities: [
-      { phase: 'codex.usage', usage: { totalTokens: 120 } }, { phase: 'codex.usage', usage: { totalTokens: 120 } },
-      { phase: 'codex.item_started', itemId: 'cmd', itemType: 'commandExecution', summary: 'bun test', text: '验证中' },
-    ] }).where(eq(chatProjectTasks.id, 'legacy')).run();
-    expect(listChatCoders(db, workspaceId).find((item) => item.id === 'legacy')).toMatchObject({ kind: 'project_task', conversationId: 'source', model: 'model', totalTokens: 120, stage: 'working', progress: '验证中', currentActivity: { phase: 'tool', toolName: 'bun test' }, createdAt: createdAt.toISOString() });
-    transfer('legacy', 'target', 'source', 'project_task');
-    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'legacy')).get()?.executionId).toBe('source');
-    expect(db.select().from(chatProjectTasks).get()?.executionId).toBe('target');
-    const channel = new ChatMessageChannelService(db);
-    expect(await channel.send({ workspaceId, executionId: 'source', projectTaskId: 'legacy' }, { format: 'note', payload: { text: 'Legacy finished' } })).toMatchObject({ status: 'accepted' });
-    expect(read('source').displayMessages).toHaveLength(1);
-    expect(read('target').displayMessages.at(-1)?.content).toBe('Legacy finished');
-    expect(await channel.send({ workspaceId, executionId: 'source', projectTaskId: 'legacy', subscriptionId: 'old-sub' }, { format: 'note', payload: { text: 'Old subscription' } })).toMatchObject({ status: 'rejected', reason: 'subscription_unavailable' });
   });
 });
 

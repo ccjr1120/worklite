@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import { CODER_ACTIVE_RUN_STATUSES } from '@worklite/contracts';
 import type {
@@ -36,7 +36,6 @@ import { WorkspaceService } from '../teams/teams.service';
 import { AgentTeamRuntimeService } from './coder-runtime.service';
 import { AgentTeamConfigurationService, coderRevision } from './coder-configuration.service';
 import { capturedCoderName } from './coder-run-summary';
-import { RETIRED_AGENT_TEAM_IDS } from './coder-configuration';
 import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
 import { activitiesByAttempt, buildRunNodes, currentRunNode, durationBetween, isRunInProgress, operationActivities, runTotalFromNodeStats, runTotalTokens, timelineByNode, unavailableTokens, type ActivityRow, type AttemptRow } from './coder-run-nodes';
 
@@ -52,10 +51,6 @@ const REQUEST_LOG_RETENTION_HOURS = 12;
 function runListSnapshot() {
   return sql<StoredAgentTeamVersionSnapshot>`json_remove(${coderVersions.snapshot}, '$.processFiles')`
     .mapWith((value: string) => ({ ...JSON.parse(value), processFiles: [] }) as StoredAgentTeamVersionSnapshot);
-}
-
-function jsonExtractVersion() {
-  return sql<number>`json_extract(${coderVersions.snapshot}, '$.orchestrationVersion')`;
 }
 
 @Injectable()
@@ -85,7 +80,6 @@ export class CodersService {
       .where(and(
         eq(coders.workspaceId, workspace.id),
         isNull(coders.deletedAt),
-        notInArray(coders.id, [...RETIRED_AGENT_TEAM_IDS]),
       )).orderBy(asc(coders.name));
     return rows.map(toTeamView);
   }
@@ -125,18 +119,15 @@ export class CodersService {
     await this.configuration.getTeam(workspace.id, coderId);
     const rows = await this.db.select({ id: coderRuns.id, intent: coderRuns.intent,
       projectDirectory: coderRuns.projectDirectory,
-      orchestrationVersion: sql<12>`json_extract(${coderVersions.snapshot}, '$.orchestrationVersion')`,
       status: coderRuns.status, createdAt: coderRuns.createdAt, finishedAt: coderRuns.finishedAt,
-    }).from(coderRuns).innerJoin(coderVersions, eq(coderVersions.id, coderRuns.coderVersionId))
+    }).from(coderRuns)
       .where(and(
         eq(coderRuns.coderId, coderId),
         eq(coderRuns.workspaceId, workspace.id),
-        sql`${jsonExtractVersion()} = 12`,
       ))
       .orderBy(desc(coderRuns.createdAt));
-    return rows.map(({ orchestrationVersion, ...row }) => ({
+    return rows.map((row) => ({
       ...row,
-      orchestrationVersion,
       createdAt: row.createdAt.toISOString(),
       finishedAt: row.finishedAt?.toISOString() ?? null,
     }));
@@ -162,7 +153,7 @@ export class CodersService {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     const pageLimit = Math.min(Math.max(Number.isFinite(limit) ? Math.floor(limit!) : 50, 1), 200);
     const cursorValue = cursor ? parseRunListCursor(cursor) : null;
-    const conditions = [eq(coderRuns.workspaceId, workspace.id), sql`${jsonExtractVersion()} = 12`];
+    const conditions = [eq(coderRuns.workspaceId, workspace.id)];
 
     if (coderIds.length > 0) {
       conditions.push(inArray(coderRuns.coderId, coderIds));
@@ -202,7 +193,6 @@ export class CodersService {
         ...row,
         coderName: capturedCoderName(snapshot),
         overview: overviews.get(row.id)!,
-        orchestrationVersion: snapshot.orchestrationVersion,
         createdAt: row.createdAt.toISOString(),
         finishedAt: row.finishedAt?.toISOString() ?? null,
       })),

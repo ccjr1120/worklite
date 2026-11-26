@@ -21,7 +21,6 @@ import {
   executionUpdates,
   encodeMessageState,
   patchExecutionMessages,
-  projectTaskColumns,
 } from './stored-arrays';
 import { packJson, unpackJson, packText, unpackText } from './packed-json';
 import { databaseMaintenanceSettings, runDatabaseMaintenance } from './maintenance';
@@ -163,40 +162,6 @@ describe('bounded storage', () => {
         .where(eq(agentExecutions.id, 'owner'))
         .get()?.modelMessages,
     ).toEqual([messages[0]]);
-  });
-
-  it('backfills arrays in bounded chunks without exposing partially copied history', async () => {
-    const db = await database();
-    const messages = Array.from({ length: 30 }, (_, i) => message(String(i)));
-    db.insert(agentExecutions)
-      .values({
-        id: 'owner',
-        workspaceId: 'workspace_personal',
-        agentId: 'agt_system_helper_chat',
-        status: 'completed',
-        modelMessages: messages,
-      })
-      .run();
-    const settings = {
-      ...databaseMaintenanceSettings({}),
-      rowsPerBatch: 5,
-      incrementalVacuumPages: 1,
-    };
-    for (let i = 0; i < 7; i++) {
-      await runDatabaseMaintenance(db.$client, settings);
-      expect(
-        db
-          .select(agentExecutionColumns)
-          .from(agentExecutions)
-          .where(eq(agentExecutions.id, 'owner'))
-          .get()?.modelMessages,
-      ).toEqual(messages);
-    }
-    expect(
-      db.$client
-        .prepare("SELECT model_messages AS value FROM agent_executions WHERE id='owner'")
-        .get(),
-    ).toEqual({ value: '[]' });
   });
 
   it('keeps compressed snapshot events replayable and their kind index queryable', async () => {
@@ -443,59 +408,6 @@ describe('bounded storage', () => {
       commandExecutionId: null,
       output: 'saved result',
     });
-  });
-
-  it('expires old task activity while retaining its latest progress and round bookkeeping', async () => {
-    const db = await database();
-    db.insert(agentExecutions)
-      .values({
-        id: 'owner',
-        workspaceId: 'workspace_personal',
-        agentId: 'agt_system_helper_chat',
-        status: 'completed',
-      })
-      .run();
-    db.insert(agentToolCalls)
-      .values({
-        id: 'task',
-        executionId: 'owner',
-        workspaceId: 'workspace_personal',
-        agentId: 'agt_system_helper_chat',
-        toolCallId: 'task',
-        toolName: 'builtin',
-        workingDirectory: '/',
-      })
-      .run();
-    const old = new Date(Date.now() - 10 * 86400000).toISOString();
-    const activities = [
-      { phase: 'task.round_started', createdAt: old },
-      { phase: 'stdout', text: 'expired', createdAt: old },
-      { phase: 'steer.applied', createdAt: old },
-      { phase: 'stdout', text: 'latest', createdAt: old },
-    ];
-    db.$client
-      .prepare(
-        'INSERT INTO chat_codex_tasks(id,workspace_id,execution_id,goal,project_directory,model,snapshot,status,activities) VALUES(?,?,?,?,?,?,?,?,?)',
-      )
-      .run(
-        'task',
-        'workspace_personal',
-        'owner',
-        'goal',
-        '/',
-        'model',
-        '{}',
-        'succeeded',
-        JSON.stringify(activities),
-      );
-    const settings = { ...databaseMaintenanceSettings({}), incrementalVacuumPages: 1 };
-    await runDatabaseMaintenance(db.$client, settings);
-    await runDatabaseMaintenance(db.$client, settings);
-    const task = db
-      .select(projectTaskColumns)
-      .from((await import('./schema')).chatProjectTasks)
-      .get();
-    expect(task?.activities).toEqual([activities[0], activities[2], activities[3]]);
   });
 
   it('supports configurable disabled retention and rejects invalid bounds', () => {

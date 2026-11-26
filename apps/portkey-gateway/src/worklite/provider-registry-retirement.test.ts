@@ -23,11 +23,11 @@ afterAll(() => {
 });
 
 describe('Codex Provider coexistence', () => {
-  it('keeps existing Codex Providers and stops recording them as retired', async () => {
+  it('keeps existing Codex Providers without a retirement table', async () => {
     expect(await listProviders()).toEqual([expect.objectContaining({ id: 'legacy-id', protocol: 'codex/responses' })]);
     expect(await getProvider('legacy-id')).toMatchObject({ name: 'legacy-name', protocol: 'codex/responses' });
     const db = new BetterSqlite3(path, { readonly: true });
-    try { expect(db.prepare('SELECT * FROM retired_codex_providers').all()).toEqual([]); }
+    try { expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'retired_codex_providers'").all()).toEqual([]); }
     finally { db.close(); }
   });
 

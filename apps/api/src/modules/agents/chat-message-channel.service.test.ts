@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, SEND_CHAT_MESSAGE_TOOL, chatProgressText, chatTerminalSummary } from '@worklite/contracts';
-import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, agentExecutionEvents, agents, artifacts, auditLogs, chatChannels, chatSubmissions, externalChats, type Database } from '@worklite/db';
+import { createDb, initializeDatabase, agentExecutions, agentExecutionColumns, agentExecutionEvents, agents, artifacts, auditLogs, chatChannels, chatConversationSessions, chatSubmissions, externalChats, type Database } from '@worklite/db';
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { platformInputIssues } from './platform-failure';
@@ -17,10 +17,11 @@ beforeEach(async () => {
   db = createDb(':memory:'); await initializeDatabase(db);
   db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'connected' }).run();
   db.insert(agents).values({ id: 'agent', workspaceId: source.workspaceId, name: 'Agent', systemPrompt: '', responsibility: '', model: '' }).run();
+  db.insert(chatConversationSessions).values([{ id: 'chat', workspaceId: source.workspaceId }, { id: 'other', workspaceId: source.workspaceId }]).run();
   db.insert(agentExecutions).values([
     { id: 'chat', workspaceId: source.workspaceId, agentId: CHAT_AGENT_ID, status: 'completed' },
     { id: 'other', workspaceId: source.workspaceId, agentId: CHAT_AGENT_ID, status: 'running' },
-    { id: 'worker', workspaceId: source.workspaceId, agentId: 'agent', status: 'running' },
+    { id: 'worker', workspaceId: source.workspaceId, agentId: 'agent', conversationId: 'chat', status: 'running' },
   ]).run();
   db.insert(auditLogs).values({ id: 'binding', workspaceId: source.workspaceId, resource: 'worker', action: 'chat_agent.dispatched', metadata: { conversationId: 'chat' } }).run();
   service = new ChatMessageChannelService(db);
@@ -94,6 +95,7 @@ describe('bound Agent → Chat delivery', () => {
   });
   it('coalesces fast progress and opens a delayed summary delivery window', async () => {
     db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId: 'chat' }).run();
+    db.update(chatConversationSessions).set({ instanceId: 'wechat' }).where(eq(chatConversationSessions.id, 'chat')).run();
     const first = await service.send(source, progress);
     db.update(chatSubmissions).set({ settled: true }).run();
     const second = await service.send(source, { ...progress, payload: { ...progress.payload, items: [{ ...progress.payload.items[0], progress: '新的进展' }] } });
@@ -145,6 +147,7 @@ describe('bound Agent → Chat delivery', () => {
   });
   it('persists canonical output even when the external adapter is disabled or expired', async () => {
     db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'known-context', executionId: 'chat' }).run();
+    db.update(chatConversationSessions).set({ instanceId: 'wechat' }).where(eq(chatConversationSessions.id, 'chat')).run();
     db.update(chatChannels).set({ wechatEnabled: false }).run();
     expect(await service.send(source, note)).toMatchObject({ status: 'accepted' });
     db.update(chatChannels).set({ wechatEnabled: true, wechatStatus: 'error' }).run();

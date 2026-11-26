@@ -56,7 +56,6 @@ export type AgentTeamVersionMetadata = {
   coderName: string;
   createdAt: string;
   projectExecutorLaunches: Record<string, ProjectExecutorLaunchView>;
-  orchestrationVersion: 12;
 };
 
 export type AgentTeamTaskAttemptStatus =
@@ -223,7 +222,6 @@ export type AgentTeamRunSummary = {
   id: string;
   intent: string;
   projectDirectory: string;
-  orchestrationVersion: 12;
   status: AgentTeamRunStatus;
   createdAt: string;
   finishedAt: string | null;

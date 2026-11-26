@@ -624,20 +624,17 @@ test('final snapshots replace revised stream text in the original message', () =
   expect(ui.messages.length).toBe(1);
 }));
 
-test('interleaved Agent updates retain message identity and do not echo canonical results', () => screen(async ({ ui, flush, captureCharFrame }) => {
+test('interleaved Agent updates retain message identity', () => screen(async ({ ui, flush, captureCharFrame }) => {
   const transcript = transcriptFor(ui);
   const message = (id, content) => ({ id, role: 'assistant', content });
   transcript.snapshot({ id: 'chat', messages: [message('one', '首条草稿'), message('two', '第二条回复')] });
   const result = { ...message('one', '第一条定稿'), agentMessage: { format: 'result', executionId: 'chat', seq: 1 } };
   transcript.snapshot({ id: 'chat', messages: [result, message('two', '第二条回复')] });
-  const other = { ...message('three', '结果已交付'), agentMessage: { format: 'result', executionId: 'chat', seq: 2 } };
-  transcript.snapshot({ id: 'chat', messages: [result, message('two', '第二条回复'), other, message('echo', '结果已交付')] });
   transcript.finish(); await flush();
   const frame = captureCharFrame();
   expect(frame).not.toContain('首条草稿');
   expect(frame.indexOf('第一条定稿')).toBeLessThan(frame.indexOf('第二条回复'));
-  expect(frame.split('结果已交付').length - 1).toBe(1);
-  expect(ui.messages.length).toBe(3);
+  expect(ui.messages.length).toBe(2);
 }));
 
 test('empty drafts use one row and multiline input grows, shrinks and reflows on resize', () => screen(async ({ ui, mockInput, resize, flush }) => {
@@ -681,37 +678,6 @@ test('whitespace deltas do not create an empty assistant row', () => screen(asyn
   expect(captureCharFrame().split('实际回复').length - 1).toBe(1);
 }));
 
-
-test('two delivered results do not gain separate final reply rows when wording differs', () => screen(async ({ ui, flush, captureCharFrame }) => {
-  const transcript = transcriptFor(ui);
-  const result = (id, content) => ({ id, role: 'assistant', content, agentMessage: { format: 'result', executionId: 'chat' } });
-  const first = result('result-one', '你好！我是 Chat，可以帮你做这些事…');
-  transcript.snapshot({ id: 'chat', messages: [first, { id: 'final-one', role: 'assistant', content: '你好！有什么可以帮你的吗？' }] });
-  transcript.finish();
-  transcript.snapshot({ id: 'chat', messages: [first, { id: 'final-one', role: 'assistant', content: '你好！有什么可以帮你的吗？' },
-    { id: 'user-two', role: 'user', content: '第二轮' }, result('result-two', '第二轮投递结果'), { id: 'final-two', role: 'assistant', content: '第二轮普通最终文本' },
-  ] });
-  transcript.finish(); await flush();
-  const frame = captureCharFrame();
-  expect(ui.messages).toHaveLength(2);
-  expect(frame.split('你好！我是 Chat').length - 1).toBe(1);
-  expect(frame).toContain('第二轮投递结果');
-  expect(frame).not.toContain('有什么可以帮你的吗');
-  expect(frame).not.toContain('第二轮普通最终文本');
-}));
-
-
-for (const format of ['note', 'progress']) test(`${format} and its echo follow native body visibility`, () => screen(async ({ ui, flush, captureCharFrame }) => {
-  const transcript = transcriptFor(ui);
-  const delivered = { id: 'update', role: 'assistant', content: '阶段已完成', agentMessage: { executionId: 'chat', format } };
-  transcript.snapshot({ id: 'chat', messages: [delivered] });
-  transcript.apply({ executionId: 'chat', data: { kind: 'message_delta', messageId: 'echo', delta: '阶段已' } });
-  await flush(); expect(ui.messages).toHaveLength(format === 'progress' ? 0 : 1);
-  transcript.snapshot({ id: 'chat', messages: [delivered, { id: 'echo', role: 'assistant', content: '阶段已完成' }] });
-  transcript.finish(); await flush();
-  expect(ui.messages).toHaveLength(format === 'progress' ? 0 : 1);
-  expect(captureCharFrame().split('阶段已完成').length - 1).toBe(format === 'progress' ? 0 : 1);
-}));
 
 test('live submissions and restored history use literal user and assistant gutters', () => screen(async ({ ui, mockInput, lines, flush, captureCharFrame }) => {
   const transcript = new Transcript({ onText: (_text, message) => ui.updateMessage(message), onBoundary: () => ui.finish(), onUser: (text) => ui.print(`> ${text}`) });

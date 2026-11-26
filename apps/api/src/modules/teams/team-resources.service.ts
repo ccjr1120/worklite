@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import type {
   ArtifactDetailView,
@@ -12,7 +12,6 @@ import type {
   AuditEventView,
   CreateMcpServerRequest,
   UpdateMcpServerRequest,
-  CreateModelProviderRequest,
   CreateSkillRequest,
   CommandExecutionView,
   DeleteMcpServerResult,
@@ -23,16 +22,14 @@ import type {
   McpServerTestResult,
   McpServerView,
   ModelProviderView,
-  ModelProviderProtocol,
   SkillView,
   SkillConflictView,
   SkillReferenceCleanup,
-  UpdateModelProviderRequest,
   UpdateWorkspaceSettingsRequest,
   UsageRow,
   WorkspaceSettingsView,
 } from '@worklite/contracts';
-import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, WORKLITE_PLATFORM_SKILL_NAME, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
+import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 import {
   agentExecutions,
   agentMcpServers,
@@ -44,12 +41,9 @@ import {
   auditLogs,
   chatConfigurations,
   mcpServers,
-  modelProviders,
   platformSkillPackages,
-  legacyPlatformSkillPackageFiles,
   skillFiles,
   skills,
-  skillIdAliases,
   workflowDrafts,
   workflowEditRevisions,
   workflowVersions,
@@ -68,7 +62,6 @@ import { WorkspaceService } from './teams.service';
 import { SkillScriptRunnerService } from '../skills/skill-script-runner.service';
 import {
   localSkillId,
-  localSkillRootDirectory,
   parseSkillFrontmatter,
   platformSkillRootDirectory,
   scanLocalSkillRoot,
@@ -83,21 +76,6 @@ import { getArtifactDetail, listArtifacts } from '../artifacts/artifacts-query';
 import { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { readArtifactFileContent } from '../artifacts/artifact-file-content';
 import { isWorkliteNavigationTarget, resolveWorkliteNavigationRoute } from './worklite-navigation';
-
-function maskSecret(value: string): string {
-  return value.length > 4 ? `****${value.slice(-4)}` : '****';
-}
-
-/**
- * The legacy API provider table stores only the protocols its own rows may hold.
- * Credential-forwarding protocols belong to the Gateway store, so this guard both
- * rejects them and narrows the value to what the column accepts.
- */
-type StoredModelProviderProtocol = typeof modelProviders.$inferSelect['protocol'];
-
-function isStoredProtocol(protocol: ModelProviderProtocol): protocol is StoredModelProviderProtocol {
-  return protocol === 'openai/chat' || protocol === 'openai/responses' || protocol === 'anthropic/messages' || protocol === 'codex/responses';
-}
 
 function encryptSecret(value: string): string {
   const key = createHash('sha256').update(process.env.SECRET_ENCRYPTION_KEY ?? 'worklite-development-secret').digest();
@@ -117,38 +95,8 @@ function decryptSecret(value: string): string {
   return Buffer.concat([decipher.update(Buffer.from(encryptedValue, 'base64url')), decipher.final()]).toString('utf8');
 }
 
-function normalizeHeaders(input: Record<string, string> | undefined): Record<string, string> | undefined {
-  if (input === undefined) return undefined;
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Custom headers must be a JSON object.');
-  const headers: Record<string, string> = {};
-  for (const [rawName, value] of Object.entries(input)) {
-    const name = rawName.trim();
-    if (!name || typeof value !== 'string') throw new BadRequestException('Custom header names and values must be non-empty strings.');
-    headers[name] = value;
-  }
-  return headers;
-}
 
-function headerNames(value: string | null): string[] {
-  if (!value) return [];
-  try {
-    const parsed = JSON.parse(decryptSecret(value)) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.keys(parsed) : [];
-  } catch {
-    return [];
-  }
-}
 
-function storedSecret(value: string | null): string {
-  if (!value) return '';
-  // A rotated SECRET_ENCRYPTION_KEY leaves rows this process cannot decrypt.
-  // Reading one must not fail the response, matching the Gateway registry.
-  try { return decryptSecret(value); } catch { return ''; }
-}
-
-function providerView(row: typeof modelProviders.$inferSelect): ModelProviderView {
-  return { id: row.id, name: row.name, baseURL: row.baseURL, protocol: row.protocol, status: row.status, apiKey: storedSecret(row.apiKey), maskedKey: row.maskedKey, models: row.models ?? [], headerNames: headerNames(row.headers) };
-}
 
 function mcpServerView(row: typeof mcpServers.$inferSelect, workspaceSlug: string): McpServerView {
   return { id: row.id, workspaceSlug, name: row.name, endpoint: row.endpoint, connection: row.connection, connectionError: row.connectionError ?? null, transport: 'Streamable HTTP', allowedTools: row.allowedTools, allowedToolNames: row.allowedToolNames ?? [], version: row.version, updatedAt: row.updatedAt.toISOString() };
@@ -187,7 +135,7 @@ const MAX_SKILL_PACKAGE_BYTES = 1 * 1_024 * 1_024;
 
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
 const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
-const GATEWAY_ATTRIBUTION_FILTERS = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'projectTaskId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'] as const;
+const GATEWAY_ATTRIBUTION_FILTERS = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'] as const;
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
 function validatePackageFiles(input: unknown): PackageFile[] {
@@ -254,25 +202,6 @@ function samePackageFiles(left: PackageFile[], right: PackageFile[]): boolean {
   return left.length === right.length && left.every((file, index) => file.path === right[index]?.path && file.content === right[index]?.content);
 }
 
-function isSafePackagePath(path: string): boolean {
-  const allowedRoot = path === 'SKILL.md' || path.startsWith('scripts/') || path.startsWith('references/');
-  const segments = path.split('/');
-  return Boolean(path) && path.length <= 240 && !path.startsWith('/') && !path.includes('\\') && !path.includes('\0')
-    && segments.every((segment) => Boolean(segment) && segment !== '.' && segment !== '..') && allowedRoot;
-}
-
-function storedPackageFiles(files: PackageFile[], row: typeof skills.$inferSelect): PackageFile[] {
-  const byPath = new Map<string, PackageFile>();
-  for (const file of files) {
-    if (!isSafePackagePath(file.path)) throw new Error(`Legacy Skill ${row.name} contains unsupported path ${file.path}.`);
-    byPath.set(file.path, { path: file.path, content: file.content });
-  }
-  if (!byPath.has('SKILL.md')) byPath.set('SKILL.md', { path: 'SKILL.md', content: row.instructions || `# ${row.name}\n` });
-  const result = [...byPath.values()].sort((left, right) => left.path.localeCompare(right.path));
-  const bytes = result.reduce((total, file) => total + Buffer.byteLength(file.content, 'utf8'), 0);
-  if (result.length > MAX_SKILL_FILES || bytes > MAX_SKILL_PACKAGE_BYTES) throw new Error(`Legacy Skill ${row.name} exceeds the Skill package limits.`);
-  return result;
-}
 
 function suffixDirectory(base: string, index: number): string {
   if (index === 1) return base;
@@ -335,11 +264,6 @@ function sameStringList(left: readonly string[], right: readonly string[]): bool
 
 function skillNameKey(name: string): string {
   return name.trim().toLocaleLowerCase('en-US');
-}
-
-function previousLocalSkillId(workspaceId: string, directory: string): string {
-  const digest = createHash('sha256').update(workspaceId).update('\0').update(directory).digest('hex');
-  return `sk_local_${digest.slice(0, 24)}`;
 }
 
 function rewriteRoleSkillIds(
@@ -431,8 +355,6 @@ function samePlatformSkillFiles(current: PackageFile[], desired: PackageFile[]):
   return desired.every((file) => byPath.get(file.path) === file.content);
 }
 
-const CHAT_AGENT_ID = 'agt_system_helper_chat';
-
 type SkillSyncResult = {
   conflicts: Map<string, SkillConflictView>;
 };
@@ -455,25 +377,6 @@ export class WorkspaceResourcesService {
     await this.syncLocalSkills(workspaceId);
   }
 
-  async resolveSkillIds(workspaceId: string, skillIds: readonly string[]): Promise<string[]> {
-    await this.syncLocalSkills(workspaceId);
-    if (skillIds.length === 0) return [];
-    const aliases = await this.db.select({ oldSkillId: skillIdAliases.oldSkillId, currentSkillId: skillIdAliases.currentSkillId })
-      .from(skillIdAliases).where(eq(skillIdAliases.workspaceId, workspaceId));
-    const mapping = new Map(aliases.map((alias) => [alias.oldSkillId, alias.currentSkillId]));
-    return [...new Set(skillIds.map((skillId) => {
-      let current = skillId;
-      const visited = new Set<string>();
-      while (mapping.has(current) && !visited.has(current)) {
-        visited.add(current);
-        const next = mapping.get(current)!;
-        if (next === current) break;
-        current = next;
-      }
-      return current;
-    }))];
-  }
-
   private async syncLocalSkills(workspaceId: string): Promise<SkillSyncResult> {
     const inFlight = this.localSkillSyncs.get(workspaceId);
     if (inFlight) return inFlight;
@@ -493,7 +396,6 @@ export class WorkspaceResourcesService {
     // disconnected volume). It would make the next scan falsely confirm deletion of its Skills.
     const preservePlatformRoot = platformMissing && Boolean(cachedPlatform);
     if (!preservePlatformRoot) await this.ensurePlatformSkillPackage(workspaceId);
-    const legacyMigrations = preservePlatformRoot ? new Map<string, { currentId: string; name: string }>() : await this.migrateLegacySkills(workspaceId);
     const scan = await scanLocalSkillRoots();
     const unavailableAfterMigration = scan.roots.find((root) => !root.available && !root.rootMissing);
     if (unavailableAfterMigration) throw new ServiceUnavailableException(unavailableAfterMigration.unavailableReason ?? `Skill root ${unavailableAfterMigration.root} is unavailable.`);
@@ -614,64 +516,7 @@ export class WorkspaceResourcesService {
     }
 
     const desiredIds = new Set([...desired.values()].map((item) => localSkillId(workspaceId, item.directory, item.root)));
-    const idByName = new Map<string, string>();
-    for (const skillPackage of scan.packages) {
-      const key = skillNameKey(skillPackage.name);
-      if (key && !idByName.has(key)) idByName.set(key, localSkillId(workspaceId, skillPackage.directory, skillPackage.root));
-    }
-
-    const mapping = new Map<string, string>();
-    const aliasNames = new Map<string, string>();
-    const deleteIds = new Set<string>();
-    for (const [oldId, migration] of legacyMigrations) {
-      const currentId = oldId === 'sk_worklite_platform'
-        ? localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform')
-        : idByName.get(skillNameKey(migration.name)) ?? migration.currentId;
-      mapping.set(oldId, currentId);
-      aliasNames.set(oldId, migration.name);
-      if (existingById.has(oldId)) deleteIds.add(oldId);
-    }
-    for (const row of existingRows) {
-      if (row.source !== 'local' || !readableRoots.has(row.root) || desiredIds.has(row.id)) continue;
-      const sameDirectoryId = localSkillId(workspaceId, row.directory, row.root);
-      const currentId = row.root === 'platform' && row.directory === skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME)
-        ? localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform')
-        : row.id === previousLocalSkillId(workspaceId, row.directory) && desiredIds.has(sameDirectoryId)
-          ? sameDirectoryId
-          : idByName.get(skillNameKey(row.name));
-      if (!currentId || currentId === row.id) continue;
-      mapping.set(row.id, currentId);
-      aliasNames.set(row.id, row.name);
-      deleteIds.add(row.id);
-    }
-
-    const previousAliases = await this.db.select().from(skillIdAliases).where(eq(skillIdAliases.workspaceId, workspaceId));
-    const previousAliasById = new Map(previousAliases.map((alias) => [alias.oldSkillId, alias]));
-    const aliasUpdates = new Map<string, { currentSkillId: string; skillName: string }>();
-    for (const alias of previousAliases) {
-      const current = existingById.get(alias.currentSkillId);
-      if (current && !readableRoots.has(current.root)) continue;
-      const isPlatformCore = skillNameKey(alias.skillName) === skillNameKey(WORKLITE_PLATFORM_SKILL_NAME);
-      const platformCoreId = localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform');
-      const currentId = (isPlatformCore && desiredIds.has(platformCoreId) ? platformCoreId : undefined)
-        ?? idByName.get(skillNameKey(alias.skillName))
-        ?? (desiredIds.has(alias.currentSkillId) ? alias.currentSkillId : undefined);
-      if (!currentId) continue;
-      if (currentId === alias.oldSkillId) continue;
-      mapping.set(alias.oldSkillId, currentId);
-      aliasNames.set(alias.oldSkillId, alias.skillName);
-      if (currentId !== alias.currentSkillId) aliasUpdates.set(alias.oldSkillId, { currentSkillId: currentId, skillName: alias.skillName });
-      if (existingById.has(alias.oldSkillId) && !desiredIds.has(alias.oldSkillId)) deleteIds.add(alias.oldSkillId);
-    }
-    for (const [oldId, currentId] of mapping) {
-      const skillName = aliasNames.get(oldId);
-      if (!skillName || oldId === currentId || previousAliasById.get(oldId)?.currentSkillId === currentId) continue;
-      aliasUpdates.set(oldId, { currentSkillId: currentId, skillName });
-    }
-
-    await this.applySkillIdMigrations(workspaceId, mapping, aliasUpdates, deleteIds);
-
-    const obsolete = existingRows.filter((row) => readableRoots.has(row.root) && !desiredIds.has(row.id) && !deleteIds.has(row.id));
+    const obsolete = existingRows.filter((row) => readableRoots.has(row.root) && !desiredIds.has(row.id));
     if (obsolete.length > 0) {
       const cleanup = await this.removeSkillReferences(workspaceId, new Set(obsolete.map((row) => row.id)), 'disk_removed');
       await this.db.delete(skills).where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, obsolete.map((row) => row.id))));
@@ -690,14 +535,9 @@ export class WorkspaceResourcesService {
   }
 
   private async ensurePlatformSkillPackage(workspaceId: string): Promise<void> {
-    const coreSkillId = localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform');
-    const [deleted] = await this.db.select({ id: auditLogs.id }).from(auditLogs)
-      .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted'), eq(auditLogs.resource, coreSkillId))).limit(1);
-    if (deleted) return;
     const platformRoot = platformSkillRootDirectory();
     const current = await scanLocalSkillRoot(platformRoot, 'platform');
-    // Install modules before replacing the old aggregate with an inert compatibility marker.
-    const packages = [...platformSkillPackages(), { name: WORKLITE_PLATFORM_SKILL_NAME, files: legacyPlatformSkillPackageFiles() }];
+    const packages = platformSkillPackages();
     const deletedIds = new Set((await this.db.select({ id: auditLogs.resource }).from(auditLogs)
       .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted')))).map((row) => row.id));
     for (const pkg of packages) {
@@ -708,176 +548,6 @@ export class WorkspaceResourcesService {
       const written = await writeSkillDirectory(platformRoot, directory, pkg.files);
       if (written !== 'created') await replaceSkillDirectory(platformRoot, directory, pkg.files);
     }
-  }
-
-  private async migrateLegacySkills(workspaceId: string): Promise<Map<string, { currentId: string; name: string }>> {
-    const existingRows = await this.db.select().from(skills)
-      .where(and(eq(skills.workspaceId, workspaceId), sql`${skills.source} <> 'local'`))
-      .orderBy(asc(skills.name), asc(skills.id));
-    const rows = existingRows;
-    const coreSeeds = rows.filter((row) => row.id === 'sk_worklite_platform');
-    const coreDirectory = skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME);
-    const coreSkillId = localSkillId(workspaceId, coreDirectory, 'platform');
-    const [coreWasDeleted] = await this.db.select({ id: auditLogs.id }).from(auditLogs)
-      .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted'), eq(auditLogs.resource, coreSkillId))).limit(1);
-    const mapping = new Map<string, { currentId: string; name: string }>();
-    for (const row of coreSeeds) {
-      if (coreWasDeleted) {
-        await this.removeSkillReferences(workspaceId, new Set([row.id]), 'user_deleted');
-        await this.db.delete(skills).where(and(eq(skills.workspaceId, workspaceId), eq(skills.id, row.id)));
-      } else {
-        mapping.set(row.id, { currentId: coreSkillId, name: WORKLITE_PLATFORM_SKILL_NAME });
-      }
-    }
-    if (coreSeeds.length === 0 && !coreWasDeleted) {
-      mapping.set('sk_worklite_platform', { currentId: coreSkillId, name: WORKLITE_PLATFORM_SKILL_NAME });
-    }
-    const legacyRows = rows.filter((row) => row.id !== 'sk_worklite_platform');
-    if (legacyRows.length === 0) return mapping;
-    const files = await this.db.select().from(skillFiles).where(inArray(skillFiles.skillId, legacyRows.map((row) => row.id))).orderBy(asc(skillFiles.path));
-    const platformRoot = platformSkillRootDirectory();
-    await mkdir(platformRoot, { recursive: true });
-    const platformScan = await scanLocalSkillRoot(platformRoot, 'platform');
-    const agentsScan = await scanLocalSkillRoot(localSkillRootDirectory(), 'agents');
-    const packages = new Map(platformScan.packages.map((skillPackage) => [skillPackage.directory, skillPackage]));
-    const takenDirectories = new Set([
-      ...platformScan.packages.map((skillPackage) => skillPackage.directory),
-      ...platformScan.skipped.map((skillPackage) => skillPackage.directory),
-      ...agentsScan.packages.map((skillPackage) => skillPackage.directory),
-      ...agentsScan.skipped.map((skillPackage) => skillPackage.directory),
-    ]);
-    for (const row of legacyRows) {
-      const packageFiles = storedPackageFiles(files.filter((file) => file.skillId === row.id).map(({ path, content }) => ({ path, content })), row);
-      const base = skillDirectoryName(row.name || row.id);
-      let directory: string | undefined;
-      for (let index = 1; index <= 1000; index += 1) {
-        const candidate = suffixDirectory(base, index);
-        const existingPackage = packages.get(candidate);
-        if (existingPackage && samePackageFiles(existingPackage.files, packageFiles)) {
-          directory = candidate;
-          break;
-        }
-        if (takenDirectories.has(candidate)) continue;
-        const written = await writeSkillDirectory(platformRoot, candidate, packageFiles);
-        takenDirectories.add(candidate);
-        if (written === 'created') {
-          packages.set(candidate, {
-            root: 'platform', rootPath: platformRoot, directory: candidate, name: row.name,
-            description: '', metadata: {}, version: row.version, instructions: packageFiles.find((file) => file.path === 'SKILL.md')?.content ?? '',
-            files: packageFiles, updatedAt: new Date(),
-          });
-          directory = candidate;
-          break;
-        }
-      }
-      if (!directory) throw new Error(`Could not allocate a platform Skill directory for ${row.name}.`);
-      mapping.set(row.id, { currentId: localSkillId(workspaceId, directory, 'platform'), name: row.name });
-    }
-    if (mapping.size > 0) this.logger.log(`Migrated ${mapping.size} legacy Skill(s) into ${platformRoot}.`);
-    return mapping;
-  }
-
-  private async applySkillIdMigrations(
-    workspaceId: string,
-    mapping: ReadonlyMap<string, string>,
-    aliases: ReadonlyMap<string, { currentSkillId: string; skillName: string }>,
-    deleteIds: ReadonlySet<string>,
-  ): Promise<void> {
-    const oldIds = [...mapping.keys()];
-    if (aliases.size === 0 && deleteIds.size === 0) {
-      const hasAssignmentChanges = oldIds.length > 0 && this.db.select().from(agentSkills).where(inArray(agentSkills.skillId, oldIds)).all()
-        .some((assignment) => {
-          const nextId = mapping.get(assignment.skillId);
-          return Boolean(nextId && nextId !== assignment.skillId);
-        });
-      if (!hasAssignmentChanges) {
-        const [configuration] = this.db.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspaceId)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
-        const currentSkills = this.db.select({ id: skills.id, name: skills.name, instructions: skills.instructions, root: skills.root, directory: skills.directory }).from(skills).where(eq(skills.workspaceId, workspaceId)).all();
-        const platformIds = new Set(currentSkills.filter((skill) => skill.root === 'platform' && WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.directory)).map((skill) => skill.id));
-        const hasConfigurationChanges = Boolean(configuration && !sameStringList(
-          mapSkillIds(configuration.skillIds, mapping).filter((id) => id !== 'sk_worklite_platform' && !platformIds.has(id)),
-          configuration.skillIds,
-        ));
-        if (!hasConfigurationChanges) {
-          const drafts = this.db.select().from(workflowDrafts).where(eq(workflowDrafts.workspaceId, workspaceId)).all();
-          const hasDraftChanges = drafts.some((draft) => Boolean(rewriteWorkflowSkillIds(draft.definition, mapping)));
-          if (!hasDraftChanges) {
-            const teams = this.db.select().from(coders).where(eq(coders.workspaceId, workspaceId)).all();
-            let hasTeamChanges = false;
-            if (teams.length > 0) {
-              const currentFiles = currentSkills.length === 0 ? [] : this.db.select().from(skillFiles).where(inArray(skillFiles.skillId, currentSkills.map((skill) => skill.id))).orderBy(asc(skillFiles.path)).all();
-              const currentSnapshots = new Map<string, StoredAgentTeamSkillSnapshot>();
-              for (const skill of currentSkills) currentSnapshots.set(skill.id, {
-                id: skill.id,
-                name: skill.name,
-                instructions: skill.instructions,
-                files: currentFiles.filter((file) => file.skillId === skill.id).map(({ path, content }) => ({ path, content })),
-              });
-              hasTeamChanges = teams.some((team) => team.roles.some((role) => Boolean(rewriteRoleSkillIds(role, mapping, false, currentSnapshots))));
-            }
-            if (!hasTeamChanges) return;
-          }
-        }
-      }
-    }
-
-    await this.db.transaction((transaction) => {
-      const assignments = oldIds.length > 0
-        ? transaction.select().from(agentSkills).where(inArray(agentSkills.skillId, oldIds)).all()
-        : [];
-      for (const assignment of assignments) {
-        const nextId = mapping.get(assignment.skillId);
-        if (!nextId || nextId === assignment.skillId) continue;
-        transaction.delete(agentSkills).where(and(eq(agentSkills.agentId, assignment.agentId), eq(agentSkills.skillId, assignment.skillId))).run();
-        transaction.insert(agentSkills).values({ agentId: assignment.agentId, skillId: nextId }).onConflictDoNothing().run();
-      }
-
-      const [configuration] = transaction.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspaceId)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
-      const currentSkills = transaction.select({ id: skills.id, name: skills.name, instructions: skills.instructions, root: skills.root, directory: skills.directory }).from(skills).where(eq(skills.workspaceId, workspaceId)).all();
-      const platformIds = new Set(currentSkills.filter((skill) => skill.root === 'platform' && WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.directory)).map((skill) => skill.id));
-      if (configuration) {
-        const skillIds = mapSkillIds(configuration.skillIds, mapping).filter((id) => id !== 'sk_worklite_platform' && !platformIds.has(id));
-        if (!sameStringList(skillIds, configuration.skillIds)) transaction.update(chatConfigurations).set({ skillIds }).where(and(eq(chatConfigurations.workspaceId, workspaceId), eq(chatConfigurations.revision, configuration.revision))).run();
-      }
-
-      const drafts = transaction.select().from(workflowDrafts).where(eq(workflowDrafts.workspaceId, workspaceId)).all();
-      for (const draft of drafts) {
-        const definition = rewriteWorkflowSkillIds(draft.definition, mapping);
-        if (definition) transaction.update(workflowDrafts).set({ definition, updatedAt: new Date() }).where(eq(workflowDrafts.id, draft.id)).run();
-      }
-
-      const currentFiles = currentSkills.length === 0 ? [] : transaction.select().from(skillFiles).where(inArray(skillFiles.skillId, currentSkills.map((skill) => skill.id))).orderBy(asc(skillFiles.path)).all();
-      const currentSnapshots = new Map<string, StoredAgentTeamSkillSnapshot>();
-      for (const skill of currentSkills) currentSnapshots.set(skill.id, {
-        id: skill.id,
-        name: skill.name,
-        instructions: skill.instructions,
-        files: currentFiles.filter((file) => file.skillId === skill.id).map(({ path, content }) => ({ path, content })),
-      });
-      const teams = transaction.select().from(coders).where(eq(coders.workspaceId, workspaceId)).all();
-      for (const team of teams) {
-        let changed = false;
-        const roles = team.roles.map((role) => {
-          const next = rewriteRoleSkillIds(role, mapping, false, currentSnapshots);
-          if (next) changed = true;
-          return next ?? role;
-        });
-        if (changed) transaction.update(coders).set({ roles, updatedAt: new Date() }).where(eq(coders.id, team.id)).run();
-      }
-
-      for (const [oldSkillId, alias] of aliases) {
-        transaction.insert(skillIdAliases).values({ workspaceId, oldSkillId, currentSkillId: alias.currentSkillId, skillName: alias.skillName })
-          .onConflictDoUpdate({ target: [skillIdAliases.workspaceId, skillIdAliases.oldSkillId], set: { currentSkillId: alias.currentSkillId, skillName: alias.skillName } }).run();
-        transaction.insert(auditLogs).values({
-          id: `audit_${randomUUID()}`,
-          workspaceId,
-          action: 'skill.migrated',
-          resource: oldSkillId,
-          metadata: { oldSkillId, currentSkillId: alias.currentSkillId, skillName: alias.skillName },
-        }).run();
-      }
-      if (deleteIds.size > 0) transaction.delete(skills).where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, [...deleteIds]))).run();
-    }, { behavior: 'immediate' });
   }
 
   private async removeSkillReferences(workspaceId: string, skillIds: ReadonlySet<string>, reason: 'disk_removed' | 'user_deleted'): Promise<SkillReferenceCleanup> {
@@ -1018,25 +688,10 @@ export class WorkspaceResourcesService {
     const [existing] = await this.db.select().from(skills).where(and(eq(skills.id, skillId), eq(skills.workspaceId, team.id))).limit(1);
     if (!existing) throw new NotFoundException('Skill not found');
     const directoryPath = skillDirectoryPath(existing.root, existing.directory);
-    const roots = await scanLocalSkillRoots();
-    const fallback = roots.roots.flatMap((root) => root.kind === existing.root ? [] : root.packages)
-      .find((skillPackage) => skillNameKey(skillPackage.name) === skillNameKey(existing.name));
-    const fallbackId = fallback ? localSkillId(team.id, fallback.directory, fallback.root) : undefined;
     const cleanup = await this.removeSkillReferences(team.id, new Set([skillId]), 'user_deleted');
     await rm(directoryPath, { recursive: true, force: true });
     await this.db.transaction((transaction) => {
       transaction.delete(skills).where(and(eq(skills.id, skillId), eq(skills.workspaceId, team.id))).run();
-      if (fallback && fallbackId) {
-        transaction.insert(skillIdAliases).values({ workspaceId: team.id, oldSkillId: skillId, currentSkillId: fallbackId, skillName: fallback.name })
-          .onConflictDoUpdate({ target: [skillIdAliases.workspaceId, skillIdAliases.oldSkillId], set: { currentSkillId: fallbackId, skillName: fallback.name } }).run();
-        transaction.insert(auditLogs).values({
-          id: `audit_${randomUUID()}`,
-          workspaceId: team.id,
-          action: 'skill.historical_alias_created',
-          resource: skillId,
-          metadata: { oldSkillId: skillId, currentSkillId: fallbackId, skillName: fallback.name },
-        }).run();
-      }
       transaction.insert(auditLogs).values({
         id: `audit_${randomUUID()}`,
         workspaceId: team.id,
@@ -1180,7 +835,7 @@ export class WorkspaceResourcesService {
           const next = removeMcpServerFromWorkflowDefinition(draft.definition, serverId);
           if (!next) continue;
           const revisionId = `wfr_${randomUUID()}`;
-          transaction.insert(workflowEditRevisions).values({ id: revisionId, workspaceId: team.id, workflowId: draft.workflowId, draftId: draft.id, parentRevisionId: draft.currentRevisionId, source: 'migration', sourceInstruction: `Removed the deleted MCP server ${serverId} from Agent node references.`, operations: [], snapshot: next }).run();
+          transaction.insert(workflowEditRevisions).values({ id: revisionId, workspaceId: team.id, workflowId: draft.workflowId, draftId: draft.id, parentRevisionId: draft.currentRevisionId, source: 'system', sourceInstruction: `Removed the deleted MCP server ${serverId} from Agent node references.`, operations: [], snapshot: next }).run();
           transaction.update(workflowDrafts).set({ currentRevisionId: revisionId, definition: next, updatedAt: new Date() }).where(eq(workflowDrafts.id, draft.id)).run();
           workflowDraftCount += 1;
         }
@@ -1200,14 +855,12 @@ export class WorkspaceResourcesService {
     return { deleted: serverId, force: options.force === true, cleaned };
   }
 
-  // Every reference a deletion decision reports, with concrete locations. Legacy
-  // Chat MCP assignments are ignored and removed by the cascading foreign key, so
-  // only non-Chat Agent assignments appear here.
+  // Every reference a deletion decision reports, with concrete locations.
   private async collectMcpServerReferences(workspaceId: string, serverId: string): Promise<McpServerReferenceReport> {
     const [agentRows, draftRows, versionRows, teamRows, teamVersionRows] = await Promise.all([
       this.db.select({ agentId: agentMcpServers.agentId, agentName: agents.name }).from(agentMcpServers)
         .innerJoin(agents, eq(agentMcpServers.agentId, agents.id))
-        .where(and(eq(agentMcpServers.mcpServerId, serverId), ne(agentMcpServers.agentId, CHAT_AGENT_ID))),
+        .where(eq(agentMcpServers.mcpServerId, serverId)),
       this.db.select({ draft: workflowDrafts, workflowName: workflows.name }).from(workflowDrafts)
         .innerJoin(workflows, eq(workflowDrafts.workflowId, workflows.id))
         .where(eq(workflowDrafts.workspaceId, workspaceId)),
@@ -1358,8 +1011,7 @@ export class WorkspaceResourcesService {
           evidenceOwner: 'Chat',
           repairOwner: 'Coder Run dispatched by Chat',
           chatHostTools: ['run_host_command'],
-          chatDirectTools: ['update_plan', 'ask_user', 'run_host_command'],
-          chatProjectTaskDispatch: 'Chat creates no project tasks; project work goes through dispatch_task to a Coder, and historical Chat project tasks stay readable',
+          chatDirectTools: ['ask_question', 'run_host_command'],
           chatPlatformTools: 'one typed tool per protected module Skill script, declared in scripts/tools.json, plus the runtime run_host_command terminal tool',
           chatCustomSkillsAndMcp: 'not selectable; neither the Chat model loop nor its project executors receive custom Skills or MCP servers',
           repairDispatchTool: 'dispatch_task',
@@ -1373,7 +1025,7 @@ export class WorkspaceResourcesService {
             timeRange: 'explicit absolute from/to ISO-8601 instants',
             requestRetentionHours: 'GATEWAY_REQUEST_LOG_RETENTION_HOURS, default 12; 0 keeps details indefinitely',
             retentionMetadata: ['from', 'to', 'retainedFrom', 'retentionHours'],
-            correlation: ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'projectTaskId', 'executor', 'workflowId', 'workflowRunId', 'nodeRunId', 'coderId', 'teamRunId', 'teamRole', 'teamTaskAttemptId', 'teamOperationKey'],
+            correlation: ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'executor', 'workflowId', 'workflowRunId', 'nodeRunId', 'coderId', 'teamRunId', 'teamRole', 'teamTaskAttemptId', 'teamOperationKey'],
             usageAttribution: {
               surfaces: [...GATEWAY_SURFACES],
               groupBy: [...GATEWAY_STATS_GROUP_BYS],
@@ -1418,7 +1070,6 @@ export class WorkspaceResourcesService {
           bounds: { defaultTimeoutMs: 'WORKLITE_CHAT_HOST_COMMAND_TIMEOUT_MS, default 120000', maxTimeoutMs: 'WORKLITE_CHAT_HOST_COMMAND_MAX_TIMEOUT_MS, default and hard maximum 900000', outputChars: 'WORKLITE_CHAT_HOST_COMMAND_OUTPUT_CHARS, default 20000', streamChars: 'WORKLITE_CHAT_HOST_COMMAND_STREAM_CHARS, default 40000' },
           evidence: 'agent_tool_calls records the complete argv/command, canonical cwd, status, exit code, duration and bounded stdout/stderr tails; audit metadata excludes environment values',
           safety: 'no tool-level command allow-list; commands run as the API process user with the minimal child environment',
-          historicalEvidence: 'legacy Chat Shell records remain readable',
           uncertainRecovery: ['adopt_command', 'mark_failed'],
           automaticReplay: false,
         },
@@ -1445,14 +1096,14 @@ export class WorkspaceResourcesService {
             refresh: 'lazy first bounded scan, TTL background refresh, explicit refresh request',
             aliases: { file: 'local-project-aliases.json next to the index cache; WORKLITE_LOCAL_PROJECTS_ALIASES_PATH overrides', tools: ['list_local_project_aliases', 'set_local_project_alias', 'remove_local_project_alias'], precedence: 'exact alias (2000) above every metadata field (exact metadata 1000); fuzzy aliases above every metadata field', scope: 'existing directories inside the local project root; tools write only the alias dictionary and never touch project code or Git state' },
           },
-          newConversation: { intentOwner: 'Chat', presentation: { web: 'contextual button', wechat: 'exact text command: 新对话' }, action: 'ask_user action new_conversation', submitRoute: 'POST /chat/dispatch', retainsHistory: true, cancelsDomainTasks: false },
+          newConversation: { intentOwner: 'Chat', presentation: { web: 'contextual button', wechat: 'exact text command: 新对话' }, action: 'web /new or wechat text command 新对话', submitRoute: 'POST /chat/conversations', retainsHistory: true, cancelsDomainTasks: false },
           configuration: 'revisioned user extensions',
           turnSnapshot: true,
           updatesApply: 'next user turn',
           configureRoute: 'PATCH /agents/agt_system_helper_chat',
           memory: { store: 'workspace-level chat_memories rows with content, category, source conversation and timestamps', categories: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], categoryMetadata: '@worklite/contracts CHAT_MEMORY_CATEGORY_META declares all categories as on-demand', tools: ['search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory'], routes: ['GET /chat/memories', 'GET /chat/memories/:id', 'POST /chat/memories', 'PATCH /chat/memories/:id', 'DELETE /chat/memories/:id'], injection: 'no automatic content or catalog injection; search_memories retrieves matching entries by query and optional category, list_memories reads known entries or explicitly lists memories', bounds: { contentChars: 2000, entries: 100, defaultSearchResults: 20 }, management: 'Web Chat settings dialog, grouped and filterable by category' },
         },
-        upgrades: { operatorDeploymentVersion: { command: 'pnpm deploy:local', source: 'apps/web/package.json', bump: 'patch before compilation on every invocation', initialBaseline: 'builds in the project root before starting managed services', laterDeployment: 'installs dependencies and builds in the project root while current services keep running; after success, verifies port ownership, then restarts API, Web and Gateway from project-root build outputs', legacyTakeover: 'reads old current.json release fields and verifies the recorded process paths, groups and target listeners before stopping them', unknownListeners: 'left untouched; deployment fails', failedAttempt: 'consumes source version; build failure leaves current processes untouched; startup failure leaves current.json at the last successful deployment and does not restore the stopped program or data', webVersion: 'version from the last successful deployment', gitMutations: false, databaseBackups: false, automaticRollback: false, releaseSnapshots: false }, proposeRoute: 'POST /upgrades', redeployRoute: 'POST /upgrades/redeploy', redeployTool: 'redeploy', inspectRoute: 'GET /upgrades/:id', authorization: 'explicit current Chat user request; no second confirmation', authorizationBinding: 'persisted user message and immutable release', combinedRepairRedeploy: 'dispatch the change to QuickCoder, then Chat calls redeploy after the Run reports success', deduplication: 'one job per execution and user message', profile: 'current managed runtime only; no model override', progress: 'original conversation; automatic observation after reconnect', requiresManagedBaseline: true, projectRoot: process.env.WORKLITE_PROJECT_ROOT ?? null, phases: ['proposed', 'authorized', 'preflighting', 'draining', 'frozen', 'switching', 'recovering', 'succeeded', 'rolled_back', 'failed'], uninterruptedIngress: false, interruptionPolicy: 'cancel active Agent, Coder, Workflow and Command work after isolated preflight; never automatically resume' },
+        upgrades: { operatorDeploymentVersion: { command: 'pnpm deploy:local', source: 'apps/web/package.json', bump: 'patch before compilation on every invocation', initialBaseline: 'builds in the project root before starting managed services', laterDeployment: 'installs dependencies and builds in the project root while current services keep running; after success, verifies port ownership, then restarts API, Web and Gateway from project-root build outputs', legacyTakeover: 'reads old current.json release fields and verifies the recorded process paths, groups and target listeners before stopping them', unknownListeners: 'left untouched; deployment fails', failedAttempt: 'consumes source version; build failure leaves current processes untouched; startup failure leaves current.json at the last successful deployment and does not restore the stopped program or data', webVersion: 'version from the last successful deployment', gitMutations: false, databaseBackups: false, automaticRollback: false, releaseSnapshots: false }, proposeRoute: 'POST /upgrades', redeployRoute: 'POST /upgrades/redeploy', redeployTool: 'redeploy', inspectRoute: 'GET /upgrades/:id', authorization: 'explicit current Chat user request; no second confirmation', authorizationBinding: 'persisted user message and immutable release', combinedRepairRedeploy: 'dispatch the change to QuickCoder, then Chat calls redeploy after the Run reports success', deduplication: 'one job per execution and user message', profile: 'current managed runtime only; no model override', progress: 'original conversation; automatic observation after reconnect', requiresManagedBaseline: true, projectRoot: process.env.WORKLITE_PROJECT_ROOT ?? null, phases: ['proposed', 'authorized', 'preflighting', 'draining', 'frozen', 'switching', 'succeeded', 'failed'], uninterruptedIngress: false, interruptionPolicy: 'cancel active Agent, Coder, Workflow and Command work after isolated preflight; never automatically resume' },
         chat: { workspaceRoute: '/chat', channelsRoute: 'GET /chat/channels', conversationsRoute: 'GET /chat/conversations', conversationRoute: 'GET /chat/conversations/:id', recordsRoute: 'GET /chat/conversations/:id/records', recordsSnapshots: 'latest snapshot plus all non-snapshot events', maxSkillScriptOutputChars: 60000, diagnosticTool: { name: 'inspect_chat_conversation', records: 'current evidence and status/receipt metadata; repeated snapshots and cards referenced', fullToolOutputInput: 'toolCallId', completeEvidence: 'fullRecordsRoute', inferenceHistory: 'raw replay snapshots replaced with explicit retained-evidence references; original history unchanged' }, channels: [{ id: 'web', builtIn: true, presentation: ['streaming', 'markdown', 'questions'] }, { id: 'wechat', builtIn: false, presentation: ['text messages', 'QR images', 'Chat attachment images'] }], histories: 'server-persisted; unrelated conversations remain separate', backgroundConversations: { start: 'start_chat_conversation', monitor: ['wait_chat_conversation', 'inspect_chat_conversation'], reply: 'message_chat_conversation', userActivation: false, origin: 'first user message names the starting conversation', messaging: 'only conversations started from the current conversation', nesting: false, recoveryQuestions: 'user only' }, masterAgentId: 'agt_system_helper_chat', dispatchRoute: 'POST /chat/dispatch', taskFeedback: 'task state is independent of Chat turn; Coder questions, failures and failed dispatches remain visible', coderDispatch: { owner: 'Chat Agent', recordsRoute: 'GET /coders/:coderId/runs', groupRoute: 'current read-only transcript at /coder-groups/:groupId', runRoute: 'read-only evidence at /coder-runs/:runId', requires: ['coderId', 'goal', 'absolute existing projectDirectory'], initialRole: 'Router for every new Run; a user-named role remains a Router request', nameSnapshot: 'the Run captures the Coder name at dispatch', submissionReference: ['groupId', 'runId'], entry: 'dispatch_task creates a hidden persistent group and bound Run; Chat owns the task card and all follow-up actions', controls: ['answer', 'cancel', 'stop_task', 'continue_task', 'reexecute'], roleControl: 'Chat cancels a whole Run or stops and continues one exact Router task; reexecution creates a new group message and Run', commandAuthorization: 'none; every Coder role executes its commands directly on any channel through its configured tool surface, and WorkLite records command text, exit code, output and Command references as evidence', contextIsolation: ['Router coordinates the Run', 'selected repositories', 'working practice and full Coder memory projection go to Router; assigned roles receive a bounded memory index', 'project Git policy goes to every engine-backed role'], assignments: 'Router assigns tasks with summaries; roles return results to Router and read immutable document references on demand', busyCoder: 'queue the bound Run when maxConcurrentRuns is reached; start queued Runs FIFO when an active slot opens' }, targets: ['conversation', 'coder', 'workflow'], workflowVersions: 'published only', mergeHistories: false, webAccess: 'inspect and continue selected persisted conversation', wechat: { channelId: 'wechat', protocol: 'Tencent iLink bot long-poll', login: { startRoute: 'POST /chat/channels/wechat/login', cancelRoute: 'DELETE /chat/channels/wechat/login', mechanism: 'QR scan; scanning user becomes the allowed user', credentialStorage: 'encrypted bot token in the Chat channel row' }, privateChat: true, groupChat: false, inbound: ['text'], outbound: ['whole text replies', 'conversation question prompts', 'task status notifications', 'Workflow QR images', 'Chat attachment images'], streaming: false, cards: false, media: 'images outbound only', defaultTarget: 'conversation', questionAnswers: 'plain text answers to Chat pending questions; Chat Agent handles Coder actions', disconnectRoute: 'POST /chat/channels/wechat/disconnect', configurationRoute: '/chat?view=channels', staleToken: 'status error; user re-logins by QR' } },
         supportedResourceOperations: [
           'inspect Gateway statistics and request logs',
@@ -1612,73 +1263,6 @@ export class WorkspaceResourcesService {
     return { type: 'navigation' as const, target, route };
   }
 
-  async upsertProvider(request: Request, workspaceSlug: string, input: CreateModelProviderRequest): Promise<ModelProviderView> {
-    const team = await this.workspaces.getWorkspace(request, workspaceSlug);
-    const name = input.name.trim();
-    if (!name) throw new BadRequestException('Provider name is required.');
-    const protocol = input.protocol;
-    if (!isStoredProtocol(protocol)) throw new BadRequestException('Unsupported model provider protocol.');
-    const headers = normalizeHeaders(input.headers);
-    const serializedHeaders = headers === undefined ? undefined : encryptSecret(JSON.stringify(headers));
-    const baseURL = input.baseURL?.trim() || null;
-    if (!baseURL) throw new BadRequestException('Base URL is required.');
-    const models = input.models?.map((model) => model.trim()).filter(Boolean);
-    const [existing] = await this.db.select().from(modelProviders).where(and(eq(modelProviders.workspaceId, team.id), eq(modelProviders.name, name))).limit(1);
-    if (existing?.id === GATEWAY_PROVIDER_ID) throw new BadRequestException('The protected Gateway Provider cannot be changed.');
-    const apiKey = input.apiKey?.trim();
-    const [row] = existing
-      ? await this.db.update(modelProviders).set({ protocol, baseURL, ...(apiKey ? { apiKey: encryptSecret(apiKey), maskedKey: maskSecret(apiKey), status: 'connected' as const } : {}), ...(models ? { models } : {}), ...(serializedHeaders !== undefined ? { headers: serializedHeaders } : {}), updatedAt: new Date() }).where(eq(modelProviders.id, existing.id)).returning()
-      : await this.db.insert(modelProviders).values({ id: `prov_${randomUUID()}`, workspaceId: team.id, name, protocol, baseURL, apiKey: apiKey ? encryptSecret(apiKey) : null, maskedKey: apiKey ? maskSecret(apiKey) : '', status: apiKey ? 'connected' : 'unconfigured', models: models ?? [], headers: serializedHeaders ?? null }).returning();
-    if (!row) throw new NotFoundException('Model provider could not be saved');
-    if (models) {
-      const boundAgents = await this.db.select({ id: agents.id, model: agents.model }).from(agents).where(eq(agents.providerId, row.id));
-      const fallbackModel = models[0] ?? '';
-      agentFiles(this.db)?.updateModels(team.id, row.id, fallbackModel, models);
-      for (const agent of boundAgents) {
-        if (agent.model && models.includes(agent.model)) continue;
-        await this.db.update(agents).set({ model: fallbackModel, updatedAt: new Date() }).where(eq(agents.id, agent.id));
-      }
-    }
-    return providerView(row);
-  }
-
-  async updateProvider(request: Request, workspaceSlug: string, providerId: string, input: UpdateModelProviderRequest): Promise<ModelProviderView> {
-    if (providerId === GATEWAY_PROVIDER_ID) throw new BadRequestException('The protected Gateway Provider cannot be changed.');
-    const team = await this.workspaces.getWorkspace(request, workspaceSlug);
-    const [existing] = await this.db.select().from(modelProviders).where(and(eq(modelProviders.id, providerId), eq(modelProviders.workspaceId, team.id))).limit(1);
-    if (!existing) throw new NotFoundException('Model provider not found');
-    const name = input.name === undefined ? existing.name : input.name.trim();
-    if (!name) throw new BadRequestException('Provider name is required.');
-    const protocol = input.protocol ?? existing.protocol;
-    if (!isStoredProtocol(protocol)) throw new BadRequestException('Unsupported model provider protocol.');
-    const baseURL = input.baseURL === undefined ? existing.baseURL : input.baseURL.trim() || null;
-    if (!baseURL) throw new BadRequestException('Base URL is required.');
-    const headers = normalizeHeaders(input.headers);
-    const serializedHeaders = headers === undefined ? undefined : encryptSecret(JSON.stringify(headers));
-    const models = input.models === undefined ? undefined : input.models.map((model) => model.trim()).filter(Boolean);
-    const apiKey = input.apiKey?.trim();
-    const [row] = await this.db.update(modelProviders).set({
-      name,
-      protocol,
-      baseURL,
-      ...(apiKey ? { apiKey: encryptSecret(apiKey), maskedKey: maskSecret(apiKey), status: 'connected' as const } : {}),
-      ...(models === undefined ? {} : { models }),
-      ...(serializedHeaders === undefined ? {} : { headers: serializedHeaders }),
-      updatedAt: new Date(),
-    }).where(and(eq(modelProviders.id, providerId), eq(modelProviders.workspaceId, team.id))).returning();
-    if (!row) throw new NotFoundException('Model provider could not be saved');
-    if (models !== undefined) {
-      const boundAgents = await this.db.select({ id: agents.id, model: agents.model }).from(agents).where(eq(agents.providerId, row.id));
-      const fallbackModel = models[0] ?? '';
-      agentFiles(this.db)?.updateModels(team.id, row.id, fallbackModel, models);
-      for (const agent of boundAgents) {
-        if (agent.model && models.includes(agent.model)) continue;
-        await this.db.update(agents).set({ model: fallbackModel, updatedAt: new Date() }).where(eq(agents.id, agent.id));
-      }
-    }
-    return providerView(row);
-  }
-
   async providerRuntime(
     request: Request,
     workspaceSlug: string,
@@ -1708,17 +1292,6 @@ export class WorkspaceResourcesService {
       ? { id: GATEWAY_PROVIDER_ID, adapter: 'openai' as const, apiKey: 'worklite-gateway', gatewayProviderName: gatewayProvider.name, operation: 'chat/completions' as const }
       : (() => { throw new BadRequestException('Unsupported model provider protocol.'); })();
     return { provider, model, protocol: gatewayProvider.protocol };
-  }
-
-  async deleteProvider(request: Request, workspaceSlug: string, providerId: string): Promise<void> {
-    if (providerId === GATEWAY_PROVIDER_ID) throw new BadRequestException('The protected Gateway Provider cannot be deleted.');
-    const team = await this.workspaces.getWorkspace(request, workspaceSlug);
-    agentFiles(this.db)?.updateModels(team.id, providerId, '');
-    await this.db.update(agents).set({ providerId: null, model: '', updatedAt: new Date() }).where(and(eq(agents.workspaceId, team.id), eq(agents.providerId, providerId)));
-    const [row] = await this.db.delete(modelProviders)
-      .where(and(eq(modelProviders.id, providerId), eq(modelProviders.workspaceId, team.id)))
-      .returning({ id: modelProviders.id });
-    if (!row) throw new NotFoundException('Model provider not found');
   }
 
   async artifactsList(request: Request, workspaceSlug: string, query: ArtifactListQuery = {}): Promise<ArtifactListPageView> {

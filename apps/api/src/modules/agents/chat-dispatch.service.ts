@@ -64,7 +64,6 @@ export class ChatDispatchService {
   private async accept(request: Request, input: DispatchChatRequest, instanceId: string): Promise<DispatchChatResponse> {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     if (!input?.submissionId?.trim() || typeof input.message !== 'string' || !input.target) throw new BadRequestException('A stable submission id, message and target are required.');
-    if (input.target.kind === 'workflow' || input.target.kind === 'coder') throw new BadRequestException('Workflow and Coding Team tasks have moved to Agents. Use inspect_agents and run_agent.');
     if (input.target.kind !== 'conversation') throw new BadRequestException('Unknown conversation target.');
     if (input.executionId) {
       const [execution] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions)
@@ -89,7 +88,7 @@ export class ChatDispatchService {
       if (input.target.kind === 'conversation') {
         const current = input.executionId ? await this.executions.get(request, 'personal', CHAT_AGENT_ID, input.executionId) : null;
         const accept = (transaction: Transaction, executionId: string, previous = current, backgroundAnswer?: true) => {
-          const afterMessageId = input.newConversation ? null : previous?.messages.at(-1)?.id ?? null;
+          const afterMessageId = previous?.messages.at(-1)?.id ?? null;
           if (backgroundAnswer) {
             const boundary = transaction.select({ sequence: sql<number>`coalesce(max(${agentExecutionEvents.sequence}), 0)` }).from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, executionId)).get();
             bind(transaction, { kind: 'conversation', executionId, afterMessageId, afterSequence: boundary?.sequence ?? 0 });
@@ -109,11 +108,7 @@ export class ChatDispatchService {
           const boundary = transaction.select({ sequence: sql<number>`coalesce(max(${agentExecutionEvents.sequence}), 0)` }).from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, executionId)).get();
           bind(transaction, { kind: 'conversation', executionId, backgroundTaskId: latestChatBackgroundTask(transaction, workspace.id, executionId)?.id, afterMessageId, afterSequence: boundary?.sequence ?? 0 });
         };
-        if (input.newConversation) {
-          if (!current || !input.questionId) throw new ConflictException('A bound new-conversation question is required.');
-          await this.executions.startNewConversation(request, 'personal', current.id, input.questionId, accept);
-        }
-        else if (!current) await this.executions.create(request, 'personal', CHAT_AGENT_ID, { message: input.message }, accept);
+        if (!current) await this.executions.create(request, 'personal', CHAT_AGENT_ID, { message: input.message }, accept);
         else if (input.questionId) await this.executions.answer(request, 'personal', CHAT_AGENT_ID, current.id, { questionId: input.questionId, answer: input.message, recoveryDecision: input.recoveryDecision }, accept);
         else if (current.status === 'waiting_for_input') throw new ConflictException('A pending answer required before queued messages can continue.');
         else await this.executions.continue(request, 'personal', CHAT_AGENT_ID, current.id, { message: input.message }, accept);

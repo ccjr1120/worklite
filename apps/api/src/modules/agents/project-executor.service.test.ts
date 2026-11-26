@@ -6,7 +6,7 @@ import type { ProjectExecutorRequest } from './project-executor.types';
 
 function request(mcpServers: ProjectExecutorRequest['mcpServers']): ProjectExecutorRequest {
   return {
-    owner: 'chat',
+    owner: 'agent',
     workspaceId: 'ws',
     launch: { executor: 'claude', commandArguments: ['claude'], baseUrl: 'http://127.0.0.1:23392', model: null },
     model: null,
@@ -64,7 +64,7 @@ describe('ProjectExecutorService temporary directory', () => {
     const service = new ProjectExecutorService({} as never, claude as never, {} as never, {} as never);
     const output = await service.execute(request([{ id: 'mcp.abc.123', name: 'Code Search', endpoint: 'https://mcp.example.com/search', authToken: 'secret-token', allowedTools: [] }]));
     expect(output).toBe('done');
-    expect(directory).toContain('worklite-executor-chat-');
+    expect(directory).toContain('worklite-executor-agent-');
     await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

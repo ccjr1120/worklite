@@ -4,7 +4,7 @@ import { Blocks, FolderUp, Settings2, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { WORKLITE_PLATFORM_SKILL_NAME, type SkillView } from '@worklite/contracts';
+import type { SkillView } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { skillsQueryKey, useSkillsQuery } from '@/api/queries';
 import { CollectionLoading } from '@/components/collection-loading';
@@ -40,16 +40,12 @@ function SkillListPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const { data: all = [], isLoading, isError, refetch } = useSkillsQuery(workspaceSlug);
-  const visibleSkills = useMemo(
-    () => all.filter((skill) => skill.root !== 'platform' || skill.directory !== WORKLITE_PLATFORM_SKILL_NAME),
-    [all],
-  );
   const items = useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase();
-    return visibleSkills
+    return all
       .filter((skill) => !normalizedSearch || `${skill.name} ${skill.description ?? ''} ${skill.root} ${skill.directory} ${skill.version} ${skill.validation} ${skill.validationReason ?? ''} ${skill.conflict?.reason ?? ''}`.toLowerCase().includes(normalizedSearch))
       .sort((left, right) => left.name.localeCompare(right.name));
-  }, [search, visibleSkills]);
+  }, [search, all]);
 
   const importSkill = useMutation({
     mutationFn: (input: { name: string; files: Array<{ path: string; content: string }> }) => api.importSkill(workspaceSlug, input),
@@ -128,7 +124,7 @@ function SkillListPage() {
           />
         ) : isError ? (
           <ErrorState title={t('title')} description={t('loadFailed')} onAction={() => void refetch()} />
-        ) : visibleSkills.length === 0 ? (
+        ) : all.length === 0 ? (
           <EmptyState title={t('empty.title')} description={t('empty.description')} />
         ) : items.length === 0 ? (
           <EmptyState title={t('noMatches.title')} description={t('noMatches.description', { search })} actionLabel={t('common:actions.clearFilters')} onAction={() => setSearch('')} />

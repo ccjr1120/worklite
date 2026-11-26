@@ -34,6 +34,10 @@ async function setup() {
   db.insert(agentExecutions).values({ id: 'saved-execution', workspaceId: workspace, agentId: 'lead', status: 'completed', displayMessages: [{ id: 'message', role: 'user', content: 'Original task', createdAt: new Date().toISOString() }] }).run();
   const root = join(directory, 'agents');
   const catalog = initializeAgentFiles(db, root);
+  // Author the package tree for the rows above with the store's own writer, as an API write would.
+  const store = catalog as unknown as { publish(workspaceId: string, rows: unknown[], previous: Map<string, unknown>): void; rows(workspaceId: string): unknown[] };
+  store.publish(workspace, store.rows(workspace), new Map());
+  catalog.refresh(workspace);
   const resources = { reconcileWorkspaceSkills: async () => {}, workflowMcpRuntimes: async () => [], resolveSkillIds: async (_ws: string, ids: string[]) => ids } as unknown as WorkspaceResourcesService;
   vi.stubGlobal('fetch', vi.fn(async () => new Response('[]', { status: 200 })));
   const service = new AgentsService(db, new WorkspaceService(db), resources);
@@ -78,7 +82,7 @@ describe('file-owned Agent catalog', () => {
     expect((await service.list(request, 'personal')).map((agent) => agent.id)).toContain('lead');
   });
 
-  it('migrates the complete private tree once, copies Skills and tools, and preserves executions and ids', async () => {
+  it('publishes the complete private tree with Skills and tools, and restart keeps files and executions', async () => {
     const { root, catalog } = await setup();
     expect(readdirSync(root)).toEqual(['qcoder']);
     expect(readFileSync(join(root, 'qcoder/AGENT.md'), 'utf8')).toContain('id: lead');

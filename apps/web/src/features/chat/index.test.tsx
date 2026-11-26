@@ -56,8 +56,7 @@ class SuggestionEvents {
 async function mountSuggestedChat(deferred?: Promise<ChatSuggestionResponse>) {
   const id = `suggestion-${++suggestionConversation}`;
   const execution: AgentExecutionView = {
-    id, agentId: 'agt_system_helper_chat', status: 'completed', conversationStatus: 'running', phase: 'model', errorCode: null,
-    executionAuthorization: null, messages: [], pendingQuestion: null, plan: [], error: null, contextDropped: 0,
+    id, agentId: 'agt_system_helper_chat', status: 'completed', conversationStatus: 'running', phase: 'model', errorCode: null, messages: [], pendingQuestion: null, error: null, contextDropped: 0,
     createdAt: '2026-11-10T00:00:00Z', updatedAt: '2026-11-10T00:00:00Z',
     toolCalls: [{ id: 'dispatch', status: 'completed', createdAt: '2026-11-10T00:00:00Z', finishedAt: '2026-11-10T00:00:00Z', arguments: [], output: '', result: null,
       workingDirectory: '', skillId: null, skillName: null, scriptPath: null, mcpServerId: null, mcpToolName: 'run_agent', exitCode: 0, commandExecutionId: null,
@@ -87,7 +86,7 @@ it('replaces the working note at the first reply chunk and clears the caret with
   const createdAt = '2026-11-10T00:00:00Z';
   const execution = {
     id, agentId: 'agt_system_helper_chat', status: 'running', conversationStatus: 'running', phase: 'model',
-    errorCode: null, executionAuthorization: null, pendingQuestion: null, plan: [], error: null, contextDropped: 0,
+    errorCode: null, pendingQuestion: null, error: null, contextDropped: 0,
     createdAt, updatedAt: createdAt, toolCalls: [], messages: [{ id: 'user', role: 'user', content: '你好', createdAt }],
   } satisfies AgentExecutionView;
   vi.stubGlobal('EventSource', SuggestionEvents);

@@ -134,7 +134,6 @@ const attributionQuery = (c: Context) => ({
   conversationId: c.req.query('conversationId'),
   agentRunId: c.req.query('agentRunId'),
   agentExecutionId: c.req.query('agentExecutionId'),
-  projectTaskId: c.req.query('projectTaskId'),
   executor: c.req.query('executor'),
   coderId: c.req.query('coderId'),
   teamRunId: c.req.query('teamRunId'),
@@ -322,7 +321,6 @@ app.post('/worklite/providers/:providerId/test', async (c) => {
   for (const [name, value] of Object.entries(provider.headers ?? {})) headers.set(name, value);
   const requestLogId = `glog_${crypto.randomUUID()}`;
   headers.set('x-worklite-surface', 'provider_test');
-  headers.set('x-worklite-log-source', 'provider_test');
   headers.set('x-worklite-log-id', requestLogId);
   headers.set('x-worklite-stat-provider', provider.name);
   const prompt = '\u4f60\u597d';
@@ -436,10 +434,7 @@ async function unifiedProxy(c: Context, operation: UnifiedProxyOperation): Promi
   // A public-endpoint request that declares no surface comes from a client outside
   // WorkLite; saying so is what keeps 'unattributed' meaning "a WorkLite path that
   // forgot to declare itself" rather than "someone else's traffic".
-  if (!headers.has('x-worklite-surface') && !headers.has('x-worklite-log-source')) {
-    headers.set('x-worklite-surface', 'external');
-    headers.set('x-worklite-log-source', 'external');
-  }
+  if (!headers.has('x-worklite-surface')) headers.set('x-worklite-surface', 'external');
   headers.delete('content-length');
   const query = new URL(c.req.url).search;
   const request = new Request(new URL(`/worklite/proxy/${operation}${query}`, c.req.url), {

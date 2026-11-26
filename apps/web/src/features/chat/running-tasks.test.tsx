@@ -1,14 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentRunDetailView, ChatProjectTaskView, ChatSubmissionView } from '@worklite/contracts';
+import type { AgentRunDetailView, ChatSubmissionView } from '@worklite/contracts';
 import '@/i18n/config';
 import { api } from '@/api/client';
 import { RunningTasks } from './running-tasks';
 import type { ExecutionCandidate } from './execution-state';
 
 const state = vi.hoisted(() => ({ workflow: undefined as unknown, coder: undefined as unknown, upgrade: undefined as unknown }));
-vi.mock('@/api/client', () => ({ api: { agentRun: vi.fn(), chatProjectTask: vi.fn() } }));
+vi.mock('@/api/client', () => ({ api: { agentRun: vi.fn() } }));
 vi.mock('@/api/queries', () => ({
   useRunQuery: () => ({ data: state.workflow }),
   useAgentTeamRunQuery: () => ({ data: state.coder }),
@@ -30,7 +30,6 @@ function mount(candidates: ExecutionCandidate[] = [candidate]) {
 beforeEach(() => {
   state.workflow = state.coder = state.upgrade = undefined;
   vi.mocked(api.agentRun).mockResolvedValue(detail('running'));
-  vi.mocked(api.chatProjectTask).mockImplementation(async (id) => ({ id, status: 'running', goal: `项目 ${id}\n完整说明`, activities: [] } as unknown as ChatProjectTaskView));
 });
 afterEach(() => { cleanup(); clients.splice(0).forEach((client) => client.clear()); vi.clearAllMocks(); });
 
@@ -105,31 +104,6 @@ describe('running task list', () => {
     expect(within(tool).getByText('2 tools')).toHaveClass('shrink-0', 'whitespace-nowrap');
   });
 
-  it('loads the full project activity log in order, merges tool steps without command output, and shows a load error without losing recorded steps', async () => {
-    const task = {
-      id: 'project',
-      status: 'running',
-      goal: '修复项目',
-      activities: [
-        { phase: 'codex.started' },
-        { phase: 'codex.item_completed', text: '已读取项目' },
-        { phase: 'codex.item_started', itemId: 'cmd-1', itemType: 'commandExecution', input: 'pnpm build' },
-        { phase: 'codex.item_completed', itemId: 'cmd-1', itemType: 'commandExecution', output: '构建详细日志不应展示', status: 'completed' },
-      ],
-      progressText: '正在验证',
-    } as unknown as ChatProjectTaskView;
-    vi.mocked(api.chatProjectTask).mockRejectedValue(new Error('offline'));
-    mount([{ id: 'project', kind: 'project', task }]);
-    fireEvent.click(await screen.findByRole('button', { name: /修复项目/ }));
-    const dialog = await screen.findByRole('dialog');
-    expect(api.chatProjectTask).toHaveBeenCalledWith('project', 'full');
-    const log = within(dialog).getByRole('log');
-    expect(log).toHaveTextContent(/已读取项目.*commandExecution.*pnpm build/);
-    expect(log).not.toHaveTextContent('构建详细日志不应展示');
-    expect(log).not.toHaveTextContent('codex.started');
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('无法加载关联任务');
-  });
-
   it.each(['running', 'waiting_for_input', 'paused', 'queued'])('lists an actual %s Agent without relying on transcript visibility', async (status) => {
     vi.mocked(api.agentRun).mockResolvedValue(detail(status));
     mount();
@@ -190,22 +164,13 @@ describe('running task list', () => {
     expect(screen.queryByRole('region', { name: '任务' })).not.toBeInTheDocument();
   });
 
-  it('filters project task terminal states and opens the selected project detail expanded', async () => {
-    const candidates = ['queued', 'running', 'waiting_for_input', 'paused', 'succeeded', 'failed', 'cancelled'].map((status) => ({ id: status, kind: 'project', task: { id: status, status, goal: `项目 ${status}\n完整说明` } as ChatProjectTaskView }) as ExecutionCandidate);
-    mount(candidates);
-    const list = await screen.findByRole('region', { name: '任务' });
-    expect(within(list).getAllByRole('listitem')).toHaveLength(4);
-    fireEvent.click(within(list).getByRole('button', { name: /项目 waiting_for_input/ }));
-    expect(await screen.findByRole('dialog', { name: '详情' })).toHaveTextContent('项目 waiting_for_input 完整说明');
-  });
-
-  it.each(['workflow', 'coder', 'upgrade'] as const)('uses the saved %s status instead of the submission receipt to filter tasks', async (kind) => {
-    const submission: ChatSubmissionView = { id: kind, origin: 'web', executionId: null, outputMessageId: null, createdAt: '', updatedAt: '', message: '后台任务', settled: true, error: null, reference: kind === 'upgrade' ? { kind, jobId: 'job' } : kind === 'coder' ? { kind, runId: 'run', coderId: 'coder' } : { kind, runId: 'run', workflowVersionId: 'version' } };
-    state[kind] = kind === 'upgrade' ? { phase: 'switching' } : { status: 'waiting_for_input', workflowName: '工作流任务' };
+  it.each(['upgrade'] as const)('uses the saved %s status instead of the submission receipt to filter tasks', async (kind) => {
+    const submission: ChatSubmissionView = { id: kind, origin: 'web', executionId: null, outputMessageId: null, createdAt: '', updatedAt: '', message: '后台任务', settled: true, error: null, reference: { kind, jobId: 'job' } };
+    state[kind] = { phase: 'switching' };
     const candidates: ExecutionCandidate[] = [{ id: kind, kind: 'submission', submission }];
     const { rerender } = mount(candidates);
     expect(await screen.findByRole('region', { name: '任务' })).toBeVisible();
-    state[kind] = kind === 'upgrade' ? { phase: 'succeeded' } : { status: 'succeeded' };
+    state[kind] = { phase: 'succeeded' };
     rerender(candidates);
     await waitFor(() => expect(screen.queryByRole('region', { name: '任务' })).not.toBeInTheDocument());
   });

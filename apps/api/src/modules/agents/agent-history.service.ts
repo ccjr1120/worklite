@@ -1,4 +1,3 @@
-import { getTableColumns } from 'drizzle-orm';
 import { agentExecutionColumns, agentCapabilityResults, agentExecutionEvents, agentExecutions, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agents, agentToolCalls, artifacts, auditLogs, type Database } from '@worklite/db';
 import { agentFiles } from './agent-file-store';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -38,17 +37,10 @@ export class AgentHistoryService {
           WHERE workspace_id = ? AND agent_id = ? AND NOT EXISTS (
             SELECT 1 FROM audit_logs a WHERE a.workspace_id = e.workspace_id AND a.action = 'agent.invocation'
               AND a.resource = e.id AND json_extract(a.metadata, '$.agentId') = ?)
-        UNION ALL
-        SELECT id, created_at, 'legacy' AS source FROM agent_tool_calls c
-          WHERE workspace_id = ? AND mcp_tool_name = 'run_agent'
-            AND json_extract(input, '$.__backgroundExecutionId') IS NULL AND json_extract(input, '$.agentId') = ?
-            AND NOT EXISTS (SELECT 1 FROM audit_logs a WHERE a.workspace_id = c.workspace_id
-              AND a.action = 'agent.invocation' AND a.resource = c.execution_id AND json_extract(a.metadata, '$.agentId') = ?)
       ORDER BY created_at DESC, id DESC LIMIT 21 OFFSET ?
-    `).all(workspaceId, agentId, workspaceId, agentId, agentId, workspaceId, agentId, agentId, Math.max(0, Math.floor(offset))) as Array<{ id: string; source: string }>;
+    `).all(workspaceId, agentId, workspaceId, agentId, agentId, Math.max(0, Math.floor(offset))) as Array<{ id: string; source: string }>;
     const items = candidates.slice(0, 20).map(({ id, source }) => {
       if (source === 'record') return { ...this.record(this.db.select().from(auditLogs).where(eq(auditLogs.id, id)).get()!), output: '', activities: undefined };
-      if (source === 'legacy') return { ...this.legacy(this.db.select({ ...getTableColumns(agentToolCalls), packageFiles: sql<string>`'[]'`.mapWith(() => []), output: sql<string>`''` }).from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!, agentId, agent.name), output: '' };
       const row = this.db.select({
         id: agentExecutions.id, agentId: agentExecutions.agentId, workspaceId: agentExecutions.workspaceId,
         status: agentExecutions.status, error: agentExecutions.error, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
@@ -83,9 +75,8 @@ export class AgentHistoryService {
       invocations = all.filter((item) => ids.has(item.id));
     } else {
       const execution = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, runId), eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.agentId, agentId))).get();
-      const legacy = execution ? undefined : this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.id, runId), eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.mcpToolName, 'run_agent'), sql`json_extract(${agentToolCalls.input}, '$.agentId') = ${agentId}`)).get();
-      if (!execution && !legacy) throw new NotFoundException('Agent run not found.');
-      run = execution ? this.execution(execution, agent.name) : this.legacy(legacy!, agentId, agent.name);
+      if (!execution) throw new NotFoundException('Agent run not found.');
+      run = this.execution(execution, agent.name);
       invocations = [run];
     }
     const calls = this.db.select({ id: agentToolCalls.id, createdAt: agentToolCalls.createdAt, scriptPath: agentToolCalls.scriptPath, output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).orderBy(agentToolCalls.createdAt, sql`${agentToolCalls}.rowid`).all();
@@ -219,11 +210,6 @@ export class AgentHistoryService {
     return owner && ['failed', 'cancelled'].includes(owner.status) ? { ...run, status: owner.status, error: owner.error, currentActivity: null } : run;
   }
 
-  private legacy(row: typeof agentToolCalls.$inferSelect, agentId: string, name: string): AgentRunView {
-    const input = row.input as { task?: unknown } | null;
-    return { id: row.id, executionId: row.executionId, agentId, agentName: name, parentRunId: null, task: typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task) ?? '',
-      status: row.status, usage: null, output: row.status === 'completed' ? row.output : '', error: row.status === 'failed' ? row.output : null, createdAt: row.createdAt.toISOString(), finishedAt: row.finishedAt?.toISOString() ?? null };
-  }
 
   private runtimeUsage(workspaceId: string, executionId: string): AgentRunView['usage'] {
     const session = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, executionId), eq(agentRuntimeSessions.workspaceId, workspaceId))).get();

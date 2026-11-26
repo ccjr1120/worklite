@@ -1,4 +1,3 @@
-import { WORKLITE_PLATFORM_SKILL_NAME } from '@worklite/contracts';
 import { CHAT_RULES } from '../chat-rules';
 import { WORKLITE_PLATFORM_LIB_MJS } from './shared';
 import type { PlatformSkillModule, SkillPackageFile } from './types';
@@ -10,7 +9,6 @@ import { mcpServersSkill } from './mcp-servers';
 import { providersSkill } from './providers';
 import { chatSkill } from './chat';
 import { projectsSkill } from './projects';
-import { tasksSkill } from './tasks';
 import { diagnosticsSkill } from './diagnostics';
 import { publishingSkill } from './publishing';
 import { deploymentSkill } from './deployment';
@@ -18,7 +16,7 @@ import { settingsSkill } from './settings';
 import { memorySkill } from './memory';
 import { terminalSkill } from './terminal';
 
-const modules: PlatformSkillModule[] = [agentsSkill, artifactsSkill, workspaceSkill, skillsSkill, mcpServersSkill, providersSkill, chatSkill, projectsSkill, tasksSkill, diagnosticsSkill, publishingSkill, deploymentSkill, settingsSkill, memorySkill, terminalSkill];
+const modules: PlatformSkillModule[] = [agentsSkill, artifactsSkill, workspaceSkill, skillsSkill, mcpServersSkill, providersSkill, chatSkill, projectsSkill, diagnosticsSkill, publishingSkill, deploymentSkill, settingsSkill, memorySkill, terminalSkill];
 
 function moduleFiles(module: PlatformSkillModule): SkillPackageFile[] {
   const tools = Object.fromEntries([
@@ -43,12 +41,7 @@ export function platformSkillPackages(): Array<{ name: string; files: SkillPacka
   return modules.map((module) => ({ name: module.name, files: moduleFiles(module) }));
 }
 
-/** Keeps old assignments/aliases valid without retaining any aggregate operations on disk. */
-export function legacyPlatformSkillPackageFiles(): SkillPackageFile[] {
-  return [{ path: 'SKILL.md', content: '# ' + WORKLITE_PLATFORM_SKILL_NAME + '\n\nCompatibility marker. Platform operations are provided by the protected module Skills. Use agent_skill for Agent operations and discover_tools for other tools and rules.' }];
-}
-
-/** Compatibility export for consumers of the former aggregate; never installed on disk. */
+/** Every module's files merged into one view, with a combined tools manifest. */
 export function platformSkillPackageFiles(): SkillPackageFile[] {
   const files = new Map<string, SkillPackageFile>();
   const tools: Record<string, unknown> = {};
@@ -57,5 +50,5 @@ export function platformSkillPackageFiles(): SkillPackageFile[] {
     if (file.path === 'scripts/tools.json') Object.assign(tools, JSON.parse(file.content));
     else files.set(file.path, file);
   }
-  return [...legacyPlatformSkillPackageFiles(), ...files.values(), { path: 'scripts/tools.json', content: JSON.stringify(tools, null, 2) }];
+  return [...files.values(), { path: 'scripts/tools.json', content: JSON.stringify(tools, null, 2) }];
 }

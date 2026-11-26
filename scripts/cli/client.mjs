@@ -43,15 +43,14 @@ export function apiBaseUrl(override, env = process.env, currentPath = deployment
 }
 
 export class SessionStore {
-  constructor(baseUrl, directory = process.env.WORKLITE_CLI_HOME || join(homedir(), '.worklite/cli'), legacy = false) {
+  constructor(baseUrl, directory = process.env.WORKLITE_CLI_HOME || join(homedir(), '.worklite/cli')) {
     this.baseUrl = baseUrl;
     this.path = join(directory, 'last-conversation.json');
-    this.legacy = legacy;
   }
   read() { try { return JSON.parse(readFileSync(this.path, 'utf8')); } catch { return {}; } }
   load() {
     const state = this.read();
-    const value = state.servers?.[this.baseUrl] ?? (this.legacy ? state.conversationId : null);
+    const value = state.servers?.[this.baseUrl];
     return typeof value === 'string' && value ? value : null;
   }
   save(id) {

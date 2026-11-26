@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import { parseAgentRuntime, requireAntigravityModel } from './agent-runtime.configuration';
 import { parse, stringify, YAMLParseError } from 'yaml';
-import { migrateCodexConfiguration, codexProviderMigrationState, agents, agentSkills, agentMcpServers, mcpServers, scheduledAgentTasks, skills, skillFiles, workspaces, type Database } from '@worklite/db';
+import { agents, agentSkills, agentMcpServers, mcpServers, scheduledAgentTasks, skills, skillFiles, workspaces, type Database } from '@worklite/db';
 
 export type AgentFileTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type AgentRow = typeof agents.$inferSelect;
@@ -36,26 +36,13 @@ class AgentFileStore {
   }
 
   initialize() {
-    for (const workspace of this.db.select({ id: workspaces.id }).from(workspaces).all()) {
-      const migrated = this.db.$client.prepare('SELECT root FROM agent_file_catalog_migrations WHERE workspace_id = ?').get(workspace.id) as { root: string } | undefined;
-      const root = this.workspaceRoot(workspace.id);
-      if (migrated && migrated.root !== root) throw new Error(`Agent files for ${workspace.id} live at ${migrated.root}; move the catalog explicitly before changing WORKLITE_AGENTS_DIR.`);
-      if (!migrated) {
-        if (existsSync(root) && readdirSync(root).some((name) => !name.startsWith('.'))) {
-          // An existing manually authored tree is authoritative; never overwrite it from SQL.
-          this.refresh(workspace.id);
-        } else this.publish(workspace.id, this.rows(workspace.id), new Map());
-        this.db.$client.prepare('INSERT INTO agent_file_catalog_migrations (workspace_id, root) VALUES (?, ?)').run(workspace.id, root);
-      }
-      this.refresh(workspace.id);
-    }
+    for (const workspace of this.db.select({ id: workspaces.id }).from(workspaces).all()) this.refresh(workspace.id);
   }
 
   private rows(workspaceId: string) { return this.db.select().from(agents).where(and(eq(agents.workspaceId, workspaceId), eq(agents.kind, 'custom'))).all(); }
 
   refresh(workspaceId: string, sourceRoot = this.workspaceRoot(workspaceId), project = true): AgentFileEntry[] {
     const found: AgentFileEntry[] = [];
-    const codexMigration = codexProviderMigrationState(this.db.$client);
     const root = sourceRoot;
     const visit = (base: string, parentId: string | null, depth: number, names?: string[]) => {
       if (!existsSync(base)) return;
@@ -67,7 +54,6 @@ class AgentFileStore {
         ensureDirectory(directory);
         if (!existsSync(join(directory, 'AGENT.md'))) throw new BadRequestException(`Missing AGENT.md in ${directory}.`);
         const { config, body } = document(join(directory, 'AGENT.md'));
-        if (migrateCodexConfiguration(config, codexMigration.retired, codexMigration.active.map((provider) => provider.name))) writeDocument(join(directory, 'AGENT.md'), config, body);
         const id = requiredString(config.id, 'Agent id');
         const runtime = parseAgentRuntime(config.runtime);
         // Older publishers emitted empty scaffolding for every runtime. Keep it

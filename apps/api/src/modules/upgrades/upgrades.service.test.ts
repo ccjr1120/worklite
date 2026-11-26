@@ -62,7 +62,7 @@ describe('UpgradesService.complete', () => {
     expect(wechat.connect).toHaveBeenCalledOnce();
   });
 
-  it.each(['worklite-platform', 'worklite-deployment', 'worklite-agents'])('checks the redeploy owner for %s without launching a deployment', async (skillName) => {
+  it.each(['worklite-deployment', 'worklite-platform', 'worklite-agents'])('checks the redeploy owner for %s without launching a deployment', async (skillName) => {
     directory = stateDirectory('succeeded');
     process.env.WORKLITE_RUNTIME_STATE_DIR = directory;
     process.env.WORKLITE_RELEASE_ROOT = '/tmp/worklite';
@@ -73,8 +73,8 @@ describe('UpgradesService.complete', () => {
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [rows.shift()] }) }) }) };
     const service = new UpgradesService(db as never, {} as never);
     const requireIdle = vi.spyOn(service as unknown as { requireIdle(): void }, 'requireIdle').mockImplementation(() => { throw new Error('Authorized; test stops before deployment'); });
-    await expect(service.redeploy({ summary: 'Requested deployment', executionId: 'execution', submissionId: 'submission', userMessageId: 'user' })).rejects.toThrow(skillName === 'worklite-agents' ? 'server-bound Chat user request' : 'Authorized; test stops before deployment');
-    expect(requireIdle).toHaveBeenCalledTimes(skillName === 'worklite-agents' ? 0 : 1);
+    await expect(service.redeploy({ summary: 'Requested deployment', executionId: 'execution', submissionId: 'submission', userMessageId: 'user' })).rejects.toThrow(skillName === 'worklite-deployment' ? 'Authorized; test stops before deployment' : 'server-bound Chat user request');
+    expect(requireIdle).toHaveBeenCalledTimes(skillName === 'worklite-deployment' ? 1 : 0);
   });
 
 });

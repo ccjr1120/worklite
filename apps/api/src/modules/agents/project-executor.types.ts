@@ -48,7 +48,7 @@ export type ProjectExecutorMcpServer = {
 export type ProjectExecutorSteerPort = { deliver?: (text: string) => Promise<boolean> };
 
 export type ProjectExecutorRequest = {
-  owner: 'chat' | 'coder' | 'agent';
+  owner: 'coder' | 'agent';
   // Caller-owned, invocation-scoped evidence of an accepted result delivery.
   // Progress, stored data and results from an earlier invocation do not qualify.
   hasDeliveredResult?: () => boolean;

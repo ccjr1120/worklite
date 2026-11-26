@@ -631,6 +631,13 @@
       "when": 1795800000006,
       "tag": "0090_chat_task_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1795800000007,
+      "tag": "0091_remove_compat",
+      "breakpoints": true
     }
   ]
 }

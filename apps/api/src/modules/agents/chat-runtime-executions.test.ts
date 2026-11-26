@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import type { AgentExecutionEvent } from '@worklite/contracts';
 import { ModelGatewayError } from '@worklite/model-gateway';
-import { agents, auditLogs, chatConfigurations, chatMemories, agentExecutionEvents, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, executionUpdates, initializeDatabase, type Database } from '@worklite/db';
+import { agents, auditLogs, chatConfigurations, chatMemories, agentExecutions, agentExecutionColumns, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
 import { ChatMessageChannelService } from './chat-message-channel.service';
@@ -89,7 +89,7 @@ describe('Chat', () => {
     } finally { finishCancelled(); }
   });
 
-  it.each(['current', 'legacy'])('discards the %s turn, steering and tool exchange from the next model request', async (format) => {
+  it('discards the current turn, steering and tool exchange from the next model request', async () => {
     await setup();
     let finishToolStep!: () => void;
     const pending = new Promise<void>((resolve) => { finishToolStep = resolve; });
@@ -111,11 +111,6 @@ describe('Chat', () => {
       finishToolStep();
       await vi.waitFor(() => expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2));
       expect(gateway.generateAgentStep.mock.lastCall?.[0].messages.at(-1)).toEqual({ role: 'user', content: 'Repeated request' });
-      if (format === 'legacy') {
-        const row = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, first.id)).get()!;
-        const modelMessages = row.modelMessages.map((message) => message.role === 'user' ? { role: 'user' as const, content: message.content } : message);
-        db.update(agentExecutions).set(executionUpdates(first.id, { modelMessages })).where(eq(agentExecutions.id, first.id)).run();
-      }
       await executions.cancel(request, 'personal', chat, first.id);
       await executions.continue(request, 'personal', chat, first.id, { message: 'New prompt' });
       expect((await settled(first.id)).messages.map(({ content }) => content)).toEqual([

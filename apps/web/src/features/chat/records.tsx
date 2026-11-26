@@ -1,16 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
-import { Link } from '@tanstack/react-router';
 import { Copy, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useChatConversationRecordsQuery, usePortkeyGatewayStatsQuery } from '@/api/queries';
 import { Button } from '@/components/ui/button';
-import { CoderRunDialog } from '@/features/coders/coder-run-detail';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLocale } from '@/components/locale-provider';
 import { formatCurrency, formatDateTime, formatNumber, formatTokenCount } from '@/i18n/format';
-import type { ChatConversationRecords, ChatConversationRecordSection, AgentExecutionView, ChatTaskReference, GatewayAttributionGroup } from '@worklite/contracts';
+import type { ChatConversationRecords, ChatConversationRecordSection, AgentExecutionView, GatewayAttributionGroup } from '@worklite/contracts';
 
 // Gateway statistics are retained indefinitely, so a conversation's lifetime total
 // starts at the epoch. The upper bound is left out on purpose: it defaults to the
@@ -63,12 +61,6 @@ function ConversationUsage({ conversationId }: { conversationId: string }) {
   </section>;
 }
 
-export function TaskLink({ reference }: { reference: ChatTaskReference | null }) {
-  const { t } = useTranslation('assistant');
-  if (reference?.kind === 'workflow') return <Link className="text-[13px] text-brand-text underline underline-offset-4" to="/runs/$runId" params={{ runId: reference.runId }}>{t('records.openTask')}</Link>;
-  if (reference?.kind === 'coder') return <CoderRunDialog runId={reference.runId}><button type="button" className="text-[13px] text-brand-text underline underline-offset-4">{t('records.openTask')}</button></CoderRunDialog>;
-  return null;
-}
 
 function RawRecord({ value }: { value: unknown }) {
   const { t } = useTranslation('assistant');
@@ -150,7 +142,7 @@ export function ConversationRecords({ conversationId }: { conversationId: string
       {data.execution?.usage ? <NativeUsage usage={data.execution.usage} /> : null}
       <dl className="grid gap-3 text-[13px] sm:grid-cols-2"><div><dt className="text-muted-foreground">{t('records.conversationId')}</dt><dd className="break-all font-mono">{data.conversation.id}</dd></div></dl>
       {data.execution ? <RecordDetails summary={t('records.execution')}><ExecutionRecord conversationId={conversationId} /></RecordDetails> : null}
-      <RecordDetails open summary={t('records.submissions')}><RecordList conversationId={conversationId} section="submissions" renderItem={(submission) => <RecordDetails key={submission.id} summary={`${formatDateTime(submission.createdAt, locale)} · ${submission.id} · ${t(submission.error ? 'status.failed' : submission.origin === 'web' ? submission.reference ? 'records.accepted' : 'records.processing' : submission.settled ? 'records.settled' : submission.outputMessageId ? 'records.delivered' : 'records.pending')}`}><TaskLink reference={submission.reference} /><RawRecord value={submission} /></RecordDetails>} /></RecordDetails>
+      <RecordDetails open summary={t('records.submissions')}><RecordList conversationId={conversationId} section="submissions" renderItem={(submission) => <RecordDetails key={submission.id} summary={`${formatDateTime(submission.createdAt, locale)} · ${submission.id} · ${t(submission.error ? 'status.failed' : submission.origin === 'web' ? submission.reference ? 'records.accepted' : 'records.processing' : submission.settled ? 'records.settled' : submission.outputMessageId ? 'records.delivered' : 'records.pending')}`}><RawRecord value={submission} /></RecordDetails>} /></RecordDetails>
       <RecordDetails summary={t('records.channelEvents')}><RecordList conversationId={conversationId} section="receipts" renderItem={(receipt) => <RecordDetails key={receipt.id} summary={`${formatDateTime(receipt.createdAt, locale)} · ${t(receipt.payload.direction === 'outbound' ? 'records.outbound' : 'records.inbound')} · ${t(`records.status.${receipt.status}`)} · ${receipt.id}`}>{receipt.error ? <p className="mt-2 text-[13px] text-danger">{receipt.error}</p> : null}<RawRecord value={receipt} /></RecordDetails>} /></RecordDetails>
       <RecordDetails summary={t('records.agentEvents')}><RecordList conversationId={conversationId} section="events" renderItem={(event) => <RecordDetails key={event.sequence} summary={`#${event.sequence} · ${formatDateTime(event.createdAt, locale)} · ${event.data.kind}`}><RawRecord value={event} /></RecordDetails>} /></RecordDetails>
       <RecordDetails summary={t('records.deliveries')}><RecordList conversationId={conversationId} section="deliveries" renderItem={(delivery) => <RecordDetails key={delivery.id} summary={delivery.id}><RawRecord value={delivery} /></RecordDetails>} /></RecordDetails>

@@ -5,7 +5,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { agentExecutions, agentPendingActions, agents, auditLogs, chatSubmissions, externalChats, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { chatConversationSessions, agentExecutions, agentPendingActions, agents, auditLogs, chatSubmissions, externalChats, createDb, initializeDatabase, type Database } from '@worklite/db';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
 import { formatWechatReply } from '../connections/wechat/wechat-reply-format';
 import { ChatAttachmentsService } from './chat-attachments.service';
@@ -62,6 +62,7 @@ describe('Agent authorization delivery and browser entry', () => {
   it('queues the QR immediately to the task’s originating WeChat conversation without waiting for its model', async () => {
     db.insert(agentExecutions).values({ id: 'conversation', workspaceId: 'workspace_personal', agentId: 'agent_chat', status: 'running' }).run();
     db.insert(externalChats).values({ id: 'wechat:origin', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'origin', userId: 'user', executionId: 'conversation' }).run();
+    db.insert(chatConversationSessions).values({ id: 'conversation', workspaceId: 'workspace_personal', instanceId: 'wechat' }).run();
     db.insert(externalChats).values({ id: 'wechat:other', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'other', userId: 'other', executionId: 'other-conversation' }).run();
     db.insert(auditLogs).values({ id: 'dispatch', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'conversation' } }).run();
     const result = await service.save('workspace_personal', 'execution', 'call', pending());

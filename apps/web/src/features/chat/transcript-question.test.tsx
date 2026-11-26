@@ -7,26 +7,6 @@ import { AssistantTurn, buildTimeline, QuestionNote } from './transcript';
 
 afterEach(cleanup);
 
-describe('QuestionNote new-conversation interaction', () => {
-  it('keeps the contextual Web button and submits the new-conversation action', () => {
-    const onAnswer = vi.fn();
-    const question = {
-      id: 'question_1',
-      question: '开始新对话吗？',
-      action: 'new_conversation',
-      options: [],
-      createdAt: new Date().toISOString(),
-    } as NonNullable<AgentExecutionView['pendingQuestion']>;
-
-    render(<QuestionNote question={question} onAnswer={onAnswer} busy={false} />);
-
-    fireEvent.click(screen.getByRole('button', { name: '新对话' }));
-
-    expect(onAnswer).toHaveBeenCalledWith('新对话', { newConversation: true });
-  });
-});
-
-
 describe('Agent question transcript ownership', () => {
   it('shows one active question with its answer controls and one historical question after answering', () => {
     const createdAt = '2026-11-15T00:00:00Z';

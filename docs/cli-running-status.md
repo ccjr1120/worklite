@@ -27,12 +27,12 @@
 | 展示字段 | 来源及语义 |
 | --- | --- |
 | 成员、状态、归属 | 既有 `agent_executions` / `chat_codex_tasks`，进度报告不覆盖权威状态 |
-| 进度、阶段 | 当前所属会话已保存的 progressReport，按 execution / invocation ID 匹配；旧任务复用已有 `deriveTaskStage` 和持久活动记录 |
+| 进度、阶段 | 当前所属会话已保存的 progressReport，按 execution / invocation ID 匹配 |
 | 当前工具 | 既有运行活动解析、正在运行的工具调用、原生 invocation 当前活动；结束后不再显示旧工具为运行中 |
-| 引擎模型 | `agent_runtime_sessions.launch.model`；旧项目任务的已记录 model |
-| 原生模型 | `agent.invocation` 中实际模型轮次报告的 model。本次让同一账本随 usage 保存该字段，未完成首个模型轮次或旧记录缺字段时不推测 |
+| 引擎模型 | `agent_runtime_sessions.launch.model` |
+| 原生模型 | `agent.invocation` 中实际模型轮次报告的 model。本次让同一账本随 usage 保存该字段，未完成首个模型轮次时不推测 |
 | 原生 token | root invocation 已有 usage.totalTokens，不额外叠加子调用、缓存或网关账单 |
-| 引擎 token | `agent_runtime_events` 的 usage / 旧项目任务活动：Codex 为同一 thread 的累计快照，取已知累计值避免重复相加；Claude 为每次调用 result 的总量，逐次累计，包含同一 runtime run 内的回答继续或投递重试 |
+| 引擎 token | `agent_runtime_events` 的 usage：Codex 为同一 thread 的累计快照，取已知累计值避免重复相加；Claude 为每次调用 result 的总量，逐次累计，包含同一 runtime run 内的回答继续或投递重试 |
 
 缺失、空模型或无效 token 不显示；真实记录为 0 时显示 0。引擎默认模型未记录时不会拿当前 Agent 配置补成“实际模型”。跨对话转交继续使用上一批实现，进度只读取最新归属会话，不复制旧消息。
 
@@ -46,7 +46,6 @@
 - `scripts/cli/conversation.mjs`、`scripts/worklite-chat.mjs`：正文进度过滤及问题可见性。
 - `apps/api/src/modules/agents/chat-coders.ts`：从已有记录读取全局模型、token、阶段、工具与进度。
 - `apps/api/src/modules/agents/agent-collaboration.service.ts`：原生实际模型随 usage 写入已有 invocation。
-- `apps/api/src/modules/agents/chat-project-tasks.service.ts`：收窄 `deriveTaskStage` 参数类型供同一逻辑复用，无阶段算法改动。
 - `packages/contracts/src/index.ts`：可选模型、token、进度字段。
 - `README.md`、本说明。
 

@@ -17,7 +17,6 @@ import { WorkspaceService } from '../teams/teams.service';
 import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const RETIRED_CODEX_CLI_AGENT_ID = 'agt_codex_cli_chat';
 const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
@@ -54,7 +53,6 @@ export class AgentsService {
   }
 
   async get(request: Request, workspaceSlug: string, agentId: string, parentAgentId?: string): Promise<AgentView> {
-    if (agentId === RETIRED_CODEX_CLI_AGENT_ID) throw new NotFoundException('Agent not found');
     const team = await this.workspaces.getWorkspace(request, workspaceSlug);
     await this.resources.reconcileWorkspaceSkills(team.id);
     // System configuration lives in SQL and must not depend on custom Agent files.
@@ -385,9 +383,8 @@ export class AgentsService {
       modelParameters: row.modelParameters ?? {},
       providerId: row.providerId,
       providerName,
-      // Chat exposes only its protected platform Skill; legacy Chat Skill/MCP assignment rows are not shown.
-      skills: (assignments.skillsByAgent.get(row.id) ?? []).filter((skill) => row.id !== CHAT_AGENT_ID || WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.name)),
-      mcpServers: row.id === CHAT_AGENT_ID ? [] : assignments.mcpServersByAgent.get(row.id) ?? [],
+      skills: assignments.skillsByAgent.get(row.id) ?? [],
+      mcpServers: assignments.mcpServersByAgent.get(row.id) ?? [],
       updatedAt: row.updatedAt.toISOString(),
     };
   }

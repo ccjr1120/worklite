@@ -29,11 +29,7 @@ class ChatChannelManager {
   source(db: Reader, workspaceId: string, conversationId: string): string {
     const session = db.select({ instanceId: chatConversationSessions.instanceId }).from(chatConversationSessions)
       .where(and(eq(chatConversationSessions.workspaceId, workspaceId), eq(chatConversationSessions.id, conversationId))).get();
-    if (session) return session.instanceId;
-    // Pre-lifecycle conversations keep their original transport until adopted by Chat.
-    const route = db.select({ channel: externalChats.channel }).from(externalChats)
-      .where(and(eq(externalChats.workspaceId, workspaceId), eq(externalChats.executionId, conversationId))).get();
-    return route?.channel ?? 'web';
+    return session?.instanceId ?? 'web';
   }
 
   assertInput(db: Reader, workspaceId: string, conversationId: string, channelId: string): void {

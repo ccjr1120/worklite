@@ -12,7 +12,7 @@ export const MAX_INLINE_IMAGE_BYTES = 3.5 * 1024 * 1024;
 export const MAX_INLINE_IMAGES = 8;
 const MAX_INLINE_IMAGE_BYTES_TOTAL = 10 * 1024 * 1024;
 // Tool results that carry the user's own typed answer, so its attached images are the user's.
-const CHAT_QUESTION_TOOLS = new Set(['ask_question', 'ask_user']);
+const CHAT_QUESTION_TOOLS = new Set(['ask_question']);
 
 /**
  * Whether a Provider protocol carries image content blocks to its upstream. The four protocols an
@@ -34,7 +34,7 @@ export function protocolAcceptsImageInput(protocol: ModelProviderProtocol): bool
 }
 
 export type ChatAttachmentImageStore = {
-  describe(id: string): { mimeType: string; size: number; projectTaskId: string | null } | null;
+  describe(id: string): { mimeType: string; size: number } | null;
   load(id: string): Promise<{ mimeType: string; body: Buffer } | null>;
 };
 
@@ -50,11 +50,8 @@ type InlineImagesResult = {
  * Replaces the user's own attachment images with real image content blocks, so the conversation
  * model sees the pixels instead of a URL it cannot fetch.
  *
- * Only images the user uploaded themselves are inlined. An image an executor produced for a task
- * report carries that task's id and stays a Markdown reference, because a report image belongs to
- * the channel that renders it, not to the model's context. A reference whose record is gone —
- * expired or deleted — also stays as written: its origin is no longer knowable, and leaving the
- * text intact is what lets one dead image degrade without touching the rest of the message.
+ * A reference whose record is gone — expired or deleted — stays as written, so one dead image
+ * degrades without touching the rest of the message.
  *
  * Inlining happens per request and is never stored: the conversation keeps its Markdown references,
  * so a later turn re-reads whatever is still live.
@@ -71,7 +68,7 @@ export async function inlineUserAttachmentImages(
       if (seen.has(id)) return [];
       seen.add(id);
       const described = options.store.describe(id);
-      return described && !described.projectTaskId ? [{ id, reason: 'protocol' as const }] : [];
+      return described ? [{ id, reason: 'protocol' as const }] : [];
     });
     return { messages: [...messages], inlined: 0, skipped };
   }
@@ -84,8 +81,7 @@ export async function inlineUserAttachmentImages(
     if (examined.has(id)) continue;
     examined.add(id);
     const described = options.store.describe(id);
-    // No record, or an executor's own report image: not an image the user handed to the model.
-    if (!described || described.projectTaskId) continue;
+    if (!described) continue;
     if (described.size > MAX_INLINE_IMAGE_BYTES) { skipped.push({ id, reason: 'too_large' }); continue; }
     if (loaded.size >= MAX_INLINE_IMAGES || described.size > budget) { skipped.push({ id, reason: 'request_budget' }); continue; }
     const file = await options.store.load(id);
@@ -122,7 +118,7 @@ export async function inlineUserAttachmentImages(
 
 /**
  * The attachment images in one message that could be the user's own. A user message is the user's
- * text; a tool message qualifies only for a question tool (ask_question or the legacy ask_user), whose result is the answer the user typed.
+ * text; a tool message qualifies only for ask_question, whose result is the answer the user typed.
  * Every other tool result is machine output, including a project task report.
  */
 function userImageIds(message: GatewayAgentMessage): string[] {

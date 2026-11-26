@@ -28,7 +28,6 @@ function groupContext(overrides: Partial<AgentTeamGroupRunContext> = {}): AgentT
 function baseInitial(overrides: Partial<AgentTeamGroupGraphInitial> = {}): AgentTeamGroupGraphInitial {
   return {
     runId: 'atrun_test',
-    orchestrationVersion: 12,
     intent: '请检查项目现状',
     projectDirectory: '/tmp/worklite-test-project',
     outputDirectory: '/tmp/worklite-test-output',
@@ -45,14 +44,13 @@ function newCheckpointer() {
   return createSqliteCheckpointer(join(dir, 'checkpoints.sqlite'));
 }
 
-describe('Router orchestration version 12', () => {
+describe('Router orchestration', () => {
   it('keeps new v12 Runs at Router and persists parallel and dependent role results for Router', async () => {
     const checkpointer = newCheckpointer();
     const threadId = `atthread_${randomUUID()}`;
     const calls: AgentTeamTaskRequest[] = [];
     const workerResolvers: Array<() => void> = [];
     const initial = baseInitial({
-      orchestrationVersion: 12,
       groupContext: groupContext({ targetRole: 'router', requestedRole: 'reviewer' }),
     });
     const executeTask = async (request: AgentTeamTaskRequest): Promise<AgentTeamTaskResult> => {

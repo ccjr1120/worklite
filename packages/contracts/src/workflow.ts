@@ -162,7 +162,7 @@ export type WorkflowRevisionView = {
   id: string;
   workflowId: string;
   parentRevisionId: string | null;
-  source: 'manual' | 'assistant' | 'migration';
+  source: 'manual' | 'assistant';
   sourceInstruction: string | null;
   operations: WorkflowEditOperation[];
   createdAt: string;

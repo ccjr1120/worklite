@@ -53,7 +53,6 @@ export class ClaudeCodeService implements AgentRuntimeAdapter {
       { endpoint: server.endpoint, ...(server.authToken ? { authToken: server.authToken } : {}) },
       request.signal,
     ));
-    if (request.owner === 'chat' && request.runtimeSession && prepared.mcpServers.some((server) => server.id === 'chat') && !mcpServers.config?.worklite_chat) throw new ClaudeCodeError('The Chat platform MCP server is unavailable.');
     const session = new ClaudeCodeSession(request);
     const sdkQuery = query({
       prompt: session.inputStream(),
@@ -77,9 +76,9 @@ export class ClaudeCodeService implements AgentRuntimeAdapter {
         env: await isolatedEnvironment(model, launch),
         permissionMode: request.approvalPolicy === 'ask' ? 'default' : 'bypassPermissions',
         allowDangerouslySkipPermissions: request.approvalPolicy !== 'ask',
-        ...(request.owner === 'chat' && request.runtimeSession ? {} : { canUseTool: session.canUseTool }),
+        canUseTool: session.canUseTool,
         ...(mcpServers.config ? { mcpServers: mcpServers.config } : {}),
-        ...((mcpServers.disallowedTools.length || (request.owner === 'chat' && Boolean(request.runtimeSession))) ? { disallowedTools: [...mcpServers.disallowedTools, ...((request.owner === 'chat' && Boolean(request.runtimeSession)) ? ['Agent', 'Task', 'TodoWrite', 'AskUserQuestion'] : [])] } : {}),
+        ...(mcpServers.disallowedTools.length ? { disallowedTools: mcpServers.disallowedTools } : {}),
         ...(prepared.pluginDirectory ? { plugins: [{ type: 'local', path: prepared.pluginDirectory }] } : {}),
       } satisfies Options,
     });
@@ -175,7 +174,7 @@ export async function resolveClaudeMcpServers(
  */
 function correlationHeaders(request: ProjectExecutorRequest): string {
   const correlation = request.correlation
-    ?? { surface: request.owner === 'agent' ? 'agent' as const : request.owner === 'coder' ? 'coder_project_task' as const : 'chat_project_task' as const };
+    ?? { surface: request.owner === 'agent' ? 'agent' as const : 'coder_project_task' as const };
   return Object.entries(gatewayAttributionHeaders({ ...correlation, executor: 'claude' })).map(([name, value]) => `${name}: ${value}`).join('\n');
 }
 

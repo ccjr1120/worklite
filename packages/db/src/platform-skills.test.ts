@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { WORKLITE_MODULE_SKILL_NAMES } from '@worklite/contracts';
 import { CHAT_RULES } from './chat-rules';
-import { legacyPlatformSkillPackageFiles, platformSkillPackages } from './platform-skills';
+import { platformSkillPackages } from './platform-skills';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -13,18 +13,17 @@ describe('module platform Skills', () => {
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
     // The diagnostics filters include the separate Chat investigation attribution surface.
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('8826b85ad83c1c1565e6c00d4962b7ed077cd579a2129c39120779172df7249d');
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('7b783b538469f21d3322be3481f18563961d6af787690cdca1256af95ff51cfe');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);
       else if (scripts.has(file.path)) expect(file).toEqual(scripts.get(file.path));
       scripts.set(file.path, file);
     }
-    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('63f7149278873646c17e3c034e7d1fdb4224ee0deff74a08e03bac945b07cc05');
+    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('d840cb908bbb9f0617b181a013c8134d1d8925f79625fcbb703a8c290f1fe229');
     const agents = packages.find((pkg) => pkg.name === 'worklite-agents')!;
     expect(agents.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(packages.filter((pkg) => pkg.files.some((file) => file.path === 'scripts/delete-agent.mjs'))).toHaveLength(1);
-    expect(legacyPlatformSkillPackageFiles().map((file) => file.path)).toEqual(['SKILL.md']);
   });
 
   it('retains every lazy rule path and makes every package independently runnable', () => {

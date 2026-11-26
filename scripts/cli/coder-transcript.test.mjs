@@ -39,24 +39,6 @@ test('adjacent calls share one entry, preferring the latest running call and kee
   assert.deepEqual(coderTranscript(detail)[0], { ...activities[2], id: 'old', count: 3 });
 });
 
-test('engine starts and completions form one concise tool step without retaining command output', () => {
-  const entries = coderTranscript({ activities: [
-    { phase: 'codex.item_completed', itemType: 'reasoning', itemId: 'r', text: '检查项目\n隐藏详细推理' },
-    { phase: 'codex.item_started', itemType: 'commandExecution', itemId: 't', input: 'pnpm test' },
-    { phase: 'claude.reasoning', text: '等待测试' },
-    { phase: 'codex.item_completed', itemType: 'commandExecution', itemId: 't', output: '通过', status: 'completed' },
-    { phase: 'antigravity.tool_started', itemId: 'ag', itemType: 'Run tests', input: '{"CommandLine":"vitest run","toolSummary":"Run tests"}' },
-    { phase: 'antigravity.tool_completed', itemId: 'ag', itemType: 'Run tests', output: '100 lines of stdout', status: 'completed' },
-    { phase: 'claude.agent_message', text: '完成' },
-  ], result: '完成' }, 'project_task');
-  assert.deepEqual(entries.map((entry) => entry.kind), ['reasoning', 'tool', 'reasoning', 'tool', 'message']);
-  assert.equal(entries[0].text, '检查项目');
-  assert.equal(entries[1].input, 'pnpm test');
-  assert.equal('output' in entries[1], false);
-  assert.equal(entries[1].status, 'completed');
-  assert.equal(toolTranscript(entries[3]).summary, 'vitest run');
-});
-
 test('tool step shows concise command or target and status without exposing output or raw JSON payload', () => {
   const tool = { toolName: 'exec_command', status: 'failed', input: '{"cmd":"pnpm test","workdir":"/project"}', output: '1\n2\n3\n4\n5\n6' };
   const view = toolTranscript(tool);

@@ -46,7 +46,7 @@ describe('CodersService.listRuns', () => {
         createdAt: new Date('2024-01-02'),
         finishedAt: new Date('2024-01-02T01:00:00Z'),
         coderId: 'team-1',
-        snapshot: { orchestrationVersion: 12, coderName: 'Coder A', projectExecutorLaunches: {}, roles: [] },
+        snapshot: { coderName: 'Coder A', projectExecutorLaunches: {}, roles: [] },
       },
       {
         id: 'run-2',
@@ -56,7 +56,7 @@ describe('CodersService.listRuns', () => {
         createdAt: new Date('2024-01-01'),
         finishedAt: null,
         coderId: 'team-1',
-        snapshot: { orchestrationVersion: 12, coderName: 'Coder A', projectExecutorLaunches: {}, roles: [] },
+        snapshot: { coderName: 'Coder A', projectExecutorLaunches: {}, roles: [] },
       },
     ];
 
@@ -85,7 +85,6 @@ describe('CodersService.listRuns', () => {
           id: 'run-1',
           intent: 'Test task 1',
           projectDirectory: '/project1',
-          orchestrationVersion: 12,
           status: 'succeeded',
           createdAt: '2024-01-02T00:00:00.000Z',
           finishedAt: '2024-01-02T01:00:00.000Z',
@@ -98,7 +97,6 @@ describe('CodersService.listRuns', () => {
           id: 'run-2',
           intent: 'Test task 2',
           projectDirectory: '/project2',
-          orchestrationVersion: 12,
           status: 'running',
           createdAt: '2024-01-01T00:00:00.000Z',
           finishedAt: null,

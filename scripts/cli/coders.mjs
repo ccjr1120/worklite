@@ -31,11 +31,10 @@ export function pollCoderDetail(client, onUpdate, { signal, interval = 2000, onE
     if (stopped || !selected || signal?.aborted) return Promise.resolve();
     if (pending) return pending;
     const coder = selected, current = controller;
-    const path = coder.kind === 'project_task' ? `/chat/project-tasks/${encodeURIComponent(coder.id)}?activities=full`
-      : coder.agentId ? `/agents/${encodeURIComponent(coder.agentId)}/history/${encodeURIComponent(coder.id)}` : null;
+    const path = coder.agentId ? `/agents/${encodeURIComponent(coder.agentId)}/history/${encodeURIComponent(coder.id)}` : null;
     if (!path) return Promise.resolve();
     const request = client.request(path, { signal: AbortSignal.any([current.signal, ...(signal ? [signal] : [])]) })
-      .then((detail) => { if (!stopped && !current.signal.aborted && !signal?.aborted) onUpdate(coder.id, detail, coder.kind); })
+      .then((detail) => { if (!stopped && !current.signal.aborted && !signal?.aborted) onUpdate(coder.id, detail); })
       .catch((error) => { if (!stopped && !current.signal.aborted && !signal?.aborted) onError(coder.id, error); })
       .finally(() => { if (pending === request) pending = undefined; });
     pending = request;
@@ -44,7 +43,7 @@ export function pollCoderDetail(client, onUpdate, { signal, interval = 2000, onE
   const timer = setInterval(() => { void refresh(); }, interval); timer.unref?.();
   return {
     select(coder) {
-      if (stopped || (selected?.id === coder?.id && selected?.kind === coder?.kind && selected?.agentId === coder?.agentId)) return;
+      if (stopped || (selected?.id === coder?.id && selected?.agentId === coder?.agentId)) return;
       controller?.abort(); selected = coder; controller = new AbortController(); pending = undefined;
       void refresh();
     },

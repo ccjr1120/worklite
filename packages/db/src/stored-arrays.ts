@@ -2,7 +2,6 @@ import type BetterSqlite3 from 'better-sqlite3';
 import { getTableColumns, is, SQL, sql } from 'drizzle-orm';
 import {
   agentExecutions,
-  chatProjectTasks,
   type StoredAgentModelMessage,
   type StoredAgentDisplayMessage,
 } from './schema';
@@ -15,7 +14,6 @@ export function installStoredArrayStorage(client: BetterSqlite3.Database): void 
   for (const [table, column, kind] of [
     ['agent_executions', 'model_messages', 'model'],
     ['agent_executions', 'display_messages', 'display'],
-    ['chat_codex_tasks', 'activities', 'activity'],
   ]) {
     if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
       continue;
@@ -52,14 +50,11 @@ export function arrayTriggerSql(table: string, column: string, kind: string): st
 }
 
 export function storedArray<T>(
-  owner: typeof agentExecutions.id | typeof chatProjectTasks.id,
-  legacy:
-    | typeof agentExecutions.modelMessages
-    | typeof agentExecutions.displayMessages
-    | typeof chatProjectTasks.activities,
-  kind: 'model' | 'display' | 'activity',
+  owner: typeof agentExecutions.id,
+  inline: typeof agentExecutions.modelMessages | typeof agentExecutions.displayMessages,
+  kind: 'model' | 'display',
 ) {
-  return sql<string>`case when ${legacy} <> '[]' then ${legacy} else coalesce((select json_group_array(json(value)) from (select value from stored_json_items where owner_id = ${owner} and kind = ${kind} order by position)), '[]') end`.mapWith(
+  return sql<string>`case when ${inline} <> '[]' then ${inline} else coalesce((select json_group_array(json(value)) from (select value from stored_json_items where owner_id = ${owner} and kind = ${kind} order by position)), '[]') end`.mapWith(
     (value): T[] => JSON.parse(value),
   );
 }
@@ -77,14 +72,6 @@ export const agentExecutionColumns = {
   ...getTableColumns(agentExecutions),
   modelMessages: modelMessagesColumn,
   displayMessages: displayMessagesColumn,
-};
-export const projectTaskColumns = {
-  ...getTableColumns(chatProjectTasks),
-  activities: storedArray<Record<string, unknown>>(
-    chatProjectTasks.id,
-    chatProjectTasks.activities,
-    'activity',
-  ),
 };
 
 export function executionUpdates<
@@ -107,9 +94,6 @@ export function executionUpdates<
     modelMessages?: ReturnType<typeof sql>;
     displayMessages?: ReturnType<typeof sql>;
   };
-}
-export function activityValue(_id: string, values: unknown[]) {
-  return sql`${JSON.stringify({ $replace: values })}`;
 }
 
 export function appendExecutionMessages(

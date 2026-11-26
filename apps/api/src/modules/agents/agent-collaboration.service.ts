@@ -191,7 +191,6 @@ export class AgentCollaborationService {
       owner.modelMessages = messages;
     }
     let persistedOwnerState = encodeMessageState(owner.modelMessages);
-    const catalog = agentFiles(this.db);
     const captured = owner.definitionSnapshot ?? this.captureDefinitions(workspaceId, agentId);
     if (!owner.definitionSnapshot) this.db.update(agentExecutions).set({ definitionSnapshot: captured }).where(eq(agentExecutions.id, executionId)).run();
     const directory = new Map(captured.map((snapshot) => [snapshot.agent.id, snapshot]));
@@ -412,7 +411,7 @@ export class AgentCollaborationService {
       const children = config?.subAgentIds ?? [];
       const capabilityList = config?.capabilities ?? [];
       const skillCalls: SkillScriptCallRecord[] = [];
-      const requiredSkills = catalog ? requiredSkillIds : await this.resources.resolveSkillIds(workspaceId, requiredSkillIds);
+      const requiredSkills = requiredSkillIds;
       const privateTools = config?.privateTools ?? [];
       const tools = [SEND_CHAT_MESSAGE_TOOL, ...RESULT_TOOLS, ...privateTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ...(children.length ? assignedSubAgentTools(children) : []), ...(capabilityList.length ? [CAPABILITY_TOOL] : [])];
       if (requiredSkills.some((skillId) => !invocationSkills.some((skill) => skill.id === skillId))) throw new BadRequestException('A required Skill is not assigned to this Agent.');

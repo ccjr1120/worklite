@@ -44,7 +44,6 @@ beforeEach(async () => {
   const agentExecutions = {
     assertPublicAgentModel,
     executeWorkflowAgent,
-    resolveWorkflowSkillIds: vi.fn(async (_workspaceId: string, ids: string[]) => ids),
   } as unknown as AgentExecutionsService;
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal', name: 'Personal' }) } as unknown as WorkspaceService;
   service = new RunsService(
@@ -295,7 +294,7 @@ describe('RunsService node rerun', () => {
     expect(await db.select().from(workflowNodeRuns)).toHaveLength(3);
   });
 
-  it('preserves the legacy in-place failed-node retry behavior', async () => {
+  it('retries a failed node in place', async () => {
     seedFixture({ workflowDefinition: definition([agentNode()]), runStatus: 'failed', targetStatus: 'failed' });
     const result = await service.retryNode(request, 'personal', RUN_ID, 'nr_target');
     expect(result.nodeRuns).toHaveLength(1);

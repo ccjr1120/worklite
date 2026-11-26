@@ -1091,11 +1091,11 @@ export class OpenTuiTerminal extends ChatPane {
     if (this.closed || this.selectedAgentId !== id) return;
     this.coderDetailError = true; this.updateAgentSelection();
   }
-  setCoderDetail(id, detail, kind = 'execution') {
+  setCoderDetail(id, detail) {
     if (this.closed || this.selectedAgentId !== id) return;
     const first = !this.coderDetail;
     this.coderDetail = detail; this.coderDetailError = false;
-    const entries = coderTranscript(detail, kind), ids = new Set(entries.map((entry) => entry.id));
+    const entries = coderTranscript(detail), ids = new Set(entries.map((entry) => entry.id));
     for (const [id, row] of this.coderEntryRows) {
       if (ids.has(id)) continue;
       this.agentDetailScroll.remove(row.box); row.box.destroyRecursively(); this.coderEntryRows.delete(id);

@@ -2,14 +2,13 @@
 
 ## 现状与实现
 
-此前 `scripts/cli/agents.mjs` 从当前会话快照的 `toolCalls` 提取独立 Agent invocation 和旧项目任务。`Conversation.pollActivity` 只在当前会话存在活动任务时每两秒读取该会话；切换/清空时 `OpenTuiTerminal.resetConversation` 清除侧栏，所以其他会话的执行不可见。
+此前 `scripts/cli/agents.mjs` 从当前会话快照的 `toolCalls` 提取独立 Agent invocation。`Conversation.pollActivity` 只在当前会话存在活动任务时每两秒读取该会话；切换/清空时 `OpenTuiTerminal.resetConversation` 清除侧栏，所以其他会话的执行不可见。
 
-现在复用既有 Agent execution、项目任务和 Chat 投递机制，没有新增任务注册表或数据库表：
+现在复用既有 Agent execution 和 Chat 投递机制，没有新增任务注册表或数据库表：
 
-- `GET /api/chat/coders`：返回当前工作区的独立 Agent executions 和旧项目任务，包含名称、任务、状态、当前工具活动、所属会话 ID/标题；不包含 Chat 自身。CLI 启动即读，此后每两秒串行刷新，不依赖当前会话或 SSE。
-- `POST /api/chat/coders/:id/transfer`：请求体 `{ kind: "execution" | "project_task", conversationId, expectedConversationId }`。事务内校验工作区、目标为未结束的 Chat、执行仍在运行、原归属与预期一致；相同目标重试不重复写转交记录。
+- `GET /api/chat/coders`：返回当前工作区的独立 Agent executions，包含名称、任务、状态、当前工具活动、所属会话 ID/标题；不包含 Chat 自身。CLI 启动即读，此后每两秒串行刷新，不依赖当前会话或 SSE。
+- `POST /api/chat/coders/:id/transfer`：请求体 `{ kind: "execution", conversationId, expectedConversationId }`。事务内校验工作区、目标为未结束的 Chat、执行仍在运行、原归属与预期一致；相同目标重试不重复写转交记录。
 - Agent 更新 `agent_executions.conversation_id` 和 `chat_agent.dispatched` 审计绑定的 `conversationId`。绑定的 `dispatchConversationId` 保留派发来源，避免旧调用在回执尚未保存时重放并启动重复执行；独立启动的 Agent 首次绑定时保留已有 native invocation ID。
-- 旧项目任务更新 `chat_codex_tasks.execution_id`，移除原会话与目标会话的旧订阅。后台回调及投递事务读取最新归属，已失效的订阅定时器退出。
 - 每次真正投递时读取当前归属，因此转交前排队、转交后提交的输出也进入目标会话。进度合并限定在同一目标会话，避免覆盖原会话旧消息。
 - 历史消息和派发调用留在原会话，原调用不再携带转出 execution 的实时 invocation 状态。不插入额外转出/转入消息；仅记录 `chat_coder.transferred` 审计。执行不重启，不改模型上下文或运行时会话。
 

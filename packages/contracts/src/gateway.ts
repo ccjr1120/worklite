@@ -82,7 +82,6 @@ export type GatewayTimeRange = {
  */
 export const GATEWAY_SURFACES = [
   'chat',
-  'chat_project_task',
   'chat_investigation',
   'agent',
   'workflow',
@@ -110,7 +109,6 @@ export type GatewayAttributionFilters = {
   agentRunId?: string;
   /** Owning execution id; includes all its Agent invocations and executors. */
   agentExecutionId?: string;
-  projectTaskId?: string;
   executor?: string;
   coderId?: string;
   /** One Coder Run id, or a comma-separated list of ids. */
@@ -207,12 +205,6 @@ export type PortkeyGatewayModelList = {
   data: PortkeyGatewayModel[];
 };
 
-/**
- * The coarse label that predates surfaces. It is kept so readers and filters built on
- * it keep working; `surface` on the same record carries the detail it cannot express.
- */
-export type GatewayRequestLogSource = 'chat' | 'agent' | 'workflow' | 'coder' | 'provider_test' | 'external' | 'proxy';
-
 export type GatewayRequestLogStatusClass = 'success' | 'client_error' | 'server_error';
 
 export type GatewayRequestLogListItem = {
@@ -224,12 +216,10 @@ export type GatewayRequestLogListItem = {
   status: number;
   durationMs: number;
   streaming: boolean;
-  source: GatewayRequestLogSource | null;
   surface: GatewaySurface;
   conversationId: string | null;
   agentRunId?: string | null;
   agentExecutionId?: string | null;
-  projectTaskId: string | null;
   executor: string | null;
   workflowId: string | null;
   workflowRunId: string | null;

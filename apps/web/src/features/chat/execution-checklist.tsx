@@ -15,16 +15,16 @@ export function ExecutionChecklist({ steps }: { steps: AgentPlanStep[] }) {
   </ul>;
 }
 
-// Older snapshots used emoji markers. Keep them readable without showing emoji in the UI.
+// Progress text in `- [x]` / `- [~]` / `- [ ]` form renders as a checklist.
 export function parseChecklistProgress(text: string): AgentPlanStep[] | null {
   const lines = text.split(/\r?\n/).filter((line) => line.trim());
   if (!lines.length) return null;
   const steps: AgentPlanStep[] = [];
   for (const line of lines) {
-    const match = line.match(/^\s*(?:- \[([ xX~])\]|(✅|🔄|○))\s+(.+?)\s*$/);
+    const match = line.match(/^\s*- \[([ xX~])\]\s+(.+?)\s*$/);
     if (!match) return null;
-    const marker = match[1]?.toLowerCase() ?? match[2];
-    steps.push({ step: match[3]!, status: marker === 'x' || marker === '✅' ? 'completed' : marker === '~' || marker === '🔄' ? 'in_progress' : 'pending' });
+    const marker = match[1]!.toLowerCase();
+    steps.push({ step: match[2]!, status: marker === 'x' ? 'completed' : marker === '~' ? 'in_progress' : 'pending' });
   }
   return steps;
 }

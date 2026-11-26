@@ -6,7 +6,7 @@
 
 这次迁移以 SDK 的公开 API 为边界设计，不以复刻当前 CLI 参数、控制协议或命令执行记录为目标。Claude Agent SDK 仍会运行其提供的 Claude Code binary；目标是移除 WorkLite 对该进程协议的自行实现。
 
-适用范围是通过 Claude 执行的 Chat 项目任务和 Coder 角色任务。Codex 执行器继续使用自己的执行方式。产品界面只展示用户明确要求的信息，本方案不增加任务卡片或执行记录的展示字段。
+适用范围是通过 Claude 执行的 Coder 角色任务和引擎 Agent。Codex 执行器继续使用自己的执行方式。产品界面只展示用户明确要求的信息，本方案不增加任务卡片或执行记录的展示字段。
 
 ## 现状与需要改变的边界
 
@@ -17,7 +17,7 @@
 ## 目标架构
 
 ```text
-Chat 项目任务 / Coder 任务
+Coder 任务 / 引擎 Agent
         ↓
 ProjectExecutorService：准备工作目录和任务资源
         ↓
@@ -37,7 +37,7 @@ WorkLite Gateway / MCP servers / 项目文件
 5. 使用 SDK 的本地 `plugins` 配置加载任务选定的 Skill 包。项目和用户的 Claude 配置来源应显式指定为 `user`、`project`、`local`，使运行环境可预测；项目指令、用户配置与任务资源的合并顺序在实施时固定并验证。
 6. Gateway 模型通过 SDK 的 `settings` 设置 `ANTHROPIC_BASE_URL` 和认证值，通过 `env` 注入请求归属头。传入 `env` 时保留所需的继承环境。继续校验所选 Gateway 模型支持 `anthropic/messages`。
 7. 显式设置 `permissionMode: 'bypassPermissions'` 和 `allowDangerouslySkipPermissions: true`，与当前直接执行授权一致；`canUseTool` 专门处理到达应用的提问或权限请求。明确的拒绝规则和选定 MCP 工具限制仍须生效。
-8. Chat 项目任务设置 `persistSession: false`；Coder 任务保留原生会话文件供历史查询，但新任务尝试不自动恢复旧会话。普通 Agent 通过下述运行时中间层显式持久化和恢复会话。
+8. Coder 任务保留原生会话文件供历史查询，但新任务尝试不自动恢复旧会话。普通 Agent 通过下述运行时中间层显式持久化和恢复会话。
 
 ## 生命周期与用户提问
 
@@ -62,7 +62,7 @@ SDK session 是进程内状态，API 重启后不能继续等待原回调。启�
 1. 增加并固定 SDK 依赖；确认本地开发、生产安装及 Alpine 镜像均包含匹配架构和 libc 的 SDK binary。
 2. 实现 SDK 执行器及清晰的 session 生命周期：创建、消息消费、等待提问、回答、取消、关闭和失败。使用 SDK 类型处理消息与权限回调。
 3. 将 Gateway、归属头、MCP、Skill、工作目录、系统提示和图片/参考资料接入 SDK。按任务捕获资源配置，避免运行期间配置变化影响已启动任务。
-4. 调整 Chat 项目任务和 Coder 任务的提问、答案、取消和服务重启处理，使它们使用存活 session；移除仅为旧 CLI 提问恢复设计的重跑分支。
+4. 调整 Coder 任务的提问、答案、取消和服务重启处理，使其使用存活 session。
 5. 将任务活动与执行记录从 Claude 的命令执行 ID 解耦，保留用户已有历史记录的读取能力。
 6. 移除手写 stream-json 控制协议、临时 CLI 参数文件、Claude 可执行命令插件配置及无效契约；同步更新内置说明和部署文档。
 7. 完成下述验证后再切换运行。更新部署时应停止或标记受影响的活跃任务，避免重复执行。

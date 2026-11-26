@@ -22,12 +22,6 @@ export const agentsSkill: PlatformSkillModule = {
 
   ],
   files: [
-    ['scripts/refresh-agent-action.mjs', `#!/usr/bin/env node
-import { call, exactKeys, input, print, requiredString } from './lib.mjs';
-const raw = input(); exactKeys(raw, ['actionId']);
-const data = await call('/agent-actions/' + encodeURIComponent(requiredString(raw.actionId, 'actionId', 240)) + '/refresh', { method: 'POST', body: {} });
-print({ worklite: { type: 'snapshot' }, data });
-`],
     ['scripts/create-agent.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print } from './lib.mjs';
 const raw = input(); exactKeys(raw, ['parentAgentId', 'name', 'responsibility', 'systemPrompt', 'runtime', 'providerId', 'model', 'collaboration', 'skillIds', 'mcpServerIds']);

@@ -69,13 +69,4 @@ describe('Chat suggestion rules', () => {
     expect(done.candidates[0]?.id).toBe('all:overview');
     expect(done.candidates.some((candidate) => candidate.id.endsWith(':progress'))).toBe(false);
   });
-  it('includes project tasks and their final results without using tool receipt status', () => {
-    const projectCall = { id: 'receipt', status: 'completed', projectTask: {
-      id: 'project', goal: '完成发布验证', status: 'succeeded', result: '测试通过，尚未发布', error: null,
-    } } as AgentToolCallView;
-    const context = chatSuggestionContext(execution([projectCall]));
-    expect(context.tasks[0]).toMatchObject({ runId: 'project', status: 'completed', result: '测试通过，尚未发布' });
-    expect(context.candidates[0]?.id).toBe('project:result');
-    expect(chatSuggestionContext(execution([{ ...projectCall, projectTask: { ...projectCall.projectTask!, result: '所有验证已通过' } }])).contextVersion).not.toBe(context.contextVersion);
-  });
 });

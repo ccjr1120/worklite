@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { readFileSync } from 'node:fs';
 import { CHAT_AGENT_ID, type AgentExecutionEvent } from '@worklite/contracts';
-import { agents, agentExecutions, agentExecutionEvents, agentToolCalls, auditLogs, chatBackgroundTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, agentExecutions, agentExecutionEvents, agentToolCalls, auditLogs, chatBackgroundTasks, createDb, initializeDatabase, type Database, chatConversationSessions } from '@worklite/db';
 import { compactChatBackgroundProgress, readChatBackgroundProgress } from './chat-background-tasks';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { AgentExecutionsService } from './agent-executions.service';
@@ -90,10 +90,11 @@ describe('Chat background task lifecycle', () => {
 
   it('stores task-bound progress across reports and serves the owner’s status after a transfer', async () => {
     db.insert(agents).values({ id: 'worker_agent', workspaceId, name: 'Worker', kind: 'custom', responsibility: 'Verify changes', model: 'model' }).run();
+    db.insert(chatConversationSessions).values([{ id: 'chat_source', workspaceId }, { id: 'chat_target', workspaceId }]).run();
     db.insert(agentExecutions).values([
       { id: 'chat_source', workspaceId, agentId: CHAT_AGENT_ID, status: 'completed', modelMessages: [{ role: 'user', content: 'private context' }] },
       { id: 'chat_target', workspaceId, agentId: CHAT_AGENT_ID, status: 'completed' },
-      { id: 'aex_worker', workspaceId, agentId: 'worker_agent', status: 'running' },
+      { id: 'aex_worker', workspaceId, agentId: 'worker_agent', conversationId: 'chat_source', status: 'running' },
     ]).run();
     db.insert(auditLogs).values({ id: 'binding', workspaceId, action: 'chat_agent.dispatched', resource: 'aex_worker',
       metadata: { conversationId: 'chat_source', invocationId: 'air_worker' } }).run();
@@ -122,7 +123,7 @@ describe('Chat background task lifecycle', () => {
     db.$client.exec(readFileSync('packages/db/drizzle/0090_chat_task_progress.sql', 'utf8'));
     expect((await conversations.backgroundProgress(request, 'chat_source', 'aex_worker')).items).toEqual(before.items);
 
-    await executions.transferCoder(request, 'personal', 'aex_worker', { kind: 'execution', expectedConversationId: null, conversationId: 'chat_target' });
+    await executions.transferCoder(request, 'personal', 'aex_worker', { kind: 'execution', expectedConversationId: 'chat_source', conversationId: 'chat_target' });
     expect((await conversations.backgroundProgress(request, 'chat_source')).items).toEqual([]);
     db.update(agentExecutions).set({ status: 'failed' }).where(eq(agentExecutions.id, 'aex_worker')).run();
     expect((await conversations.backgroundProgress(request, 'chat_target', 'aex_worker')).items).toEqual([

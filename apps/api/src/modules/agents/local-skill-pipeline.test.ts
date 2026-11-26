@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
-import { mkdir, mkdtemp, rm, stat, writeFile, readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { agents, agentSkills, agentExecutions, chatConfigurations, skills, coders, platformSkillPackageFiles, platformSkillPackages, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, agentSkills, chatConfigurations, skills, coders, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
 import { AgentTeamConfigurationService } from '../coders/coder-configuration.service';
 import { IsolatedAgentInvocationService } from './isolated-agent-invocation.service';
-import { WORKLITE_MODULE_SKILL_NAMES } from '@worklite/contracts';
 import { localSkillId } from '../skills/local-skill-source';
 
 // Local directory Skills enter the same skills/skill_files rows as imported
@@ -207,33 +206,6 @@ describe('Local directory Skill pipeline', () => {
     }
     const readable = await resources.skill({} as Request, 'personal', localSkillId('workspace_personal', 'dino-account'));
     expect(readable.files.find((file) => file.path === 'references/commands.md')?.content).toBe('Updated instructions');
-  });
-
-  it('migrates the aggregate on disk, retains old snapshots and aliases, and installs modules idempotently', async () => {
-    const { resources } = await setup();
-    const legacyFiles = platformSkillPackageFiles();
-    for (const file of legacyFiles) {
-      const path = join(platformRoot!, 'worklite-platform', file.path);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, file.content);
-    }
-    const snapshot = { revision: 1, agent: { id: 'agt_system_helper_chat', providerId: null, model: '', systemPrompt: 'Chat' }, skills: [{ id: 'sk_worklite_platform', name: 'worklite-platform', instructions: 'Old captured instructions', files: legacyFiles }], mcpServers: [] };
-    db!.insert(agentExecutions).values({ id: 'old-snapshot', workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat', status: 'completed', capabilitySnapshot: snapshot }).run();
-    await resources.reconcileWorkspaceSkills('workspace_personal');
-    expect(await readdir(join(platformRoot!, 'worklite-platform'))).toEqual(['SKILL.md']);
-    for (const pkg of platformSkillPackages()) {
-      const manifest = await readFile(join(platformRoot!, pkg.name, 'scripts/tools.json'), 'utf8');
-      expect(manifest).toBe(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content);
-    }
-    expect(db!.select().from(skills).all().filter((skill) => (WORKLITE_MODULE_SKILL_NAMES as readonly string[]).includes(skill.name))).toHaveLength(WORKLITE_MODULE_SKILL_NAMES.length);
-    expect(db!.select().from(agentExecutions).get()!.capabilitySnapshot).toEqual(snapshot);
-    expect(await resources.resolveSkillIds('workspace_personal', ['sk_worklite_platform'])).toEqual([localSkillId('workspace_personal', 'worklite-platform', 'platform')]);
-    const agentManifestPath = join(platformRoot!, 'worklite-agents', 'scripts/tools.json');
-    const before = await stat(agentManifestPath);
-    await resources.reconcileWorkspaceSkills('workspace_personal');
-    expect((await stat(agentManifestPath)).mtimeMs).toBe(before.mtimeMs);
-    const visible = await resources.skills({} as Request, 'personal');
-    expect(visible.some((skill) => (WORKLITE_MODULE_SKILL_NAMES as readonly string[]).includes(skill.name))).toBe(false);
   });
 
   it('keeps protected modules under user-root collisions and reserves module names and directories', async () => {

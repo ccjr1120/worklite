@@ -120,7 +120,7 @@ export class ChatConversationsService {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     const { conversation, execution, submissions } = await this.get(request, id, overview);
     if (overview) return {
-      conversation, execution: execution ? { ...execution, messages: [], toolCalls: [], plan: [], queuedMessages: [] } : null,
+      conversation, execution: execution ? { ...execution, messages: [], toolCalls: [], queuedMessages: [] } : null,
       submissions: [], receipts: [], receiptsTotal: 0, events: [], deliveries: [],
     };
     const receipts = conversation.executionId ? channelReceipts(this.db, workspace.id, conversation.executionId, { limit: RECORD_RECEIPT_LIMIT }).reverse() : [];
