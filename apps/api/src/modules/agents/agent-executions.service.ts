@@ -13,7 +13,7 @@ import { ASK_QUESTION_TOOL, SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
-import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, capturedChatRuleContents, CHAT_TOOL_PROMPT, CHAT_PLATFORM_TOOL, chatPlatformToolsPrompt, READ_CHAT_SKILL, chatSkillsPrompt } from './native-chat-tools';
+import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, capturedChatRuleContents, CHAT_TOOL_PROMPT, CHAT_PLATFORM_SKILL, chatPlatformSkillsPrompt, READ_CHAT_SKILL, chatSkillsPrompt } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -972,7 +972,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const isProtectedPlatformSkill = isProtectedPlatformSkillId(workspace.id, skill.id);
       if (agent.id === CHAT_AGENT_ID && !isProtectedPlatformSkill) return [];
       const typedTools = isProtectedPlatformSkill ? platformToolManifest(skill.files) : {};
-      return skill.files.filter((file) => file.path.startsWith('scripts/') && file.content.startsWith('#!')).map((file) => ({ skillId: skill.id, skillName: skill.name, path: file.path, tool: typedTools[file.path] }));
+      return executableSkillScripts(skill, typedTools);
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
@@ -984,7 +984,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
       ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, CHAT_AGENT_SKILL_TOOL, READ_BACKGROUND_PROGRESS, INVESTIGATE_CHAT,
-        ...(hostCommandTool ? [hostCommandTool] : []), ...(chatPlatformScripts.size ? [CHAT_PLATFORM_TOOL] : []), ...(userSkills.length ? [READ_CHAT_SKILL] : [])]
+        ...(hostCommandTool ? [hostCommandTool] : []), ...(chatPlatformScripts.size ? [CHAT_PLATFORM_SKILL] : []), ...(userSkills.length ? [READ_CHAT_SKILL] : [])]
       : [SEND_CHAT_MESSAGE_TOOL];
     const skillInstructions = agent.id === CHAT_AGENT_ID
       ? chatSkillsPrompt(userSkills)
@@ -996,7 +996,7 @@ export class AgentExecutionsService implements OnModuleInit {
       agent.systemPrompt.trim(),
       agent.id === CHAT_AGENT_ID ? CHAT_TOOL_PROMPT : '',
       agent.id === CHAT_AGENT_ID ? chatAgentSkillsPrompt(agentSkillCatalog) : '',
-      chatPlatformToolsPrompt([...chatPlatformScripts.values()].map((script) => script.tool)),
+      chatPlatformSkillsPrompt([...chatPlatformScripts.values()].map((script) => script.tool)),
       skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
@@ -1170,14 +1170,14 @@ export class AgentExecutionsService implements OnModuleInit {
                   : { ...modelCall, toolName: agentSkill.definition.name, input: agentSkill.input };
               }
             } catch (error) { toolInputError = error instanceof Error ? error.message : 'Invalid Agent Skill invocation.'; }
-          } else if (agent.id === CHAT_AGENT_ID && modelCall.toolName === CHAT_PLATFORM_TOOL.name) {
-            if (platformInputIssues(modelCall.input, CHAT_PLATFORM_TOOL.inputSchema).length) {
-              toolInputError = 'Use platform_tool with {name, input}; input is the original operation argument object.';
+          } else if (agent.id === CHAT_AGENT_ID && modelCall.toolName === CHAT_PLATFORM_SKILL.name) {
+            if (platformInputIssues(modelCall.input, CHAT_PLATFORM_SKILL.inputSchema).length) {
+              toolInputError = 'Use platform_skill with {name, input?}; input is the original Skill argument object.';
             } else {
-              const { name, input } = modelCall.input as { name: string; input: Record<string, unknown> };
+              const { name, input } = modelCall.input as { name: string; input?: Record<string, unknown> };
               const script = chatPlatformScripts.get(name);
-              if (!script) toolInputError = 'Select an available platform operation from the supplied list.';
-              else requestedCall = { ...modelCall, toolName: 'skill_script', modelToolName: script.tool.name, input, skillId: script.skillId, scriptPath: script.path, arguments: [JSON.stringify(input)] };
+              if (!script) toolInputError = 'Select an available platform Skill by its exact name.';
+              else if (input !== undefined) requestedCall = { ...modelCall, toolName: 'skill_script', modelToolName: script.tool.name, input, skillId: script.skillId, scriptPath: script.path, arguments: [JSON.stringify(input)] };
             }
           }
           const callId = `acall_${randomUUID()}`;
@@ -1377,7 +1377,7 @@ export class AgentExecutionsService implements OnModuleInit {
         if (agentId === CHAT_AGENT_ID) throw new BadRequestException('Chat asks with ask_question and writes its final reply directly as assistant text.');
         const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
         result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && (call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name || call.mcpToolName === READ_CHAT_SKILL.name)) {
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && [CHAT_AGENT_SKILL_TOOL.name, CHAT_PLATFORM_SKILL.name, READ_CHAT_SKILL.name].includes(call.mcpToolName ?? '')) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
         const capturedSkills = execution.capabilitySnapshot?.skills ?? (await this.requireExecutableAgent(workspaceId, agentId)).assignedSkills;
@@ -1389,14 +1389,22 @@ export class AgentExecutionsService implements OnModuleInit {
           result = { status: 'completed', output: skill.instructions, result: null, exitCode: null, commandExecutionId: null };
         } else {
           const platformSkills = capturedSkills.filter((skill) => isProtectedPlatformSkillId(workspaceId, skill.id));
-          const ruleContents = capturedChatRuleContents(platformSkills.flatMap((skill) => skill.files));
-          const definitions = platformSkills.flatMap((skill) => Object.entries(platformToolManifest(skill.files))
-            .filter(([path, tool]) => isChatAgentSkill(tool.name) && path.startsWith('scripts/') && skill.files.some((file) => file.path === path && file.content.startsWith('#!')))
-            .map(([, tool]) => tool));
+          const definitions = platformSkills.flatMap((skill) => executableSkillScripts(skill, platformToolManifest(skill.files))
+            .flatMap((script) => script.tool ? [script.tool] : []));
           // Calls with input are resolved at admission into the existing builtin/script path.
-          const resolved = resolveChatAgentSkill([...CHAT_AGENT_TOOLS, ...definitions], call.input, ruleContents);
-          if (!resolved.readOnly) throw new BadRequestException('Executable Agent Skill calls must pass normal tool admission.');
-          result = { status: 'completed', output: JSON.stringify(resolved.skill), result: null, exitCode: null, commandExecutionId: null };
+          if (call.mcpToolName === CHAT_PLATFORM_SKILL.name) {
+            const input = asRecord(call.input);
+            if (!input || Object.hasOwn(input, 'input')) throw new BadRequestException('Executable platform Skill calls must pass normal tool admission.');
+            const definition = definitions.reverse().find((tool) => tool.name === input.name && !isChatAgentSkill(tool.name));
+            if (!definition) throw new BadRequestException('This platform Skill is unavailable.');
+            const { name, description, inputSchema } = definition;
+            result = { status: 'completed', output: JSON.stringify({ name, description, inputSchema }), result: null, exitCode: null, commandExecutionId: null };
+          } else {
+            const ruleContents = capturedChatRuleContents(platformSkills.flatMap((skill) => skill.files));
+            const resolved = resolveChatAgentSkill([...CHAT_AGENT_TOOLS, ...definitions], call.input, ruleContents);
+            if (!resolved.readOnly) throw new BadRequestException('Executable Agent Skill calls must pass normal tool admission.');
+            result = { status: 'completed', output: JSON.stringify(resolved.skill), result: null, exitCode: null, commandExecutionId: null };
+          }
         }
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_BACKGROUND_PROGRESS.name) {
         if (platformInputIssues(call.input, READ_BACKGROUND_PROGRESS.inputSchema).length) throw new BadRequestException('Invalid background progress request.');
@@ -2408,6 +2416,14 @@ function cancelledChatModelStart(history: readonly StoredAgentModelMessage[], us
   const exact = chatModelUserIndex(history, first.id);
   if (exact >= 0) return exact;
   return -1;
+}
+
+function executableSkillScripts(
+  skill: { id: string; name: string; files: ReadonlyArray<{ path: string; content: string }> },
+  definitions: Readonly<Record<string, GatewayToolDefinition>>,
+) {
+  return skill.files.filter((file) => file.path.startsWith('scripts/') && file.content.startsWith('#!'))
+    .map((file) => ({ skillId: skill.id, skillName: skill.name, path: file.path, tool: definitions[file.path] }));
 }
 
 // The protected platform package keys script tools by script path and runtime tools by a non-script key.

@@ -56,27 +56,22 @@ export function resolveChatAgentSkill(catalog: readonly GatewayToolDefinition[],
   return { definition, skill, input: value.input, readOnly: !Object.hasOwn(value, 'input'), fields: platformInputIssues(value.input, definition.inputSchema) };
 }
 
-export const CHAT_PLATFORM_TOOL: GatewayToolDefinition = {
-  name: 'platform_tool',
-  description: 'Execute a named WorkLite platform operation with its original argument object. Use {} for operations with no arguments. Invalid input returns the contract for that operation.',
-  inputSchema: { type: 'object', additionalProperties: false, required: ['name', 'input'], properties: {
+export const CHAT_PLATFORM_SKILL: GatewayToolDefinition = {
+  name: 'platform_skill',
+  description: 'Use one WorkLite platform Skill by exact name. Include its original arguments in input to execute it (use {} for a Skill without arguments). Omit input to read that Skill’s full description and input contract without executing it.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['name'], properties: {
     name: { type: 'string', minLength: 1 },
     input: { type: 'object', additionalProperties: true },
   } },
 };
 
-export function chatPlatformToolsPrompt(tools: readonly GatewayToolDefinition[]): string {
-  if (!tools.length) return '';
-  const operations = tools.map(({ name, description, inputSchema }) => {
-    const required = new Set(Array.isArray(inputSchema.required) ? inputSchema.required : []);
-    const parameters = Object.keys(inputSchema.properties ?? {}).map((key) => required.has(key) ? key : key + '?');
-    const summary = description.split('. ', 1)[0].slice(0, 112);
-    return `${name}(${parameters.join(', ')}): ${summary}`;
-  });
-  return 'Platform operations for platform_tool (? marks optional arguments):\n' + operations.join('\n');
+export function chatPlatformSkillsPrompt(definitions: readonly GatewayToolDefinition[]): string {
+  if (!definitions.length) return '';
+  const skills = definitions.map(({ name, description }) => `${name}: ${description.split('. ', 1)[0].slice(0, 112)}`);
+  return 'Platform Skills (name and description only):\n' + skills.join('\n');
 }
 
-export const CHAT_TOOL_PROMPT = 'Use agent_skill for Agent operations. Use platform_tool for the listed platform operations and run_host_command for non-repository terminal work. Include a returned attachment markdown reference verbatim when sending files or images. Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Read task state via read_background_progress. If no update was pushed, report the recorded status alone. For execution records, token usage or logs call investigate_chat and include exact IDs. Continue the original instance for requested further work. Check actual effects before retrying an applied or uncertain write.';
+export const CHAT_TOOL_PROMPT = 'Use agent_skill for Agent operations, platform_skill for the listed platform Skills, and run_host_command for non-repository terminal work. Include a returned attachment markdown reference verbatim when sending files or images. Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Read task state via read_background_progress. If no update was pushed, report the recorded status alone. For execution records, token usage or logs call investigate_chat and include exact IDs. Continue the original instance for requested further work. Check actual effects before retrying an applied or uncertain write.';
 
 export const READ_CHAT_SKILL: GatewayToolDefinition = {
   name: 'read_skill',

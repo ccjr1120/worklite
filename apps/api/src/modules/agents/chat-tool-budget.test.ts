@@ -547,9 +547,9 @@ describe('native Chat tools', () => {
     expect(saved).toMatchObject({ skillId: agentSkill.id, skillName: 'worklite-agents', scriptPath: 'scripts/delete-agent.mjs', arguments: [JSON.stringify({ agentId: 'requested-agent' })] });
     expect(saved.packageFiles.some((file) => file.path === 'scripts/create-provider.mjs')).toBe(false);
     const first = gateway.generateAgentStep.mock.calls[0][0];
-    expect(names(first)).toEqual(expect.arrayContaining(['run_host_command', 'platform_tool']));
-    expect(first.systemPrompt).toContain('create_provider(');
-    expect(first.systemPrompt).toContain('save_memory(');
+    expect(names(first)).toEqual(expect.arrayContaining(['run_host_command', 'platform_skill']));
+    expect(first.systemPrompt).toContain('create_provider:');
+    expect(first.systemPrompt).toContain('save_memory:');
     for (const [request] of gateway.generateAgentStep.mock.calls) {
       expect(request.systemPrompt).not.toContain('Captured modular Agent rules.');
       expect(names(request)).not.toContain('delete_agent');
@@ -613,9 +613,9 @@ describe('native Chat tools', () => {
       expect(request.systemPrompt).toContain('selected-user-skill');
       expect(request.systemPrompt).toContain('Use for selected user tasks.');
       expect(request.systemPrompt).not.toContain(CHAT_RULES.delivery.content);
-      expect(names(request)).toContain('platform_tool');
+      expect(names(request)).toContain('platform_skill');
       expect(names(request)).not.toContain('upload_local_images');
-      expect(request.systemPrompt).toContain('upload_local_images(files)');
+      expect(request.systemPrompt).toContain('upload_local_images: Register existing local images');
     }
     const read = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read_selected_skill')).get()!;
     expect(read).toMatchObject({ status: 'completed', output: expect.stringContaining('Keep my selected Skill.') });
@@ -623,36 +623,54 @@ describe('native Chat tools', () => {
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('Keep my selected Skill.');
   });
 
-  it('runs a named platform operation using its captured contract and validates before executing', async () => {
+  it('advertises platform Skill metadata and reads one contract before validated execution', async () => {
     const { db, service } = await setup(0);
     const { skill, files } = capturePlatform(db);
     const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
-    const execute = vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
-      db.update(agentToolCalls).set({ status: 'completed', output: 'Registered requested image.' }).where(eq(agentToolCalls.id, String(args[5]))).run();
+    const executeToolCall = internal.executeToolCall.bind(internal);
+    const runScript = vi.fn();
+    vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
+      const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, String(args[5]))).get()!;
+      if (call.toolName !== 'skill_script') return executeToolCall(...args);
+      runScript(call.toolCallId);
+      db.update(agentToolCalls).set({ status: 'completed', output: 'Registered requested image.' }).where(eq(agentToolCalls.id, call.id)).run();
     });
     const image = { files: [{ path: '/tmp/screenshot.png', description: 'Screenshot' }] };
     gateway.generateAgentStep
-      .mockResolvedValueOnce(step('send_image', 'platform_tool', { name: 'upload_local_images', input: image }))
-      .mockResolvedValueOnce(step('invalid_image', 'platform_tool', { name: 'upload_local_images', input: {} }))
+      .mockResolvedValueOnce(step('read_contract', 'platform_skill', { name: 'upload_local_images' }))
+      .mockResolvedValueOnce(step('send_image', 'platform_skill', { name: 'upload_local_images', input: image }))
+      .mockResolvedValueOnce(step('invalid_image', 'platform_skill', { name: 'upload_local_images', input: {} }))
+      .mockResolvedValueOnce(step('unavailable_skill', 'platform_skill', { name: 'run_agent' }))
       .mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
-    expect(execute).toHaveBeenCalledOnce();
+    expect(runScript.mock.calls).toEqual([['send_image']]);
     const first = gateway.generateAgentStep.mock.calls[0][0];
-    expect(names(first)).toContain('platform_tool');
+    expect(names(first)).toContain('platform_skill');
     expect(names(first)).not.toContain('upload_local_images');
-    expect(first.systemPrompt).toContain('upload_local_images(files)');
+    expect(first.systemPrompt).toContain('upload_local_images: Register existing local images');
+    expect(first.systemPrompt).not.toContain('upload_local_images(');
+    expect(first.systemPrompt).not.toContain('Existing absolute image path on the API host');
     const manifest = JSON.parse(files.find((file) => file.path === 'scripts/tools.json')!.content);
     expect(first.systemPrompt.length).toBeLessThan(JSON.stringify(Object.values(manifest)).length / 3);
+    const read = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read_contract')).get()!;
+    expect(read).toMatchObject({ status: 'completed', scriptPath: null, commandExecutionId: null });
+    expect(JSON.parse(read.output)).toEqual(manifest['scripts/upload-local-images.mjs']);
     const saved = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'send_image')).get()!;
     expect(saved).toMatchObject({ skillId: skill.id, scriptPath: 'scripts/upload-local-images.mjs', input: image, status: 'completed' });
     const failed = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'invalid_image')).get()!;
     expect(failed).toMatchObject({ status: 'failed', commandExecutionId: null, resultAppended: true });
     expect(JSON.parse(failed.output)).toMatchObject({ code: 'PLATFORM_INPUT_INVALID', fields: [{ path: '$.files', rule: 'required' }] });
-    const next = gateway.generateAgentStep.mock.calls[2][0];
+    const unavailable = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'unavailable_skill')).get()!;
+    expect(unavailable).toMatchObject({ status: 'failed', commandExecutionId: null });
+    expect(unavailable.output).toContain('available platform Skill');
+    const next = gateway.generateAgentStep.mock.calls[3][0];
     expect(JSON.stringify(next.messages)).toContain('Expected input for this tool');
     const results = next.messages.flatMap((message: { role: string; content: unknown[] }) => message.role === 'tool' ? message.content : []);
-    expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ toolCallId: 'send_image', toolName: 'platform_tool' })]));
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ toolCallId: 'read_contract', toolName: 'platform_skill' }),
+      expect.objectContaining({ toolCallId: 'send_image', toolName: 'platform_skill' }),
+    ]));
   });
 
   it.each([
@@ -806,9 +824,9 @@ describe('native Chat tools', () => {
       expect(request.systemPrompt).not.toContain('Captured Agent operation rules.');
       expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
       expect(names(request)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
-      expect(names(request)).toContain('platform_tool');
+      expect(names(request)).toContain('platform_skill');
       expect(names(request)).not.toContain('upload_local_images');
-      expect(request.systemPrompt).toContain('upload_local_images(files)');
+      expect(request.systemPrompt).toContain('upload_local_images: Register existing local images');
     }
     expect(db.select().from(agentToolCalls).all()).toEqual([]);
   });
