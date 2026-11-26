@@ -138,7 +138,7 @@ describe('Chat tool execution', () => {
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: Array<{ name: string; description: string }> };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
-    expect(request.systemPrompt).toContain('search_memories');
+    expect(request.systemPrompt).not.toContain('search_memories');
     expect(request.systemPrompt).toContain('Agent operation Skills (agent_skill)');
     expect(request.systemPrompt).not.toContain('inputSchema');
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(CORE_CHAT_TOOLS);
@@ -549,7 +549,10 @@ describe('native Chat tools', () => {
     const first = gateway.generateAgentStep.mock.calls[0][0];
     expect(names(first)).toEqual(expect.arrayContaining(['run_host_command', 'platform_skill']));
     expect(first.systemPrompt).toContain('create_provider:');
-    expect(first.systemPrompt).toContain('save_memory:');
+    expect(first.systemPrompt).toContain('search_memories: Search saved facts and preferences by keyword');
+    expect(first.systemPrompt).toContain('list_memories: Read one saved memory or list all only on request');
+    expect(first.systemPrompt).toContain('save_memory: Save a durable user-stated preference, fact or correction');
+    expect(first.systemPrompt).not.toMatch(/read_background_progress|investigate_chat|ask_question/);
     for (const [request] of gateway.generateAgentStep.mock.calls) {
       expect(request.systemPrompt).not.toContain('Captured modular Agent rules.');
       expect(names(request)).not.toContain('delete_agent');

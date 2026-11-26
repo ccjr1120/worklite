@@ -214,7 +214,6 @@ describe('Chat', () => {
     expect(snapshot.agent.systemPrompt).toBe('Single configured prompt.');
     expect(snapshot.agent).not.toHaveProperty('runtime');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('Single configured prompt.');
-    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('search_memories');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).not.toContain('Memory must not be injected.');
   });
 

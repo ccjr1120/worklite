@@ -1,7 +1,7 @@
 import { CHAT_RULES } from '@worklite/db';
 import { describe, expect, it } from 'vitest';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
-import { chatAgentSkillCatalog, chatAgentSkillsPrompt, resolveChatAgentSkill, capturedChatRuleContents, CHAT_TOOL_PROMPT, chatSkillsPrompt } from './native-chat-tools';
+import { chatAgentSkillCatalog, chatAgentSkillsPrompt, resolveChatAgentSkill, capturedChatRuleContents, chatSkillsPrompt } from './native-chat-tools';
 
 const tool = (name: string): GatewayToolDefinition => ({ name, description: 'Exact tool contract.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } });
 const catalog = ['query_platform', 'run_agent'].map(tool);
@@ -26,13 +26,11 @@ describe('native Chat Skills', () => {
     expect(result.fields).toEqual([]);
     expect(result.skill.instructions).toContain(CHAT_RULES.agents.content);
   });
-  it('keeps operational rules out of the resident prompt and reads captured references on demand', () => {
+  it('reads captured operational references on demand', () => {
     const rules = capturedChatRuleContents([
       { path: 'references/chat-rules/agents.md', content: 'Captured Agent rules.' },
       { path: 'scripts/ignored.md', content: 'Not a rule.' },
     ]);
-    expect(CHAT_TOOL_PROMPT.length).toBeLessThan(700);
-    for (const rule of Object.values(CHAT_RULES)) expect(CHAT_TOOL_PROMPT).not.toContain(rule.content);
     const result = resolveChatAgentSkill(catalog, { name: 'run_agent' }, rules);
     expect(result.readOnly).toBe(true);
     expect(result.skill.instructions).toContain('Captured Agent rules.');

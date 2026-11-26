@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { createDb, initializeDatabase, type Database } from '@worklite/db';
-import { buildChatMemoriesPrompt, CHAT_MEMORY_CONTENT_MAX_CHARS, CHAT_MEMORY_MAX_COUNT, ChatMemoriesService } from './chat-memories.service';
+import { CHAT_MEMORY_CONTENT_MAX_CHARS, CHAT_MEMORY_MAX_COUNT, ChatMemoriesService } from './chat-memories.service';
 
 let db: Database | undefined;
 
@@ -91,13 +91,7 @@ describe('ChatMemoriesService', () => {
   });
 });
 
-describe('memory prompt policy', () => {
-  it('contains search guidance without injecting memory contents or an id catalog', () => {
-    const prompt = buildChatMemoriesPrompt([{ id: 'private-id', content: 'private rule content', category: 'rule' }]);
-    expect(prompt).toContain('search_memories');
-    expect(prompt).not.toContain('private-id');
-    expect(prompt).not.toContain('private rule content');
-  });
+describe('memory search', () => {
   it('searches all categories with literal, case-insensitive keywords and bounded results', async () => {
     const memories = await service();
     const found = await memories.save('workspace_personal', { content: 'WorkLite 使用 pnpm，不扫描 company/*', category: 'rule' });

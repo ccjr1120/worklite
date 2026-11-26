@@ -16,11 +16,11 @@ const modelTool = (name: string, description: string, properties: Record<string,
 });
 
 export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
-  'Read latest pushed progress and platform status for background tasks. Use for routine status and follow-up. Defaults to this conversation; select an exact cbt_, aex_ or air_ task id when known.',
+  'Read pushed background task progress. Report recorded status if no update exists. Defaults to this conversation. Select an exact cbt_, aex_ or air_ task id when known.',
   { conversationId: identifier, taskId: identifier });
 
 export const INVESTIGATE_CHAT = modelTool('investigate_chat',
-  'Delegate any read of Agent execution records, failures, token usage, Gateway statistics or request logs, platform tool failures or workspace inventory to a private read-only sub-agent. Returns only a short summary with relevant IDs and limitations. Use read_background_progress for task status.',
+  'Delegate any read of Agent execution records, failures, token usage, Gateway statistics or request logs, platform tool failures or workspace inventory to a private read-only sub-agent. Include exact IDs when known. Returns a short summary. Use read_background_progress for task status.',
   { question: { type: 'string', minLength: 1, maxLength: 3000 } }, ['question']);
 
 const TOOLS = [

@@ -11,9 +11,8 @@ import { ChatMessageChannelService } from './chat-message-channel.service';
 import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
 import { ASK_QUESTION_TOOL, SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
-import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
-import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, capturedChatRuleContents, CHAT_TOOL_PROMPT, CHAT_PLATFORM_SKILL, chatPlatformSkillsPrompt, READ_CHAT_SKILL, chatSkillsPrompt } from './native-chat-tools';
+import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, capturedChatRuleContents, CHAT_PLATFORM_SKILL, chatPlatformSkillsPrompt, READ_CHAT_SKILL, chatSkillsPrompt } from './native-chat-tools';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -992,9 +991,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const scriptList = availableSkillScripts.filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
       agent.id === CHAT_AGENT_ID ? CHAT_REPLY_POLICY : chatDeliveryPolicy(assignedSkills),
-      agent.id === CHAT_AGENT_ID ? buildChatMemoriesPrompt() : '',
       agent.systemPrompt.trim(),
-      agent.id === CHAT_AGENT_ID ? CHAT_TOOL_PROMPT : '',
       agent.id === CHAT_AGENT_ID ? chatAgentSkillsPrompt(agentSkillCatalog) : '',
       chatPlatformSkillsPrompt([...chatPlatformScripts.values()].map((script) => script.tool)),
       skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',

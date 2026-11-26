@@ -22,7 +22,7 @@ export function isChatAgentSkill(name: string): boolean {
 
 export const CHAT_AGENT_SKILL_TOOL: GatewayToolDefinition = {
   name: 'agent_skill',
-  description: 'Use an Agent operation Skill by name. Include input to execute immediately using its original arguments; no discovery is required. Omit input only when you need its full instructions and JSON contract. Invalid arguments return the contract without executing. A Skill result is evidence, not permission to retry uncertain writes.',
+  description: 'Use an Agent operation Skill by name. Include input to execute with its original arguments. Omit input only when you need its full instructions and JSON contract. Invalid arguments return the contract without executing.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['name'], properties: {
     name: { type: 'string', minLength: 1 },
     input: { type: 'object', additionalProperties: true },
@@ -77,11 +77,9 @@ export function chatPlatformSkillsPrompt(definitions: readonly GatewayToolDefini
   return 'Platform Skills (platform_skill):\n' + skills.join('\n');
 }
 
-export const CHAT_TOOL_PROMPT = 'Delegate repository inspection, Git, cleanup, editing and build/test to an Agent. Use run_host_command for non-repository terminal work. Read task progress via read_background_progress. Report recorded status if no update exists. For execution records, token usage or logs use investigate_chat with exact IDs. Check actual effects before retrying a write with applied or uncertain effects.';
-
 export const READ_CHAT_SKILL: GatewayToolDefinition = {
   name: 'read_skill',
-  description: 'Read the instructions of one assigned workspace Skill by its exact id.',
+  description: 'Read one assigned workspace Skill by exact id before following its instructions.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['skillId'], properties: {
     skillId: { type: 'string', minLength: 1 },
   } },
@@ -102,5 +100,5 @@ export function chatSkillsPrompt(skills: readonly ChatSkill[]): string {
     catch { /* Skills without valid frontmatter remain readable by id. */ }
     return [id, name, description.length > 240 ? description.slice(0, 239) + '…' : description];
   });
-  return 'Workspace Skills [id, name, description]:\n' + JSON.stringify(summaries) + '\nRead the relevant Skill with read_skill before use.';
+  return 'Workspace Skills [id, name, description]:\n' + JSON.stringify(summaries);
 }
