@@ -1,4 +1,8 @@
-import type { ChatProgressReport } from './index.ts';
+export type ChatProgressReport = {
+  // stage/progress/updatedAt are presentation fields for the collapsible Web card; the reminder
+  // text and its dedupe signature do not depend on them.
+  items: Array<{ kind: 'task' | 'coder' | 'workflow' | 'agent'; id: string; title: string; status: string; agentId?: string; runId?: string; task?: string; stage?: string; progress?: string; updatedAt?: string }>;
+};
 
 export type ChatMessageInput = { dedupeKey?: string; replyTo?: string } & (
   | { format: 'note'; payload: { text: string } }
