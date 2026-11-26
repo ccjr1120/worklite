@@ -8,7 +8,6 @@ import { agents, auditLogs, chatConfigurations, chatMemories, agentExecutions, a
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentsService } from './agents.service';
 import { ChatMessageChannelService } from './chat-message-channel.service';
-import { platformInputIssues } from './platform-failure';
 import { ChatConversationsService } from './chat-conversations.service';
 import { WorkspaceService } from '../teams/teams.service';
 
@@ -270,7 +269,7 @@ describe('Chat native final replies', () => {
   const toolReply = (input: unknown) => ({ ...reply(''), toolCalls: [{ toolCallId: 'delivery', toolName: 'send_chat_message', input }],
     responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'delivery', toolName: 'send_chat_message', input }] }] });
 
-  it('exposes only ask_question, rejects Agent delivery calls and finishes with native text', async () => {
+  it('lists ask_question, rejects Agent delivery calls and finishes with native text', async () => {
     await setup();
     const blocked = { format: 'result', payload: { text: '工具正文' } };
     const final = '原生最终回复';
@@ -281,10 +280,9 @@ describe('Chat native final replies', () => {
     const initial = gateway.generateAgentStep.mock.calls[0]![0];
     expect(initial.systemPrompt).toContain('Write your final reply directly as assistant text.');
     expect(initial.systemPrompt).not.toContain('Call send_chat_message (format: result)');
-    expect(initial.builtinTools.map((tool: { name: string }) => tool.name)).not.toContain('send_chat_message');
-    const definition = initial.builtinTools.find((tool: { name: string }) => tool.name === 'ask_question');
-    expect(platformInputIssues({ question: 'Continue?', options: ['Yes', 'No'] }, definition.inputSchema)).toEqual([]);
-    expect(platformInputIssues({ format: 'question', payload: { question: 'Continue?' } }, definition.inputSchema)).not.toEqual([]);
+    expect(initial.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['load_tool']);
+    expect(JSON.stringify(initial.builtinTools)).toContain('ask_question');
+    expect(JSON.stringify(initial.builtinTools)).not.toContain('send_chat_message');
     expect(result.status).toBe('completed');
     expect(result.messages.filter((message) => message.role === 'assistant')).toEqual([
       expect.objectContaining({ content: final }),

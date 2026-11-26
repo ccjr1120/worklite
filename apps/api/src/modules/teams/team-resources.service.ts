@@ -1011,7 +1011,7 @@ export class WorkspaceResourcesService {
           repairOwner: 'Coder Run dispatched by Chat',
           chatHostTools: ['run_host_command'],
           chatDirectTools: ['ask_question', 'run_host_command'],
-          chatPlatformTools: 'named Skills invoked through platform_skill; the model is supplied their names and short descriptions. run_host_command is a separate terminal tool',
+          chatPlatformTools: 'named tools listed with short descriptions. load_tool supplies the selected parameters for the next model step',
           chatCustomSkillsAndMcp: 'not selectable; neither the Chat model loop nor its project executors receive custom Skills or MCP servers',
           repairDispatchTool: 'dispatch_task',
           repairDispatchRoute: 'POST /chat/dispatch',
