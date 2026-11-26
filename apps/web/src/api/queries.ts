@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
 import type { ApiRequestLogQuery, ArtifactListQuery, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, UpdateChatMemoryRequest } from '@worklite/contracts';
 
@@ -30,39 +30,6 @@ export function useUpdateChatMemoryMutation() {
   });
 }
 
-export function useChatConversationsQuery() {
-  return useInfiniteQuery({
-    queryKey: chatConversationsQueryKey,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => api.chatConversations({ cursor: pageParam }),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-    refetchInterval: 5_000,
-  });
-}
-
-export function useChatConversationRecordsQuery(id: string | null) {
-  return useQuery({
-    queryKey: ['chat-conversation-records', id, 'overview'],
-    queryFn: () => api.chatConversationRecords(id!, 'overview'),
-    enabled: Boolean(id),
-    // A settled conversation's records no longer change, so only a live one is polled.
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) return 5_000;
-      const live = (status: string | undefined) => status === 'running' || status === 'waiting_for_input';
-      return live(data.conversation.status) || live(data.execution?.status) ? 5_000 : false;
-    },
-  });
-}
-
-export function useWorkliteUpgradeQuery(id: string) {
-  return useQuery({
-    queryKey: ['worklite-upgrade', id],
-    queryFn: () => api.workliteUpgrade(id),
-    enabled: Boolean(id),
-    refetchInterval: (query) => ['proposed', 'succeeded', 'failed'].includes(query.state.data?.phase ?? '') ? false : 5_000,
-  });
-}
 const workflowsQueryKey = () => ['workflows'] as const;
 export const mcpServersQueryKey = () => ['mcp-servers'] as const;
 export const artifactsQueryKey = () => ['artifacts'] as const;

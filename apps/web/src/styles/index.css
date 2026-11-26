@@ -420,3 +420,61 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* Chat renders as the WorkLite CLI: its terminal palette (apps/cli/src/terminal.mjs) in both
+   app themes. Theme variables are re-pointed inside the surface so nested markdown, menus and
+   dialogs launched from it inherit the same colors. */
+.wl-terminal {
+  --term-bg: #12161c;
+  --term-border: #303946;
+  --term-text: #dce3ed;
+  --term-muted: #8996a8;
+  --term-input-border: #4c817b;
+  --term-accent: #82c8bb;
+  --term-success: #91d69a;
+  --term-selected: #253b40;
+  --term-error: #ed9393;
+  --term-warning: #e7c586;
+  --term-code: #a7c7ef;
+  --term-model: #a7c7ef;
+  --term-paused: #d5a9eb;
+  --background: var(--term-bg);
+  --foreground: var(--term-text);
+  --muted-foreground: var(--term-muted);
+  --border: var(--term-border);
+  --surface: var(--term-bg);
+  --surface-subtle: #1a2028;
+  --surface-raised: #1a2028;
+  --brand: var(--term-accent);
+  --brand-text: var(--term-accent);
+  --danger: var(--term-error);
+  --success: var(--term-success);
+  --warning: var(--term-warning);
+  color-scheme: dark;
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.wl-terminal ::selection { background: var(--term-selected); color: var(--term-text); }
+.wl-terminal .wl-term-md :is(h1, h2, h3, h4, h5, h6) { color: var(--term-accent); font-weight: 700; font-size: inherit; margin: 0.5em 0 0.25em; }
+.wl-terminal .wl-term-md :is(p, li, td, th) { font-size: inherit; line-height: inherit; }
+.wl-terminal .wl-term-md :is(ul, ol) > li::marker { color: var(--term-accent); }
+.wl-terminal .wl-term-md a { color: var(--term-accent); text-decoration: underline; }
+.wl-terminal .wl-term-md :not(pre) > code { color: var(--term-code); background: transparent; padding: 0; font-size: inherit; }
+.wl-terminal .wl-term-md pre { background: transparent; border: 0; padding: 0; font-size: inherit; }
+/* Code renders like the CLI's code panel: one cell of padding, no card, toolbar or line numbers. */
+.wl-terminal .wl-term-md [data-streamdown="code-block"] { margin: 0; padding: 1ch; gap: 0; border: 0; border-radius: 0; background: transparent; }
+.wl-terminal .wl-term-md [data-streamdown="code-block"] > :not([data-streamdown="code-block-body"]) { display: none; }
+.wl-terminal .wl-term-md [data-streamdown="code-block-body"] { max-height: none !important; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.wl-terminal .wl-term-md [data-streamdown="code-block-body"] code > span::before { display: none; }
+.wl-terminal .wl-term-md strong { color: var(--term-text); }
+.wl-terminal .wl-term-md :is(p, ul, ol):first-child { margin-top: 0; }
+.wl-terminal .wl-term-md :is(p, ul, ol):last-child { margin-bottom: 0; }
+.wl-term-banner {
+  background: linear-gradient(to bottom right, rgb(80 215 180), rgb(190 145 245));
+  background-clip: text;
+  color: transparent;
+  line-height: 1;
+}
