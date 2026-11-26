@@ -347,7 +347,8 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     const text = line.trim();
     if (!text || signal.aborted) return;
     const match = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text);
-    const command = match?.[1], arg = match?.[2] || '';
+    const [, enteredCommand, arg = ''] = match ?? [];
+    const command = enteredCommand === '/clear' ? '/new' : enteredCommand;
     if (command === '/reload') { exit(RELOAD_EXIT_CODE); return; }
     if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
@@ -359,7 +360,6 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     }
     try { if (handleSplitCommand(command, arg)) return; }
     catch (error) { warn(error); return; }
-    if (command === '/clear') { terminal.clear(); showExecution(conversation.view); return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     // A message entered during cancellation starts a new turn once the stop is acknowledged.
     // The cancelled turn clears its queue, so wait before sending the new message.

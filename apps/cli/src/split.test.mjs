@@ -221,7 +221,7 @@ test('simultaneous live sessions route sends, replies, cancellation and queues t
     await waitFor(() => stops.length === 1 && !lower.busy);
     expect(stops).toEqual(['chat-bottom']);
     expect(upper.busy).toBe(true);
-    await enter('/new');
+    await enter('/clear');
     expect(lower.sessionId).toBeNull();
     await enter('first message for new lower session');
     await waitFor(() => streams.has('chat-fresh'));

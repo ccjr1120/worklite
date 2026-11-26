@@ -23,7 +23,7 @@ const json = (response, body, status = 200) => { response.writeHead(status, { 'C
 
 async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, cancelExecution, queueMessage, removeQueuedMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
-  const calls = [], eventRequests = [], eventStreams = new Set();
+  const calls = [], eventRequests = [], eventStreams = new Set(), replayedEvents = [];
   let dispatched = false, streamed = false;
   const server = createServer(async (request, response) => {
     const chunks = [];
@@ -65,7 +65,12 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     if (request.url.includes('/events?')) {
       eventRequests.push(request.url);
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      if (disconnect) { eventStreams.add(response); response.on('close', () => eventStreams.delete(response)); response.flushHeaders(); return; }
+      if (disconnect) {
+        eventStreams.add(response); response.on('close', () => eventStreams.delete(response)); response.flushHeaders();
+        const afterSequence = Number(new URL(request.url, 'http://localhost').searchParams.get('afterSequence'));
+        for (const { sequence, data } of replayedEvents) if (sequence > afterSequence) response.write(data);
+        return;
+      }
       streamed = true;
       for (const value of events || []) response.write(frame(value));
       if (request.url.includes('follow=1') && final && !events?.length) response.write(frame(event(11, { kind: 'snapshot', execution: final })));
@@ -87,7 +92,12 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     const watchdog = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`CLI hung: ${stderr}`)); }, 7000);
     child.on('close', (code, signal) => { clearTimeout(timer); clearTimeout(watchdog); resolve({ code, signal, stdout, stderr }); });
   });
-  return { baseUrl, directory, execute, calls, eventRequests, emit: (value) => { for (const stream of eventStreams) stream.write(frame(value)); } };
+  const emit = (value, { replay = false } = {}) => {
+    const data = frame(value);
+    if (replay) replayedEvents.push({ sequence: value.sequence, data });
+    for (const stream of eventStreams) stream.write(data);
+  };
+  return { baseUrl, directory, execute, calls, eventRequests, emit };
 }
 
 test('strict arguments, command-specific help, and mutually exclusive resume modes', () => {
@@ -712,19 +722,23 @@ test('interactive observation continues background updates while a question awai
   assert.equal(isBusy(states[0]), false); // Input stays available during the observation.
 });
 
-test('interactive sidebar gets resumed state, retains it on clear, and clears on cancel and new', async (t) => {
+test('interactive sidebar resets on clear, restores on resume, and clears on cancel and new', async (t) => {
   const initial = view('completed', [], { conversationStatus: 'running', toolCalls: [{ id: 'call', agentInvocation: { runId: 'run', status: 'running' } }] });
   const f = await fixture(t, { initial, disconnect: true });
   const input = new PassThrough(), output = new PassThrough(); input.isTTY = output.isTTY = true;
   let terminal; const states = [];
   const result = run(parseArgs(['--resume', 'chat-1']), { input, output, env: { WORKLITE_API_URL: f.baseUrl, WORKLITE_CLI_HOME: f.directory }, terminalFactory: () => {
-    terminal = { start() {}, close() {}, finish() {}, setBusy() {}, print() {}, clear() {}, resetConversation() {}, setExecution: (view) => states.push(view) };
+    terminal = { start() {}, close() {}, finish() {}, setBusy() {}, print() {}, resetConversation() {}, setExecution: (view) => states.push(view) };
     return terminal;
   } });
   t.after(() => terminal?.onLine('/exit'));
   await waitFor(() => states.length > 0);
   assert.equal(states.at(-1).toolCalls[0].agentInvocation.runId, 'run');
-  await terminal.onLine('/clear'); assert.equal(states.at(-1).toolCalls[0].agentInvocation.runId, 'run');
+  await terminal.onLine('/clear'); assert.equal(states.at(-1), null);
+  assert.equal(new SessionStore(f.baseUrl, f.directory).load(), null);
+  assert.equal(f.calls.some((call) => call.method === 'POST'), false);
+  await terminal.onLine('/resume chat-1');
+  await waitFor(() => states.at(-1)?.toolCalls[0]?.agentInvocation?.runId === 'run');
   await terminal.onLine('/cancel'); await waitFor(() => states.at(-1)?.status === 'cancelled'); assert.deepEqual(states.at(-1).toolCalls, []);
   await terminal.onLine('/new'); assert.equal(states.at(-1), null);
   await terminal.onLine('/exit'); assert.equal(await result, 0);
@@ -750,12 +764,12 @@ test('interactive transport buffers during the first dispatch and queue delivery
   assert.ok(queued.every((call) => call.body.mode === 'follow_up' && call.channel === 'cli'));
   assert.equal(new Set(queued.map((call) => call.body.messageId)).size, 3);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
-  // Queue delivery reconnects observation; emit only after the latest stream is attached.
-  await waitFor(() => f.calls.at(-1)?.path.includes('/events?'));
-  const consumed = initial.queuedMessages.shift();
-  initial.messages.push(message(consumed.id, consumed.message, 'user'));
-  f.emit(event(11, { kind: 'snapshot', execution: initial }));
+  // Reconnect can race the snapshot, and only the event stream advances the cursor.
+  const [consumed, ...queuedMessages] = initial.queuedMessages;
+  const messages = [...initial.messages, message(consumed.id, consumed.message, 'user')];
+  f.emit(event(11, { kind: 'snapshot', execution: { ...initial, queuedMessages, messages } }), { replay: true });
   await waitFor(() => !ui.terminal.queueRows.has(consumed.id));
+  Object.assign(initial, { queuedMessages, messages });
   assert.ok([...ui.terminal.queueRows.values()].some((row) => row.includes('[Delivered] third')));
   assert.doesNotMatch(ui.text(), /Consumed/);
   ui.line('fifth'); await waitFor(() => f.eventRequests.some((path) => path.includes('afterSequence=11')));
@@ -983,6 +997,8 @@ test('pending questions hold queued transport and a numbered answer still binds 
   ui.line('first'); ui.line('queued before question');
   await waitFor(() => ui.text().includes('Enter an option number or type a reply.'));
   assert.equal(f.calls.some((call) => call.path.endsWith('/messages')), false);
+  ui.line('/clear'); ui.line('/new');
+  await waitFor(() => ui.text().match(/Undelivered messages remain in queue/g)?.length === 2);
   ui.line('2'); await waitFor(() => f.calls.filter((call) => call.path.endsWith('/dispatch')).length === 2);
   const answer = f.calls.filter((call) => call.path.endsWith('/dispatch'))[1].body;
   assert.equal(answer.questionId, q.id); assert.equal(answer.message, 'B');

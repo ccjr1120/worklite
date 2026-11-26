@@ -12,7 +12,7 @@ export const COMMANDS = {
   '/model': 'Switch Chat model: /model [provider/model|index]',
   '/answer': 'Answer recovery prompt: /answer new|adopt|fail',
   '/cancel': 'Stop active run', '/retry': 'Reconnect or retry pending delivery', '/status': 'Show session status',
-  '/clear': 'Clear screen (keeps session)', '/reload': 'Reload CLI (keeps server tasks)', '/exit': 'Exit CLI (keeps server tasks)',
+  '/clear': 'Start a new session (alias of /new)', '/reload': 'Reload CLI (keeps server tasks)', '/exit': 'Exit CLI (keeps server tasks)',
 };
 
 export const SPLIT_COMMANDS = {
