@@ -1,14 +1,14 @@
 # Status Panels
 
-Status Panels 是只读的状态监控。每个面板由一个配置文件定义，WorkLite 后端按间隔向数据源取最新状态，归一化后通过 `GET /api/status-panels` 与 `GET /api/status-panels/:id` 提供。面板不创建 Chat 或 Agent 运行，也没有数据库表。
+Status Panel 是只读的状态监控，由 WorkLite 的定时调度器驱动。每个文件定义一个后台任务（`kind: status`），按间隔取数，再由 `GET /api/status-panels` 与 `GET /api/status-panels/:id` 返回快照和刷新状态。前端数据入口为 `api.statusPanels()` 和 `api.statusPanel(id)`。
 
 ## 配置目录与加载
 
 - 目录：`~/.worklite/status-panels`，可用 `WORKLITE_STATUS_PANELS_DIR` 覆盖（后端进程环境）。
-- 一个文件一个面板，支持 `.yaml`、`.yml`、`.json`，单文件不超过 256 KB。示例见 `docs/status-panels/deploys.example.yaml`，示例不在配置目录内，复制后才会发起请求。
+- 一个文件一个面板，支持 `.yaml`、`.yml`、`.json`，单文件不超过 256 KB。复制 `docs/status-panels/deploys.example.yaml` 到配置目录，替换 `id`、`title` 和各条目的 `source`。占位仓库 `owner/repo` 的状态为 `unknown`。
 - 后端每个调度 tick（10 秒，与 Agent 定时任务共用定时器和运行时准入门，升级排空期间暂停）重新读取目录：新增、修改、删除立即生效，无需重启。修改过的面板会重置内存状态并重新取一次基线，期间不会通知。
 - 无效文件被隔离：其他面板照常运行，原因出现在列表接口的 `invalid`（只含文件名与校验信息，不含配置值）。`id` 重复时后读取的文件无效。
-- 刷新在后台执行，同一面板不会并发刷新，慢请求不阻塞 Agent 定时任务。单个条目失败只标记该条目的 `error`，保留上次数据。
+- 刷新在后台执行，同一面板最多有一次进行中的刷新。单个条目拉取失败时，状态变为 `unknown` 并附上 `error`，提交与时间等历史字段保留上次数据。
 
 ## 配置字段
 
@@ -32,9 +32,9 @@ Status Panels 是只读的状态监控。每个面板由一个配置文件定义
 
 ## github-actions
 
-`source: { repo: owner/repo, workflow: deploy.yml, branch: main }`，读取该工作流在该分支的最新一次运行（[List workflow runs for a workflow](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)）。
+把每个条目的 `repo`、`workflow`、`branch` 改为真实仓库、工作流文件名、部署分支。Provider 读取该工作流在该分支的最新一次运行。[GitHub Actions Workflow Runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
 
-- 令牌：细粒度令牌仅需 Actions: read；公开仓库可不配置。请求带 10 秒超时，禁止重定向（避免令牌被转发），响应限 1 MB，`repo`、`workflow`、`branch` 经校验并编码后才拼入 URL。
+- 私有仓库使用细粒度令牌，范围限定到被监控的仓库，权限为 Actions: read。将令牌放进 WorkLite API 进程环境，示例读取 `WORKLITE_STATUS_GITHUB_TOKEN`。公开仓库可省略 `auth`。请求带 10 秒超时，不跟随重定向，响应限 1 MB。
 - 状态：`queued/waiting/pending/requested` → `queued`；`in_progress` → `running`；`success` → `success`；`failure/timed_out/startup_failure` → `failed`；`cancelled/skipped/neutral/stale/action_required` 默认 `unknown`，可用 `statusMap` 覆盖（键是 GitHub 的 `status` 或 `conclusion`）。没有运行记录时为 `unknown`。
 - 字段：`commitMessage`（首行）、`sha`、`runNumber`、`event`、`rawStatus`、`conclusion`；链接 `run`、`commit`（GitHub 域名内）。
 - 时间：`startedAt` 为 `run_started_at`；GitHub 没有工作流完成时间字段，终态运行的 `completedAt` 取 `updated_at` 作为近似，运行中为空。
@@ -44,7 +44,10 @@ Status Panels 是只读的状态监控。每个面板由一个配置文件定义
 
 内置 provider 在 `apps/api/src/modules/status-panels/providers/`，实现 `StatusProvider`（`type`、`validateSource`、`fetchItem`）并加入 `providers/index.ts`。
 
-无需改代码的方式：把 `.mjs` 文件放入 `<配置目录>/providers/`，默认导出同形状对象。插件以 API 进程权限执行，等同可信本地代码，只加载你自己放入的文件；类型不能与已注册的 provider 重名；插件仅在后端启动时加载，修改后需重启。插件通过 `context.token`、`context.statusMap`、`context.signal`、`context.fetch` 取数据，并返回 `{ status, timestamps, fields, links }`。
+新增数据源时，在 `<配置目录>/providers/` 放入一个可信的 `.mjs` 文件，默认导出 `{ type, validateSource, fetchItem }`，然后重启 API。插件和内置 Provider 共用以下接口。插件以 API 进程权限执行，`type` 必须唯一。
+
+- `validateSource(raw)` 校验并返回条目的数据源配置。
+- `fetchItem({ id, title, source }, context)` 返回 `{ id, title, status, timestamps, fields, links }`，沿用传入的 `id` 和 `title`。通过 `context.fetch` 取数，遵循 `context.signal` 的取消信号。配置的 `context.statusMap` 可覆盖默认映射。令牌 `context.token` 用于请求鉴权。
 
 ## 验证
 

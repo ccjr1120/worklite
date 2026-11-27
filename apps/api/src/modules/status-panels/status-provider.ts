@@ -1,4 +1,4 @@
-import type { StatusItemField, StatusItemStatus, StatusItemTimestamps } from '@worklite/contracts';
+import type { StatusItem, StatusItemStatus } from '@worklite/contracts';
 
 export type StatusFetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -11,12 +11,8 @@ export type StatusFetchContext = {
   fetch: StatusFetch;
 };
 
-export type StatusFetchResult = {
-  status: StatusItemStatus;
-  timestamps: StatusItemTimestamps;
-  fields: Record<string, StatusItemField>;
-  links: Record<string, string>;
-};
+export type StatusProviderItem = { id: string; title: string; source: unknown };
+export type StatusFetchResult = Pick<StatusItem, 'id' | 'title' | 'status' | 'timestamps' | 'fields' | 'links'>;
 
 /**
  * A status provider turns one configured source into one normalized item.
@@ -27,5 +23,5 @@ export type StatusProvider = {
   type: string;
   /** Validate and normalize the item's `source` block. Throw an Error with a short message when invalid. */
   validateSource(raw: unknown): unknown;
-  fetchItem(source: unknown, context: StatusFetchContext): Promise<StatusFetchResult>;
+  fetchItem(item: StatusProviderItem, context: StatusFetchContext): Promise<StatusFetchResult>;
 };

@@ -62,7 +62,7 @@ describe('panel config', () => {
 describe('provider discovery', () => {
   it('returns built-ins and loads trusted .mjs plugins without overriding built-ins', async () => {
     mkdirSync(join(dir, 'providers'));
-    writeFileSync(join(dir, 'providers', 'fake.mjs'), `export default { type: 'fake', validateSource: (v) => v, fetchItem: async () => ({ status: 'success', timestamps: {}, fields: {}, links: {} }) };`);
+    writeFileSync(join(dir, 'providers', 'fake.mjs'), `export default { type: 'fake', validateSource: (v) => v, fetchItem: async ({ id, title }) => ({ id, title, status: 'success', timestamps: {}, fields: {}, links: {} }) };`);
     writeFileSync(join(dir, 'providers', 'clash.mjs'), `export default { type: 'github-actions', validateSource: (v) => v, fetchItem: async () => { throw new Error('no'); } };`);
     writeFileSync(join(dir, 'providers', 'broken.mjs'), `export default 42;`);
     // Vitest's sandbox cannot run the production Function-based import, so the test loads the .mjs files through require(esm).
@@ -74,19 +74,20 @@ describe('provider discovery', () => {
 
 describe('github-actions provider', () => {
   const source = { repo: 'acme/web', workflow: 'deploy.yml', branch: 'feature/a b' };
+  const item = { id: 'web', title: 'Web', source };
   const run = { id: 9, run_number: 4, event: 'push', status: 'completed', conclusion: 'success', head_sha: 'abcdef1234567', html_url: 'https://github.com/acme/web/actions/runs/9',
     run_started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:05:00Z', head_commit: { message: 'ship it\n\nbody' } };
   const context = (fetch: (url: string, init: RequestInit) => Promise<Response>, token?: string, statusMap = {}) => ({ token, statusMap, signal: new AbortController().signal, fetch });
 
   it('encodes the request, sends auth without following redirects, and normalizes the run', async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ workflow_runs: [run] })));
-    const result = await githubActionsProvider.fetchItem(githubActionsProvider.validateSource(source), context(fetch, 'tok'));
+    const result = await githubActionsProvider.fetchItem({ ...item, source: githubActionsProvider.validateSource(source) }, context(fetch, 'tok'));
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://api.github.com/repos/acme/web/actions/workflows/deploy.yml/runs?branch=feature%2Fa%20b&per_page=1&exclude_pull_requests=true');
     expect(init.redirect).toBe('error');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
     expect(result).toMatchObject({
-      status: 'success',
+      id: 'web', title: 'Web', status: 'success',
       timestamps: { startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:05:00Z' },
       fields: { commitMessage: 'ship it', sha: 'abcdef1234567', rawStatus: 'completed', conclusion: 'success' },
       links: { run: 'https://github.com/acme/web/actions/runs/9', commit: 'https://github.com/acme/web/commit/abcdef1234567' },
@@ -96,7 +97,7 @@ describe('github-actions provider', () => {
 
   it('omits auth without a token, ignores foreign run URLs and leaves completion empty while running', async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ workflow_runs: [{ ...run, status: 'in_progress', conclusion: null, html_url: 'https://evil.example/x' }] })));
-    const result = await githubActionsProvider.fetchItem(source, context(fetch));
+    const result = await githubActionsProvider.fetchItem(item, context(fetch));
     expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].headers).not.toHaveProperty('Authorization');
     expect(result.status).toBe('running');
     expect(result.timestamps.completedAt).toBeUndefined();
@@ -108,10 +109,19 @@ describe('github-actions provider', () => {
     expect(mapGithubStatus('completed', 'cancelled', { cancelled: 'failed' })).toBe('failed');
     expect(mapGithubStatus('completed', 'timed_out', {})).toBe('failed');
     expect(mapGithubStatus('waiting', null, {})).toBe('queued');
-    const empty = await githubActionsProvider.fetchItem(source, context(async () => new Response(JSON.stringify({ workflow_runs: [] }))));
+    expect(mapGithubStatus('completed', 'constructor', {})).toBe('unknown');
+    const empty = await githubActionsProvider.fetchItem(item, context(async () => new Response(JSON.stringify({ workflow_runs: [] }))));
     expect(empty.status).toBe('unknown');
-    await expect(githubActionsProvider.fetchItem(source, context(async () => new Response('x', { status: 403 })))).rejects.toThrow('HTTP 403');
-    await expect(githubActionsProvider.fetchItem(source, context(async () => new Response('{"workflow_runs":3}')))).rejects.toThrow('unexpected');
+    await expect(githubActionsProvider.fetchItem(item, context(async () => new Response('x', { status: 403 })))).rejects.toThrow('HTTP 403');
+    await expect(githubActionsProvider.fetchItem(item, context(async () => new Response('{"workflow_runs":3}')))).rejects.toThrow('unexpected');
+  });
+
+  it('leaves example placeholders unknown without requesting GitHub, and rejects oversized bodies', async () => {
+    const fetch = vi.fn(async () => new Response('é'.repeat(500_001)));
+    const placeholder = await githubActionsProvider.fetchItem({ ...item, source: { ...source, repo: 'owner/repo' } }, context(fetch));
+    expect(placeholder.status).toBe('unknown');
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(githubActionsProvider.fetchItem(item, context(fetch))).rejects.toThrow('too large');
   });
 
   it('validates sources before any request is built', () => {
@@ -133,7 +143,7 @@ describe('StatusPanelsService', () => {
     service.options.fetch = async (_url, init) => {
       (build as unknown as { seenAuth?: unknown }).seenAuth = (init.headers as Record<string, string>).Authorization;
       const next = runs[0];
-      if (!next) throw new Error('boom');
+      if (!next) throw new Error(`Failed request with ${String((init.headers as Record<string, string>).Authorization)}`);
       return new Response(JSON.stringify({ workflow_runs: [{ id: 1, head_sha: 'abcdef1', updated_at: '2026-01-01T00:00:00Z', head_commit: { message: 'm' }, ...next }] }));
     };
     return service;
@@ -147,7 +157,7 @@ describe('StatusPanelsService', () => {
     const service = build();
     await settle(service);
     const panel = service.list().panels[0]!;
-    expect(panel).toMatchObject({ state: 'ready', summary: { total: 1, finished: 1, counts: { failed: 1 } } });
+    expect(panel).toMatchObject({ kind: 'status', state: 'ready', summary: { total: 1, finished: 1, counts: { failed: 1 } } });
     expect(panel.items[0]).toMatchObject({ status: 'failed', highlight: 'danger' });
     expect(notify).not.toHaveBeenCalled(); // restart baseline never alerts
 
@@ -185,7 +195,9 @@ describe('StatusPanelsService', () => {
     await settle(service);
     clock += 60_000; runs.length = 0;
     await settle(service);
-    expect(service.list().panels[0]!.items[0]).toMatchObject({ status: 'success', error: 'boom' });
+    const failedItem = service.list().panels[0]!.items[0];
+    expect(failedItem).toMatchObject({ status: 'unknown', fields: { sha: 'abcdef1' }, error: 'Failed request with Bearer [redacted]' });
+    expect(JSON.stringify(failedItem)).not.toContain('secret-token');
     clock += 60_000; runs.push({ status: 'completed', conclusion: 'failure' });
     await settle(service);
     expect(notify).toHaveBeenCalledTimes(1);
@@ -218,6 +230,30 @@ describe('StatusPanelsService', () => {
     writeFileSync(join(dir, 'a.yaml'), panelYaml('# edited\n'));
     runs[0] = { status: 'completed', conclusion: 'failure' };
     await settle(service);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('does not start an overlapping refresh when a panel is edited mid-request', async () => {
+    runs.push({ status: 'completed', conclusion: 'success' });
+    const service = build();
+    const fetch = service.options.fetch;
+    let finish!: () => void;
+    const heldFetch = vi.fn<typeof fetch>((url, init) => new Promise((resolve) => {
+      finish = () => resolve(fetch(url, init));
+    }));
+    service.options.fetch = heldFetch;
+    await service.tick();
+    writeFileSync(join(dir, 'a.yaml'), panelYaml().replace('title: Deploys', 'title: Edited deploys'));
+    await service.tick();
+    expect(heldFetch).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.waitFor(async () => {
+      await service.tick();
+      expect(heldFetch).toHaveBeenCalledTimes(2);
+    });
+    expect(service.get('deploys')).toMatchObject({ title: 'Edited deploys', state: 'pending', items: [] });
+    finish();
+    await vi.waitFor(() => expect(service.get('deploys')?.state).toBe('ready'));
     expect(notify).not.toHaveBeenCalled();
   });
 });

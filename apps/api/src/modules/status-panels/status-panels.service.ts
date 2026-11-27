@@ -12,11 +12,13 @@ type PanelState = {
   /** `${ruleId}:${itemId}` -> matched at the last successful refresh. Absent = never evaluated since start. */
   matched: Map<string, boolean>;
   nextRefreshAt: number;
-  refreshing: boolean;
   refreshedAt?: number;
 };
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : 'refresh failed').slice(0, 200);
+function errorText(error: unknown, token?: string): string {
+  const message = error instanceof Error ? error.message : 'refresh failed';
+  return (token ? message.replaceAll(token, '[redacted]') : message).slice(0, 200);
+}
 
 /**
  * Deterministic `kind: status` task handler. `AgentSchedulesService.tick()` drives it, so it shares the
@@ -28,6 +30,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 export class StatusPanelsService implements OnModuleDestroy {
   private readonly logger = new Logger(StatusPanelsService.name);
   private readonly states = new Map<string, PanelState>();
+  private readonly inFlight = new Set<string>();
   private invalid: StatusPanelListView['invalid'] = [];
   private providers?: Promise<Map<string, StatusProvider>>;
   private readonly abort = new AbortController();
@@ -46,7 +49,7 @@ export class StatusPanelsService implements OnModuleDestroy {
    * Returns once refreshes are started; slow providers never delay the caller.
    */
   async tick(): Promise<void> {
-    if (runtimeAdmissionClosed()) return;
+    if (this.abort.signal.aborted || runtimeAdmissionClosed()) return;
     this.providers ??= loadStatusProviders(this.options.directory, this.logger);
     const loaded = loadStatusPanels(this.options.directory, await this.providers);
     this.invalid = loaded.invalid;
@@ -56,33 +59,40 @@ export class StatusPanelsService implements OnModuleDestroy {
       const existing = this.states.get(config.id);
       if (!existing || existing.config.fingerprint !== config.fingerprint) {
         // An edited panel starts over: no stale items and no baseline, so edits never notify.
-        this.states.set(config.id, { config, items: new Map(), matched: new Map(), nextRefreshAt: 0, refreshing: false });
+        this.states.set(config.id, { config, items: new Map(), matched: new Map(), nextRefreshAt: 0 });
       }
     }
     for (const state of this.states.values()) {
-      if (state.refreshing || this.options.now() < state.nextRefreshAt || runtimeAdmissionClosed()) continue;
-      state.refreshing = true;
-      void this.refresh(state).catch((error) => this.logger.warn(`Status panel ${state.config.id} refresh failed: ${errorText(error)}`))
-        .finally(() => { state.refreshing = false; });
+      const id = state.config.id;
+      if (this.inFlight.has(id) || this.options.now() < state.nextRefreshAt || this.abort.signal.aborted || runtimeAdmissionClosed()) continue;
+      this.inFlight.add(id);
+      void this.refresh(state).catch(() => this.logger.warn(`Status panel ${id} refresh failed`))
+        .finally(() => { this.inFlight.delete(id); });
     }
   }
 
-  async refresh(state: PanelState): Promise<void> {
+  private async refresh(state: PanelState): Promise<void> {
     const { config } = state;
     const token = config.tokenEnv ? process.env[config.tokenEnv]?.trim() || undefined : undefined;
     const results = await Promise.all(config.items.map(async (item): Promise<{ item: StatusItem; ok: boolean }> => {
       const previous = state.items.get(item.id);
       try {
-        const result = await config.provider.fetchItem(item.source, { token, statusMap: config.statusMap, signal: this.abort.signal, fetch: this.options.fetch });
+        const result = await config.provider.fetchItem(item, { token, statusMap: config.statusMap, signal: this.abort.signal, fetch: this.options.fetch });
+        if (result.id !== item.id || result.title !== item.title || !STATUS_ITEM_STATUSES.includes(result.status)) {
+          throw new Error('Provider returned an invalid item identity or status');
+        }
         return { ok: true, item: { id: item.id, title: item.title, status: result.status, timestamps: result.timestamps, fields: result.fields, links: result.links } };
       } catch (error) {
-        // Failures stay per item: keep the last good data visible and flag the error.
-        return { ok: false, item: { ...(previous ?? { id: item.id, title: item.title, status: 'unknown' as const, timestamps: {}, fields: {}, links: {} }), error: errorText(error) } };
+        return { ok: false, item: {
+          id: item.id, title: item.title, status: 'unknown',
+          timestamps: previous?.timestamps ?? {}, fields: previous?.fields ?? {}, links: previous?.links ?? {},
+          error: errorText(error, token),
+        } };
       }
     }));
-    if (this.states.get(config.id) !== state) return; // panel was edited or removed while fetching
+    if (this.abort.signal.aborted || this.states.get(config.id) !== state) return;
 
-    const notices: Array<{ rule: string; item: StatusItem }> = [];
+    const notices: StatusItem[] = [];
     for (const { item, ok } of results) {
       let highlight: StatusHighlightTone | undefined;
       for (const rule of config.rules) {
@@ -90,7 +100,7 @@ export class StatusPanelsService implements OnModuleDestroy {
         const matches = ruleMatches(rule, item);
         if (matches && !highlight && rule.highlight) highlight = rule.highlight;
         if (!ok) continue; // a failed fetch proves nothing about the item's state
-        if (rule.notify && matches && state.matched.get(key) === false) notices.push({ rule: rule.id, item });
+        if (rule.notify && matches && state.matched.get(key) === false) notices.push(item);
         state.matched.set(key, matches);
       }
       state.items.set(item.id, { ...item, highlight });
@@ -98,8 +108,8 @@ export class StatusPanelsService implements OnModuleDestroy {
     state.refreshedAt = this.options.now();
     state.nextRefreshAt = state.refreshedAt + config.refreshSeconds * 1000;
     if (runtimeAdmissionClosed()) return;
-    for (const { item } of notices) {
-      this.notifications.notify({ title: config.title, subtitle: item.title, body: `Status: ${item.status}${typeof item.fields.commitMessage === 'string' ? ` · ${item.fields.commitMessage}` : ''}` });
+    for (const item of notices) {
+      this.notifications.notify({ title: config.title, subtitle: item.title, body: `Status: ${item.status}` });
     }
   }
 
@@ -118,9 +128,9 @@ export class StatusPanelsService implements OnModuleDestroy {
     const counts = Object.fromEntries(STATUS_ITEM_STATUSES.map((status) => [status, 0])) as StatusPanelSummary['counts'];
     for (const item of items) counts[item.status] += 1;
     return {
-      id: config.id, title: config.title, layout: config.layout, columns: config.columns, refreshSeconds: config.refreshSeconds, items,
+      kind: 'status', id: config.id, title: config.title, layout: config.layout, columns: config.columns, refreshSeconds: config.refreshSeconds, items,
       summary: { total: config.items.length, finished: counts.success + counts.failed, counts },
-      state: state.refreshedAt === undefined ? 'pending' : 'ready', refreshing: state.refreshing,
+      state: state.refreshedAt === undefined ? 'pending' : 'ready', refreshing: this.inFlight.has(config.id),
       refreshedAt: state.refreshedAt === undefined ? undefined : new Date(state.refreshedAt).toISOString(),
     };
   }

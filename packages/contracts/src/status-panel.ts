@@ -7,12 +7,9 @@ export type StatusHighlightTone = 'success' | 'info' | 'warning' | 'danger';
 
 export type StatusItemField = string | number | boolean | null;
 
-export type StatusItemLink = { label: string; url: string };
-
 export type StatusItemTimestamps = {
   startedAt?: string;
   updatedAt?: string;
-  /** Completion proxy: terminal runs report their last update time. */
   completedAt?: string;
 };
 
@@ -25,7 +22,7 @@ export type StatusItem = {
   links: Record<string, string>;
   /** Set when the rule engine matched this item; never carries raw provider data. */
   highlight?: StatusHighlightTone;
-  /** Last refresh failure for this item; the previous data stays visible. */
+  /** Last refresh failure. Status becomes unknown and the previous fields remain available. */
   error?: string;
 };
 
@@ -45,6 +42,7 @@ export type StatusPanelSummary = {
 };
 
 export type StatusPanelSnapshot = {
+  kind: 'status';
   id: string;
   title: string;
   layout: StatusPanelLayout;

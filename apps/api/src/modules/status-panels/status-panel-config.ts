@@ -4,7 +4,7 @@ import { extname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { STATUS_ITEM_STATUSES, type StatusColumn, type StatusItem, type StatusItemField, type StatusPanelConfigIssue } from '@worklite/contracts';
-import type { StatusProvider } from './status-provider';
+import type { StatusProvider, StatusProviderItem } from './status-provider';
 
 const MIN_REFRESH_SECONDS = 30;
 const MAX_FILE_BYTES = 256 * 1024;
@@ -61,7 +61,7 @@ export type StatusPanelConfig = {
   statusMap: Record<string, (typeof STATUS_ITEM_STATUSES)[number]>;
   columns: StatusColumn[];
   rules: StatusRule[];
-  items: Array<{ id: string; title: string; source: unknown }>;
+  items: StatusProviderItem[];
   /** File name + mtime; a change re-reads the panel. */
   fingerprint: string;
 };
