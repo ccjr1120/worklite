@@ -122,6 +122,8 @@ export type GatewayAttributionFilters = {
 export type GatewayAttributionGroup = {
   /** Stable identity of this group within the active groupBy. */
   key: string;
+  /** Last recorded request in this group within the selected time range. */
+  lastRequestAt: string;
   surface: GatewaySurface | null;
   conversationId: string | null;
   agentRunId?: string | null;
@@ -273,11 +275,7 @@ export type GatewayRequestLogList = {
   items: GatewayRequestLogListItem[];
   nextCursor: string | null;
   retentionHours: number;
-  /**
-   * The range actually served. It is the requested range intersected with the
-   * retention window, so a client can tell that an earlier part of what it asked
-   * for has already expired rather than being quiet.
-   */
+  /** The query bounds and the oldest timestamp covered by the detail retention window. */
   from: string;
   to: string;
   retainedFrom: string;

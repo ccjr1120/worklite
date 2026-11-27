@@ -21,7 +21,7 @@ describe('isolated Coder operations in node timelines', () => {
 
 function statsGroup(teamRunId: string, nodeRunId: string | null, totalTokens: number | null): GatewayAttributionGroup {
   return {
-    key: `${teamRunId}:${nodeRunId ?? '-'}`, surface: null, conversationId: null, executor: null, coderId: null,
+    key: `${teamRunId}:${nodeRunId ?? '-'}`, lastRequestAt: '2026-01-01T00:00:00.000Z', surface: null, conversationId: null, executor: null, coderId: null,
     teamRunId, workflowId: null, workflowRunId: null, nodeRunId,
     requests: 1, successful: 1, failed: 0, averageLatencyMs: null,
     promptTokens: null, completionTokens: null, cacheReadTokens: null, cacheCreationTokens: null,

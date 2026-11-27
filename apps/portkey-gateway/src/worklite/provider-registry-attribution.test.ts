@@ -167,6 +167,28 @@ describe('gateway usage attribution', () => {
     expect(oneNode.summary.totalTokens).toBe(50);
   });
 
+  it('reports the newest request timestamp and the full Chat conversation ID', () => {
+    const conversationId = 'aex_62fe8a2e-f4a8-455f-83e7-b872efa17944';
+    const headers = { 'x-worklite-surface': 'chat', 'x-worklite-conversation-id': conversationId };
+    stat(headers, 5);
+    stat(headers, 10);
+    const latest = Date.now() - 1000;
+    const database = new BetterSqlite3(testDatabasePath);
+    try {
+      database.prepare('UPDATE gateway_request_stats SET occurred_at = ? - (total_tokens = 5) * 1000 WHERE conversation_id = ?').run(latest, conversationId);
+    } finally {
+      database.close();
+    }
+
+    const query = { from: new Date(latest - 1000).toISOString(), to: new Date(latest).toISOString(), conversationId };
+    expect(requestStats({ ...query, groupBy: 'conversation' }).attribution.groups).toEqual([
+      expect.objectContaining({ conversationId, lastRequestAt: new Date(latest).toISOString(), requests: 2, totalTokens: 15 }),
+    ]);
+    const byAgent = requestStats({ ...query, groupBy: 'agent_run' });
+    expect(byAgent.attribution.groups).toEqual([]);
+    expect(byAgent.summary).toMatchObject({ requests: 2, totalTokens: 15 });
+  });
+
   it('retains Agent invocation and execution attribution across statistics and request details', () => {
     const base = { 'x-worklite-surface': 'agent', 'x-worklite-agent-execution-id': 'aex_agent_usage' };
     stat({ ...base, 'x-worklite-agent-run-id': 'air_lead' }, 12);

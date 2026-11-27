@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, agents, auditLogs, chatSubmissions, chatBackgroundTasks, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, agents, auditLogs, chatConversationSessions, chatSubmissions, chatBackgroundTasks, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, workspaces as workspaceRows, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatInvestigationService } from './chat-investigation.service';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
@@ -64,7 +64,7 @@ async function setup(priorToolCalls: number, path = ':memory:') {
   const usage = vi.fn();
   const investigation = new ChatInvestigationService(db, { requestLogs: logs, stats } as never, { list: () => [] } as never, { usage } as never);
   const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation);
-  return { db, service: restartService(), restartService, logs, stats, usage };
+  return { db, service: restartService(), restartService, investigation, logs, stats, usage };
 }
 
 async function advance(service: AgentExecutionsService) {
@@ -179,8 +179,10 @@ describe('Chat tool execution', () => {
     const call = { toolCallId: 'investigation', toolName: 'investigate_chat', input };
     gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', ...call }] }],
       toolCalls: [call], finishReason: 'tool-calls', contextDropped: 0 }).mockResolvedValueOnce({ text: 'Gateway returned HTTP 503.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
-    logs.mockResolvedValue({ items: [{ id: 'raw-log-id', provider: 'provider', status: 503, request: { private: 'raw-prompt-canary' } }], retentionHours: 12 });
-    stats.mockResolvedValue({ groups: [{ key: 'chat', requests: 3, totalTokens: 900 }] });
+    logs.mockResolvedValue({ items: [{ id: 'raw-log-id', provider: 'provider', status: 503, request: { private: 'raw-prompt-canary' } }], retentionHours: 12,
+      from: '2026-11-25T00:00:00.000Z', to: '2026-11-26T00:00:00.000Z', retainedFrom: '2026-11-25T12:00:00.000Z' });
+    const totals = { requests: 3, usageRequests: 3, totalTokens: 900 };
+    stats.mockResolvedValue({ summary: totals, breakdown: [], attribution: { groupBy: 'surface', groups: [{ key: 'chat', ...totals }] } });
     usage.mockResolvedValue({ run: { id: 'aex_child' }, invocations: Array.from({ length: 20 }, (_, index) => ({ id: `air_${index}` })), gatewayUsage: null });
     db.insert(agents).values({ id: 'agent', workspaceId: WORKSPACE_ID, name: 'Agent', systemPrompt: '', responsibility: 'Test', model: '' }).run();
     db.insert(agentExecutions).values({ id: 'aex_child', workspaceId: WORKSPACE_ID, agentId: 'agent', status: 'failed' } as never).run();
@@ -191,7 +193,7 @@ describe('Chat tool execution', () => {
       expect(request.initialUserContent).toContain(input.question);
       expect(request.initialUserContent).not.toContain('conditional tasks');
       expect(request.initialMessages).toBeUndefined();
-      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'workspace_inventory', 'read_execution_evidence', 'read_run_usage', 'read_tool_failures', 'search_gateway_logs', 'gateway_stats']);
+      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'workspace_inventory', 'find_conversation', 'read_execution_evidence', 'read_run_usage', 'read_tool_failures', 'search_gateway_logs', 'gateway_stats']);
       expect(request.skillScripts).toEqual([]);
       expect(request.mcpTools).toEqual([]);
       const evidence = await request.executeTool({ toolName: 'search_gateway_logs', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z' } });
@@ -221,6 +223,97 @@ describe('Chat tool execution', () => {
     expect(parent).toContain('Gateway returned HTTP 503.');
     expect(parent).not.toMatch(/search_gateway_logs|raw-log-id|raw-prompt-canary/);
     expect(db.select().from(agentToolCalls).all().map((tool) => tool.mcpToolName)).toEqual(['investigate_chat']);
+  });
+
+  it('finds the preceding Chat session and reads its usage and log coverage with full IDs', async () => {
+    const { db, investigation, logs, stats, usage } = await setup(0);
+    const previousId = 'aex_62fe8a2e-f4a8-455f-83e7-b872efa17944';
+    const agentId = 'aex_22c6c035-42e1-4151-bc42-b73f7fbf0fd7';
+    const invocationId = 'air_84bc235a-28a6-4b68-be52-af2911745e64';
+    const now = new Date('2026-11-27T03:13:16Z');
+    const previous = new Date('2026-11-27T02:46:17Z');
+    const older = new Date('2026-11-27T02:00:00Z');
+    const updated = new Date('2026-11-27T03:25:03Z');
+    db.insert(chatConversationSessions).values([
+      { id: 'aex_older', workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: older },
+      { id: previousId, workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: previous },
+      { id: 'aex_budget', workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: now },
+      { id: 'aex_web', workspaceId: WORKSPACE_ID, instanceId: 'web', createdAt: new Date(now.getTime() - 1000) },
+      { id: 'aex_later', workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: now },
+    ]).run();
+    db.insert(agents).values({ id: 'investigation-agent', workspaceId: WORKSPACE_ID, name: 'Agent', systemPrompt: '', responsibility: 'Test', model: '' }).run();
+    db.insert(agentExecutions).values([
+      { id: 'aex_older', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, updatedAt: new Date(updated.getTime() + 1000) },
+      { id: previousId, workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, createdAt: previous, updatedAt: updated, usage: { requests: 29, inputTokens: 360000 } },
+      { id: 'aex_web', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
+      { id: 'aex_later', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
+      { id: agentId, workspaceId: WORKSPACE_ID, agentId: 'investigation-agent', conversationId: previousId },
+      { id: 'aex_22c6c035-55ff-455f-83e7-b872efa17944', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
+    ]).run();
+    db.insert(workspaceRows).values({ id: 'workspace_other', slug: 'other', name: 'Other' }).run();
+    db.insert(agentExecutions).values({ id: 'aex_62fe8a2e-55ff-455f-83e7-b872efa17944', workspaceId: 'workspace_other', agentId: CHAT_AGENT_ID }).run();
+    db.insert(auditLogs).values({ id: invocationId, workspaceId: WORKSPACE_ID, action: 'agent.invocation', resource: agentId, metadata: {} }).run();
+    const range = { from: '2026-11-27T00:00:00.000Z', to: '2026-11-27T03:13:00.000Z' };
+    const chat = { requests: 29, usageRequests: 29, totalTokens: 373944 };
+    const agent = { requests: 43, usageRequests: 43, totalTokens: 2259323 };
+    stats.mockImplementation(async ({ groupBy, conversationId }) => ({
+      ...range,
+      breakdown: [],
+      summary: conversationId ? chat : { requests: 72, usageRequests: 72, totalTokens: 2633267 },
+      attribution: {
+        groupBy,
+        groups: groupBy === 'agent_run'
+          ? [{ key: 'agent', agentExecutionId: agentId, agentRunId: invocationId, ...agent }]
+          : [{ key: 'chat', conversationId: previousId, lastRequestAt: '2026-11-27T03:05:12.000Z', ...chat }],
+      },
+    }));
+    logs.mockImplementation(async ({ to }) => ({ ...range, to, items: [], nextCursor: null, retentionHours: 12, retainedFrom: '2026-11-27T00:30:00.000Z' }));
+    usage.mockResolvedValue({ run: { id: invocationId }, invocations: [], gatewayUsage: null });
+
+    gateway.runWorkflowAgent.mockImplementationOnce(async (request) => {
+      expect(request.maxToolCalls).toBeGreaterThanOrEqual(8);
+      expect(request.maxToolRounds).toBeGreaterThanOrEqual(5);
+      const read = async (toolName: string, input: Record<string, string>) => {
+        const result = await request.executeTool({ toolName, input });
+        expect(result.type, result.value).toBe('text');
+        return JSON.parse(result.value);
+      };
+      expect(await read('find_conversation', {})).toEqual({ id: previousId, createdAt: previous.toISOString(), updatedAt: updated.toISOString() });
+      expect((await read('find_conversation', { id: '62fe8a2e' })).id).toBe(previousId);
+      expect(await read('read_run_usage', { id: 'aex_62fe8a2e' })).toMatchObject({
+        conversationId: previousId, savedChatRuntimeUsage: { requests: 29 }, gatewayUsage: { status: 'available', summary: chat },
+        linkedAgentExecutions: [{ id: agentId }],
+      });
+      expect(await read('gateway_stats', { ...range, id: previousId, groupBy: 'conversation' })).toMatchObject({
+        scope: 'conversation', filters: { conversationId: previousId }, summary: chat, ungrouped: { requests: 0 },
+        groups: [{ conversationId: previousId, lastRequestAt: '2026-11-27T03:05:12.000Z', ...chat }],
+      });
+      expect(await read('gateway_stats', { ...range, scope: 'workspace', groupBy: 'agent_run' })).toMatchObject({
+        scope: 'workspace', filters: {}, summary: { requests: 72 },
+        ungrouped: chat, groups: [{ agentExecutionId: agentId, agentRunId: invocationId, ...agent }],
+      });
+      expect(await read('search_gateway_logs', { ...range, id: '62fe8a2e' })).toMatchObject({
+        filters: { conversationId: previousId }, retentionCoverage: 'partial', items: [],
+      });
+      expect(await read('search_gateway_logs', { ...range, to: '2026-11-27T00:15:00.000Z', id: 'air_84bc235a' })).toMatchObject({
+        filters: { agentExecutionId: agentId, agentRunId: invocationId }, retentionCoverage: 'expired', items: [],
+      });
+      expect(await read('read_run_usage', { id: 'air_84bc235a' })).toMatchObject({ run: { id: invocationId } });
+      return { text: 'Previous conversation had 29 Gateway requests.' };
+    }).mockImplementationOnce(async (request) => {
+      const ambiguous = await request.executeTool({ toolName: 'read_run_usage', input: { id: 'aex_22c6c035' } });
+      expect(ambiguous).toEqual({ type: 'error-text', value: expect.stringContaining('multiple records') });
+      const foreign = await request.executeTool({ toolName: 'read_run_usage', input: { id: 'aex_62fe8a2e-55ff-455f-83e7-b872efa17944' } });
+      expect(foreign).toEqual({ type: 'error-text', value: expect.stringContaining('not found') });
+      return { text: 'The given IDs need clarification.' };
+    });
+    const investigate = (question: string) => investigation.investigate({ workspaceId: WORKSPACE_ID, conversationId: 'aex_budget' }, question,
+      { provider: { adapter: 'openai', apiKey: 'test' }, model: 'model' } as never, new AbortController().signal);
+    await expect(investigate('How much did the previous conversation use?')).resolves.toEqual({
+      status: 'completed', summary: 'Previous conversation had 29 Gateway requests.',
+    });
+    await expect(investigate('Check both supplied execution IDs.')).resolves.toMatchObject({ status: 'completed' });
+    expect(usage).toHaveBeenCalledExactlyOnceWith(WORKSPACE_ID, invocationId);
   });
 
   it.each([11, 12, 30])('keeps accepting tools after %i prior calls', async (count) => {

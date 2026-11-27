@@ -74,6 +74,7 @@ type GatewayUsageTotals = {
  */
 type GatewayAttributionGroup = GatewayUsageTotals & {
   key: string;
+  lastRequestAt: string;
   surface: GatewaySurface | null;
   conversationId: string | null;
   agentRunId: string | null;
@@ -781,6 +782,7 @@ type AttributionGroupRow = {
   cache_creation_tokens: number | null;
   total_tokens: number | null;
   usage_requests: number;
+  last_request_at: number;
 };
 
 // Upper bound on ids in one list filter, well under SQLite's bound-parameter limit.
@@ -861,6 +863,7 @@ function attributionGroups(
   const rows = database.prepare(`SELECT
       ${projection.join(', ')},
       COUNT(*) AS requests,
+      MAX(occurred_at) AS last_request_at,
       SUM(CASE WHEN status >= 200 AND status < 400 THEN 1 ELSE 0 END) AS successful,
       SUM(duration_ms) AS duration_total,
       SUM(${FRESH_INPUT_SQL}) AS prompt_tokens,
@@ -887,6 +890,7 @@ function attributionGroups(
   };
   return rows.map((row) => ({
     key: fields.map((field) => fieldValue(row, field) ?? '').join('\u0000'),
+    lastRequestAt: new Date(row.last_request_at).toISOString(),
     surface: row.surface as GatewaySurface | null,
     conversationId: row.conversation_id,
     agentRunId: row.agent_run_id,

@@ -196,7 +196,7 @@ export class PortkeyGatewayService implements OnModuleInit, OnModuleDestroy {
     return this.gatewayJson<ModelProviderView[]>('/worklite/providers');
   }
 
-  async stats(query: PortkeyGatewayStatsQuery = {}, options?: { startGateway?: boolean; timeoutMs?: number }): Promise<PortkeyGatewayStats> {
+  async stats(query: PortkeyGatewayStatsQuery = {}, options?: { startGateway?: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<PortkeyGatewayStats> {
     if (options?.startGateway !== false) await this.ensureGatewayForDiscovery();
     const search = new URLSearchParams();
     if (query.from?.trim()) search.set('from', query.from.trim());
@@ -204,7 +204,9 @@ export class PortkeyGatewayService implements OnModuleInit, OnModuleDestroy {
     if (query.groupBy) search.set('groupBy', query.groupBy);
     appendAttributionFilters(search, query);
     const suffix = search.size > 0 ? `?${search.toString()}` : '';
-    return this.gatewayJson<PortkeyGatewayStats>(`/worklite/stats${suffix}`, options?.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : undefined);
+    const signals = [options?.signal, options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined]
+      .filter((signal) => signal !== undefined);
+    return this.gatewayJson<PortkeyGatewayStats>(`/worklite/stats${suffix}`, signals.length ? { signal: AbortSignal.any(signals) } : undefined);
   }
 
   async requestLogs(query: GatewayRequestLogQuery, options?: { signal?: AbortSignal; startGateway?: boolean }): Promise<GatewayRequestLogList> {
