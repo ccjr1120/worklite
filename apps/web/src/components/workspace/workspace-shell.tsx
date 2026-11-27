@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Outlet } from '@tanstack/react-router';
+import { Outlet, useRouterState } from '@tanstack/react-router';
+import { Menu } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Sidebar } from '@/components/workspace/sidebar';
 import { ContextBar } from '@/components/workspace/context-bar';
@@ -10,11 +11,15 @@ import {
   readSidebarCollapsedPreference,
   storeSidebarCollapsedPreference,
 } from '@/components/workspace/sidebar-preference';
+import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMediaQuery } from '@/hooks/use-media-query';
 
 function WorkspaceShell() {
   const { t } = useTranslation('workspace');
+  const isChat = useRouterState({
+    select: (state) => state.matches.some((match) => match.routeId === '/chat'),
+  });
   const isWide = useMediaQuery('(min-width: 1024px)');
   const isMobile = useMediaQuery('(max-width: 767px)');
   const [collapsedPreference, setCollapsedPreference] = useState<boolean | null>(
@@ -41,6 +46,12 @@ function WorkspaceShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const mobileNavigation = isMobile ? (
+    <Button type="button" variant="ghost" size="icon-compact" aria-label={t('openNavigation')} onClick={() => setMobileNavOpen(true)}>
+      <Menu className="size-4" />
+    </Button>
+  ) : null;
+
   return (
     <div className="wl-workspace flex flex-col bg-background">
       <a href="#workspace-main" className="wl-skip-link">{t('skipToContent')}</a>
@@ -59,16 +70,17 @@ function WorkspaceShell() {
           <Sidebar collapsed={collapsed} onToggleCollapsed={toggleSidebar} />
         )}
         <div className="wl-workspace-panel flex min-h-0 min-w-0 flex-1 flex-col">
-          <ContextBar
-            breadcrumbs={<div id={workspaceSlots.crumbs} className="min-w-0" />}
-            status={<div id={workspaceSlots.status} className="flex items-center" />}
-            secondaryActions={null}
-            primaryAction={<div id={workspaceSlots.actions} className="flex items-center gap-2" />}
-            onOpenCommand={() => setCommandOpen(true)}
-            onOpenNavigation={() => setMobileNavOpen(true)}
-            showMenuButton={isMobile}
-            showSearch
-          />
+          {isChat ? (
+            mobileNavigation && <div className="shrink-0 px-3 py-1">{mobileNavigation}</div>
+          ) : (
+            <ContextBar
+              navigation={mobileNavigation}
+              breadcrumbs={<div id={workspaceSlots.crumbs} className="min-w-0" />}
+              status={<div id={workspaceSlots.status} className="flex items-center" />}
+              primaryAction={<div id={workspaceSlots.actions} className="flex items-center gap-2" />}
+              onOpenCommand={() => setCommandOpen(true)}
+            />
+          )}
           <main id="workspace-main" tabIndex={-1} className="wl-page relative min-h-0 min-w-0 flex-1 overflow-auto outline-none">
             <Outlet />
           </main>
