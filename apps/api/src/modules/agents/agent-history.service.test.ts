@@ -5,7 +5,7 @@ import type { AgentRunView } from '@worklite/contracts';
 import type { Request } from 'express';
 import type { WorkspaceService } from '../teams/teams.service';
 import { AgentHistoryService } from './agent-history.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 
 let db: Database;
 let service: AgentHistoryService;
@@ -140,7 +140,7 @@ describe('Agent history', () => {
     record('root', 'lead'); record('child-run', 'child', 'root'); record('sibling-run', 'sibling', 'root');
     const group = (agentRunId: string, totalTokens: number) => ({ key: agentRunId, agentRunId, agentExecutionId: 'execution', executor: agentRunId === 'root' ? null : 'codex', surface: 'agent', requests: 1, successful: 1, failed: 0, averageLatencyMs: 10, promptTokens: totalTokens, completionTokens: 0, cacheReadTokens: null, cacheCreationTokens: null, totalTokens, usageRequests: 1 });
     const stats = vi.fn(async () => ({ attribution: { groups: [group('root', 100), group('child-run', 200), group('sibling-run', 300)] } }));
-    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as PortkeyGatewayService);
+    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as GatewayService);
     const root = await service.detail(request, 'lead', 'execution');
     expect(root.run.id).toBe('root');
     expect(root.invocations).toHaveLength(3);
@@ -155,7 +155,7 @@ describe('Agent history', () => {
   it('keeps historical empty Gateway usage unknown and saved runtime usage readable during an outage', async () => {
     record('root', 'lead');
     const stats = vi.fn().mockResolvedValueOnce({ attribution: { groups: [] } }).mockRejectedValueOnce(new Error('unavailable'));
-    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as PortkeyGatewayService);
+    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as GatewayService);
     expect((await service.detail(request, 'lead', 'root')).gatewayUsage).toEqual({ status: 'available', summary: null, groups: [] });
     const detail = await service.detail(request, 'lead', 'root');
     expect(detail.gatewayUsage).toEqual({ status: 'unavailable', summary: null, groups: [] });

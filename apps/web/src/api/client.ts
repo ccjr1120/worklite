@@ -1,4 +1,4 @@
-import type { AgentView, AgentTeamDocumentView, AgentTeamRunView, ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, RunListPage, AnswerAgentTeamRunRequest, RecoverAgentTeamOperationRequest, AgentTeamRunActionResponse, AgentTeamGroupView, AgentTeamGroupControlRequest, AgentExecutionView, AgentRunListView, AgentRunDetailView, AnswerAgentQuestionRequest, RewindAgentExecutionRequest, ChatMemoryList, ChatMemoryView, UpdateChatMemoryRequest, CreateRunRequest, RerunWorkflowNodeRequest, CreateWorkflowRequest, CreateHomeBoardCategoryRequest, UpdateHomeBoardCategoryRequest, AssignHomeBoardRequest, HomeBoardPreferencesView, ApplyWorkflowDraftOperationsRequest, WorkflowDetailView, WorkflowVersionView, UpdateAgentRequest, ArtifactDetailView, ArtifactListPageView, ArtifactListQuery, AuditEventView, GatewayRequestLogDetail, GatewayRequestLogList, GatewayAttributionFilters, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, CreateMcpServerRequest, DeleteMcpServerResult, McpServerReferenceReport, UpdateMcpServerRequest, CreateModelProviderRequest, UpdateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, ImportSkillRequest, McpServerView, McpServerTestResult, ModelProviderTestResult, SystemOneTestInput, TestModelProviderRequest, ModelProviderView, RunView, SkillView, DeleteSkillResult, UsageRow, WorkflowView, CommandExecutionEvent, AgentExecutionEvent, CommandExecutionView, ExecuteSkillScriptRequest, UpdateWorkspaceSettingsRequest, WorkspaceSettingsView, PortkeyGatewayView, CodexAccountUsageSnapshot, CodexAuthStatus, PortkeyGatewayStats, ChatChannelConfigurationView, UpdateChatChannelRequest, WechatOfficialAccountView, WechatLoginView, DispatchChatRequest, DispatchChatResponse, ChatChannelView, ChatConversationList, ChatConversationView, ChatConversation, ChatCoder, TransferChatCoderRequest, ChatAttachmentView, WorkliteUpgradeView, WorkflowScheduleView, ImportWorkflowRequest, PortableWorkflowDocument, StatusPanelListView, StatusPanelSnapshot } from '@worklite/contracts';
+import type { AgentView, AgentTeamDocumentView, AgentTeamRunView, ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, RunListPage, AnswerAgentTeamRunRequest, RecoverAgentTeamOperationRequest, AgentTeamRunActionResponse, AgentTeamGroupView, AgentTeamGroupControlRequest, AgentExecutionView, AgentRunListView, AgentRunDetailView, AnswerAgentQuestionRequest, RewindAgentExecutionRequest, ChatMemoryList, ChatMemoryView, UpdateChatMemoryRequest, CreateRunRequest, RerunWorkflowNodeRequest, CreateWorkflowRequest, CreateHomeBoardCategoryRequest, UpdateHomeBoardCategoryRequest, AssignHomeBoardRequest, HomeBoardPreferencesView, ApplyWorkflowDraftOperationsRequest, WorkflowDetailView, WorkflowVersionView, UpdateAgentRequest, ArtifactDetailView, ArtifactListPageView, ArtifactListQuery, AuditEventView, GatewayRequestLogDetail, GatewayRequestLogList, GatewayAttributionFilters, GatewayRequestLogQuery, GatewayStatsQuery, CreateMcpServerRequest, DeleteMcpServerResult, McpServerReferenceReport, UpdateMcpServerRequest, CreateModelProviderRequest, UpdateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, ImportSkillRequest, McpServerView, McpServerTestResult, ModelProviderTestResult, SystemOneTestInput, TestModelProviderRequest, ModelProviderView, RunView, SkillView, DeleteSkillResult, UsageRow, WorkflowView, CommandExecutionEvent, AgentExecutionEvent, CommandExecutionView, ExecuteSkillScriptRequest, UpdateWorkspaceSettingsRequest, WorkspaceSettingsView, GatewayView, CodexAccountUsageSnapshot, CodexAuthStatus, GatewayStats, ChatChannelConfigurationView, UpdateChatChannelRequest, WechatOfficialAccountView, WechatLoginView, DispatchChatRequest, DispatchChatResponse, ChatChannelView, ChatConversationList, ChatConversationView, ChatConversation, ChatCoder, TransferChatCoderRequest, ChatAttachmentView, WorkliteUpgradeView, WorkflowScheduleView, ImportWorkflowRequest, PortableWorkflowDocument, StatusPanelListView, StatusPanelSnapshot } from '@worklite/contracts';
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly requestLogId?: string, public readonly testInput?: SystemOneTestInput, public readonly references?: McpServerReferenceReport, public readonly code?: string) {
@@ -153,26 +153,26 @@ export const api = {
   statusPanel: (panelId: string) => apiGet<StatusPanelSnapshot>(`/api/status-panels/${encodeURIComponent(panelId)}`),
   settings: () => apiGet<WorkspaceSettingsView>('/api/settings'),
   updateSettings: (input: UpdateWorkspaceSettingsRequest) => apiPatch<WorkspaceSettingsView>('/api/settings', input),
-  portkeyGateway: () => apiGet<PortkeyGatewayView>('/api/portkey-gateway'),
-  codexAuthStatus: () => apiGet<CodexAuthStatus>('/api/portkey-gateway/codex/auth/status'),
-  codexAccountUsages: () => apiGet<CodexAccountUsageSnapshot>('/api/portkey-gateway/codex/accounts/usage'),
-  startCodexLogin: () => apiPost<{ authorizationUrl: string; sessionId: string }>('/api/portkey-gateway/codex/auth/login'),
-  startAntigravityLogin: () => apiPost<{ authorizationUrl: string; sessionId: string }>('/api/portkey-gateway/antigravity/auth/login'),
-  antigravityAuthStatus: () => apiGet<{ status: 'connected' | 'disconnected' }>('/api/portkey-gateway/antigravity/auth/status'),
-  antigravityLoginStatus: (sessionId: string) => apiGet<{ status: 'pending' | 'connected' | 'failed' | 'expired' }>(`/api/portkey-gateway/antigravity/auth/status/${encodeURIComponent(sessionId)}`),
-  syncAntigravityModels: () => apiPost<DiscoverModelProviderResult>('/api/portkey-gateway/antigravity/models/sync'),
-  importCodexAccounts: (input: unknown) => apiPost<CodexAuthStatus>('/api/portkey-gateway/codex/accounts/import', input),
-  updateCodexAccount: (accountId: string, enabled: boolean) => apiPatch<CodexAuthStatus>(`/api/portkey-gateway/codex/accounts/${encodeURIComponent(accountId)}`, { enabled }),
-  refreshCodexAccount: (accountId: string) => apiPost<CodexAuthStatus>(`/api/portkey-gateway/codex/accounts/${encodeURIComponent(accountId)}/refresh`),
-  deleteCodexAccount: (accountId: string) => apiDelete<CodexAuthStatus>(`/api/portkey-gateway/codex/accounts/${encodeURIComponent(accountId)}`),
-  portkeyGatewayStats: (query: PortkeyGatewayStatsQuery = {}) => {
+  gateway: () => apiGet<GatewayView>('/api/gateway'),
+  codexAuthStatus: () => apiGet<CodexAuthStatus>('/api/gateway/codex/auth/status'),
+  codexAccountUsages: () => apiGet<CodexAccountUsageSnapshot>('/api/gateway/codex/accounts/usage'),
+  startCodexLogin: () => apiPost<{ authorizationUrl: string; sessionId: string }>('/api/gateway/codex/auth/login'),
+  startAntigravityLogin: () => apiPost<{ authorizationUrl: string; sessionId: string }>('/api/gateway/antigravity/auth/login'),
+  antigravityAuthStatus: () => apiGet<{ status: 'connected' | 'disconnected' }>('/api/gateway/antigravity/auth/status'),
+  antigravityLoginStatus: (sessionId: string) => apiGet<{ status: 'pending' | 'connected' | 'failed' | 'expired' }>(`/api/gateway/antigravity/auth/status/${encodeURIComponent(sessionId)}`),
+  syncAntigravityModels: () => apiPost<DiscoverModelProviderResult>('/api/gateway/antigravity/models/sync'),
+  importCodexAccounts: (input: unknown) => apiPost<CodexAuthStatus>('/api/gateway/codex/accounts/import', input),
+  updateCodexAccount: (accountId: string, enabled: boolean) => apiPatch<CodexAuthStatus>(`/api/gateway/codex/accounts/${encodeURIComponent(accountId)}`, { enabled }),
+  refreshCodexAccount: (accountId: string) => apiPost<CodexAuthStatus>(`/api/gateway/codex/accounts/${encodeURIComponent(accountId)}/refresh`),
+  deleteCodexAccount: (accountId: string) => apiDelete<CodexAuthStatus>(`/api/gateway/codex/accounts/${encodeURIComponent(accountId)}`),
+  gatewayStats: (query: GatewayStatsQuery = {}) => {
     const search = new URLSearchParams();
     if (query.from?.trim()) search.set('from', query.from.trim());
     if (query.to?.trim()) search.set('to', query.to.trim());
     if (query.groupBy) search.set('groupBy', query.groupBy);
     appendGatewayAttribution(search, query);
     const suffix = search.size > 0 ? `?${search.toString()}` : '';
-    return apiGet<PortkeyGatewayStats>(`/api/portkey-gateway/stats${suffix}`);
+    return apiGet<GatewayStats>(`/api/gateway/stats${suffix}`);
   },
   workflows: (_workspace?: string) => apiGet<WorkflowView[]>('/api/workflows'),
   homeBoardPreferences: (_workspace?: string) => apiGet<HomeBoardPreferencesView>('/api/home/board-categories'),
@@ -204,12 +204,12 @@ export const api = {
   updateMcpServer: (_workspace: string | undefined, serverId: string, input: UpdateMcpServerRequest) => apiPatch<McpServerView>(`/api/mcp-servers/${encodeURIComponent(serverId)}`, input),
   deleteMcpServer: (_workspace: string | undefined, serverId: string, options: { force?: boolean } = {}) => apiDelete<DeleteMcpServerResult>(`/api/mcp-servers/${encodeURIComponent(serverId)}${options.force ? '?force=true' : ''}`),
   testMcpServer: (_workspace: string | undefined, serverId: string) => apiPost<McpServerTestResult>(`/api/mcp-servers/${encodeURIComponent(serverId)}/test`),
-  modelProviders: (_workspace?: string) => apiGet<ModelProviderView[]>('/api/portkey-gateway/providers'),
-  saveModelProvider: (_workspace: string | undefined, input: CreateModelProviderRequest) => apiPost<ModelProviderView>('/api/portkey-gateway/providers', input),
-  updateModelProvider: (_workspace: string | undefined, providerId: string, input: UpdateModelProviderRequest) => apiPatch<ModelProviderView>(`/api/portkey-gateway/providers/${encodeURIComponent(providerId)}`, input),
-  discoverModelProviderModels: (input: DiscoverModelProviderRequest) => apiPost<DiscoverModelProviderResult>('/api/portkey-gateway/model-providers/discover-models', input),
-  testModelProvider: (_workspace: string | undefined, providerId: string, input: TestModelProviderRequest) => apiPost<ModelProviderTestResult>(`/api/portkey-gateway/providers/${encodeURIComponent(providerId)}/test`, input),
-  deleteModelProvider: (_workspace: string | undefined, providerId: string) => apiDelete(`/api/portkey-gateway/providers/${encodeURIComponent(providerId)}`),
+  modelProviders: (_workspace?: string) => apiGet<ModelProviderView[]>('/api/gateway/providers'),
+  saveModelProvider: (_workspace: string | undefined, input: CreateModelProviderRequest) => apiPost<ModelProviderView>('/api/gateway/providers', input),
+  updateModelProvider: (_workspace: string | undefined, providerId: string, input: UpdateModelProviderRequest) => apiPatch<ModelProviderView>(`/api/gateway/providers/${encodeURIComponent(providerId)}`, input),
+  discoverModelProviderModels: (input: DiscoverModelProviderRequest) => apiPost<DiscoverModelProviderResult>('/api/gateway/model-providers/discover-models', input),
+  testModelProvider: (_workspace: string | undefined, providerId: string, input: TestModelProviderRequest) => apiPost<ModelProviderTestResult>(`/api/gateway/providers/${encodeURIComponent(providerId)}/test`, input),
+  deleteModelProvider: (_workspace: string | undefined, providerId: string) => apiDelete(`/api/gateway/providers/${encodeURIComponent(providerId)}`),
   artifacts: (_workspace: string | undefined, query: ArtifactListQuery = {}) => {
     const search = new URLSearchParams();
     if (query.search?.trim()) search.set('search', query.search.trim());
@@ -233,11 +233,11 @@ export const api = {
     if (query.limit) search.set('limit', String(query.limit));
     if (query.cursor?.trim()) search.set('cursor', query.cursor.trim());
     const suffix = search.size > 0 ? `?${search.toString()}` : '';
-    return apiGet<GatewayRequestLogList>(`/api/portkey-gateway/request-logs${suffix}`);
+    return apiGet<GatewayRequestLogList>(`/api/gateway/request-logs${suffix}`);
   },
   apiRequestLogs: (query: ApiRequestLogQuery = {}) => apiGet<ApiRequestLogList>(`/api/api-request-logs${apiRequestLogSearch(query)}`),
   apiRequestLogStats: (query: ApiRequestLogQuery = {}) => apiGet<ApiRequestLogStats>(`/api/api-request-logs/stats${apiRequestLogSearch(query)}`),
-  gatewayRequestLog: (requestLogId: string) => apiGet<GatewayRequestLogDetail>(`/api/portkey-gateway/request-logs/${encodeURIComponent(requestLogId)}`),
+  gatewayRequestLog: (requestLogId: string) => apiGet<GatewayRequestLogDetail>(`/api/gateway/request-logs/${encodeURIComponent(requestLogId)}`),
   controlAgentTeamGroup: (groupId: string, input: AgentTeamGroupControlRequest) => apiPost<AgentTeamGroupView>(`/api/coder-groups/${encodeURIComponent(groupId)}/controls`, input),
   coderDocument: (documentId: string) => apiGet<AgentTeamDocumentView>(`/api/coder-documents/${encodeURIComponent(documentId)}`),
   downloadCoderDocument: async (documentId: string): Promise<Blob> => {

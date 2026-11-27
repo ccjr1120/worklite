@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ProviderProxyController } from './provider-proxy.controller';
 import { AntigravityAuthService } from './antigravity-auth.service';
-import { PortkeyGatewayController } from './portkey-gateway.controller';
-import { PortkeyGatewayService } from './portkey-gateway.service';
+import { GatewayController } from './gateway.controller';
+import { GatewayService } from './gateway.service';
 
-@Module({ controllers: [ProviderProxyController, PortkeyGatewayController], providers: [PortkeyGatewayService, AntigravityAuthService], exports: [PortkeyGatewayService] })
+@Module({ controllers: [ProviderProxyController, GatewayController], providers: [GatewayService, AntigravityAuthService], exports: [GatewayService] })
 export class ModelProvidersModule {}

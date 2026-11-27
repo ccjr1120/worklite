@@ -1,9 +1,9 @@
-export type PortkeyGatewayStatus = 'starting' | 'running' | 'failed';
+export type GatewayStatus = 'starting' | 'running' | 'failed';
 
-export type PortkeyGatewayView = {
+export type GatewayView = {
   port: number;
   host: string;
-  status: PortkeyGatewayStatus;
+  status: GatewayStatus;
   error: string | null;
   updatedAt: string;
 };
@@ -146,7 +146,7 @@ export type GatewayAttributionGroup = {
   usageRequests: number;
 };
 
-export type PortkeyGatewayStatsBreakdown = {
+export type GatewayStatsBreakdown = {
   provider: string;
   model: string;
   requests: number;
@@ -163,7 +163,7 @@ export type PortkeyGatewayStatsBreakdown = {
   statuses: Array<{ status: number; requests: number }>;
 };
 
-export type PortkeyGatewayStats = {
+export type GatewayStats = {
   from: string;
   to: string;
   summary: {
@@ -179,7 +179,7 @@ export type PortkeyGatewayStats = {
     totalTokens: number | null;
     usageRequests: number;
   };
-  breakdown: PortkeyGatewayStatsBreakdown[];
+  breakdown: GatewayStatsBreakdown[];
   /**
    * Usage grouped by platform surface rather than provider and model. It is additive:
    * `summary` and `breakdown` keep their original meaning, so a reader built before
@@ -191,20 +191,20 @@ export type PortkeyGatewayStats = {
   };
 };
 
-export type PortkeyGatewayStatsQuery = GatewayTimeRange & GatewayAttributionFilters & {
+export type GatewayStatsQuery = GatewayTimeRange & GatewayAttributionFilters & {
   groupBy?: GatewayStatsGroupBy;
 };
 
-export type PortkeyGatewayModel = {
+export type GatewayModel = {
   id: string;
   object: 'model';
   created: number;
   owned_by: string;
 };
 
-export type PortkeyGatewayModelList = {
+export type GatewayModelList = {
   object: 'list';
-  data: PortkeyGatewayModel[];
+  data: GatewayModel[];
 };
 
 export type GatewayRequestLogStatusClass = 'success' | 'client_error' | 'server_error';

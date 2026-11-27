@@ -1,13 +1,13 @@
 import { ChevronDown, ScrollText } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PortkeyGatewayStats } from '@worklite/contracts';
+import type { GatewayStats } from '@worklite/contracts';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLocale } from '@/components/locale-provider';
 import { formatNumber, formatTokenCount } from '@/i18n/format';
-import { usePortkeyGatewayStatsQuery } from '@/api/queries';
+import { useGatewayStatsQuery } from '@/api/queries';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { AppLocale } from '@/i18n/locale';
@@ -20,7 +20,7 @@ function Detail({ label, value, title }: { label: string; value: string; title?:
   return <div><p className="text-xs font-medium text-muted-foreground">{label}</p><p className="mt-1 break-words font-mono text-xs" title={title}>{value}</p></div>;
 }
 
-function BreakdownRow({ row, open, onToggle, onViewRequests, locale, metricValue, tokenValue, tokenExact }: { row: PortkeyGatewayStats['breakdown'][number]; open: boolean; onToggle: () => void; onViewRequests: () => void; locale: AppLocale; metricValue: (value: number | null, suffix?: string) => string; tokenValue: (value: number | null) => string; tokenExact: (value: number | null) => string }) {
+function BreakdownRow({ row, open, onToggle, onViewRequests, locale, metricValue, tokenValue, tokenExact }: { row: GatewayStats['breakdown'][number]; open: boolean; onToggle: () => void; onViewRequests: () => void; locale: AppLocale; metricValue: (value: number | null, suffix?: string) => string; tokenValue: (value: number | null) => string; tokenExact: (value: number | null) => string }) {
   const { t } = useTranslation(['logs', 'common']);
   const tokenLine = (format: (value: number | null) => string) => `${t('statistics.input')}: ${format(row.promptTokens)} · ${t('statistics.cacheRead')}: ${format(row.cacheReadTokens)} · ${t('statistics.cacheCreation')}: ${format(row.cacheCreationTokens)} · ${t('statistics.output')}: ${format(row.completionTokens)} · ${t('statistics.total')}: ${format(row.totalTokens)}`;
   const rate = row.requests ? Math.round((row.successful / row.requests) * 1000) / 10 : null;
@@ -57,7 +57,7 @@ function GatewayStatistics({ from, to, filters = {}, onFiltersChange, onViewRequ
   const { t } = useTranslation(['logs', 'common']);
   const { locale } = useLocale();
   const [expanded, setExpanded] = useState<string | null>(null);
-  const statsQuery = usePortkeyGatewayStatsQuery({ from, to });
+  const statsQuery = useGatewayStatsQuery({ from, to });
   const stats = statsQuery.data;
   const summary = stats?.summary;
   const metricValue = (value: number | null, suffix = '') => value === null ? t('statistics.unavailable') : `${formatNumber(value, locale)}${suffix}`;

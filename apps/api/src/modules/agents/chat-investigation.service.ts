@@ -1,10 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, lt, ne, or, sql, type SQL } from 'drizzle-orm';
-import { CHAT_AGENT_ID, GATEWAY_STATS_GROUP_BYS, type GatewayAttributionFilters, type GatewayRequestLogStatusClass, type GatewayStatsGroupBy, type PortkeyGatewayStats, type PortkeyGatewayStatsQuery } from '@worklite/contracts';
+import { CHAT_AGENT_ID, GATEWAY_STATS_GROUP_BYS, type GatewayAttributionFilters, type GatewayRequestLogStatusClass, type GatewayStatsGroupBy, type GatewayStats, type GatewayStatsQuery } from '@worklite/contracts';
 import { agentExecutions, agentToolCalls, auditLogs, chatConversationSessions, mcpServers, skills, type Database } from '@worklite/db';
 import { createModelGateway, type GatewayToolDefinition, type ModelCandidate } from '@worklite/model-gateway';
 import { DATABASE } from '../../infrastructure/database.module';
-import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import { GatewayService } from '../model-providers/gateway.service';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentHistoryService } from './agent-history.service';
 import { platformInputIssues } from './platform-failure';
@@ -64,7 +64,7 @@ const SYSTEM_PROMPT = [
 
 @Injectable()
 export class ChatInvestigationService {
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly gateway: PortkeyGatewayService, private readonly collaboration: AgentCollaborationService,
+  constructor(@Inject(DATABASE) private readonly db: Database, private readonly gateway: GatewayService, private readonly collaboration: AgentCollaborationService,
     private readonly history: AgentHistoryService) {}
 
   async investigate(scope: { workspaceId: string; conversationId: string }, question: string, candidate: ModelCandidate, parentSignal: AbortSignal) {
@@ -200,7 +200,7 @@ export class ChatInvestigationService {
       linkedAgentExecutions: linkedExecutions.slice(0, GROUP_LIMIT), moreLinkedAgentExecutions: linkedExecutions.length > GROUP_LIMIT };
   }
 
-  private async readGatewayStats(query: PortkeyGatewayStatsQuery, signal: AbortSignal) {
+  private async readGatewayStats(query: GatewayStatsQuery, signal: AbortSignal) {
     const stats = await this.gateway.stats(query, { startGateway: false, timeoutMs: 10_000, signal });
     return compactGatewayStats(stats);
   }
@@ -327,7 +327,7 @@ export class ChatInvestigationService {
   }
 }
 
-function compactGatewayStats({ from, to, summary, breakdown, attribution }: PortkeyGatewayStats) {
+function compactGatewayStats({ from, to, summary, breakdown, attribution }: GatewayStats) {
   const grouped = attribution.groups.reduce((total, group) => ({
     requests: total.requests + group.requests,
     usageRequests: total.usageRequests + group.usageRequests,

@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
-import type { ApiRequestLogQuery, ArtifactListQuery, GatewayRequestLogQuery, PortkeyGatewayStatsQuery, UpdateChatMemoryRequest } from '@worklite/contracts';
+import type { ApiRequestLogQuery, ArtifactListQuery, GatewayRequestLogQuery, GatewayStatsQuery, UpdateChatMemoryRequest } from '@worklite/contracts';
 
 export const chatConversationsQueryKey = ['chat-conversations'] as const;
 
@@ -87,8 +87,8 @@ export function useModelProvidersQuery(workspace?: string) {
   return useQuery({ queryKey: ['model-providers'] as const, queryFn: () => api.modelProviders(workspace) });
 }
 
-export function usePortkeyGatewayQuery() {
-  return useQuery({ queryKey: ['portkey-gateway'] as const, queryFn: api.portkeyGateway });
+export function useGatewayQuery() {
+  return useQuery({ queryKey: ['gateway'] as const, queryFn: api.gateway });
 }
 
 export function useCodexAuthQuery() {
@@ -105,10 +105,10 @@ function attributionKey(query: { surface?: string; conversationId?: string; exec
   return [query.surface ?? '', query.conversationId ?? '', query.executor ?? '', query.coderId ?? '', query.teamRunId ?? '', query.workflowId ?? '', query.workflowRunId ?? '', query.nodeRunId ?? ''] as const;
 }
 
-export function usePortkeyGatewayStatsQuery(query: PortkeyGatewayStatsQuery) {
+export function useGatewayStatsQuery(query: GatewayStatsQuery) {
   return useQuery({
-    queryKey: ['portkey-gateway-stats', query.from ?? '', query.to ?? '', query.groupBy ?? '', ...attributionKey(query)] as const,
-    queryFn: () => api.portkeyGatewayStats(query),
+    queryKey: ['gateway-stats', query.from ?? '', query.to ?? '', query.groupBy ?? '', ...attributionKey(query)] as const,
+    queryFn: () => api.gatewayStats(query),
     refetchInterval: 30_000,
   });
 }

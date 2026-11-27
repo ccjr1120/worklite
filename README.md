@@ -182,7 +182,7 @@ docker compose -f infra/docker/cliproxyapi.compose.yaml up -d
 
 Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝请求或停用该账号的 Antigravity 访问。 [CLIProxyAPI 登录文档](https://help.router-for.me/configuration/provider/antigravity) · [Google Antigravity 服务条款](https://antigravity.google/terms)
 
-验证：`pnpm typecheck`；构建使用 `pnpm --filter @portkey-ai/gateway build`、API 的 `nest build --builder webpack --webpackPath webpack.config.js` 和 Web 的 `vite build`。
+验证：`pnpm typecheck`；构建使用 `pnpm --filter @worklite/gateway build`、API 的 `nest build --builder webpack --webpackPath webpack.config.js` 和 Web 的 `vite build`。
 
 微信私聊在 Chat 的“渠道”中配置。公众号登录在具备 `wechat-official-account/publish` 能力的 Agent 配置页管理，公众号会话由工作区共享。
 
@@ -235,4 +235,6 @@ curl -fsS -G 'http://127.0.0.1:23392/worklite/request-logs/replay' \
 
 需要立即处理积压时，可在仓库根目录运行 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite.db --catch-up`，Gateway 使用 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite-gateway.db --gateway --catch-up`。命令使用独立连接，遵循相同保留期，不启动或重启服务。不要同时对同一数据库运行多个维护命令。
 
-本地全量回归使用 `pnpm test`，覆盖工作区测试与 Gateway 的 WorkLite/纯工具单元测试。Gateway 也可单独运行 `pnpm --filter @portkey-ai/gateway test:gateway`。第三方上游 Jest 测试保留在 `test:upstream`、`test:plugins` 中，真实服务集成测试需配置各自凭据；不会混入本地 Vitest 回归。真实 Codex/Claude 冒烟仍需显式设置对应环境变量。
+模型网关由 WorkLite 启动并通过本机 HTTP 调用 Magpie。构建时下载并校验固定版本的 Magpie CLI。WorkLite 管理模型供应商、请求记录与用量归因。
+
+本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。真实 Codex/Claude 冒烟需配置对应凭据。

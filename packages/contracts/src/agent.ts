@@ -1,7 +1,7 @@
 import type { ChatAgentMessage, ChatProgressReport } from './chat-message.ts';
 import type { ModelParameters } from './model-parameters.ts';
 import type { WorkliteScriptResult } from './common.ts';
-import type { GatewayAttributionGroup, PortkeyGatewayStats } from './gateway.ts';
+import type { GatewayAttributionGroup, GatewayStats } from './gateway.ts';
 
 // Runtime selection is independent of the model provider. Native retains WorkLite's tool loop.
 export type AgentEngine = ProjectExecutor | 'antigravity';
@@ -316,7 +316,7 @@ export type AgentRunDetailView = {
   /** Gateway-only accounting for this invocation and its descendants. Never add to runtime usage. */
   gatewayUsage?: {
     status: 'available' | 'unavailable';
-    summary: PortkeyGatewayStats['summary'] | null;
+    summary: GatewayStats['summary'] | null;
     groups: GatewayAttributionGroup[];
   };
 };

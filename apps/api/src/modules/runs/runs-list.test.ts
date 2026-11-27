@@ -5,7 +5,7 @@ import type { RunView } from '@worklite/contracts';
 import type { WorkspaceService } from '../teams/teams.service';
 import type { AgentExecutionsService } from '../agents/agent-executions.service';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 import type { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { RunsService } from './runs.service';
 
@@ -18,7 +18,7 @@ beforeEach(async () => {
   db = createDb(':memory:');
   await initializeDatabase(db);
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal', name: 'Personal' }) } as unknown as WorkspaceService;
-  service = new RunsService(db, workspaces, {} as AgentExecutionsService, { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService, {} as PortkeyGatewayService, {} as ArtifactStorageService);
+  service = new RunsService(db, workspaces, {} as AgentExecutionsService, { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService, {} as GatewayService, {} as ArtifactStorageService);
 });
 
 afterEach(() => db.$client.close());

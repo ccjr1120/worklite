@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLocale } from '@/components/locale-provider';
 import { formatNumber, formatTokenCount } from '@/i18n/format';
-import { usePortkeyGatewayStatsQuery } from '@/api/queries';
+import { useGatewayStatsQuery } from '@/api/queries';
 import type { AppLocale } from '@/i18n/locale';
 import type { RequestLogFilters } from './request-logs';
 
@@ -106,7 +106,7 @@ function GatewayUsage({ from, to, groupBy, onGroupByChange, onViewRequests }: {
   const { t } = useTranslation(['logs', 'common']);
   const { locale } = useLocale();
   const [expanded, setExpanded] = useState<string | null>(null);
-  const statsQuery = usePortkeyGatewayStatsQuery({ from, to, groupBy });
+  const statsQuery = useGatewayStatsQuery({ from, to, groupBy });
   const groups = statsQuery.data?.attribution.groups ?? [];
   const metricValue = (value: number | null, suffix = '') => value === null ? t('statistics.unavailable') : `${formatNumber(value, locale)}${suffix}`;
   const tokenValue = (value: number | null) => value === null ? t('statistics.unavailable') : formatTokenCount(value, locale);

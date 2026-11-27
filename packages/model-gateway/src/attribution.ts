@@ -5,9 +5,7 @@
  * Attribution is deliberately coarse and total. Every WorkLite code path that reaches
  * the Gateway declares exactly one surface, and the Gateway records a request that
  * declares none as `unattributed` rather than letting it join another surface's
- * totals. `apps/portkey-gateway/src/worklite/attribution.ts` reads these headers and
- * restates the same surface list, because the Gateway is a vendored fork with no
- * dependency on this workspace.
+ * totals. `apps/gateway/src/worklite/attribution.ts` reads these headers when it records the request.
  */
 export type GatewaySurface =
   // Chat's own model loop.

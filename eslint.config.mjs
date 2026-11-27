@@ -15,11 +15,6 @@ export default tseslint.config(
       '.data/**',
       'src-tauri/target/**',
       'apps/web/src/routeTree.gen.ts',
-      // Vendored upstream Portkey gateway; only the Worklite-owned code under src/worklite is linted here.
-      'apps/portkey-gateway/*',
-      '!apps/portkey-gateway/src',
-      'apps/portkey-gateway/src/*',
-      '!apps/portkey-gateway/src/worklite',
     ],
   },
   js.configs.recommended,

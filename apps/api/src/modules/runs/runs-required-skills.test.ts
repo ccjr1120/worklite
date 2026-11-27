@@ -5,7 +5,7 @@ import type { NodeExecutionRequest, NodeTypeRegistry } from '@worklite/workflow-
 import type { WorkspaceService } from '../teams/teams.service';
 import type { AgentExecutionsService } from '../agents/agent-executions.service';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 import type { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { AgentJsonOutputError } from '@worklite/model-gateway';
 import { assertRequiredSkillScriptCalls, RunsService, workflowAgentFailure } from './runs.service';
@@ -34,7 +34,7 @@ function harness(calls: ScriptCall[], response: string | Error = '{"plan":"ok"}'
     return response;
   });
   const agentExecutions = { executeWorkflowAgent } as unknown as AgentExecutionsService;
-  const service = new RunsService({} as Database, {} as WorkspaceService, agentExecutions, { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService, {} as PortkeyGatewayService, {} as ArtifactStorageService);
+  const service = new RunsService({} as Database, {} as WorkspaceService, agentExecutions, { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService, {} as GatewayService, {} as ArtifactStorageService);
   const published: WorkflowNodeActivityDetail[] = [];
   (service as unknown as { publishActivity: (...args: unknown[]) => Promise<void> }).publishActivity = async (...args: unknown[]) => { published.push(args[3] as WorkflowNodeActivityDetail); };
   const registry = (service as unknown as { registry: NodeTypeRegistry }).registry;

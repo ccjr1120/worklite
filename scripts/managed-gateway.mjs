@@ -3,12 +3,11 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
 const releaseRoot = process.env.WORKLITE_RELEASE_ROOT;
-const port = Number(process.env.PORTKEY_GATEWAY_PORT);
+const port = Number(process.env.WORKLITE_GATEWAY_PORT);
 if (!releaseRoot || !Number.isInteger(port) || port < 1) throw new Error('A managed release root and Gateway port are required.');
 
-const gatewayDirectory = join(releaseRoot, 'apps/portkey-gateway');
-const entry = join(gatewayDirectory, 'build/start-server.js');
-const preload = join(releaseRoot, 'apps/api/portkey-local-bind.cjs');
+const gatewayDirectory = join(releaseRoot, 'apps/gateway');
+const entry = join(gatewayDirectory, 'src/start-server.ts');
 const dataDirectory = process.env.WORKLITE_DATA_DIRECTORY;
 if (!dataDirectory) throw new Error('A managed data directory is required.');
 
@@ -20,12 +19,12 @@ async function run() {
   let failures = 0;
   while (!stopping) {
     await new Promise((resolve) => {
-      child = spawn(process.execPath, ['-r', preload, entry, `--port=${port}`, '--headless'], {
+      child = spawn(process.execPath, [entry], {
         cwd: gatewayDirectory,
         env: {
           ...process.env,
-          PORT: String(port),
-          PORTKEY_GATEWAY_DB_PATH: join(dataDirectory, 'worklite-gateway.db'),
+          WORKLITE_GATEWAY_PORT: String(port),
+          WORKLITE_GATEWAY_DB_PATH: join(dataDirectory, 'worklite-gateway.db'),
           WORKLITE_GATEWAY_PID: String(process.pid),
         },
         stdio: 'inherit',

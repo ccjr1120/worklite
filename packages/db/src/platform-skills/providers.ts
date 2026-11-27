@@ -13,10 +13,10 @@ export const providersSkill: PlatformSkillModule = {
     models: toolStrings('Model ids offered by the Provider.'),
   }, ['name', 'protocol', 'baseURL', 'models'])],
     ['scripts/discover-provider-models.mjs', 'Fetch upstream model ids for an already saved Provider using its stored credentials. Returns model ids only and does not reveal the API key. System One has no model-discovery endpoint.', toolInput({
-    providerId: toolString('Saved Provider id returned by query_platform GET /portkey-gateway/providers.'),
+    providerId: toolString('Saved Provider id returned by query_platform GET /gateway/providers.'),
   }, ['providerId'])],
     ['scripts/update-provider-models.mjs', 'Add one or more model ids to an existing Provider without replacing its current models. Returns the merged model list and Provider id only; credentials are never returned.', toolInput({
-    providerId: toolString('Saved Provider id returned by query_platform GET /portkey-gateway/providers.'),
+    providerId: toolString('Saved Provider id returned by query_platform GET /gateway/providers.'),
     addModels: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 240 }, description: 'Model ids to add. Existing ids are kept and duplicates are removed.' },
   }, ['providerId', 'addModels'])]
   ],
@@ -29,7 +29,7 @@ export const providersSkill: PlatformSkillModule = {
     "import { call, exactKeys, input, print, requiredString } from './lib.mjs';",
     "const raw = input(); exactKeys(raw, ['providerId']);",
     "const providerId = requiredString(raw.providerId, 'providerId', 240);",
-    "const result = await call('/portkey-gateway/providers/' + encodeURIComponent(providerId) + '/discover-models', { method: 'POST' });",
+    "const result = await call('/gateway/providers/' + encodeURIComponent(providerId) + '/discover-models', { method: 'POST' });",
     "if (!Array.isArray(result?.models) || result.models.some((model) => typeof model !== 'string' || !model.trim())) throw Object.assign(new Error('Invalid models response.'), { workliteCode: 'PLATFORM_API_RESPONSE_INVALID' });",
     "const models = result.models;",
     "print({ worklite: { type: 'provider_models', providerId }, data: { models } });",
@@ -40,7 +40,7 @@ export const providersSkill: PlatformSkillModule = {
     "const raw = input(); exactKeys(raw, ['providerId', 'addModels']);",
     "const providerId = requiredString(raw.providerId, 'providerId', 240);",
     "const addModels = stringArray(raw.addModels, 'addModels', 100, 240);",
-    "const result = await call('/portkey-gateway/providers/' + encodeURIComponent(providerId) + '/models', { method: 'PATCH', body: { addModels } });",
+    "const result = await call('/gateway/providers/' + encodeURIComponent(providerId) + '/models', { method: 'PATCH', body: { addModels } });",
     "if (!Array.isArray(result?.models) || result.models.some((model) => typeof model !== 'string' || !model.trim()) || result.providerId !== providerId) throw Object.assign(new Error('Invalid provider models response.'), { workliteCode: 'PLATFORM_API_RESPONSE_INVALID' });",
     "const models = result.models;",
     "const resultProviderId = result.providerId;",
@@ -55,7 +55,7 @@ for (const [field, maxLength] of [['baseURL', 2048]]) {
   const value = optionalString(raw[field], field, maxLength);
   if (value !== undefined) body[field] = value;
 }
-const resource = await call('/portkey-gateway/providers', { method: 'POST', body });
+const resource = await call('/gateway/providers', { method: 'POST', body });
 print({ worklite: { type: 'resource', resourceType: 'provider', id: resource.id, route: '/model-providers' }, data: resource });
 `]
   ],

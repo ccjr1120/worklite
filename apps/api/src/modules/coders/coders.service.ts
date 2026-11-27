@@ -36,7 +36,7 @@ import { WorkspaceService } from '../teams/teams.service';
 import { AgentTeamRuntimeService } from './coder-runtime.service';
 import { AgentTeamConfigurationService, coderRevision } from './coder-configuration.service';
 import { capturedCoderName } from './coder-run-summary';
-import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import { GatewayService } from '../model-providers/gateway.service';
 import { activitiesByAttempt, buildRunNodes, currentRunNode, durationBetween, isRunInProgress, operationActivities, runTotalFromNodeStats, runTotalTokens, timelineByNode, unavailableTokens, type ActivityRow, type AttemptRow } from './coder-run-nodes';
 
 const RUN_NODE_BATCH_LIMIT = 50;
@@ -61,7 +61,7 @@ export class CodersService {
     private readonly runtime: AgentTeamRuntimeService,
     private readonly configuration: AgentTeamConfigurationService,
     // Token figures are read-only Gateway evidence; without the Gateway they are reported unavailable.
-    @Optional() private readonly gateway?: PortkeyGatewayService,
+    @Optional() private readonly gateway?: GatewayService,
   ) {}
 
   private readonly logger = new Logger(CodersService.name);

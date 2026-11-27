@@ -32,19 +32,7 @@ export function resolveModel(provider: ModelProviderConfig, modelId: string, cor
     throw new ModelGatewayError('INVALID_PROVIDER', `Provider ${provider.id} has no usable API key.`);
   }
 
-  const forwardHeaders = Object.keys(provider.headers ?? {}).filter((name) => !name.toLowerCase().startsWith('x-worklite-'));
-  const portkeyConfig = JSON.stringify({
-    provider: provider.adapter,
-    api_key: provider.apiKey,
-    ...(provider.baseURL ? { custom_host: provider.baseURL } : {}),
-    ...(forwardHeaders.length > 0 ? { forward_headers: forwardHeaders } : {}),
-  });
-  const headers = {
-    ...(provider.headers ?? {}),
-    ...(provider.gatewayProviderName ? { 'x-worklite-stat-provider': provider.gatewayProviderName } : {}),
-    ...gatewayAttributionHeaders(correlation),
-    'x-portkey-config': portkeyConfig,
-  };
+  const headers = gatewayAttributionHeaders(correlation);
   const protocol = provider.adapter === 'codex' ? 'codex/responses' : provider.adapter === 'anthropic' ? 'anthropic/messages' : isResponsesProvider(provider) ? 'openai/responses' : 'openai/chat';
   const requestParameters = modelRequestParameters(protocol, parameters);
   const parameterFetch: typeof fetch = (input, init) => {
@@ -80,5 +68,5 @@ export function resolveModel(provider: ModelProviderConfig, modelId: string, cor
 
 export function gatewayBaseURL(): string {
   const apiURL = process.env.WORKLITE_API_URL?.trim();
-  return apiURL ? `${apiURL.replace(/\/$/, '')}/portkey-gateway/v1` : 'http://127.0.0.1:23392/v1';
+  return apiURL ? `${apiURL.replace(/\/$/, '')}/gateway/v1` : `http://127.0.0.1:${process.env.WORKLITE_GATEWAY_PORT ?? '23392'}/v1`;
 }

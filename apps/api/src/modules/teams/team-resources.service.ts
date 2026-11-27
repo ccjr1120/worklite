@@ -134,7 +134,7 @@ const MAX_SKILL_FILE_BYTES = 256 * 1_024;
 const MAX_SKILL_PACKAGE_BYTES = 1 * 1_024 * 1_024;
 
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
-const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
+const GATEWAY_PORT = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
 function validatePackageFiles(input: unknown): PackageFile[] {
@@ -780,9 +780,9 @@ export class WorkspaceResourcesService {
     try {
       gatewayResponse = await fetch(GATEWAY_PROVIDER_URL);
     } catch {
-      throw new ServiceUnavailableException('Portkey Gateway is unavailable.');
+      throw new ServiceUnavailableException('Magpie Gateway is unavailable.');
     }
-    if (!gatewayResponse.ok) throw new ServiceUnavailableException('Portkey Gateway is unavailable.');
+    if (!gatewayResponse.ok) throw new ServiceUnavailableException('Magpie Gateway is unavailable.');
     const providers = await gatewayResponse.json() as Array<Pick<ModelProviderView, 'id' | 'name' | 'protocol' | 'models'>>;
     const provider = providers.find((candidate) => candidate.name === providerName);
     if (!provider) throw new NotFoundException(`Model provider ${providerName} was not found.`);
@@ -1141,7 +1141,7 @@ export class WorkspaceResourcesService {
           protocols: ['openai/chat', 'openai/responses', 'anthropic/messages', 'codex/responses', 'typesafe/systemone'],
           requiresExplicitProtocol: true,
           typesafeSystemOne: {
-            route: '/api/portkey-gateway/v1/systemone',
+            route: '/api/gateway/v1/systemone',
             requestShape: 'state and typed questions',
             responseShape: 'typed answers plus preserved JSON state fields',
             modelCatalog: 'manual',
@@ -1160,7 +1160,7 @@ export class WorkspaceResourcesService {
             connectionTest: 'typed input and output; failures include the upstream reason and request-log id',
           },
           imageGeneration: {
-            route: '/api/portkey-gateway/v1/images/generations',
+            route: '/api/gateway/v1/images/generations',
             modelFormat: '<providerName>/<modelId>',
             supportedRequestFields: ['prompt', 'model', 'n', 'background', 'quality', 'size'],
             responseContent: 'data[].b64_json',
@@ -1271,7 +1271,7 @@ export class WorkspaceResourcesService {
     try {
       gatewayResponse = await fetch(`${GATEWAY_PROVIDER_URL}/${encodeURIComponent(providerId)}`);
     } catch {
-      throw new ServiceUnavailableException('Portkey Gateway is unavailable.');
+      throw new ServiceUnavailableException('Magpie Gateway is unavailable.');
     }
     if (!gatewayResponse.ok) throw new NotFoundException('Model provider not found');
     const gatewayProvider = await gatewayResponse.json() as { name: string; protocol: ModelProviderView['protocol']; models: string[] };

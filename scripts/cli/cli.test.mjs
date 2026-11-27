@@ -38,7 +38,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
     if (coderDetail && (request.url.includes('/history/'))) return json(response, coderDetail(request.url));
     if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
     if (request.url === '/api/health') return json(response, { status: 'ok' });
-    if (request.url === '/api/portkey-gateway/providers') return json(response, providers);
+    if (request.url === '/api/gateway/providers') return json(response, providers);
     if (request.url === '/api/agents/agt_system_helper_chat' && request.method === 'PATCH' && updateAgent) return updateAgent(JSON.parse(body), response);
     if (request.url === '/api/agents/agt_system_helper_chat' && agent) return json(response, agent);
     if (request.url === '/api/chat/conversations' && request.method === 'POST') return json(response, { id: 'chat-1' });

@@ -21,7 +21,7 @@ import { eq } from 'drizzle-orm';
 import type { WorkspaceService } from '../teams/teams.service';
 import type { AgentExecutionsService } from '../agents/agent-executions.service';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 import type { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { getArtifactDetail, listArtifacts } from '../artifacts/artifacts-query';
 import { RunsService } from './runs.service';
@@ -51,7 +51,7 @@ beforeEach(async () => {
     workspaces,
     agentExecutions,
     { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService,
-    {} as PortkeyGatewayService,
+    {} as GatewayService,
     {} as ArtifactStorageService,
   );
 });

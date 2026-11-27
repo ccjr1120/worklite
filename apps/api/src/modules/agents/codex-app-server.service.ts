@@ -476,7 +476,7 @@ async function nativeGatewayHeaderConfig(launch: CodexLaunch, headers: Record<st
     if (typeof base !== 'string') continue;
     let url: URL;
     try { url = new URL(base); } catch { continue; }
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ![23390, 23391, Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392)].includes(Number(url.port))) continue;
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ![23390, 23391, Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392)].includes(Number(url.port))) continue;
     // Codex's -c key paths use dot-separated map keys, not quoted TOML paths.
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new BadRequestException('Native Gateway Provider attribution requires a provider id containing only letters, digits, underscores or hyphens.');
     for (const [name, header] of Object.entries(headers)) result[`model_providers.${id}.http_headers.${name}`] = header;

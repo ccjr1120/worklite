@@ -52,9 +52,9 @@ describe('split platform read Skills', () => {
     ['query_agents', { path: '/agents/owner/sub-agents/child/history' }],
     ['query_agents', { path: '/agents/owner/sub-agents/child/sub-agents/grandchild/executions/execution' }],
     ['query_agents', { path: '/agents/owner/%65xecutions/execution' }],
-    ['query_platform', { path: '/portkey-gateway/request-logs' }],
-    ['query_platform', { path: '/portkey-gateway/request-logs/log' }],
-    ['query_platform', { path: '/portkey-gateway/stats' }],
+    ['query_platform', { path: '/gateway/request-logs' }],
+    ['query_platform', { path: '/gateway/request-logs/log' }],
+    ['query_platform', { path: '/gateway/stats' }],
     ['query_platform', { path: '/chat/conversations/aex_chat/records/entries' }],
     ['query_platform', { path: '/chat/conversations/aex_chat/background-tasks/progress' }],
     ['query_platform', { path: '/audit-logs' }],
@@ -78,7 +78,7 @@ describe('split platform read Skills', () => {
     expect(JSON.parse(result.stdout).data.body).toEqual([{ id: 'artifact' }]);
   });
 
-  it.each(['/portkey-gateway/providers', '/chat/conversations/aex_chat', '/platform/snapshot', '/skills', '/mcp-servers'])('keeps configuration read %s', (path) => {
+  it.each(['/gateway/providers', '/chat/conversations/aex_chat', '/platform/snapshot', '/skills', '/mcp-servers'])('keeps configuration read %s', (path) => {
     const result = run('query_platform', { path }, { id: 'value' });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });

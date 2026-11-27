@@ -7,13 +7,13 @@ import type { AgentExecutionEventData, AgentRunDetailView, AgentRunListView, Age
 
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
-import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import { GatewayService } from '../model-providers/gateway.service';
 import { nativeRunActivities } from './native-run-activity';
 import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities, sumRuntimeUsage } from './agent-runtime-activity';
 
 @Injectable()
 export class AgentHistoryService {
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly workspaces: WorkspaceService, private readonly gateway?: PortkeyGatewayService) {}
+  constructor(@Inject(DATABASE) private readonly db: Database, private readonly workspaces: WorkspaceService, private readonly gateway?: GatewayService) {}
 
   /** Invocation-tree token usage, read by Chat's investigator. */
   async usage(workspaceId: string, runId: string) {

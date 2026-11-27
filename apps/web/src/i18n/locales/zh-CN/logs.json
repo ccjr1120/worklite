@@ -22,7 +22,7 @@
     "loading": "正在加载 Gateway 统计...",
     "error": "无法加载 Gateway 统计。",
     "emptyTitle": "该时间范围内没有请求",
-    "emptyDescription": "通过 Portkey Gateway 的请求会显示在这里。",
+    "emptyDescription": "通过 Magpie Gateway 的请求会显示在这里。",
     "requests": "请求数",
     "successRate": "成功率",
     "averageLatency": "平均延迟",

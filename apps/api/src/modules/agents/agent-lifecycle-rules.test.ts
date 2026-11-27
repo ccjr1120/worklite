@@ -29,8 +29,8 @@ async function setup() {
   mkdirSync('.data', { recursive: true });
   directory = mkdtempSync(resolve('.data/test-agent-rules-'));
   // This in-memory fixture must not inherit a host/Gateway test registry. Production
-  // migration still honors PORTKEY_GATEWAY_DB_PATH; restore the ambient value after each test.
-  vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', undefined);
+  // migration still honors WORKLITE_GATEWAY_DB_PATH; restore the ambient value after each test.
+  vi.stubEnv('WORKLITE_GATEWAY_DB_PATH', undefined);
   db = createDb(':memory:');
   await initializeDatabase(db);
   const root = join(directory, 'agents');
@@ -200,7 +200,7 @@ describe('Agent ownership and transactional package lifecycle', () => {
   it('switches a file-backed coder Agent with private tools to antigravity under WAL skill sync without SQLITE_BUSY', async () => {
     mkdirSync('.data', { recursive: true });
     directory = mkdtempSync(resolve('.data/test-agent-wal-'));
-    vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', undefined);
+    vi.stubEnv('WORKLITE_GATEWAY_DB_PATH', undefined);
     vi.stubEnv('WORKLITE_PLATFORM_SKILLS_DIR', join(directory, 'platform-skills'));
     vi.stubEnv('WORKLITE_LOCAL_SKILLS_DIR', join(directory, 'local-skills'));
     const dbPath = join(directory, 'worklite.db');

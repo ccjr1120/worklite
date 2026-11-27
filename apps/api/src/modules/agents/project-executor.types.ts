@@ -120,7 +120,7 @@ export function isGatewayPublicModel(model: string | null | undefined): boolean 
 
 // Chat and executors run on the same host as this API; the Gateway sidecar owns this port.
 export function localGatewayBaseUrl(): string {
-  return `http://127.0.0.1:${Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392)}`;
+  return `http://127.0.0.1:${Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392)}`;
 }
 
 // Historical Codex launch words still support shell alias expansion. Accept only a

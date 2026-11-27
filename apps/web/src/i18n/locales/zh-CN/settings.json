@@ -110,11 +110,11 @@
     "deleted": "提供商已删除",
     "views": {
       "providers": "模型提供商",
-      "gateway": "Portkey Gateway"
+      "gateway": "Magpie Gateway"
     },
     "gateway": {
-      "title": "Portkey Gateway",
-      "description": "本地 Portkey Gateway 会持续运行，并为已配置的提供商共享一个统一入口。",
+      "title": "Magpie Gateway",
+      "description": "本地 Magpie Gateway 会持续运行，并为已配置的提供商共享一个统一入口。",
       "port": "Gateway 端口",
       "status": "状态",
       "loading": "正在加载 Gateway 状态...",

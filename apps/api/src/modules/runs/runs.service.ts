@@ -28,7 +28,7 @@ import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { AgentExecutionsService } from '../agents/agent-executions.service';
 import { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import { GatewayService } from '../model-providers/gateway.service';
 import { renderCanvasSticker, validateCanvasStickerConfig } from './canvas-sticker';
 import { renderCanvasScript, validateCanvasRenderCode, validateCanvasRenderConfig } from './canvas-render';
 import { ArtifactStorageService } from '../artifacts/artifact-storage.service';
@@ -74,7 +74,7 @@ export class RunsService {
     private readonly workspaces: WorkspaceService,
     @Inject(forwardRef(() => AgentExecutionsService)) private readonly agentExecutions: AgentExecutionsService,
     private readonly wechatOfficialAccount: WechatOfficialAccountService,
-    private readonly gateway: PortkeyGatewayService,
+    private readonly gateway: GatewayService,
     private readonly artifactStorage: ArtifactStorageService,
   ) {
     const capability = (id: string, version = '1') => {

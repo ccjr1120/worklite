@@ -5,7 +5,7 @@ import { BarChart3, Bot, ChevronDown, Copy, GripVertical, KeyRound, LoaderCircle
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import type { DiscoverModelProviderRequest, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, PortkeyGatewayStatus, SystemOneTestInput } from '@worklite/contracts';
+import type { DiscoverModelProviderRequest, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayStatus, SystemOneTestInput } from '@worklite/contracts';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { CollectionTable, CollectionHeader, CollectionRow } from '@/components/collection-table';
 import { CollectionToolbar } from '@/components/collection-toolbar';
@@ -24,7 +24,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
-import { useModelProvidersQuery, usePortkeyGatewayQuery } from '@/api/queries';
+import { useModelProvidersQuery, useGatewayQuery } from '@/api/queries';
 import { ApiError, api } from '@/api/client';
 import { queryClient } from '@/lib/query-client';
 import { formatList } from '@/i18n/format';
@@ -218,7 +218,7 @@ function ModelProvidersPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const { data: modelProviders = [], isLoading, isError, refetch } = useModelProvidersQuery(workspaceSlug);
-  const gatewayQuery = usePortkeyGatewayQuery();
+  const gatewayQuery = useGatewayQuery();
   const items = useMemo(
     () => modelProviders.filter((provider) => `${provider.name} ${provider.models.join(' ')}`.toLowerCase().includes(search.toLowerCase())),
     [modelProviders, search],
@@ -650,10 +650,10 @@ function ModelProvidersPage() {
   );
 }
 
-function GatewayPanel({ gateway, providers, t }: { gateway?: { port: number; host: string; status: PortkeyGatewayStatus; error: string | null }; providers: ModelProviderView[]; t: (key: string, options?: Record<string, unknown>) => string }) {
+function GatewayPanel({ gateway, providers, t }: { gateway?: { port: number; host: string; status: GatewayStatus; error: string | null }; providers: ModelProviderView[]; t: (key: string, options?: Record<string, unknown>) => string }) {
   const status = gateway?.status ?? 'starting';
   const running = status === 'running';
-  const publicBaseUrl = `${typeof window === 'undefined' ? '' : window.location.origin}/api/portkey-gateway/v1`;
+  const publicBaseUrl = `${typeof window === 'undefined' ? '' : window.location.origin}/api/gateway/v1`;
   const namespacedModels = providers.flatMap((provider) => provider.models.map((model) => `${provider.name}/${model}`));
   const exampleModel = namespacedModels[0] ?? '<providerName>/<modelId>';
   const configExample = JSON.stringify({ base_url: publicBaseUrl, api_key: 'not-required', model: exampleModel }, null, 2);

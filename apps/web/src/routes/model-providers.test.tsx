@@ -26,7 +26,7 @@ const codexAuth: CodexAuthStatus = {
 
 vi.mock('@/api/queries', () => ({
   useModelProvidersQuery: () => ({ data: providers, isLoading: false, isError: false, refetch: vi.fn() }),
-  usePortkeyGatewayQuery: () => ({ data: undefined }),
+  useGatewayQuery: () => ({ data: undefined }),
   useCodexAuthQuery: () => ({ data: codexAuth, refetch: vi.fn() }),
   useCodexAccountUsagesQuery: () => ({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() }),
 }));
@@ -80,9 +80,9 @@ function rowOf(providerName: string): HTMLElement {
 }
 
 describe('model providers page', () => {
-  it('links to the account pages below Portkey Gateway and keeps account actions out of the creation form', () => {
+  it('links to the account pages below Magpie Gateway and keeps account actions out of the creation form', () => {
     renderPage();
-    const gateway = screen.getByRole('heading', { name: 'Portkey Gateway' }).closest('section');
+    const gateway = screen.getByRole('heading', { name: 'Magpie Gateway' }).closest('section');
     const accountLinks = gateway?.nextElementSibling;
     expect(accountLinks).toBeInstanceOf(HTMLElement);
     expect(within(accountLinks as HTMLElement).getByRole('link', { name: 'Codex 账号池' })).toHaveAttribute('href', '/model-providers/codex');

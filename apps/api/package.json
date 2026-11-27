@@ -3,9 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "predev": "pnpm --filter @portkey-ai/gateway build",
+    "predev": "pnpm --filter @worklite/gateway build",
     "dev": "nest start --watch --builder webpack --webpackPath webpack.config.js",
-    "prestart": "pnpm --filter @portkey-ai/gateway build",
+    "prestart": "pnpm --filter @worklite/gateway build",
     "start": "nest start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0"
@@ -19,7 +19,7 @@
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.1.5",
     "@nestjs/platform-express": "^11.1.5",
-    "@portkey-ai/gateway": "workspace:*",
+    "@worklite/gateway": "workspace:*",
     "@worklite/config": "workspace:*",
     "@worklite/contracts": "workspace:*",
     "@worklite/db": "workspace:*",

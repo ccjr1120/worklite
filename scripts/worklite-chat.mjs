@@ -310,7 +310,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   const selectModel = async (arg) => {
     const [agent, providers] = await Promise.all([
       conversation.client.request(chatAgentPath, { signal }),
-      conversation.client.request('/portkey-gateway/providers', { signal }),
+      conversation.client.request('/gateway/providers', { signal }),
     ]);
     if (signal.aborted) return;
     const choices = providers.filter((provider) => provider.status === 'connected').flatMap((provider) =>

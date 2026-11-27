@@ -152,16 +152,6 @@ function prepare(projectRoot, state, id) {
     else { cpSync(source, destination); chmodSync(destination, info.mode); }
     manifest.push({ path, mode: info.mode, symlink: info.isSymbolicLink(), hash: createHash('sha256').update(info.isSymbolicLink() ? readlinkSync(destination) : readFileSync(destination)).digest('hex') });
   }
-  const gatewayConfigurationPath = 'apps/portkey-gateway/conf.json';
-  if (!manifest.some((file) => file.path === gatewayConfigurationPath)) {
-    const examplePath = join(projectRoot, 'apps/portkey-gateway/conf.example.json');
-    const destination = join(root, gatewayConfigurationPath);
-    const info = lstatSync(examplePath);
-    mkdirSync(dirname(destination), { recursive: true });
-    cpSync(examplePath, destination);
-    chmodSync(destination, info.mode);
-    manifest.push({ path: gatewayConfigurationPath, mode: info.mode, symlink: false, hash: createHash('sha256').update(readFileSync(destination)).digest('hex') });
-  }
   const releaseHash = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
   const gatewayHash = gatewayFingerprint(manifest, process.env);
   write(join(root, 'release-manifest.json'), { releaseHash, gatewayHash, files: manifest });
@@ -226,7 +216,7 @@ async function build(root, log) {
     for (const argv of [
       ['install', '--frozen-lockfile'],
       ['--filter', '@worklite/cli', 'build'],
-      ['--filter', '@portkey-ai/gateway', 'build'],
+      ['--filter', '@worklite/gateway', 'build'],
       ['--filter', '@worklite/api', 'exec', 'nest', 'build', '--builder', 'webpack', '--webpackPath', 'webpack.config.js'],
       ['--filter', '@worklite/web', 'exec', 'vite', 'build'],
     ]) await new Promise((done, fail) => {
@@ -330,10 +320,9 @@ function assertCurrentOwnership(runtime) {
     const expectedRoot = index === 2 ? gatewayDirectory : root;
     for (const pid of listeners(port)) {
       const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim();
-      const gatewayChild = index === 2 && command.includes('build/start-server.js');
       // vite preview reports a relative command line, so its working directory identifies the release instead.
       const ownedPath = command.includes(expectedRoot) || isWithin(expectedRoot, processCwd(pid));
-      if (!expectedGroup || processGroup(pid) !== expectedGroup || !ownedPath || (index === 2 && !gatewayChild)) {
+      if (!expectedGroup || processGroup(pid) !== expectedGroup || !ownedPath) {
         throw new Error(`Deployment port ${port} has a listener outside the recorded managed runtime; it was left untouched.`);
       }
     }
@@ -341,8 +330,8 @@ function assertCurrentOwnership(runtime) {
 }
 
 function profileEnvironment(runtime, data, ports, preflight) {
-  const environment = { ...process.env, API_HOST: '127.0.0.1', WEB_PORT: String(ports[0]), API_PORT: String(ports[1]), PORTKEY_GATEWAY_PORT: String(ports[2]),
-    SQLITE_PATH: join(data, 'worklite.db'), PORTKEY_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'), AGENT_TEAM_CHECKPOINT_PATH: join(data, 'agent-teams/checkpoints.sqlite'),
+  const environment = { ...process.env, API_HOST: '127.0.0.1', WEB_PORT: String(ports[0]), API_PORT: String(ports[1]), WORKLITE_GATEWAY_PORT: String(ports[2]),
+    SQLITE_PATH: join(data, 'worklite.db'), WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'), AGENT_TEAM_CHECKPOINT_PATH: join(data, 'agent-teams/checkpoints.sqlite'),
     WORKLITE_RELEASE_ROOT: runtimeRoot(runtime), WORKLITE_PROJECT_ROOT: runtime.projectRoot ?? runtimeRoot(runtime), WORKLITE_VERSION: runtime.version ?? '',
     WORKLITE_RUNTIME_STATE_DIR: preflight ? '' : runtime.stateDirectory, WORKLITE_PREFLIGHT: preflight ? '1' : '0', WORKLITE_MANAGED_GATEWAY: '1' };
   if (runtime.releaseHash) environment.WORKLITE_RELEASE_HASH = runtime.releaseHash;
@@ -361,9 +350,8 @@ function launchGateway(runtime, data, port, preflight, log, supervisorDirectory 
   const root = runtimeRoot(runtime);
   const environment = {
     ...process.env,
-    PORTKEY_GATEWAY_PORT: String(port),
-    TRUSTED_CUSTOM_HOSTS: process.env.PORTKEY_TRUSTED_CUSTOM_HOSTS?.trim() || 'localhost,127.0.0.1,::1,host.docker.internal',
-    PORTKEY_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
+    WORKLITE_GATEWAY_PORT: String(port),
+    WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
     WORKLITE_RELEASE_ROOT: root,
     WORKLITE_PROJECT_ROOT: runtime.projectRoot ?? root,
     WORKLITE_VERSION: runtime.version ?? '',
@@ -452,7 +440,7 @@ async function stopGateway(gateway) {
     if (owners.length > 0) {
       for (const pid of owners) {
         const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-        if (!ownerGroup || processGroup(pid) !== ownerGroup || !command.includes('build/start-server.js') || !command.includes(root)) {
+        if (!ownerGroup || processGroup(pid) !== ownerGroup || !command.includes('apps/gateway/src/start-server.ts') || !command.includes(root)) {
           throw new Error(`Gateway port ${gateway.port} has an unowned listener; it was left untouched.`);
         }
       }

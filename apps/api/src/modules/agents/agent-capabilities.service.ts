@@ -9,7 +9,7 @@ import { NodeTypeRegistry, resolveWorkflowNodeCapability, readWorkflowOutputPath
 import { AgentJsonOutputError } from '@worklite/model-gateway';
 import { DATABASE } from '../../infrastructure/database.module';
 import { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import { GatewayService } from '../model-providers/gateway.service';
 import { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { renderCanvasSticker, validateCanvasStickerConfig } from '../runs/canvas-sticker';
 import { renderCanvasScript, validateCanvasRenderCode, validateCanvasRenderConfig } from '../runs/canvas-render';
@@ -19,7 +19,7 @@ import { LocalProjectsService } from '../local-projects/local-projects.service';
 @Injectable()
 export class AgentCapabilitiesService {
   private readonly registry = new NodeTypeRegistry();
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly wechatOfficialAccount: WechatOfficialAccountService, private readonly gateway: PortkeyGatewayService, private readonly artifactStorage: ArtifactStorageService, private readonly draftRevisions?: WechatDraftRevisionService, private readonly localProjects?: LocalProjectsService) {
+  constructor(@Inject(DATABASE) private readonly db: Database, private readonly wechatOfficialAccount: WechatOfficialAccountService, private readonly gateway: GatewayService, private readonly artifactStorage: ArtifactStorageService, private readonly draftRevisions?: WechatDraftRevisionService, private readonly localProjects?: LocalProjectsService) {
     const capability = (id: string, version = '1') => {
       const value = resolveWorkflowNodeCapability(id, version);
       if (!value) throw new Error('Agent capability is unavailable: ' + id + '@' + version);

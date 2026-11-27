@@ -17,7 +17,7 @@ import { WorkspaceService } from '../teams/teams.service';
 import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
+const GATEWAY_PORT = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
 function initials(name: string): string {
