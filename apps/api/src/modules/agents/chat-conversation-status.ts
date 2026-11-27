@@ -1,7 +1,6 @@
-import { and, eq, inArray } from 'drizzle-orm';
-import { chatBackgroundTasks, type Database } from '@worklite/db';
+import type { Database } from '@worklite/db';
 import type { AgentExecutionStatus } from '@worklite/contracts';
-import { activeChatAgentBackgroundTasks } from './chat-background-tasks';
+import { activeChatBackgroundTasks } from './chat-background-tasks';
 
 /** Background work is independent of the Chat turn that launched it. Use live owning
  * executions, never launch receipts, report delivery markers or historical invocation states.
@@ -9,12 +8,7 @@ import { activeChatAgentBackgroundTasks } from './chat-background-tasks';
  */
 export async function activeChatBackgroundExecutionIds(db: Database, workspaceId: string, executionIds: string[]): Promise<Set<string>> {
   if (!executionIds.length) return new Set();
-  const [agentRuns, chatJobs] = await Promise.all([
-    activeChatAgentBackgroundTasks(db, workspaceId, executionIds),
-    db.select({ executionId: chatBackgroundTasks.executionId }).from(chatBackgroundTasks)
-      .where(and(eq(chatBackgroundTasks.workspaceId, workspaceId), inArray(chatBackgroundTasks.executionId, executionIds), inArray(chatBackgroundTasks.status, ['queued', 'running', 'waiting_for_input']))),
-  ]);
-  return new Set([...agentRuns, ...chatJobs].map((row) => row.executionId).filter((id): id is string => typeof id === 'string'));
+  return new Set(activeChatBackgroundTasks(db, workspaceId, executionIds).map((row) => row.executionId).filter((id): id is string => typeof id === 'string'));
 }
 
 export function chatConversationStatus(turnStatus: AgentExecutionStatus, hasActiveBackgroundWork: boolean, hasBackgroundQuestion = false): AgentExecutionStatus {

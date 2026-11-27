@@ -206,10 +206,14 @@ export type ChatContextCompactionProgress = {
   total: number;
 };
 
-type BackgroundTaskState = {
+/** An independent Agent execution dispatched by Chat. */
+export type ChatBackgroundTask = {
+  kind: 'agent';
   id: string;
   executionId: string;
-  status: 'queued' | AgentExecutionStatus;
+  conversationId: string;
+  agentId: string;
+  status: AgentExecutionStatus;
   phase: AgentExecutionPhase;
   errorCode: AgentExecutionErrorCode | null;
   error: string | null;
@@ -219,29 +223,13 @@ type BackgroundTaskState = {
   finishedAt: string | null;
 };
 
-/** One invocation of Chat in a conversation. */
-export type ChatTurnBackgroundTask = BackgroundTaskState & {
-  kind: 'chat';
-  userMessageId: string;
-};
-
-/** A top-level Agent execution associated with a Chat conversation. */
-export type ChatAgentBackgroundTask = BackgroundTaskState & {
-  kind: 'agent';
-  conversationId: string;
-  agentId: string;
-  status: AgentExecutionStatus;
-};
-
-export type ChatBackgroundTask = ChatTurnBackgroundTask | ChatAgentBackgroundTask;
-
 /** Latest reported progress, with status supplied by the task owner. */
 export type ChatBackgroundTaskProgress = {
   taskId: string;
   kind: ChatBackgroundTask['kind'];
-  agentId?: string;
+  agentId: string;
   agentName?: string;
-  status: BackgroundTaskState['status'];
+  status: AgentExecutionStatus;
   updatedAt: string | null;
   items: ChatProgressReport['items'];
   reports?: Array<{ format: 'note' | 'result' | 'artifact'; content: string; createdAt: string }>;
@@ -256,7 +244,6 @@ export type ChatBackgroundProgressResponse = {
 };
 
 export type AgentExecutionView = {
-  backgroundTask?: ChatTurnBackgroundTask;
   transferredAgentFailures?: NonNullable<AgentToolCallView['agentInvocation']>[];
   contextCompaction?: ChatContextCompactionProgress;
   queuedMessages?: QueuedAgentMessage[];
@@ -325,7 +312,7 @@ export type AgentExecutionEventData =
   | { kind: 'background_task'; task: ChatBackgroundTask }
   | ({ kind: 'agent_message'; messageId: string; content: string; replyDurationMs?: number } & ChatAgentMessage)
   | { kind: 'context_compaction'; progress: ChatContextCompactionProgress }
-  | { kind: 'native_activity'; taskId?: string; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
+  | { kind: 'native_activity'; phase: 'model_start' | 'model_end' | 'tool_input' | 'tool_start' | 'tool_progress' | 'tool_end' | 'run_end'; toolCallId?: string; toolName?: string; text?: string; status?: string }
   | { kind: 'snapshot'; execution: AgentExecutionView }
   // finalText ends this message. delta remains append-only for existing stream consumers.
   | { kind: 'message_delta'; messageId: string; delta: string; progressReport?: ChatProgressReport; finalText?: string; replyDurationMs?: number }

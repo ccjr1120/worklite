@@ -27,9 +27,8 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
   const conversations = new Map(conversationRows.map((row) => [row.id, row.title]));
   const reports = new Map(conversationRows.map((row) => [row.id, JSON.parse(row.reports) as AgentExecutionMessage[]]));
   const executionIds = executions.map((row) => row.id);
-  const taskProgress = new Map(db.select({ taskId: chatTaskProgress.taskId, items: chatTaskProgress.items }).from(chatTaskProgress)
-    .innerJoin(agentExecutions, eq(agentExecutions.id, chatTaskProgress.taskId))
-    .where(eq(chatTaskProgress.workspaceId, workspaceId)).all().map((block) => [block.taskId, block.items]));
+  const taskProgress = new Map(db.select({ executionId: chatTaskProgress.executionId, items: chatTaskProgress.items }).from(chatTaskProgress)
+    .where(eq(chatTaskProgress.workspaceId, workspaceId)).all().map((block) => [block.executionId, block.items]));
   const sessions = new Map(db.select({ id: agentRuntimeSessions.id, launch: agentRuntimeSessions.launch }).from(agentRuntimeSessions)
     .where(eq(agentRuntimeSessions.workspaceId, workspaceId)).all().map((row) => [row.id, row.launch]));
   const totals = new Map<string, number>();

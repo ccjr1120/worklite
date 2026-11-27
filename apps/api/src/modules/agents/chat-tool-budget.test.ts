@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, agents, auditLogs, chatConversationSessions, chatSubmissions, chatBackgroundTasks, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, workspaces as workspaceRows, type Database } from '@worklite/db';
+import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RULES, agentCapabilityResults, agentExecutionEvents, commandExecutions, agentExecutions, agentToolCalls, agents, auditLogs, chatConversationSessions, chatSubmissions, chatTaskProgress, externalChats, skills as skillRows, skillFiles, platformSkillPackages, platformSkillPackageFiles, createDb, initializeDatabase, workspaces as workspaceRows, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatInvestigationService } from './chat-investigation.service';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
@@ -157,11 +157,13 @@ describe('Chat tool execution', () => {
 
   it('reads task progress directly without a second model or loading saved execution output', async () => {
     const { db, service } = await setup(0);
-    db.insert(chatBackgroundTasks).values({ id: 'cbt_prior', workspaceId: WORKSPACE_ID, executionId: 'aex_budget',
-      userMessageId: 'prior', status: 'completed', error: 'raw-execution-canary' }).run();
-    db.insert(chatTaskProgress).values({ taskId: 'cbt_prior', workspaceId: WORKSPACE_ID, executionId: 'aex_budget',
+    db.insert(chatConversationSessions).values({ id: 'aex_budget', workspaceId: WORKSPACE_ID }).onConflictDoNothing().run();
+    db.insert(agents).values({ id: 'worker_agent', workspaceId: WORKSPACE_ID, name: 'Worker', kind: 'custom', responsibility: 'Verify changes', model: 'model' }).run();
+    db.insert(agentExecutions).values({ id: 'aex_worker', workspaceId: WORKSPACE_ID, agentId: 'worker_agent', conversationId: 'aex_budget', status: 'completed', error: 'raw-execution-canary' }).run();
+    db.insert(auditLogs).values({ id: 'worker_binding', workspaceId: WORKSPACE_ID, action: 'chat_agent.dispatched', resource: 'aex_worker', metadata: { conversationId: 'aex_budget' } }).run();
+    db.insert(chatTaskProgress).values({ workspaceId: WORKSPACE_ID, executionId: 'aex_worker',
       items: [{ id: 'checks', kind: 'task', title: 'Checks', status: 'completed', progress: 'Tests passed' }] }).run();
-    const call = { toolCallId: 'progress', toolName: 'read_background_progress', input: { taskId: 'cbt_prior' } };
+    const call = { toolCallId: 'progress', toolName: 'read_background_progress', input: { taskId: 'aex_worker' } };
     gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', ...call }] }],
       toolCalls: [call], finishReason: 'tool-calls', contextDropped: 0 }).mockResolvedValueOnce({ text: 'Tests passed.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
 
@@ -428,7 +430,7 @@ describe('Chat tool execution', () => {
     gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: toolCalls.map((call) => ({ type: 'tool-call', ...call })) }], toolCalls, finishReason: 'tool-calls', contextDropped: 0 })
       .mockResolvedValueOnce({ text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
     await advance(service);
-    expect([...pending.keys()]).toEqual(['parallel_1', 'parallel_2', 'parallel_3']);
+    await vi.waitFor(() => expect([...pending.keys()]).toEqual(['parallel_1', 'parallel_2', 'parallel_3']));
     try {
       pending.get('parallel_3')!();
       await completions[2];

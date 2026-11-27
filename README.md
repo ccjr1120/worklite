@@ -135,7 +135,7 @@ Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP
 
 ## 后台任务上报
 
-后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 按任务 ID 主动读取。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
+后台任务记录 Chat 派发后即可继续对话的独立 Agent 工作。Chat 自身的运行状态由当前对话轮次记录。后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 按任务 ID 主动读取。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
 
 执行状态和派发通知仍由平台负责。默认在有实质进展时汇报、需要决定时提问、收尾时交付结果。Agent 可在 `AGENT.md` 正文或 `skills/chat-delivery/SKILL.md` 调整上报时机。工具会去重重试请求，并在任务内合并短时间内的进度更新。
 

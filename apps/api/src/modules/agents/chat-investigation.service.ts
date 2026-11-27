@@ -16,7 +16,7 @@ const modelTool = (name: string, description: string, properties: Record<string,
 });
 
 export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
-  'Read saved background task progress and status. Specify an exact Agent taskId to also read its recent reports, artifacts, final reply and pending question. This is a read-only query. Defaults to this conversation.',
+  'Read saved progress and status of background tasks, which are tasks dispatched to other Agents; Chat\'s own turns are not included. Specify an exact Agent taskId to also read its recent reports, artifacts, final reply and pending question. This is a read-only query. Defaults to this conversation.',
   { conversationId: identifier, taskId: identifier });
 
 export const ANSWER_BACKGROUND_QUESTION = modelTool('answer_background_question',

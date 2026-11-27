@@ -1,4 +1,3 @@
-import { latestChatBackgroundTask } from './chat-background-tasks';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive } from './chat-conversation-lifecycle';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -106,7 +105,7 @@ export class ChatDispatchService {
           transaction.update(chatConversationSessions).set({ instanceId }).where(eq(chatConversationSessions.id, executionId)).run();
           transaction.update(chatSubmissions).set({ executionId }).where(eq(chatSubmissions.id, submission.id)).run();
           const boundary = transaction.select({ sequence: sql<number>`coalesce(max(${agentExecutionEvents.sequence}), 0)` }).from(agentExecutionEvents).where(eq(agentExecutionEvents.executionId, executionId)).get();
-          bind(transaction, { kind: 'conversation', executionId, backgroundTaskId: latestChatBackgroundTask(transaction, workspace.id, executionId)?.id, afterMessageId, afterSequence: boundary?.sequence ?? 0 });
+          bind(transaction, { kind: 'conversation', executionId, afterMessageId, afterSequence: boundary?.sequence ?? 0 });
         };
         if (!current) await this.executions.create(request, 'personal', CHAT_AGENT_ID, { message: input.message }, accept);
         else if (input.questionId) await this.executions.answer(request, 'personal', CHAT_AGENT_ID, current.id, { questionId: input.questionId, answer: input.message, recoveryDecision: input.recoveryDecision }, accept);

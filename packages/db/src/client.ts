@@ -59,12 +59,11 @@ export async function initializeDatabase(db: Database): Promise<void> {
   // Retention and vacuum run on a separate connection in the maintenance worker.
 
   // Chat delivery questions suspend a live native runner. Once that process is gone,
-  // route them through normal interrupted-tool recovery; never leave an unanswerable job.
+  // route them through normal interrupted-tool recovery; never leave an unanswerable question.
   db.$client.exec(`
     UPDATE agent_executions SET status = 'running', pending_question = NULL
     WHERE agent_id = 'agt_system_helper_chat' AND status = 'waiting_for_input'
-      AND json_extract(pending_question, '$.chatMessageExecutionId') = id
-      AND id IN (SELECT execution_id FROM chat_background_tasks WHERE status = 'waiting_for_input');
+      AND json_extract(pending_question, '$.chatMessageExecutionId') = id;
   `);
 
   const staleExecutions = db.$client.prepare(`
@@ -136,19 +135,6 @@ export async function initializeDatabase(db: Database): Promise<void> {
       }
     })();
   }
-
-  // Job outcomes are independent history. Reconcile only unfinished jobs after execution
-  // recovery so old completed/cancelled tasks can never be overwritten by a later turn.
-  db.$client.exec(`
-    UPDATE chat_background_tasks
-    SET status = (SELECT status FROM agent_executions WHERE id = execution_id),
-        phase = (SELECT phase FROM agent_executions WHERE id = execution_id),
-        error_code = (SELECT error_code FROM agent_executions WHERE id = execution_id),
-        error = (SELECT error FROM agent_executions WHERE id = execution_id),
-        finished_at = unixepoch() * 1000, updated_at = unixepoch() * 1000
-    WHERE status IN ('queued', 'running', 'waiting_for_input')
-      AND execution_id IN (SELECT id FROM agent_executions WHERE status IN ('completed', 'failed', 'cancelled'));
-  `);
 
   const staleWorkflowRuns = db.$client.prepare(`
     SELECT id, workspace_id, workflow_id

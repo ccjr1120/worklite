@@ -115,7 +115,6 @@ export function applyChatStreamEvent(current: ChatStreamExecution | null, event:
   }
   if (!current) return current;
   if (data.kind === 'status' && data.status !== 'running' && current.streamingReplyId) return { ...current, streamingReplyId: undefined };
-  if (data.kind === 'background_task') return data.task.kind !== 'agent' && data.task.executionId === current.id ? { ...current, backgroundTask: data.task } : current;
   if (data.kind === 'context_compaction') return data.progress.userMessageId === current.messages.filter((item) => item.role === 'user').at(-1)?.id ? { ...current, contextCompaction: data.progress } : current;
   if (data.kind === 'agent_message') {
     const message = { id: data.messageId, role: 'assistant' as const, content: data.content, createdAt: event.createdAt, agentMessage: data, ...(data.format === 'progress' ? { progressReport: data.payload } : {}) };
