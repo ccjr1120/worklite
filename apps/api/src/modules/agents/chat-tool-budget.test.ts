@@ -229,13 +229,16 @@ describe('Chat tool execution', () => {
     const { db, investigation, logs, stats, usage } = await setup(0);
     const previousId = 'aex_62fe8a2e-f4a8-455f-83e7-b872efa17944';
     const agentId = 'aex_22c6c035-42e1-4151-bc42-b73f7fbf0fd7';
+    const sharedPrefixId = 'aex_22c6c035-55ff-455f-83e7-b872efa17944';
+    const otherConversationId = 'aex_43fc3512-a13f-45bf-98e2-71e27d71c331';
+    const foreignId = 'aex_62fe8a2e-55ff-455f-83e7-b872efa17944';
     const invocationId = 'air_84bc235a-28a6-4b68-be52-af2911745e64';
     const now = new Date('2026-11-27T03:13:16Z');
     const previous = new Date('2026-11-27T02:46:17Z');
     const older = new Date('2026-11-27T02:00:00Z');
     const updated = new Date('2026-11-27T03:25:03Z');
     db.insert(chatConversationSessions).values([
-      { id: 'aex_older', workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: older },
+      { id: otherConversationId, workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: older },
       { id: previousId, workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: previous },
       { id: 'aex_budget', workspaceId: WORKSPACE_ID, instanceId: 'cli', createdAt: now },
       { id: 'aex_web', workspaceId: WORKSPACE_ID, instanceId: 'web', createdAt: new Date(now.getTime() - 1000) },
@@ -243,19 +246,22 @@ describe('Chat tool execution', () => {
     ]).run();
     db.insert(agents).values({ id: 'investigation-agent', workspaceId: WORKSPACE_ID, name: 'Agent', systemPrompt: '', responsibility: 'Test', model: '' }).run();
     db.insert(agentExecutions).values([
-      { id: 'aex_older', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, updatedAt: new Date(updated.getTime() + 1000) },
+      { id: otherConversationId, workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, updatedAt: new Date(updated.getTime() + 1000) },
       { id: previousId, workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, createdAt: previous, updatedAt: updated, usage: { requests: 29, inputTokens: 360000 } },
       { id: 'aex_web', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
       { id: 'aex_later', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
       { id: agentId, workspaceId: WORKSPACE_ID, agentId: 'investigation-agent', conversationId: previousId },
-      { id: 'aex_22c6c035-55ff-455f-83e7-b872efa17944', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
+      { id: sharedPrefixId, workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID },
     ]).run();
     db.insert(workspaceRows).values({ id: 'workspace_other', slug: 'other', name: 'Other' }).run();
-    db.insert(agentExecutions).values({ id: 'aex_62fe8a2e-55ff-455f-83e7-b872efa17944', workspaceId: 'workspace_other', agentId: CHAT_AGENT_ID }).run();
+    db.insert(agentExecutions).values({ id: foreignId, workspaceId: 'workspace_other', agentId: CHAT_AGENT_ID }).run();
     db.insert(auditLogs).values({ id: invocationId, workspaceId: WORKSPACE_ID, action: 'agent.invocation', resource: agentId, metadata: {} }).run();
     const range = { from: '2026-11-27T00:00:00.000Z', to: '2026-11-27T03:13:00.000Z' };
     const chat = { requests: 29, usageRequests: 29, totalTokens: 373944 };
     const agent = { requests: 43, usageRequests: 43, totalTokens: 2259323 };
+    const lastRequestAt = '2026-11-27T03:05:12.000Z';
+    const retainedFrom = '2026-11-27T00:30:00.000Z';
+    const chatGroup = { key: 'chat', conversationId: previousId, lastRequestAt, ...chat };
     stats.mockImplementation(async ({ groupBy, conversationId }) => ({
       ...range,
       breakdown: [],
@@ -264,10 +270,14 @@ describe('Chat tool execution', () => {
         groupBy,
         groups: groupBy === 'agent_run'
           ? [{ key: 'agent', agentExecutionId: agentId, agentRunId: invocationId, ...agent }]
-          : [{ key: 'chat', conversationId: previousId, lastRequestAt: '2026-11-27T03:05:12.000Z', ...chat }],
+          : conversationId ? [chatGroup] : [
+            { key: 'older', conversationId: otherConversationId, lastRequestAt: '2026-11-27T02:43:02.000Z', requests: 42, usageRequests: 42, totalTokens: 2259322 },
+            chatGroup,
+            { key: 'foreign', conversationId: foreignId, lastRequestAt: '2026-11-27T02:02:03.000Z', requests: 1, usageRequests: 1, totalTokens: 1 },
+          ],
       },
     }));
-    logs.mockImplementation(async ({ to }) => ({ ...range, to, items: [], nextCursor: null, retentionHours: 12, retainedFrom: '2026-11-27T00:30:00.000Z' }));
+    logs.mockImplementation(async ({ from, to }) => ({ from, to, items: [], nextCursor: null, retentionHours: 12, retainedFrom }));
     usage.mockResolvedValue({ run: { id: invocationId }, invocations: [], gatewayUsage: null });
 
     gateway.runWorkflowAgent.mockImplementationOnce(async (request) => {
@@ -279,40 +289,65 @@ describe('Chat tool execution', () => {
         return JSON.parse(result.value);
       };
       expect(await read('find_conversation', {})).toEqual({ id: previousId, createdAt: previous.toISOString(), updatedAt: updated.toISOString() });
-      expect((await read('find_conversation', { id: '62fe8a2e' })).id).toBe(previousId);
+      expect((await read('find_conversation', { id: '62fe8a' })).id).toBe(previousId);
       expect(await read('read_run_usage', { id: 'aex_62fe8a2e' })).toMatchObject({
         conversationId: previousId, savedChatRuntimeUsage: { requests: 29 }, gatewayUsage: { status: 'available', summary: chat },
         linkedAgentExecutions: [{ id: agentId }],
       });
       expect(await read('gateway_stats', { ...range, id: previousId, groupBy: 'conversation' })).toMatchObject({
         scope: 'conversation', filters: { conversationId: previousId }, summary: chat, ungrouped: { requests: 0 },
-        groups: [{ conversationId: previousId, lastRequestAt: '2026-11-27T03:05:12.000Z', ...chat }],
+        groupingCoverage: expect.stringContaining('only requests with conversationId'),
+        groups: [{ conversationId: previousId, lastRequestAt, ...chat }],
       });
       expect(await read('gateway_stats', { ...range, scope: 'workspace', groupBy: 'agent_run' })).toMatchObject({
         scope: 'workspace', filters: {}, summary: { requests: 72 },
+        groupingCoverage: expect.stringContaining('only requests with agentExecutionId or agentRunId'),
         ungrouped: chat, groups: [{ agentExecutionId: agentId, agentRunId: invocationId, ...agent }],
       });
       expect(await read('search_gateway_logs', { ...range, id: '62fe8a2e' })).toMatchObject({
         filters: { conversationId: previousId }, retentionCoverage: 'partial', items: [],
       });
-      expect(await read('search_gateway_logs', { ...range, to: '2026-11-27T00:15:00.000Z', id: 'air_84bc235a' })).toMatchObject({
-        filters: { agentExecutionId: agentId, agentRunId: invocationId }, retentionCoverage: 'expired', items: [],
+      const expired = await request.executeTool({ toolName: 'search_gateway_logs', input: { ...range, to: '2026-11-27T00:15:00.000Z', id: 'air_84bc235a' } });
+      expect(expired.type).toBe('error-text');
+      expect(JSON.parse(expired.value)).toMatchObject({
+        code: 'GATEWAY_REQUEST_LOGS_EXPIRED', retainedFrom, filters: { agentExecutionId: agentId, agentRunId: invocationId },
+        message: expect.stringMatching(/logs have expired.*retained summaries.*gateway_stats/),
       });
       expect(await read('read_run_usage', { id: 'air_84bc235a' })).toMatchObject({ run: { id: invocationId } });
       return { text: 'Previous conversation had 29 Gateway requests.' };
     }).mockImplementationOnce(async (request) => {
-      const ambiguous = await request.executeTool({ toolName: 'read_run_usage', input: { id: 'aex_22c6c035' } });
-      expect(ambiguous).toEqual({ type: 'error-text', value: expect.stringContaining('multiple records') });
-      const foreign = await request.executeTool({ toolName: 'read_run_usage', input: { id: 'aex_62fe8a2e-55ff-455f-83e7-b872efa17944' } });
+      const ambiguousInput = { id: 'aex_22c6c035' };
+      const expectedCandidates = [{ id: agentId, kind: 'agent_execution' }, { id: sharedPrefixId, kind: 'conversation' }];
+      for (const [toolName, input] of [['read_run_usage', ambiguousInput], ['search_gateway_logs', { ...range, ...ambiguousInput }]] as const) {
+        const ambiguous = await request.executeTool({ toolName, input });
+        expect(ambiguous.type).toBe('error-text');
+        expect(JSON.parse(ambiguous.value)).toMatchObject({
+          code: 'AMBIGUOUS_ID_PREFIX', prefix: ambiguousInput.id, candidates: expectedCandidates, moreCandidates: false,
+        });
+      }
+      const foreign = await request.executeTool({ toolName: 'read_run_usage', input: { id: foreignId } });
       expect(foreign).toEqual({ type: 'error-text', value: expect.stringContaining('not found') });
+      const logsInWindow = await request.executeTool({ toolName: 'search_gateway_logs', input: { ...range, from: retainedFrom } });
+      expect(logsInWindow.type).toBe('text');
+      expect(JSON.parse(logsInWindow.value)).toMatchObject({ retentionCoverage: 'full', items: [] });
+      const workspace = await request.executeTool({ toolName: 'gateway_stats', input: { ...range, scope: 'workspace', groupBy: 'conversation' } });
+      expect(workspace.type).toBe('text');
+      expect(JSON.parse(workspace.value).groups.slice(0, 2).map((group: { conversationId: string }) => group.conversationId))
+        .toEqual([previousId, otherConversationId]);
       return { text: 'The given IDs need clarification.' };
     });
     const investigate = (question: string) => investigation.investigate({ workspaceId: WORKSPACE_ID, conversationId: 'aex_budget' }, question,
       { provider: { adapter: 'openai', apiKey: 'test' }, model: 'model' } as never, new AbortController().signal);
-    await expect(investigate('How much did the previous conversation use?')).resolves.toEqual({
+    await expect(investigate('How much did the previous conversation use?')).resolves.toMatchObject({
       status: 'completed', summary: 'Previous conversation had 29 Gateway requests.',
+      conversations: [{ id: previousId, createdAt: previous, updatedAt: updated, lastRequestAt }],
+      issues: [{ code: 'GATEWAY_REQUEST_LOGS_EXPIRED', retainedFrom }],
     });
-    await expect(investigate('Check both supplied execution IDs.')).resolves.toMatchObject({ status: 'completed' });
+    await expect(investigate('Check both supplied execution IDs.')).resolves.toMatchObject({
+      status: 'completed',
+      conversations: [{ id: previousId, lastRequestAt }, { id: otherConversationId, lastRequestAt: '2026-11-27T02:43:02.000Z' }],
+      issues: [{ code: 'AMBIGUOUS_ID_PREFIX', candidates: [{ id: agentId }, { id: sharedPrefixId }] }],
+    });
     expect(usage).toHaveBeenCalledExactlyOnceWith(WORKSPACE_ID, invocationId);
   });
 
