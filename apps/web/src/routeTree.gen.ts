@@ -21,6 +21,7 @@ import { Route as ArtifactsIndexRouteImport } from './routes/artifacts/index'
 import { Route as ArtifactsArtifactIdRouteImport } from './routes/artifacts/$artifactId'
 import { Route as McpServersIndexRouteImport } from './routes/mcp-servers/index'
 import { Route as McpServersServerIdRouteImport } from './routes/mcp-servers/$serverId'
+import { Route as ModelProvidersClaudeCodeRouteImport } from './routes/model-providers_.claude-code'
 import { Route as ModelProvidersCodexRouteImport } from './routes/model-providers_.codex'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings/appearance'
@@ -89,6 +90,12 @@ const McpServersServerIdRoute = McpServersServerIdRouteImport.update({
   path: '/mcp-servers/$serverId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ModelProvidersClaudeCodeRoute =
+  ModelProvidersClaudeCodeRouteImport.update({
+    id: '/model-providers_/claude-code',
+    path: '/model-providers/claude-code',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ModelProvidersCodexRoute = ModelProvidersCodexRouteImport.update({
   id: '/model-providers_/codex',
   path: '/model-providers/codex',
@@ -135,6 +142,7 @@ export interface FileRoutesByFullPath {
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
+  '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/model-providers/codex': typeof ModelProvidersCodexRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
@@ -154,6 +162,7 @@ export interface FileRoutesByTo {
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
+  '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/model-providers/codex': typeof ModelProvidersCodexRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
@@ -176,6 +185,7 @@ export interface FileRoutesById {
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
+  '/model-providers_/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/model-providers_/codex': typeof ModelProvidersCodexRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
@@ -199,6 +209,7 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
     | '/mcp-servers/$serverId'
+    | '/model-providers/claude-code'
     | '/model-providers/codex'
     | '/settings/appearance'
     | '/settings/audit-log'
@@ -218,6 +229,7 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
     | '/mcp-servers/$serverId'
+    | '/model-providers/claude-code'
     | '/model-providers/codex'
     | '/settings/appearance'
     | '/settings/audit-log'
@@ -239,6 +251,7 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
     | '/mcp-servers/$serverId'
+    | '/model-providers_/claude-code'
     | '/model-providers_/codex'
     | '/settings/appearance'
     | '/settings/audit-log'
@@ -260,6 +273,7 @@ export interface RootRouteChildren {
   ModelProvidersRoute: typeof ModelProvidersRoute
   AgentsAgentIdRoute: typeof AgentsAgentIdRoute
   McpServersServerIdRoute: typeof McpServersServerIdRoute
+  ModelProvidersClaudeCodeRoute: typeof ModelProvidersClaudeCodeRoute
   ModelProvidersCodexRoute: typeof ModelProvidersCodexRoute
   SkillsSkillIdRoute: typeof SkillsSkillIdRoute
   AgentsIndexRoute: typeof AgentsIndexRoute
@@ -351,6 +365,13 @@ declare module '@tanstack/react-router' {
       path: '/mcp-servers/$serverId'
       fullPath: '/mcp-servers/$serverId'
       preLoaderRoute: typeof McpServersServerIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/model-providers_/claude-code': {
+      id: '/model-providers_/claude-code'
+      path: '/model-providers/claude-code'
+      fullPath: '/model-providers/claude-code'
+      preLoaderRoute: typeof ModelProvidersClaudeCodeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/model-providers_/codex': {
@@ -446,6 +467,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModelProvidersRoute: ModelProvidersRoute,
   AgentsAgentIdRoute: AgentsAgentIdRoute,
   McpServersServerIdRoute: McpServersServerIdRoute,
+  ModelProvidersClaudeCodeRoute: ModelProvidersClaudeCodeRoute,
   ModelProvidersCodexRoute: ModelProvidersCodexRoute,
   SkillsSkillIdRoute: SkillsSkillIdRoute,
   AgentsIndexRoute: AgentsIndexRoute,

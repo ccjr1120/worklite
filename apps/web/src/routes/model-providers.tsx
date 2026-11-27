@@ -420,6 +420,9 @@ function ModelProvidersPage() {
         <Button asChild variant="secondary">
           <Link to="/model-providers/codex">{t('providers.codexPool.title')}</Link>
         </Button>
+        <Button asChild variant="secondary">
+          <Link to="/model-providers/claude-code">{t('providers.localClaudeProxy.title')}</Link>
+        </Button>
       </div>
       <section aria-labelledby="model-providers-section-title">
         <div className="flex items-center justify-between gap-4">

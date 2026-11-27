@@ -8,6 +8,13 @@ export type GatewayView = {
   updatedAt: string;
 };
 
+export type LocalClaudeProxyView = {
+  enabled: boolean;
+  appliedModel: string | null;
+};
+
+export type LocalClaudeProxyRequest = { model: string | null };
+
 export type CodexAccountView = {
   id: string;
   name: string;

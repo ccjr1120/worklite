@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,9 +7,11 @@ import type { CodexAuthStatus, ModelProviderView } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Route } from './model-providers';
 import { Route as CodexRoute } from './model-providers_.codex';
+import { Route as LocalClaudeRoute } from './model-providers_.claude-code';
 
 const providers: ModelProviderView[] = [
   { id: 'p_codex', name: 'codex', baseURL: 'https://chatgpt.com', protocol: 'codex/responses', status: 'connected', apiKey: '', maskedKey: '', models: ['gpt-5'], headerNames: [] },
+  { id: 'p_anthropic', name: 'claude-provider', baseURL: 'https://api.anthropic.com', protocol: 'anthropic/messages', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['sonnet'], headerNames: [] },
   { id: 'p_openai', name: 'openai-main', baseURL: 'https://api.openai.com/v1', protocol: 'openai/chat', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['gpt-4o'], headerNames: [] },
 ];
 
@@ -31,9 +34,17 @@ vi.mock('@/api/queries', () => ({
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
+const updateLocalClaudeProxy = vi.hoisted(() => vi.fn(async ({ model }: { model: string | null }) => (
+  { enabled: model !== null, appliedModel: model }
+)));
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
-  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels },
+  api: {
+    saveModelProvider: createProvider,
+    discoverModelProviderModels: discoverModels,
+    localClaudeProxy: async () => ({ enabled: false, appliedModel: null }),
+    updateLocalClaudeProxy,
+  },
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
@@ -72,8 +83,27 @@ describe('model providers page', () => {
     const accountLinks = gateway?.nextElementSibling;
     expect(accountLinks).toBeInstanceOf(HTMLElement);
     expect(within(accountLinks as HTMLElement).getByRole('link', { name: 'Codex 账号池' })).toHaveAttribute('href', '/model-providers/codex');
+    expect(within(accountLinks as HTMLElement).getByRole('link', { name: '本机 Claude Code 代理' })).toHaveAttribute('href', '/model-providers/claude-code');
     fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
     expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '登录 Google' })).not.toBeInTheDocument();
+  });
+
+  it('applies an Anthropic Messages model to local Claude Code and restores the last configuration', async () => {
+    const LocalClaudeProxyPage = page(LocalClaudeRoute);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><LocalClaudeProxyPage /></QueryClientProvider>);
+    const model = await screen.findByRole('combobox', { name: '网关模型' });
+    fireEvent.click(model);
+    expect(screen.queryByRole('option', { name: 'openai-main/gpt-4o' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'claude-provider/sonnet' }));
+    fireEvent.click(screen.getByRole('button', { name: '应用到 Claude Code' }));
+
+    expect(await screen.findByText('已接入 WorkLite 网关')).toBeInTheDocument();
+    expect(updateLocalClaudeProxy).toHaveBeenCalledWith({ model: 'claude-provider/sonnet' });
+    fireEvent.click(screen.getByRole('button', { name: '恢复切换前配置' }));
+
+    expect(await screen.findByText('未接入 WorkLite 网关')).toBeInTheDocument();
+    expect(updateLocalClaudeProxy).toHaveBeenCalledWith({ model: null });
   });
 
   it('opens the dedicated page from the Codex provider edit action', () => {

@@ -139,6 +139,22 @@
         "unknownPlan": "Unknown plan"
       }
     },
+    "localClaudeProxy": {
+      "title": "本机 Claude Code 代理",
+      "description": "让本机 Claude Code 使用 WorkLite 网关。应用后请重启 Claude Code，并保持 WorkLite 网关运行。",
+      "active": "已接入 WorkLite 网关",
+      "inactive": "未接入 WorkLite 网关",
+      "model": "网关模型",
+      "selectModel": "选择模型",
+      "loading": "正在读取 Claude Code 代理配置…",
+      "loadError": "无法读取 Claude Code 代理配置",
+      "modelsError": "无法加载网关模型。",
+      "noModels": "请先添加使用 Anthropic Messages 协议的模型提供商，并配置模型。",
+      "apply": "应用到 Claude Code",
+      "restore": "恢复切换前配置",
+      "applied": "已应用，请重启 Claude Code。",
+      "restored": "已恢复，请重启 Claude Code。"
+    },
     "codexPool": {
       "title": "Codex 账号池",
       "description": "Codex 提供商通过账号池调度请求，在此添加、导入、启停、刷新或移除账号。",

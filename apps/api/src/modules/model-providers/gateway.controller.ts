@@ -1,7 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
 import { GatewayService } from './gateway.service';
-import type { CodexAccountUsageSnapshot, CodexRateLimitSnapshot, CreateModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import { LocalClaudeProxyService } from './local-claude-proxy.service';
+import type { CodexAccountUsageSnapshot, CodexRateLimitSnapshot, CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
 // one string before it is validated or forwarded; a repeated filter takes its first
@@ -44,9 +46,26 @@ function statsGroupBy(value: unknown): GatewayStatsGroupBy | undefined {
   return groupBy as GatewayStatsGroupBy;
 }
 
+function requireLocalClaudeRequest(request: Request): void {
+  const loopback = (url: string) => {
+    const parsed = URL.parse(url);
+    return parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+  };
+  const origin = request.get('origin');
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '') ||
+      !loopback(`http://${request.get('host')}`) ||
+      (origin !== undefined && !loopback(origin)) || request.get('sec-fetch-site') === 'cross-site') {
+    throw new ForbiddenException('请在本机打开 WorkLite 来修改 Claude Code 配置。');
+  }
+}
+
 @Controller('gateway')
 export class GatewayController {
-  constructor(private readonly gateway: GatewayService) {}
+  constructor(
+    private readonly gateway: GatewayService,
+    private readonly localClaude: LocalClaudeProxyService,
+  ) {}
 
   @Get()
   get() {
@@ -87,6 +106,21 @@ export class GatewayController {
   @Get('request-logs/:requestLogId')
   requestLog(@Param('requestLogId') requestLogId: string): Promise<GatewayRequestLogDetail> {
     return this.gateway.requestLog(requestLogId);
+  }
+
+  @Get('local-claude-proxy')
+  @Header('Cache-Control', 'no-store')
+  localClaudeProxy(@Req() request: Request): LocalClaudeProxyView {
+    requireLocalClaudeRequest(request);
+    return this.localClaude.status();
+  }
+
+  @Patch('local-claude-proxy')
+  @Header('Cache-Control', 'no-store')
+  updateLocalClaudeProxy(@Req() request: Request, @Body() body: { model?: unknown } | undefined): LocalClaudeProxyView | Promise<LocalClaudeProxyView> {
+    requireLocalClaudeRequest(request);
+    if (body?.model === null) return this.localClaude.restore();
+    return this.localClaude.apply(body?.model);
   }
 
   @Get('codex/auth/status')
