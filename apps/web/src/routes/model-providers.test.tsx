@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
-import type { CodexAuthStatus, ModelProviderView } from '@worklite/contracts';
+import type { CodexAuthStatus, LocalClaudeProxyRequest, ModelProviderView } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Route } from './model-providers';
 import { Route as CodexRoute } from './model-providers_.codex';
@@ -11,7 +11,7 @@ import { Route as LocalClaudeRoute } from './model-providers_.claude-code';
 
 const providers: ModelProviderView[] = [
   { id: 'p_codex', name: 'codex', baseURL: 'https://chatgpt.com', protocol: 'codex/responses', status: 'connected', apiKey: '', maskedKey: '', models: ['gpt-5'], headerNames: [] },
-  { id: 'p_anthropic', name: 'claude-provider', baseURL: 'https://api.anthropic.com', protocol: 'anthropic/messages', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['sonnet'], headerNames: [] },
+  { id: 'p_anthropic', name: 'claude-provider', baseURL: 'https://api.anthropic.com', protocol: 'anthropic/messages', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['sonnet', 'haiku', 'opus'], headerNames: [] },
   { id: 'p_openai', name: 'openai-main', baseURL: 'https://api.openai.com/v1', protocol: 'openai/chat', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['gpt-4o'], headerNames: [] },
 ];
 
@@ -34,15 +34,15 @@ vi.mock('@/api/queries', () => ({
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
-const updateLocalClaudeProxy = vi.hoisted(() => vi.fn(async ({ model }: { model: string | null }) => (
-  { enabled: model !== null, appliedModel: model }
+const updateLocalClaudeProxy = vi.hoisted(() => vi.fn(async ({ models }: LocalClaudeProxyRequest) => (
+  { enabled: models !== null, models }
 )));
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
   api: {
     saveModelProvider: createProvider,
     discoverModelProviderModels: discoverModels,
-    localClaudeProxy: async () => ({ enabled: false, appliedModel: null }),
+    localClaudeProxy: async () => ({ enabled: false, models: null }),
     updateLocalClaudeProxy,
   },
 }));
@@ -88,22 +88,35 @@ describe('model providers page', () => {
     expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '登录 Google' })).not.toBeInTheDocument();
   });
 
-  it('applies an Anthropic Messages model to local Claude Code and restores the last configuration', async () => {
+  it('applies independent Claude Code model mappings and restores the last configuration', async () => {
     const LocalClaudeProxyPage = page(LocalClaudeRoute);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={queryClient}><LocalClaudeProxyPage /></QueryClientProvider>);
-    const model = await screen.findByRole('combobox', { name: '网关模型' });
+    const model = await screen.findByRole('combobox', { name: '默认模型' });
     fireEvent.click(model);
     expect(screen.queryByRole('option', { name: 'openai-main/gpt-4o' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('option', { name: 'claude-provider/sonnet' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Haiku 模型' }));
+    fireEvent.click(screen.getByRole('option', { name: 'claude-provider/haiku' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Opus 模型' }));
+    fireEvent.click(screen.getByRole('option', { name: 'claude-provider/opus' }));
     fireEvent.click(screen.getByRole('button', { name: '应用到 Claude Code' }));
 
     expect(await screen.findByText('已接入 WorkLite 网关')).toBeInTheDocument();
-    expect(updateLocalClaudeProxy).toHaveBeenCalledWith({ model: 'claude-provider/sonnet' });
+    expect(updateLocalClaudeProxy).toHaveBeenCalledWith({
+      models: {
+        default: 'claude-provider/sonnet',
+        haiku: 'claude-provider/haiku',
+        sonnet: null,
+        opus: 'claude-provider/opus',
+        fable: null,
+        subagent: null,
+      },
+    });
     fireEvent.click(screen.getByRole('button', { name: '恢复切换前配置' }));
 
     expect(await screen.findByText('未接入 WorkLite 网关')).toBeInTheDocument();
-    expect(updateLocalClaudeProxy).toHaveBeenCalledWith({ model: null });
+    expect(updateLocalClaudeProxy).toHaveBeenCalledWith({ models: null });
   });
 
   it('opens the dedicated page from the Codex provider edit action', () => {

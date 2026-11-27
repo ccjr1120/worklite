@@ -117,10 +117,10 @@ export class GatewayController {
 
   @Patch('local-claude-proxy')
   @Header('Cache-Control', 'no-store')
-  updateLocalClaudeProxy(@Req() request: Request, @Body() body: { model?: unknown } | undefined): LocalClaudeProxyView | Promise<LocalClaudeProxyView> {
+  updateLocalClaudeProxy(@Req() request: Request, @Body() body: { models?: unknown } | undefined): LocalClaudeProxyView | Promise<LocalClaudeProxyView> {
     requireLocalClaudeRequest(request);
-    if (body?.model === null) return this.localClaude.restore();
-    return this.localClaude.apply(body?.model);
+    if (body?.models === null) return this.localClaude.restore();
+    return this.localClaude.apply(body?.models);
   }
 
   @Get('codex/auth/status')

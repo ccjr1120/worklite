@@ -1,23 +1,24 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
-import type { LocalClaudeProxyView } from '@worklite/contracts';
+import { LOCAL_CLAUDE_MODEL_ROLES, type LocalClaudeModelRole, type LocalClaudeProxyModels, type LocalClaudeProxyView } from '@worklite/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { applyEdits, findNodeAtLocation, getNodeValue, modify, parseTree, type Node, type ParseError } from 'jsonc-parser';
+import { z } from 'zod';
 import { localGatewayBaseUrl } from '../agents/project-executor.types';
 import { GatewayService } from './gateway.service';
 
 const GATEWAY_TOKEN = 'worklite-claude-code';
-const MODEL_ALIASES = [
-  'ANTHROPIC_DEFAULT_MODEL',
-  'ANTHROPIC_DEFAULT_OPUS_MODEL',
-  'ANTHROPIC_DEFAULT_SONNET_MODEL',
-  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
-  'ANTHROPIC_DEFAULT_FABLE_MODEL',
-  'ANTHROPIC_SMALL_FAST_MODEL',
-  'CLAUDE_CODE_SUBAGENT_MODEL',
-] as const;
+const MODEL_ENV = {
+  default: 'ANTHROPIC_DEFAULT_MODEL',
+  haiku: 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  sonnet: 'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  opus: 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  fable: 'ANTHROPIC_DEFAULT_FABLE_MODEL',
+  subagent: 'CLAUDE_CODE_SUBAGENT_MODEL',
+} as const satisfies Record<LocalClaudeModelRole, string>;
+const modelSelection = z.record(z.enum(LOCAL_CLAUDE_MODEL_ROLES), z.string().min(1).nullable());
 const ENV_KEYS = [
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_AUTH_TOKEN',
@@ -27,7 +28,8 @@ const ENV_KEYS = [
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
-  ...MODEL_ALIASES,
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  ...Object.values(MODEL_ENV),
 ] as const;
 const TOP_LEVEL_KEYS = ['model', 'apiKeyHelper'] as const;
 type RoutingValues = Partial<Record<typeof ENV_KEYS[number] | typeof TOP_LEVEL_KEYS[number], string>>;
@@ -109,6 +111,17 @@ function isProxied(values: RoutingValues): boolean {
   return values.ANTHROPIC_AUTH_TOKEN === GATEWAY_TOKEN && /^http:\/\/127\.0\.0\.1:\d+$/.test(values.ANTHROPIC_BASE_URL ?? '');
 }
 
+function configuredModels(values: RoutingValues): LocalClaudeProxyModels {
+  return {
+    default: values[MODEL_ENV.default] ?? null,
+    haiku: values[MODEL_ENV.haiku] ?? null,
+    sonnet: values[MODEL_ENV.sonnet] ?? null,
+    opus: values[MODEL_ENV.opus] ?? null,
+    fable: values[MODEL_ENV.fable] ?? null,
+    subagent: values[MODEL_ENV.subagent] ?? null,
+  };
+}
+
 function readLocalSettings() {
   const home = homedir();
   const directory = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
@@ -130,15 +143,21 @@ export class LocalClaudeProxyService {
   status(): LocalClaudeProxyView {
     const { routing } = readLocalSettings();
     const enabled = isProxied(routing.values);
-    return { enabled, appliedModel: enabled ? routing.values.model ?? null : null };
+    return { enabled, models: enabled ? configuredModels(routing.values) : null };
   }
 
-  async apply(model: unknown): Promise<LocalClaudeProxyView> {
-    if (typeof model !== 'string' || !model) throw new BadRequestException('请选择 Claude Code 使用的网关模型。');
+  async apply(selection: unknown): Promise<LocalClaudeProxyView> {
+    const parsed = modelSelection.safeParse(selection);
+    if (!parsed.success || !parsed.data.default) throw new BadRequestException('请选择 Claude Code 的默认模型及各档位映射。');
+    const models = parsed.data;
+    const defaultModel = parsed.data.default;
     const providers = await this.gateway.providers();
-    const available = providers.some((provider) => provider.protocol === 'anthropic/messages' &&
-      provider.status === 'connected' && provider.models.some((id) => `${provider.name}/${id}` === model));
-    if (!available) throw new BadRequestException('所选模型无法通过 Anthropic Messages 协议使用。');
+    const available = new Set(providers
+      .filter((provider) => provider.protocol === 'anthropic/messages' && provider.status === 'connected')
+      .flatMap((provider) => provider.models.map((id) => `${provider.name}/${id}`)));
+    if (Object.values(models).some((model) => model !== null && !available.has(model))) {
+      throw new BadRequestException('所选模型无法通过 Anthropic Messages 协议使用。');
+    }
 
     const { path, original, source, routing, backupPath } = readLocalSettings();
     const backup = readOptionalFile(backupPath);
@@ -150,13 +169,19 @@ export class LocalClaudeProxyService {
     }
 
     const values: RoutingValues = {
-      model,
+      model: defaultModel,
       ANTHROPIC_BASE_URL: localGatewayBaseUrl(),
       ANTHROPIC_AUTH_TOKEN: GATEWAY_TOKEN,
-      ...Object.fromEntries(MODEL_ALIASES.map((key) => [key, model])),
+      // Also set the model selected by the Default entry in /model.
+      ANTHROPIC_DEFAULT_MODEL: defaultModel,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: models.haiku ?? defaultModel,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: models.sonnet ?? defaultModel,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: models.opus ?? defaultModel,
+      ANTHROPIC_DEFAULT_FABLE_MODEL: models.fable ?? undefined,
+      CLAUDE_CODE_SUBAGENT_MODEL: models.subagent ?? undefined,
     };
     replaceFile(path, editRouting(source, { hadEnv: true, values }), original);
-    return { enabled: true, appliedModel: model };
+    return { enabled: true, models: configuredModels(values) };
   }
 
   restore(): LocalClaudeProxyView {
@@ -177,6 +202,6 @@ export class LocalClaudeProxyService {
       replaceFile(path, editRouting(source, previous), original);
       rmSync(backupPath, { force: true });
     }
-    return { enabled: false, appliedModel: null };
+    return { enabled: false, models: null };
   }
 }

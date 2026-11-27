@@ -1,3 +1,4 @@
+import type { LocalClaudeProxyModels } from '@worklite/contracts';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,9 +9,18 @@ import { LocalClaudeProxyService } from './local-claude-proxy.service';
 
 const gateway = {
   providers: vi.fn(async () => [
-    { name: 'anthropic', protocol: 'anthropic/messages', status: 'connected', models: ['sonnet', 'haiku'] },
+    { name: 'anthropic', protocol: 'anthropic/messages', status: 'connected', models: ['sonnet', 'haiku', 'opus', 'fable'] },
+    { name: 'secondary', protocol: 'anthropic/messages', status: 'connected', models: ['agent'] },
     { name: 'openai', protocol: 'openai/responses', status: 'connected', models: ['gpt'] },
   ]),
+};
+const mapping: LocalClaudeProxyModels = {
+  default: 'anthropic/sonnet',
+  haiku: 'anthropic/haiku',
+  sonnet: 'anthropic/sonnet',
+  opus: 'anthropic/opus',
+  fable: 'anthropic/fable',
+  subagent: 'secondary/agent',
 };
 const service = new LocalClaudeProxyService(gateway as unknown as GatewayService);
 let home: string;
@@ -42,6 +52,9 @@ describe('local Claude Code proxy', () => {
         "ANTHROPIC_BASE_URL": "https://previous.example",
         "ANTHROPIC_API_KEY": "previous-key",
         "ANTHROPIC_MODEL": "previous-override",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "previous-haiku",
+        "ANTHROPIC_SMALL_FAST_MODEL": "previous-fast",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "previous-subagent",
         "ANTHROPIC_CUSTOM_HEADERS": "X-Test: previous-header",
         "CLAUDE_CODE_USE_BEDROCK": "1",
         "OTHER_ENV": "keep",
@@ -51,34 +64,41 @@ describe('local Claude Code proxy', () => {
     }`;
     writeFileSync(settings, original);
 
-    await expect(service.apply('anthropic/sonnet')).resolves.toEqual({ enabled: true, appliedModel: 'anthropic/sonnet' });
-    expect(service.status()).toEqual({ enabled: true, appliedModel: 'anthropic/sonnet' });
+    await expect(service.apply(mapping)).resolves.toEqual({ enabled: true, models: mapping });
+    expect(service.status()).toEqual({ enabled: true, models: mapping });
     const applied = parse(readFileSync(settings, 'utf8'));
     expect(applied).toMatchObject({
-      model: 'anthropic/sonnet',
+      model: mapping.default,
       permissions: { allow: ['Read'] },
       enabledPlugins: { 'custom@local': true },
       env: {
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:23492',
         ANTHROPIC_AUTH_TOKEN: 'worklite-claude-code',
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'anthropic/sonnet',
+        ANTHROPIC_DEFAULT_MODEL: mapping.default,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: mapping.haiku,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: mapping.sonnet,
+        ANTHROPIC_DEFAULT_OPUS_MODEL: mapping.opus,
+        ANTHROPIC_DEFAULT_FABLE_MODEL: mapping.fable,
+        CLAUDE_CODE_SUBAGENT_MODEL: mapping.subagent,
         OTHER_ENV: 'keep',
       },
     });
     expect(applied).not.toHaveProperty('apiKeyHelper');
+    expect(applied.env).not.toHaveProperty('ANTHROPIC_SMALL_FAST_MODEL');
     expect(applied.env).not.toHaveProperty('ANTHROPIC_API_KEY');
     expect(applied.env).not.toHaveProperty('ANTHROPIC_CUSTOM_HEADERS');
     expect(applied.env).not.toHaveProperty('CLAUDE_CODE_USE_BEDROCK');
 
-    await service.apply('anthropic/haiku');
+    const updated = { ...mapping, default: 'anthropic/opus', opus: null, fable: null, subagent: null };
+    await service.apply(updated);
     const backupDirectory = join(home, '.worklite', 'claude-proxy-backups');
     const [backup] = readdirSync(backupDirectory);
     if (process.platform !== 'win32') expect(statSync(join(backupDirectory, backup)).mode & 0o777).toBe(0o600);
-    expect(service.status()).toEqual({ enabled: true, appliedModel: 'anthropic/haiku' });
+    expect(service.status()).toEqual({ enabled: true, models: { ...updated, opus: updated.default } });
     const switched = readFileSync(settings, 'utf8');
     writeFileSync(settings, applyEdits(switched, modify(switched, ['language'], 'Chinese', {})));
 
-    expect(service.restore()).toEqual({ enabled: false, appliedModel: null });
+    expect(service.restore()).toEqual({ enabled: false, models: null });
     const restored = readFileSync(settings, 'utf8');
     expect(restored).toContain('// Keep personal settings.');
     expect(parse(restored)).toEqual({ ...parse(original), language: 'Chinese' });
@@ -92,9 +112,9 @@ describe('local Claude Code proxy', () => {
     symlinkSync(target, link, 'junction');
     vi.stubEnv('CLAUDE_CONFIG_DIR', link);
 
-    await service.apply('anthropic/sonnet');
+    await service.apply(mapping);
     const targetSettings = join(target, 'settings.json');
-    expect(parse(readFileSync(targetSettings, 'utf8')).model).toBe('anthropic/sonnet');
+    expect(parse(readFileSync(targetSettings, 'utf8')).env.ANTHROPIC_DEFAULT_MODEL).toBe('anthropic/sonnet');
     expect(service.restore().enabled).toBe(false);
     expect(parse(readFileSync(targetSettings, 'utf8'))).toEqual({});
   });
@@ -102,13 +122,14 @@ describe('local Claude Code proxy', () => {
   it('leaves settings alone for unsupported models and malformed configuration', async () => {
     mkdirSync(join(home, '.claude'));
     writeFileSync(settings, '{"env": []}');
-    await expect(service.apply('openai/gpt')).rejects.toThrow('Anthropic Messages');
-    await expect(service.apply('anthropic/sonnet')).rejects.toThrow('settings.json 格式无效');
+    await expect(service.apply({ ...mapping, haiku: 'openai/gpt' })).rejects.toThrow('Anthropic Messages');
+    await expect(service.apply({ ...mapping, default: null })).rejects.toThrow('默认模型');
+    await expect(service.apply(mapping)).rejects.toThrow('settings.json 格式无效');
     expect(readFileSync(settings, 'utf8')).toBe('{"env": []}');
   });
 
   it('refuses to route the isolated WorkLite Agent configuration', async () => {
     vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, '.worklite', 'claude'));
-    await expect(service.apply('anthropic/sonnet')).rejects.toThrow('WorkLite Agent');
+    await expect(service.apply(mapping)).rejects.toThrow('WorkLite Agent');
   });
 });

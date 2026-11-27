@@ -8,12 +8,16 @@ export type GatewayView = {
   updatedAt: string;
 };
 
+export const LOCAL_CLAUDE_MODEL_ROLES = ['default', 'haiku', 'sonnet', 'opus', 'fable', 'subagent'] as const;
+export type LocalClaudeModelRole = typeof LOCAL_CLAUDE_MODEL_ROLES[number];
+export type LocalClaudeProxyModels = Record<LocalClaudeModelRole, string | null>;
+
 export type LocalClaudeProxyView = {
   enabled: boolean;
-  appliedModel: string | null;
+  models: LocalClaudeProxyModels | null;
 };
 
-export type LocalClaudeProxyRequest = { model: string | null };
+export type LocalClaudeProxyRequest = { models: LocalClaudeProxyModels | null };
 
 export type CodexAccountView = {
   id: string;
