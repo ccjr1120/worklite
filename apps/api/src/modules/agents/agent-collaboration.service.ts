@@ -38,7 +38,8 @@ export const CHAT_AGENT_TOOLS: GatewayToolDefinition[] = [
   { name: 'inspect_agents', description: 'List the user-facing Agents and their responsibilities. Only top-level Agents are listed and counted. Sub-Agents are private implementation details of their owning Agent; do not enumerate them or classify Agents as built-in or Teams.', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
   { name: 'run_agent', description: 'Delegate the original user request and explicit constraints; the selected Agent decides how to fulfill the goal. Do not add extra research requirements or deliverables. Start or continue actual work, never a status/explanation query. To pause, resume or cancel a child, use mode=message with the exact owning executionId and the user request; the owning Agent controls its own children. This queues a message without interrupting the lead or siblings. A queued receipt is not control completion. To stop an entire execution use cancel_agent_execution. mode=new starts an independent task with only necessary context. mode=continue appends new requirements to the exact same task; supply executionId and continuationReason. Same Agent, same project or an instance mention alone does not imply continuation. Read saved records to answer progress/failure questions; use cancellation APIs to stop. Cancelled tasks require an explicit user request to resume and resumeCancelled=true. For an explicit new direction on a running task, mode=continue interrupts the current turn and resumes the same session. Answer pending-input tasks through their question API. Inspect failed/uncertain external effects before retrying. A launch receipt is not completion; results are reported automatically.', inputSchema: { ...invocationSchema, required: ['agentId', 'task', 'mode'], properties: { ...invocationSchema.properties, mode: { type: 'string', enum: ['new', 'continue', 'message'] }, continuationReason: { type: 'string', description: 'For continue: identify the same task and the new requirement or supplied information. Do not use for status queries or unrelated goals.' }, resumeCancelled: { type: 'boolean', description: 'True only when the user explicitly asks to resume a cancelled task.' }, executionId: { type: 'string', description: 'Exact existing task for mode=continue or mode=message.' }, questionMode: { type: 'string', enum: ['direct', 'chat'], description: 'Pending input goes straight to the user by default. Set chat only when the user explicitly asks Chat to handle questions for this task. On continuation, omit to retain its mode, or set direct if requested.' }, projectDirectory: { type: 'string', description: 'Absolute existing project directory; resolve names with search_local_projects.' } } } },
 ];
-const subInvocationSchema = { ...invocationSchema, properties: { ...invocationSchema.properties, runId: { type: 'string', description: 'Continue this exact completed or failed directly owned invocation with its saved context. Never replace it with a new instance.' }, overrides: delegationOverridesSchema, background: { type: 'boolean', description: 'Return the instance runId immediately so you can pause/resume it; collect its result with wait_sub_agent.' } } };
+const subInvocationSchema = { ...invocationSchema, properties: { ...invocationSchema.properties, runId: { type: 'string', description: 'Continue this exact completed or failed directly owned invocation with its saved context. Never replace it with a new instance.' }, projectDirectory: { type: 'string', minLength: 1, maxLength: 4096, description: 'Absolute existing working directory for this sub-Agent, such as a prepared worktree. If omitted, uses the saved session directory, the owning Agent’s working directory or the sub-Agent’s configured directory.' }, overrides: delegationOverridesSchema, background: { type: 'boolean', description: 'Return the instance runId immediately so you can pause/resume it; collect its result with wait_sub_agent.' } } };
+const SUB_AGENT_DIRECTORY_POLICY = 'Before delegating repository or file work, resolve the target directory from explicit user input or verified project context. If you cannot identify the intended directory, ask the user with send_chat_message using {"format":"question","payload":{"question":"Which project directory should I use?"}} and wait for the answer before calling run_sub_agent or run_sub_agents. Never launch a sub-Agent to guess or verify a missing directory. Pass the prepared working directory in the projectDirectory field; a path mentioned only in task text is not a working directory.';
 const RESULT_TOOLS: GatewayToolDefinition[] = [
   { name: 'read_result', description: 'Read a saved result, including failed specialist raw output and tool evidence. Use path to focus on a field. For large values use offset and maxChars to read serialized text in pages. References are scoped to this task.', inputSchema: { type: 'object', additionalProperties: false, required: ['resultRef'], properties: { resultRef: { type: 'string' }, path: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 12000 } } } },
   { name: 'store_result', description: 'Save your own work or a repaired specialist result for subsequent tools. This only stores data; it does not publish, execute or verify its factual accuracy.', inputSchema: { type: 'object', additionalProperties: false, required: ['value'], properties: { value: {} } } },
@@ -66,6 +67,8 @@ function assignedSubAgentTools(ids: string[]): GatewayToolDefinition[] {
 const CAPABILITY_TOOL: GatewayToolDefinition = { name: 'use_capability', description: 'Call one configured capability with its declared input ports. A WeChat publish capability also accepts independent article operations in input: {operation:"list"}; {operation:"inspect"|"verify",runId,draftId}; {operation:"render_image",runId,draftId,key,html,width?,height?}; {operation:"revise",runId,draftId,requestKey,title?,imageReplacements?:{imageKey:artifactId}}; {operation:"publish",mode:"draft"|"publish",runId?,draftId?,article?,metadata?,images?,coverImage?,imageReplacements?}. List identifies saved articles; inspect reads their text and images; publish can reuse a recorded article and replace selected images. Only call the operations needed for the user task. Supply {$result: resultRef, path?: "$.field"} anywhere in input to pass a previous result without copying large images or text. To resume a user action, supply resumeCallId from the prior result with the same capabilityId; do not create a fresh publication.', inputSchema: { type: 'object', additionalProperties: false, required: ['capabilityId'], properties: { capabilityId: { type: 'string' }, input: {}, resumeCallId: { type: 'string' } } } };
 
 type InvocationState = { messages?: GatewayAgentMessage[]; resumeId?: string; engineModel?: string | null };
+type InvocationDirectory = { requested?: string; inherited?: string };
+type RecordedInvocation = AgentRunView & { requestedProjectDirectory: string | null; projectDirectory: string | null };
 
 type AgentSnapshot = StoredAgentDefinitionSnapshot;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -232,13 +235,13 @@ export class AgentCollaborationService {
       return Object.fromEntries(Object.entries(input).map(([key, item]) => [key, resolve(item)]));
     };
     // Audit records retain the actual invocation tree independently of later Agent edits.
-    const invoke = async (id: string, context: unknown, ancestors: string[], parentRunId: string | null = null, overrides: DelegationOverrides = {}, invocationSignal: AbortSignal = signal, instanceRunId?: string, continuationRunId?: string): Promise<unknown> => {
+    const invoke = async (id: string, context: unknown, ancestors: string[], parentRunId: string | null = null, overrides: DelegationOverrides = {}, invocationSignal: AbortSignal = signal, instanceRunId?: string, continuationRunId?: string, invocationDirectory: InvocationDirectory = {}): Promise<unknown> => {
       const lastUser = [...owner.displayMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
       const mention = /\[@[^\]\n]+\]\(\/agents\/([^?/)]+)\?runId=(air_[A-Za-z0-9-]+)\)/.exec(lastUser);
       const requestedRunId = parentRunId === null ? preferredRootRunId ?? (mention && decodeURIComponent(mention[1]!) === id ? mention[2] : undefined) : undefined;
       const previousId = continuationRunId ?? (parentRunId === null ? preferredRootRunId : undefined);
       const previous = previousId ? this.db.select().from(auditLogs).where(and(eq(auditLogs.id, previousId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'))).get() : undefined;
-      const savedRun = previous?.metadata as AgentRunView | undefined;
+      const savedRun = previous?.metadata as RecordedInvocation | undefined;
       if (continuationRunId && !savedRun) throw new BadRequestException('The original sub-Agent invocation is unavailable.');
       if (savedRun && (savedRun.agentId !== id || savedRun.parentRunId !== parentRunId)) throw new BadRequestException('Only the owning Agent can continue this exact invocation.');
       if (continuationRunId && !['completed', 'failed', 'cancelled'].includes(savedRun!.status)) throw new BadRequestException('The sub-Agent invocation must settle before a follow-up.');
@@ -253,8 +256,13 @@ export class AgentCollaborationService {
         state.messages = [...state.messages, { role: 'user', content: JSON.stringify(resolve(context)) }];
       }
       const saveState = () => this.db.insert(auditLogs).values({ id: stateId, workspaceId, action: 'agent.invocation_state', resource: executionId, metadata: state }).onConflictDoUpdate({ target: auditLogs.id, set: { metadata: state } }).run();
-      const run: AgentRunView = { id: runId, executionId, agentId: id, agentName: directory.get(id)?.agent.name ?? id, parentRunId,
-        runtime: savedRun?.runtime ?? directory.get(id)!.agent.runtime.kind,
+      const runtime = directory.get(id)!.agent.runtime;
+      const requestedProjectDirectory = invocationDirectory.requested;
+      const taskDirectory = requestedProjectDirectory ?? (parentRunId ? savedRun?.projectDirectory : undefined) ?? invocationDirectory.inherited;
+      const selectedDirectory = taskDirectory ?? (runtime.kind !== 'native' ? runtime.projectDirectory : undefined);
+      const run: RecordedInvocation = { id: runId, executionId, agentId: id, agentName: directory.get(id)?.agent.name ?? id, parentRunId,
+        runtime: savedRun?.runtime ?? runtime.kind,
+        requestedProjectDirectory: requestedProjectDirectory ?? null, projectDirectory: savedRun?.projectDirectory ?? null,
         ...(savedRun?.model ? { model: savedRun.model } : {}),
         ...(savedRun?.commandExecutionId ? { commandExecutionId: savedRun.commandExecutionId } : {}),
         ...(savedRun?.activities ? { activities: settleRuntimeActivities(savedRun.activities) } : {}),
@@ -272,7 +280,21 @@ export class AgentCollaborationService {
       this.activeInvocations.set(runId, { controller, done: new Promise<void>((resolve) => { stopped = resolve; }) });
       try {
         invocationSignal.throwIfAborted();
-        const execute = (attemptSignal: AbortSignal) => {
+        if (!selectedDirectory && runtime.kind !== 'native') {
+          throw new BadRequestException(`An existing projectDirectory is required for Agent ${run.agentName}. Ask the user if the intended directory is unknown, then pass it as projectDirectory.`);
+        }
+        const execute = async (attemptSignal: AbortSignal) => {
+          let workingDirectory: string | undefined;
+          if (selectedDirectory) {
+            if (!isAbsolute(selectedDirectory)) throw new BadRequestException('An absolute projectDirectory is required.');
+            workingDirectory = await realpath(selectedDirectory).catch(() => undefined);
+            if (!workingDirectory || !(await stat(workingDirectory)).isDirectory()) throw new BadRequestException('projectDirectory must be an existing directory.');
+            if (state.resumeId && savedRun?.projectDirectory && workingDirectory !== savedRun.projectDirectory) {
+              throw new BadRequestException('A saved engine session must continue in its original projectDirectory.');
+            }
+          }
+          run.projectDirectory = workingDirectory ?? null;
+          persist();
           const activityPrefix = randomUUID();
           if (run.activities) run.activities = settleRuntimeActivities(run.activities);
           return perform(id, context, ancestors, runId, overrides, (usage, cumulative = false, commandExecutionId, model) => {
@@ -303,10 +325,10 @@ export class AgentCollaborationService {
             } else run.currentActivity = activity;
             if (output !== undefined) run.output = output;
             persist();
-          }, modelSelection);
+          }, modelSelection, workingDirectory, taskDirectory ? workingDirectory : undefined);
         };
         let result: unknown;
-        if (parentRunId && directory.get(id)!.agent.runtime.kind !== 'native') {
+        if (parentRunId && runtime.kind !== 'native') {
           // Defer execution until the instance has been registered for session callbacks.
           const instance = new SubAgentInstance(workspaceId, executionId, parentRunId, id, runId, invocationSignal, async (attemptSignal) => { await Promise.resolve(); return execute(attemptSignal); }, (status) => { run.status = status; run.currentActivity = status === 'paused' ? null : { phase: 'model' }; persist(); });
           this.instances.set(runId, instance);
@@ -358,7 +380,7 @@ export class AgentCollaborationService {
         stopped();
       }
     };
-    const perform = async (id: string, context: unknown, ancestors: string[], runId: string, overrides: DelegationOverrides, onUsage: (usage: AgentRunView['usage'], cumulative?: boolean, commandExecutionId?: string, model?: string) => void, parentSignal: AbortSignal, state: InvocationState, saveState: () => unknown, report: (activity: AgentRunView['currentActivity'], output?: string, event?: ProjectExecutorActivity) => void, modelSelection?: StoredAgentModelSelection): Promise<unknown> => {
+    const perform = async (id: string, context: unknown, ancestors: string[], runId: string, overrides: DelegationOverrides, onUsage: (usage: AgentRunView['usage'], cumulative?: boolean, commandExecutionId?: string, model?: string) => void, parentSignal: AbortSignal, state: InvocationState, saveState: () => unknown, report: (activity: AgentRunView['currentActivity'], output?: string, event?: ProjectExecutorActivity) => void, modelSelection?: StoredAgentModelSelection, workingDirectory?: string, taskDirectory?: string): Promise<unknown> => {
       const signal = overrides.timeoutMs ? AbortSignal.any([parentSignal, AbortSignal.timeout(overrides.timeoutMs)]) : parentSignal;
       signal.throwIfAborted();
       if (remainingCalls <= (ancestors.length ? finishReserve : 0) || ancestors.length >= 8 || ancestors.includes(id)) throw new BadRequestException('Agent collaboration limit reached.');
@@ -388,13 +410,6 @@ export class AgentCollaborationService {
       if (overrides.model) {
         if (!models.includes(overrides.model)) throw new BadRequestException('The requested model is not assigned to this specialist.');
         models = [overrides.model];
-      }
-      const requestedDirectory = projectDirectory || owner.projectDirectory || (agent.runtime.kind !== 'native' ? agent.runtime.projectDirectory : undefined);
-      let workingDirectory: string | undefined;
-      if (requestedDirectory) {
-        if (!isAbsolute(requestedDirectory)) throw new BadRequestException('An absolute projectDirectory is required.');
-        workingDirectory = await realpath(requestedDirectory).catch(() => undefined);
-        if (!workingDirectory || !(await stat(workingDirectory)).isDirectory()) throw new BadRequestException('projectDirectory must be an existing directory.');
       }
       const validateOutput = (text: string): unknown => {
         try {
@@ -506,7 +521,8 @@ export class AgentCollaborationService {
                   const followUpRunId = request.runId === undefined ? undefined : required(request.runId, 'runId');
                   childRunId = followUpRunId ?? `air_${randomUUID()}`;
                   const previousInvocation = this.activeInvocations.get(childRunId);
-                  const work = invoke(child, request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId);
+                  const childDirectory = request.projectDirectory === undefined ? undefined : required(request.projectDirectory, 'projectDirectory');
+                  const work = invoke(child, request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId, { requested: childDirectory, inherited: taskDirectory });
                   // Rejected continuations must not replace the original live child's work.
                   if (this.activeInvocations.get(childRunId) === previousInvocation) await work;
                   backgroundWork.set(childRunId, { parentRunId: runId, agentId: child, work });
@@ -563,7 +579,7 @@ export class AgentCollaborationService {
             return JSON.stringify({ status: 'failed', callId, error: error instanceof Error ? error.message : 'Agent tool failed.' });
           } finally { thinking(); }
       };
-      const systemPrompt = [instructions, chatDeliveryPolicy(invocationSkills), TASK_OWNERSHIP_PROMPT, `Effective output requirements: ${JSON.stringify({ outputFormat: config.outputFormat ?? 'text', outputContract: config.outputContract ?? [], allowEmptyOutputKeys: config.allowEmptyOutputKeys ?? [], requiredSkillIds: requiredSkills })}. These are the authoritative requirements for this invocation.`, privateTools.length ? 'Private tools belong only to this Agent. Capability tools accept {input: <capability arguments>, resumeCallId?: <previous callId>}; command tools receive their arguments as base64 JSON in WORKLITE_TOOL_INPUT_BASE64. Use actual tool results as evidence.' : '', children.length ? `Assigned sub-Agents: ${JSON.stringify(children.map((child) => ({ id: child, name: directory.get(child)!.agent.name, responsibility: directory.get(child)!.agent.responsibility, instructions: directory.get(child)!.agent.systemPrompt, outputFormat: directory.get(child)!.agent.collaboration?.outputFormat ?? 'text', outputContract: directory.get(child)!.agent.collaboration?.outputContract ?? [], allowEmptyOutputKeys: directory.get(child)!.agent.collaboration?.allowEmptyOutputKeys ?? [], requiredSkillIds: directory.get(child)!.agent.collaboration?.requiredSkillIds ?? [], models: directory.get(child)!.agent.collaboration?.publicModels ?? [], limits: directory.get(child)!.agent.collaboration?.limits, skills: directory.get(child)!.skills.map((skill) => ({ id: skill.id, name: skill.name })), mcpServerIds: directory.get(child)!.serverIds, builtinToolNames: directory.get(child)!.agent.collaboration?.builtinToolNames ?? [] })))}` : '', capabilityList.length ? `Available capabilities (input ports describe the tool input; saved config is applied automatically; WeChat publishing capabilities also accept input.operation list, inspect, render_image, revise, verify or publish with runId/draftId and operation-specific fields, independently of any pipeline): ${JSON.stringify(capabilityList.map((item) => ({ ...item, inputPorts: resolveWorkflowNodeCapability(item.type, item.typeVersion)?.inputs })))}` : '', 'Select each next action from actual results. A waiting_for_input result is not success: if channelDelivery is queued, the QR image and scanUrl are already queued to the originating conversation; otherwise deliver its markdown (QR attachment and scanUrl) verbatim and state expiresAt. Do not wait for the user inside a model loop or resend a queued QR. Keep its callId, and resume that exact operation after the user completes it. Do not repeat a failed or uncertain publication automatically.'].filter(Boolean).join('\n\n');
+      const systemPrompt = [instructions, chatDeliveryPolicy(invocationSkills), TASK_OWNERSHIP_PROMPT, children.length ? SUB_AGENT_DIRECTORY_POLICY : '', `Effective output requirements: ${JSON.stringify({ outputFormat: config.outputFormat ?? 'text', outputContract: config.outputContract ?? [], allowEmptyOutputKeys: config.allowEmptyOutputKeys ?? [], requiredSkillIds: requiredSkills })}. These are the authoritative requirements for this invocation.`, privateTools.length ? 'Private tools belong only to this Agent. Capability tools accept {input: <capability arguments>, resumeCallId?: <previous callId>}; command tools receive their arguments as base64 JSON in WORKLITE_TOOL_INPUT_BASE64. Use actual tool results as evidence.' : '', children.length ? `Assigned sub-Agents: ${JSON.stringify(children.map((child) => ({ id: child, name: directory.get(child)!.agent.name, responsibility: directory.get(child)!.agent.responsibility, instructions: directory.get(child)!.agent.systemPrompt, outputFormat: directory.get(child)!.agent.collaboration?.outputFormat ?? 'text', outputContract: directory.get(child)!.agent.collaboration?.outputContract ?? [], allowEmptyOutputKeys: directory.get(child)!.agent.collaboration?.allowEmptyOutputKeys ?? [], requiredSkillIds: directory.get(child)!.agent.collaboration?.requiredSkillIds ?? [], models: directory.get(child)!.agent.collaboration?.publicModels ?? [], limits: directory.get(child)!.agent.collaboration?.limits, skills: directory.get(child)!.skills.map((skill) => ({ id: skill.id, name: skill.name })), mcpServerIds: directory.get(child)!.serverIds, builtinToolNames: directory.get(child)!.agent.collaboration?.builtinToolNames ?? [] })))}` : '', capabilityList.length ? `Available capabilities (input ports describe the tool input; saved config is applied automatically; WeChat publishing capabilities also accept input.operation list, inspect, render_image, revise, verify or publish with runId/draftId and operation-specific fields, independently of any pipeline): ${JSON.stringify(capabilityList.map((item) => ({ ...item, inputPorts: resolveWorkflowNodeCapability(item.type, item.typeVersion)?.inputs })))}` : '', 'Select each next action from actual results. A waiting_for_input result is not success: if channelDelivery is queued, the QR image and scanUrl are already queued to the originating conversation; otherwise deliver its markdown (QR attachment and scanUrl) verbatim and state expiresAt. Do not wait for the user inside a model loop or resend a queued QR. Keep its callId, and resume that exact operation after the user completes it. Do not repeat a failed or uncertain publication automatically.'].filter(Boolean).join('\n\n');
       if (agent.runtime.kind !== 'native') {
         if (!workingDirectory) throw new BadRequestException(`An existing projectDirectory is required for Agent ${agent.name}.`);
         if (!this.executors) throw new BadRequestException('The execution engine is unavailable.');
@@ -677,7 +693,7 @@ export class AgentCollaborationService {
     const executionSignal = AbortSignal.any([signal, lifetime.signal]);
     this.leadInboxes.set(executionId, inbox);
     try {
-      const result = await invoke(agentId, task, [], null, {}, executionSignal);
+      const result = await invoke(agentId, task, [], null, {}, executionSignal, undefined, undefined, { requested: projectDirectory, inherited: owner.projectDirectory ?? undefined });
       // A launch receipt cannot finish a task while its background specialists are active.
       await Promise.allSettled([...backgroundWork.values()].map((entry) => entry.work));
       return typeof result === 'string' ? result : JSON.stringify(result);

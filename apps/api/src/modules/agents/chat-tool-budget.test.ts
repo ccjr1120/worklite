@@ -225,6 +225,42 @@ describe('Chat tool execution', () => {
     expect(db.select().from(agentToolCalls).all().map((tool) => tool.mcpToolName)).toEqual(['investigate_chat']);
   });
 
+  it('traces dispatched directory values and child failures from the current Chat', async () => {
+    const { db, investigation } = await setup(0);
+    db.insert(chatConversationSessions).values({ id: 'aex_budget', workspaceId: WORKSPACE_ID }).run();
+    db.insert(agents).values({ id: 'agent', workspaceId: WORKSPACE_ID, name: 'coder', systemPrompt: '', responsibility: 'Test', model: '' }).run();
+    db.insert(agentExecutions).values({
+      id: 'aex_child', workspaceId: WORKSPACE_ID, agentId: 'agent', conversationId: 'aex_budget', projectDirectory: '/repo', status: 'completed',
+    }).run();
+    db.insert(agentToolCalls).values({
+      id: 'acall_dispatch', executionId: 'aex_budget', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, toolCallId: 'dispatch',
+      toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '/api', status: 'completed',
+      input: { agentId: 'agent', mode: 'new', __agentName: 'coder', __backgroundExecutionId: 'aex_child', projectDirectory: '/repo', task: 'private-task-canary' },
+    }).run();
+    db.insert(auditLogs).values([
+      { id: 'air_failed', workspaceId: WORKSPACE_ID, action: 'agent.invocation', resource: 'aex_child',
+        metadata: { agentName: 'implementer', parentRunId: 'air_lead', status: 'failed', error: 'An existing projectDirectory is required', task: 'private-child-canary' } },
+      { id: 'air_completed', workspaceId: WORKSPACE_ID, action: 'agent.invocation', resource: 'aex_child',
+        metadata: { agentName: 'implementer', parentRunId: 'air_lead', status: 'completed', requestedProjectDirectory: '/tmp/worktree', projectDirectory: '/private/tmp/worktree' } },
+    ]).run();
+    gateway.runWorkflowAgent.mockImplementationOnce(async (request) => {
+      const read = async (id?: string) => {
+        const evidence = await request.executeTool({ toolName: 'read_execution_evidence', input: id ? { id } : {} });
+        expect(evidence.type).toBe('text');
+        expect(evidence.value).not.toMatch(/private-task-canary|private-child-canary/);
+        return JSON.parse(evidence.value);
+      };
+      expect(await read()).toMatchObject({ dispatches: [{ id: 'acall_dispatch', agentName: 'coder', executionId: 'aex_child', requestedProjectDirectory: '/repo' }] });
+      expect(await read('aex_child')).toMatchObject({ execution: { projectDirectory: '/repo' }, invocations: expect.arrayContaining([expect.objectContaining({ id: 'air_failed', agentName: 'implementer' })]) });
+      expect((await read('air_failed')).invocations).toMatchObject([{ status: 'failed', error: 'An existing projectDirectory is required', projectDirectory: null }]);
+      expect((await read('air_completed')).invocations).toMatchObject([{ status: 'completed', requestedProjectDirectory: '/tmp/worktree', projectDirectory: '/private/tmp/worktree' }]);
+      return { text: 'The requested path was /tmp/worktree.' };
+    });
+    const answer = await investigation.investigate({ workspaceId: WORKSPACE_ID, conversationId: 'aex_budget' },
+      'Which directory did coder pass to implementer?', {} as never, new AbortController().signal);
+    expect(answer).toMatchObject({ status: 'completed', summary: 'The requested path was /tmp/worktree.' });
+  });
+
   it('finds the preceding Chat session and reads its usage and log coverage with full IDs', async () => {
     const { db, investigation, logs, stats, usage } = await setup(0);
     const previousId = 'aex_62fe8a2e-f4a8-455f-83e7-b872efa17944';

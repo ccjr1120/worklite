@@ -6,13 +6,14 @@ import { realpath } from 'node:fs/promises';
 import type { ProjectExecutorService } from './project-executor.service';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
-import { commandExecutions, agentCapabilityResults, artifacts, auditLogs, agentExecutions, agents, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { commandExecutions, agentCapabilityResults, artifacts, auditLogs, agentExecutions, agents, agentToolCalls, chatConversationSessions, createDb, initializeDatabase, type Database } from '@worklite/db';
 import type { WorkflowAgentToolCall } from '@worklite/model-gateway';
 import type { WorkspaceResourcesService } from '../teams/team-resources.service';
 import type { AgentCapabilitiesService } from './agent-capabilities.service';
 import type { IsolatedAgentInvocationService } from './isolated-agent-invocation.service';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentActionsService } from './agent-actions.service';
+import { ChatMessageChannelService } from './chat-message-channel.service';
 import { ConfigService } from '@nestjs/config';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
 import type { ChatAttachmentsService } from './chat-attachments.service';
@@ -34,8 +35,9 @@ async function setup() {
   const builtinTools = { start: vi.fn(async () => ({ id: 'command-private' })), wait: vi.fn(async () => ({ execution: { exitCode: 0 }, output: 'Saved' })), cancel: vi.fn(async () => ({})) };
   const executeAssignedTool = vi.fn<IsolatedAgentInvocationService['executeAssignedTool']>(async () => ({ type: 'text', value: 'Existing evidence' }));
   const actions = new AgentActionsService(db, { hasSession: () => true, hasLoginBrowser: () => true } as unknown as WechatOfficialAccountService, { create: async () => ({ id: 'att_qr', markdown: '![公众号授权二维码](/api/chat/attachments/att_qr)', expiresAt: new Date(Date.now() + 120_000).toISOString() }) } as unknown as ChatAttachmentsService, new ConfigService({ WORKLITE_PUBLIC_URL: 'https://worklite.example' }));
-  const newService = () => new AgentCollaborationService(db, resources, { execute, executeAssignedTool } as unknown as IsolatedAgentInvocationService, { execute: capability } as unknown as AgentCapabilitiesService, executors, builtinTools as unknown as BuiltinAgentToolsService, actions);
-  return { service: newService(), newService, execute, capability, executeEngine, builtinTools, executeAssignedTool };
+  const messageChannel = new ChatMessageChannelService(db);
+  const newService = () => new AgentCollaborationService(db, resources, { execute, executeAssignedTool } as unknown as IsolatedAgentInvocationService, { execute: capability } as unknown as AgentCapabilitiesService, executors, builtinTools as unknown as BuiltinAgentToolsService, actions, messageChannel);
+  return { service: newService(), newService, execute, capability, executeEngine, builtinTools, executeAssignedTool, messageChannel };
 }
 
 describe('Agent-selected collaboration', () => {
@@ -467,6 +469,49 @@ describe('Agent-selected collaboration', () => {
     });
     await service.run('workspace_personal', 'execution', 'lead', 'Goal', controller.signal, undefined, '/tmp');
     expect(executeEngine).toHaveBeenCalledWith(expect.objectContaining({ owner: 'agent', projectDirectory: await realpath('/tmp'), signal: expect.any(AbortSignal), model: 'provider/model' }));
+  });
+
+  it('waits for a structured directory answer and records the path the specialist actually uses', async () => {
+    const { service, execute, executeEngine, messageChannel } = await setup();
+    const workspaceId = 'workspace_personal';
+    db.insert(chatConversationSessions).values({ id: 'aex_chat', workspaceId }).run();
+    db.insert(agentExecutions).values({ id: 'aex_chat', workspaceId, agentId: 'agt_system_helper_chat', status: 'completed' }).run();
+    db.update(agentExecutions).set({ conversationId: 'aex_chat' }).where(eq(agentExecutions.id, 'execution')).run();
+    db.insert(auditLogs).values({ id: 'audit_dispatch', workspaceId, action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'aex_chat', questionMode: 'direct' } }).run();
+    db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: '' } }).where(eq(agents.id, 'writer')).run();
+    const question = 'Which project directory should I use?';
+    execute.mockImplementationOnce(async (request) => {
+      expect(request.systemPrompt).toContain(JSON.stringify({ format: 'question', payload: { question } }));
+      const answer = JSON.parse(await request.executeManagedTool!(tool('send_chat_message', { format: 'question', payload: { question } })));
+      const result = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Inspect the project', projectDirectory: answer.answer })));
+      expect(result.result).toMatchObject({ status: 'completed', result: 'Engine result' });
+      expect(db.select().from(auditLogs).where(eq(auditLogs.id, result.result.runId)).get()?.metadata).toMatchObject({
+        requestedProjectDirectory: '/tmp', projectDirectory: await realpath('/tmp'),
+      });
+      return 'Complete';
+    });
+    const work = service.run(workspaceId, 'execution', 'lead', 'Goal', new AbortController().signal);
+    await vi.waitFor(() => expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, 'execution')).get()).toMatchObject({ status: 'waiting_for_input', pendingQuestion: { question } }));
+    expect(executeEngine).not.toHaveBeenCalled();
+    const pending = db.select().from(agentExecutions).where(eq(agentExecutions.id, 'execution')).get()!.pendingQuestion!;
+    messageChannel.answer(workspaceId, 'aex_chat', pending.id, '/tmp');
+    await expect(work).resolves.toBe('Complete');
+    expect(executeEngine).toHaveBeenCalledWith(expect.objectContaining({ projectDirectory: await realpath('/tmp') }));
+  });
+
+  it('rejects a path that exists only in task text and preserves the failure before engine launch', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: '' } }).where(eq(agents.id, 'writer')).run();
+    execute.mockImplementationOnce(async (request) => {
+      const receipt = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Inspect /tmp', background: true })));
+      expect(receipt.result).toMatchObject({ status: 'failed', error: expect.stringContaining('Ask the user') });
+      expect(db.select().from(auditLogs).where(eq(auditLogs.id, receipt.result.runId)).get()?.metadata).toMatchObject({
+        status: 'failed', error: expect.stringContaining('projectDirectory'), requestedProjectDirectory: null, projectDirectory: null,
+      });
+      return 'Stopped';
+    });
+    await expect(service.run('workspace_personal', 'execution', 'lead', 'Goal', new AbortController().signal)).resolves.toBe('Stopped');
+    expect(executeEngine).not.toHaveBeenCalled();
   });
 
   it.each(['claude', 'codex'] as const)('pauses one %s instance and resumes its saved engine session without stopping a sibling', async (kind) => {
