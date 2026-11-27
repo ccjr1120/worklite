@@ -1943,7 +1943,7 @@
         logSource.addEventListener('log', (event) => {
           const entry = JSON.parse(event.data);
           console.log('Received log entry', entry);
-          addLogEntry(entry.time, entry.method, entry.endpoint, entry.status, entry.duration, entry.requestOptions);
+          addLogEntry(entry.time, entry.method, entry.endpoint, entry.status, entry.duration);
         });
 
         // Handle heartbeat to keep connection alive
@@ -1977,7 +1977,7 @@
 
       setupLogSource();
 
-      function addLogEntry(time, method, endpoint, status, duration, requestOptions) {
+      function addLogEntry(time, method, endpoint, status, duration) {
           const tr = document.createElement('tr');
           tr.classList.add('new-row');
           tr.innerHTML = `
@@ -1990,7 +1990,7 @@
           `;
 
           const viewDetailsBtn = tr.querySelector('.btn-view-details');
-          viewDetailsBtn.addEventListener('click', () => showLogDetails(time, method, endpoint, status, duration, requestOptions));
+          viewDetailsBtn.addEventListener('click', () => showLogDetails(time, method, endpoint, status, duration));
 
           if (logsTableBody.children.length > 1) {
               logsTableBody.insertBefore(tr, logsTableBody.children[1]);
@@ -2024,7 +2024,7 @@
           }, 500);
       }
 
-      function showLogDetails(time, method, endpoint, status, duration, requestOptions) {
+      function showLogDetails(time, method, endpoint, status, duration) {
           logDetailsContent.innerHTML = `
               <h3>Request Details</h3>
               <p><strong>Time:</strong> ${time}</p>
@@ -2032,8 +2032,6 @@
               <p><strong>Endpoint:</strong> ${endpoint}</p>
               <p><strong>Status:</strong> ${status}</p>
               <p><strong>Duration:</strong> ${duration}ms</p>
-              <p><strong>Request:</strong> <pre>${JSON.stringify(requestOptions[0].requestParams, null, 2)}</pre></p>
-              <p><strong>Response:</strong> <pre>${JSON.stringify(requestOptions[0].response, null, 2)}</pre></p>
           `;
           logDetailsModal.style.display = 'block';
       }

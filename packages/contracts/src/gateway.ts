@@ -239,7 +239,7 @@ export type GatewayRequestLogListItem = {
 export type GatewayRequestLogResponseCapture =
   | { kind: 'json'; body: unknown }
   | { kind: 'text'; body: string }
-  | { kind: 'stream'; events: unknown[] }
+  | { kind: 'stream'; body: string }
   | { kind: 'unavailable'; reason: string };
 
 export type GatewayRequestLogDetail = GatewayRequestLogListItem & {

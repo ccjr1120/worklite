@@ -144,7 +144,7 @@ function RequestLogRow({ item, expanded, onToggle, locale, onOpenProvider }: { i
               ) : (
                 <CapturedBody
                   label={detail.response.kind === 'stream' ? t('requests.streamEvents') : t('requests.response')}
-                  body={detail.response.kind === 'stream' ? capturedBodyText(detail.response.events) : capturedBodyText(detail.response.body)}
+                  body={capturedBodyText(detail.response.body)}
                   copyLabel={t('requests.copyResponse')}
                 />
               )}

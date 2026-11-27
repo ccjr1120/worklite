@@ -36,10 +36,11 @@ import { imageEditsHandler } from './handlers/imageEditsHandler';
 import { messagesCountTokensHandler } from './handlers/messagesCountTokensHandler';
 import { modelsHandler } from './handlers/modelsHandler';
 import modelResponsesHandler from './handlers/modelResponsesHandler';
-import { addProviderModels, createProvider, deleteProvider, getProvider, listProviders, portkeyCustomHost, prepareGatewayDatabase, providerView, requestLog, requestLogs, requestLogTimeline, requestStats, startGatewayDatabaseMaintenance, updateProvider } from './worklite/provider-registry';
+import { addProviderModels, createProvider, deleteProvider, getProvider, listProviders, portkeyCustomHost, prepareGatewayDatabase, providerView, requestLog, requestLogReplay, requestLogs, requestLogTimeline, requestStats, startGatewayDatabaseMaintenance, updateProvider } from './worklite/provider-registry';
 import { codexAuthStatus, deleteCodexAccount, importCodexAccounts, refreshCodexAccount, startCodexLogin, startCodexOAuthCallbackServer, updateCodexAccount } from './worklite/codex-auth';
 import { codexAccountUsages, codexRateLimits } from './worklite/codex-transport';
 import { isSystemOneProtocol, systemOnePassthrough, systemOneTest } from './worklite/systemone-transport';
+import { canReadRequestLogBodies } from './worklite/request-log-capture';
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyOperation } from './worklite/unified-proxy';
 
 // utils
@@ -172,8 +173,21 @@ app.get('/worklite/request-logs/timeline', (c) => {
     return c.json({ message: error instanceof RangeError ? error.message : 'Request logs are unavailable.' }, 400);
   }
 });
+app.get('/worklite/request-logs/replay', (c) => {
+  c.header('Cache-Control', 'no-store');
+  if (!canReadRequestLogBodies(c.req.header('Authorization'))) {
+    return c.json({ message: 'Gateway replay access is required.' }, 403);
+  }
+  try {
+    return c.json(requestLogReplay(c.req.query()));
+  } catch (error) {
+    if (error instanceof RangeError) return c.json({ message: error.message }, 400);
+    return c.json({ message: 'Gateway replay is unavailable.' }, 500);
+  }
+});
 app.get('/worklite/request-logs/:requestLogId', (c) => {
-  const log = requestLog(c.req.param('requestLogId'));
+  c.header('Cache-Control', 'no-store');
+  const log = requestLog(c.req.param('requestLogId'), canReadRequestLogBodies(c.req.header('Authorization')));
   return log ? c.json(log) : c.json({ message: 'Request log not found.' }, 404);
 });
 app.get('/worklite/codex/auth/status', (c) => c.json(codexAuthStatus()));

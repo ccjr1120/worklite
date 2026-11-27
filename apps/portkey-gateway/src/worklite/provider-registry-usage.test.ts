@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,6 +77,8 @@ describe('gateway usage storage', () => {
     process.env.PORTKEY_GATEWAY_DB_PATH = testDatabasePath;
     prepareGatewayDatabase();
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   afterAll(() => {
     if (originalDatabasePath === undefined)
@@ -173,10 +176,11 @@ describe('gateway usage storage', () => {
     expect(requestLogs({ from, to, model: 'other/test-model' }).items).toEqual([]);
   });
   it('compresses full bodies losslessly and leaves expiry writes to maintenance', () => {
+    vi.stubEnv('GATEWAY_REQUEST_LOG_CAPTURE_BODIES', 'true');
     const request = { messages: [{ role: 'user', content: '长上下文 '.repeat(10000) }] };
     const response = { kind: 'text' as const, body: '完整响应 '.repeat(10000) };
     recordRequestLog({ id: 'glog_packed', provider: 'packed', model: 'test', endpoint: '/responses', status: 200, durationMs: 1, streaming: false, request, response });
-    expect(requestLog('glog_packed')).toEqual(expect.objectContaining({ request, response }));
+    expect(requestLog('glog_packed', true)).toEqual(expect.objectContaining({ request, response }));
     const db = new BetterSqlite3(testDatabasePath);
     try {
       const stored = db.prepare('SELECT request_body, response_body FROM gateway_request_logs WHERE id=?').get('glog_packed') as { request_body: string; response_body: string };

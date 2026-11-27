@@ -1,4 +1,10 @@
-import { normalizeTokenUsage, usageFromStreamEvents } from './token-usage';
+import { normalizeTokenUsage, createStreamUsageCollector } from './token-usage';
+
+function usageFromStreamEvents(events: readonly unknown[]) {
+  const collector = createStreamUsageCollector();
+  events.forEach(collector.add);
+  return collector.usage();
+}
 
 describe('gateway token usage normalization', () => {
   it('separates Anthropic fresh input, cache reads, and cache creation', () => {

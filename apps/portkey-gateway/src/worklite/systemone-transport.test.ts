@@ -48,6 +48,7 @@ describe('typesafe/systemone provider connection test', () => {
 
   afterEach(() => {
     fetchMock.mockReset();
+    vi.unstubAllEnvs();
   });
 
   afterAll(() => {
@@ -95,6 +96,7 @@ describe('typesafe/systemone provider connection test', () => {
   });
 
   it('returns the upstream failure and exposes its request-log id', async () => {
+    vi.stubEnv('GATEWAY_REQUEST_LOG_CAPTURE_BODIES', 'true');
     fetchMock.mockResolvedValueOnce(upstreamResponse({ error: 'Invalid API key' }, 401));
 
     const response = await runProviderTest();
@@ -108,7 +110,7 @@ describe('typesafe/systemone provider connection test', () => {
       testInput: SYSTEM_ONE_TEST_INPUT,
     });
 
-    const log = payload.requestLogId ? requestLog(payload.requestLogId) : null;
+    const log = payload.requestLogId ? requestLog(payload.requestLogId, true) : null;
     expect(log).toEqual(expect.objectContaining({
       provider: TEST_PROVIDER_NAME,
       model: TEST_MODEL,

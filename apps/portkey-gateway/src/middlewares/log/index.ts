@@ -2,10 +2,10 @@ import { Context } from 'hono';
 import { getRuntimeKey } from 'hono/adapter';
 import { recordRequestLog, recordRequestStat, type GatewayRequestLogResponse } from '../../worklite/provider-registry';
 import { readAttribution } from '../../worklite/attribution';
-import { normalizeTokenUsage, usageFromStreamEvents } from '../../worklite/token-usage';
+import { createStreamUsageCollector, normalizeTokenUsage } from '../../worklite/token-usage';
+import { requestBodyCaptureEnabled, requestLogBodyLimit } from '../../worklite/request-log-capture';
 
 let logId = 0;
-const MAX_RESPONSE_LENGTH = 100000;
 
 // Map to store all connected log clients
 const logClients: Map<string | number, any> = new Map();
@@ -50,130 +50,137 @@ const broadcastLog = async (log: any) => {
   });
 };
 
-function parseStreamCapture(raw: string): unknown[] {
-  const events: unknown[] = [];
-  for (const line of raw.split('\n')) {
-    if (!line.startsWith('data:')) continue;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === '[DONE]') continue;
-    try {
-      events.push(JSON.parse(payload));
-    } catch {
-      events.push(payload);
+type CapturedResponse = {
+  response?: GatewayRequestLogResponse;
+  usage?: unknown;
+};
+
+const MAX_USAGE_LINE_LENGTH = 1024 * 1024;
+
+async function captureEventStream(clone: Response, enabled: boolean): Promise<CapturedResponse> {
+  const reader = clone.body?.getReader();
+  if (!reader) return {};
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: false });
+  const usage = createStreamUsageCollector();
+  const maxBytes = requestLogBodyLimit();
+  let chunks: string[] | undefined = enabled ? [] : undefined;
+  let bytes = 0;
+  let line = '';
+  let skipLine = false;
+
+  const readLine = (value: string) => {
+    const field = value.replace(/^\uFEFF/, '');
+    if (!field.startsWith('data:')) return;
+    const payload = field.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    try { usage.add(JSON.parse(payload)); } catch { /* SSE control or non-JSON event. */ }
+  };
+
+  const consume = (text: string) => {
+    chunks?.push(text);
+    const lines = text.split('\n');
+    for (const fragment of lines.slice(0, -1)) {
+      if (!skipLine && line.length + fragment.length <= MAX_USAGE_LINE_LENGTH) readLine(line + fragment);
+      line = '';
+      skipLine = false;
     }
+    const tail = lines[lines.length - 1];
+    if (skipLine || line.length + tail.length > MAX_USAGE_LINE_LENGTH) {
+      line = '';
+      skipLine = true;
+    } else {
+      line += tail;
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) chunks = undefined;
+    consume(decoder.decode(value, { stream: true }));
   }
-  return events;
+  consume(decoder.decode());
+  if (!skipLine && line) readLine(line);
+
+  const response: GatewayRequestLogResponse | undefined = chunks
+    ? { kind: 'stream', body: chunks.join('') }
+    : enabled ? { kind: 'unavailable', reason: 'The response exceeded the Gateway capture size limit.' } : undefined;
+  return { response, usage: usage.usage() };
 }
 
-async function captureResponse(c: Context, streaming: boolean): Promise<{ capture: GatewayRequestLogResponse; usage?: Record<string, unknown> }> {
+async function captureResponse(c: Context, eventStream: boolean, enabled: boolean): Promise<CapturedResponse> {
   try {
     const clone = c.res.clone();
-    if (streaming) {
-      const raw = await clone.text();
-      const events = parseStreamCapture(raw);
-      if (events.length === 0) return { capture: { kind: 'text', body: raw } };
-      return { capture: { kind: 'stream', events }, usage: usageFromStreamEvents(events) };
-    }
+    if (eventStream) return await captureEventStream(clone, enabled);
     const raw = await clone.text();
     try {
-      const body = JSON.parse(raw);
-      const usage = body && typeof body === 'object' && !Array.isArray(body) && (body as Record<string, unknown>).usage;
-      return { capture: { kind: 'json', body }, usage: usage && typeof usage === 'object' && !Array.isArray(usage) ? usage as Record<string, unknown> : undefined };
+      const body: unknown = JSON.parse(raw);
+      const usage = body && typeof body === 'object' ? (body as { usage?: unknown }).usage : undefined;
+      return { response: enabled ? { kind: 'json', body } : undefined, usage };
     } catch {
-      return { capture: { kind: 'text', body: raw } };
+      return { response: enabled ? { kind: 'text', body: raw } : undefined };
     }
-  } catch (error) {
-    return { capture: { kind: 'unavailable', reason: error instanceof Error ? error.message : 'The response could not be captured.' } };
+  } catch {
+    return { response: enabled ? { kind: 'unavailable', reason: 'The response could not be captured.' } : undefined };
   }
 }
 
-async function processLog(c: Context, start: number) {
-  const ms = Date.now() - start;
-  if (!c.req.url.includes('/v1/')) return;
+async function processLog(c: Context, startedAt: number, enabled: boolean, requestText?: string) {
+  const responseTime = Date.now() - startedAt;
+  const endpoint = c.req.path;
+  if (!endpoint.startsWith('/v1/')) return;
 
-  const requestOptionsArray = c.get('requestOptions');
-  if (!requestOptionsArray?.length) {
-    return;
-  }
+  const requestOptions = c.get('requestOptions')?.[0];
+  if (!requestOptions) return;
 
-  const streaming = Boolean(requestOptionsArray[0].requestParams?.stream);
-  const captured = await captureResponse(c, streaming);
-  let responseBody: any = undefined;
-  try {
-    const response = streaming
-      ? { message: 'The response was a stream.' }
-      : captured.capture.kind === 'json'
-        ? captured.capture.body
-        : { message: 'The response was not JSON.' };
-    responseBody = response;
-
-    const responseString = JSON.stringify(response);
-    if (responseString.length > MAX_RESPONSE_LENGTH) {
-      requestOptionsArray[0].response =
-        responseString.substring(0, MAX_RESPONSE_LENGTH) + '...';
-    } else {
-      requestOptionsArray[0].response = response;
-    }
-  } catch (error) {
-    console.error('Error processing log:', error);
-  }
-
-  const requestBody = requestOptionsArray[0].requestParams ?? requestOptionsArray[0].transformedRequest?.body ?? {};
-  const requestedModel = typeof requestBody?.model === 'string' ? requestBody.model : 'Unknown';
+  const eventStream = c.res.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream';
+  const streaming = eventStream || Boolean(requestOptions.requestParams?.stream);
+  const captured = await captureResponse(c, eventStream, enabled);
+  const requestedModel = typeof requestOptions.requestParams?.model === 'string' ? requestOptions.requestParams.model : 'Unknown';
   const explicitProvider = c.req.header('x-worklite-stat-provider') ?? '';
   const modelSeparator = requestedModel.indexOf('/');
   const provider = explicitProvider || (modelSeparator > 0 ? requestedModel.slice(0, modelSeparator) : 'Unknown');
   const model = modelSeparator > 0 ? requestedModel.slice(modelSeparator + 1) : requestedModel;
-  const usage = captured.usage
-    ?? (responseBody && typeof responseBody === 'object' && responseBody.usage && typeof responseBody.usage === 'object' ? responseBody.usage : undefined);
-  const endpoint = new URL(c.req.url).pathname;
-  const tokenUsage = normalizeTokenUsage(usage, endpoint);
-  const correlationHeader = (name: string): string | null => {
-    const value = c.req.header(name);
-    return typeof value === 'string' && value.trim() ? value.trim() : null;
-  };
-  // Statistics are retained forever while details expire after 12 hours, so the same
-  // attribution is written to both: a question about a surface's token usage must still
-  // have an answer once the details are gone.
-  const attribution = readAttribution(correlationHeader);
-  recordRequestStat({
+  const tokenUsage = normalizeTokenUsage(captured.usage, endpoint);
+  const correlationHeader = (name: string): string | null => c.req.header(name)?.trim() || null;
+  const stat = {
     provider,
     model,
     endpoint,
     status: c.res.status,
-    durationMs: ms,
+    durationMs: responseTime,
     ...tokenUsage,
-    attribution,
-  });
+    attribution: readAttribution(correlationHeader),
+  };
+  try { recordRequestStat(stat); } catch (error) { console.error('Error recording request stat:', error); }
 
+  let request: unknown;
+  if (requestText && Buffer.byteLength(requestText) <= requestLogBodyLimit()) {
+    try { request = JSON.parse(requestText); } catch { request = requestText; }
+  }
   try {
     recordRequestLog({
+      ...stat,
       id: correlationHeader('x-worklite-log-id'),
-      provider,
-      model,
-      endpoint,
-      status: c.res.status,
-      durationMs: ms,
+      durationMs: Date.now() - startedAt,
       streaming,
-      attribution,
-      ...tokenUsage,
-      request: requestOptionsArray[0].transformedRequest?.body ?? requestOptionsArray[0].requestParams ?? null,
-      response: captured.capture,
+      request,
+      response: captured.response,
     });
   } catch (error) {
     console.error('Error recording request log:', error);
   }
 
-  await broadcastLog(
-    JSON.stringify({
+  if (logClients.size) {
+    await broadcastLog(JSON.stringify({
       time: new Date().toLocaleString(),
       method: c.req.method,
-      endpoint: new URL(c.req.url).pathname,
+      endpoint,
       status: c.res.status,
-      duration: ms,
-      requestOptions: requestOptionsArray,
-    })
-  );
+      duration: responseTime,
+    }));
+  }
 }
 
 export const logHandler = () => {
@@ -182,15 +189,21 @@ export const logHandler = () => {
     c.set('removeLogClient', removeLogClient);
 
     const start = Date.now();
+    const enabled = requestBodyCaptureEnabled();
+    // Read JSON before an adapter enriches or rewrites it. Hono reuses this text for req.json().
+    const isJson = c.req.header('content-type')?.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+    const request = enabled && isJson && c.req.method === 'POST' && c.req.path.startsWith('/v1/')
+      ? await c.req.text().catch(() => undefined)
+      : undefined;
 
     await next();
 
     const runtime = getRuntimeKey();
 
     if (runtime == 'workerd') {
-      c.executionCtx.waitUntil(processLog(c, start));
+      c.executionCtx.waitUntil(processLog(c, start, enabled, request));
     } else if (['node', 'bun', 'deno'].includes(runtime)) {
-      processLog(c, start).then().catch(console.error);
+      processLog(c, start, enabled, request).then().catch(console.error);
     }
   };
 };

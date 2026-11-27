@@ -1,3 +1,4 @@
+import { requestBodyCaptureEnabled } from './request-log-capture';
 import { recordRequestLog, recordRequestStat, type GatewayProvider, type GatewayRequestLogResponse } from './provider-registry';
 import { readAttribution } from './attribution';
 
@@ -123,8 +124,10 @@ function parseSystemOneTestOutput(payload: unknown): SystemOneTestOutput | null 
 export async function systemOnePassthrough(request: Request, provider: GatewayProvider, model: string): Promise<Response> {
   const started = Date.now();
   const requestText = await request.text();
-  let requestBody: unknown = null;
-  try { requestBody = requestText ? JSON.parse(requestText) : null; } catch { requestBody = requestText || null; }
+  let requestBody: unknown;
+  if (requestText && requestBodyCaptureEnabled()) {
+    try { requestBody = JSON.parse(requestText); } catch { requestBody = requestText; }
+  }
 
   const attribution = readAttribution((name) => correlation(request, name));
   const finish = (status: number, capture: GatewayRequestLogResponse, payload?: unknown): void => {
@@ -149,7 +152,7 @@ export async function systemOnePassthrough(request: Request, provider: GatewayPr
     target = upstreamURL(provider.baseURL);
   } catch {
     const message = 'Provider Base URL is invalid.';
-    finish(400, { kind: 'unavailable', reason: message });
+    finish(400, { kind: 'json', body: { error: { message } } });
     return Response.json({ error: { message } }, { status: 400 });
   }
 
@@ -164,7 +167,7 @@ export async function systemOnePassthrough(request: Request, provider: GatewayPr
     const message = error instanceof Error && error.name === 'TimeoutError'
       ? 'The provider did not respond in time.'
       : 'Provider request failed.';
-    finish(502, { kind: 'unavailable', reason: message });
+    finish(502, { kind: 'json', body: { error: { message } } });
     return Response.json({ error: { message } }, { status: 502 });
   }
 

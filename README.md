@@ -189,6 +189,32 @@ Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝�
 公众号登录默认在 WorkLite 所在主机打开真实的 `mp.weixin.qq.com` 官方登录浏览器，优先使用已安装的 Chrome/Edge，失败时尝试内置 Chromium。请在该窗口完成登录；平台保存登录态并续接原任务，将文章保存进草稿箱。等待窗口最多保留 15 分钟，关闭或过期后需要重新发起登录。对话与微信返回官方登录入口，不再为登录创建自定义扫码页。发布确认使用的历史扫码页仍可读取。
 
 
+## Gateway 会话回放
+
+Gateway 默认只保存请求元数据和用量。需要回放时，在部署进程的环境中设置以下变量并重启 Gateway。使用托管部署时，在运行部署命令的环境中设置这些变量。
+
+```sh
+export GATEWAY_REQUEST_LOG_CAPTURE_BODIES=true
+export GATEWAY_REQUEST_LOG_REPLAY_TOKEN="$(openssl rand -hex 32)"
+export GATEWAY_REQUEST_LOG_RETENTION_HOURS=24
+```
+
+采集适用于经过 Gateway 模型处理器的 JSON 请求和响应，以及发给客户端的原始 SSE 文本。每次调用单独保存，包含提交给 Gateway 的 system / instructions、工具定义、消息和模型输出。每个正文默认最多 16 MiB，可用 `GATEWAY_REQUEST_LOG_MAX_BODY_MIB` 设为 1–64 MiB。超限正文会被省略，回放仍返回这次调用的元数据。失败或中断的响应可能显示为不可用。
+
+在 Gateway 所在主机运行以下命令，把示例值换成 Chat 会话 ID。也可换用 `agentExecutionId`、`agentRunId`、`workflowRunId` 或 `teamRunId`，每次只传一个归因字段。
+
+```sh
+curl -fsS -G 'http://127.0.0.1:23392/worklite/request-logs/replay' \
+  -H "Authorization: Bearer ${GATEWAY_REQUEST_LOG_REPLAY_TOKEN}" \
+  --data-urlencode 'conversationId=aex_…'
+```
+
+接口按请求开始时间返回，每页一个 `item`。将 `nextCursor` 原样作为下一页的 `cursor` 查询参数，直至其为 `null`。建议在会话执行结束后读取所有页。每页包含保留期和最早保留边界。对于 JSON 请求，`requestSectionBytes` 给出 system、tools、messages 三部分各自的 UTF-8 字节数，按对应 JSON 值计算。原始 SSE 位于 `response.body`，其中保留事件边界、增量和结束标记。
+
+回放令牌可读取本 Gateway 的正文，应仅交给授权运维人员。常规日志列表和界面保持元数据访问。HTTP 凭据头不进入正文记录，正文内的隐私内容或凭据仍会原样保存。正文压缩后存入 Gateway SQLite，未单独加密。限制数据库、WAL、备份、导出文件和令牌的访问，并根据磁盘容量设置有限保留期。关闭采集会停止新正文写入并关闭回放访问，已保存的正文随请求日志到期清理。
+
+回放覆盖保留窗口内实际记录、带相应归因的 Gateway 调用。关闭采集期间、已过期或绕过 Gateway 的内容无法补录。Chat 的运行状态、仅本地发生的工具活动等仍由各自的执行记录提供。
+
 ## 数据保留与空间回收
 
 默认每 15 分钟由独立 worker 清理一次；有积压时每 5 秒继续一批。删除每批最多 500 条，空间回收每次写锁最多移动 16 页，每轮最多 1024 页。清理、存量压缩、增量 vacuum 和 WAL 截断均不在 API / Gateway 主线程执行。
@@ -200,7 +226,7 @@ Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝�
 | 执行与运行时事件 | 7 天；保留最新快照和会话重连序号 | `RUN_EVENT_RETENTION_DAYS` |
 | 已成功消费的工具包副本 | 所属执行完成后，清除超过 7 天的副本；失败和活跃执行保留以供重试 | `TOOL_PACKAGE_RETENTION_DAYS` |
 | API 请求日志 | 1 天 | `API_REQUEST_LOG_RETENTION_DAYS` |
-| Gateway 请求和响应正文 | 12 小时 | `GATEWAY_REQUEST_LOG_RETENTION_HOURS` |
+| Gateway 请求日志（含已开启采集的正文） | 12 小时 | `GATEWAY_REQUEST_LOG_RETENTION_HOURS` |
 | Gateway 请求统计 | 90 天 | `GATEWAY_STATS_RETENTION_DAYS` |
 
 所有保留期设为 `0` 均可关闭对应清理。清除频率由 `SQLITE_MAINTENANCE_INTERVAL_MINUTES` 设置，积压重试间隔由 `SQLITE_MAINTENANCE_CATCH_UP_SECONDS` 设置，批量大小由 `SQLITE_MAINTENANCE_BATCH_ROWS` 设置。完整默认值见 `.env.example`。过期的回放和请求明细不等于没有发生过请求；Agent 历史、保存的对话、结果、产物和运行时用量摘要继续保留。超过 Gateway 统计保留期的用量应以已保存的运行时摘要为准，两者不能相加。

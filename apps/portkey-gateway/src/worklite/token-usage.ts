@@ -90,14 +90,13 @@ function mergeAnthropicDelta(
  * sends input and cache counts in message_start, then output in message_delta;
  * OpenAI/Codex usually send one final usage object.
  */
-export function usageFromStreamEvents(
-  events: readonly unknown[]
-): JsonRecord | undefined {
+export function createStreamUsageCollector() {
   let usage: JsonRecord | undefined;
   let inputFromDelta = false;
-  for (const value of events) {
+
+  function add(value: unknown): void {
     const event = asRecord(value);
-    if (!event) continue;
+    if (!event) return;
     const message = asRecord(event.message);
     const response = asRecord(event.response);
     const candidates = [
@@ -120,7 +119,8 @@ export function usageFromStreamEvents(
       }
     }
   }
-  return usage;
+
+  return { add, usage: () => usage };
 }
 
 /**

@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
+import { requestBodyCaptureEnabled, requestLogBodyLimit, requestSectionBytes } from './request-log-capture';
 import { freshPromptTokens, type InputTokenSemantics } from './token-usage';
 import { isStatsGroupBy, UNATTRIBUTED_SURFACE, type GatewayAttribution, type GatewayStatsGroupBy, type GatewaySurface } from './attribution';
 
@@ -1041,7 +1042,7 @@ export function requestStats(
 export type GatewayRequestLogResponse =
   | { kind: 'json'; body: unknown }
   | { kind: 'text'; body: string }
-  | { kind: 'stream'; events: unknown[] }
+  | { kind: 'stream'; body: string }
   | { kind: 'unavailable'; reason: string };
 
 type GatewayRequestLogRow = {
@@ -1098,15 +1099,25 @@ export function recordRequestLog(input: {
   cacheCreationTokens?: number | null;
   completionTokens?: number | null;
   totalTokens?: number | null;
-  request: unknown;
-  response: GatewayRequestLogResponse;
+  request?: unknown;
+  response?: GatewayRequestLogResponse;
 }): string {
+  const occurredAt = Date.now();
   const database = getDatabase();
   const id = input.id?.trim() || `glog_${randomUUID()}`;
   const attribution = input.attribution;
+  const enabled = requestBodyCaptureEnabled();
+  const maxBytes = requestLogBodyLimit();
+  const requestBody = enabled ? safeJsonText(input.request) : null;
+  let response = enabled ? input.response : undefined;
+  let responseBody = response ? responseBodyText(response) : null;
+  if (responseBody !== null && Buffer.byteLength(responseBody) > maxBytes) {
+    response = { kind: 'unavailable', reason: 'The response exceeded the Gateway capture size limit.' };
+    responseBody = response.reason;
+  }
   database.prepare(`INSERT INTO gateway_request_logs (id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, request_body, response_kind, response_body, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     id,
-    Date.now(),
+    occurredAt,
     input.provider || 'Unknown',
     input.model || 'Unknown',
     input.endpoint || '/',
@@ -1130,9 +1141,9 @@ export function recordRequestLog(input: {
     input.cacheCreationTokens ?? null,
     input.completionTokens ?? null,
     input.totalTokens ?? null,
-    packBody(safeJsonText(input.request)),
-    input.response.kind,
-    packBody(responseBodyText(input.response)),
+    requestBody !== null && Buffer.byteLength(requestBody) <= maxBytes ? packBody(requestBody) : null,
+    response?.kind === 'stream' ? 'sse' : response?.kind ?? 'unavailable',
+    packBody(responseBody),
     attribution?.agentRunId ?? null,
     attribution?.agentExecutionId ?? null,
   );
@@ -1158,9 +1169,8 @@ function safeJsonText(value: unknown): string | null {
 }
 
 function responseBodyText(response: GatewayRequestLogResponse): string | null {
-  if (response.kind === 'text') return response.body;
+  if (response.kind === 'text' || response.kind === 'stream') return response.body;
   if (response.kind === 'unavailable') return response.reason;
-  if (response.kind === 'stream') return safeJsonText(response.events);
   return safeJsonText(response.body);
 }
 
@@ -1176,11 +1186,9 @@ function parseStoredJson(value: string | null): unknown {
 function requestLogResponse(row: GatewayRequestLogRow): GatewayRequestLogResponse {
   if (row.response_kind === 'text') return { kind: 'text', body: unpackBody(row.response_body) ?? '' };
   if (row.response_kind === 'unavailable') return { kind: 'unavailable', reason: unpackBody(row.response_body) ?? 'The response was not captured.' };
-  if (row.response_kind === 'stream') {
-    const events = parseStoredJson(row.response_body);
-    return { kind: 'stream', events: Array.isArray(events) ? events : [] };
-  }
-  return { kind: 'json', body: parseStoredJson(row.response_body) };
+  if (row.response_kind === 'sse') return { kind: 'stream', body: unpackBody(row.response_body) ?? '' };
+  if (row.response_kind === 'json') return { kind: 'json', body: parseStoredJson(row.response_body) };
+  return { kind: 'unavailable', reason: 'The full response was not captured.' };
 }
 
 function requestLogListItem(row: GatewayRequestLogListRow) {
@@ -1231,7 +1239,7 @@ export function requestLogs(query: GatewayTimeRangeQuery & GatewayAttributionQue
   // reaches further back is served as its intersection with the retention window.
   // The reader is told what was actually covered instead of being handed a
   // rejection for a range that is valid against the other store.
-  const retainedFromMs = REQUEST_LOG_RETENTION_MS ? Date.now() - REQUEST_LOG_RETENTION_MS : 0;
+  const retainedFromMs = requestLogRetainedFrom();
   const servedFromMs = Math.max(fromMs, retainedFromMs);
   const conditions: string[] = ['occurred_at >= ?', 'occurred_at <= ?'];
   const values: Array<string | number> = [servedFromMs, toMs];
@@ -1286,7 +1294,7 @@ const REQUEST_LOG_TIMELINE_LIMIT = 20_000;
 export function requestLogTimeline(query: GatewayTimeRangeQuery & Pick<GatewayAttributionQuery, 'teamRunId' | 'nodeRunId'>) {
   const database = getDatabase();
   const { fromMs, toMs } = resolveTimeRange(query);
-  const retainedFromMs = REQUEST_LOG_RETENTION_MS ? Date.now() - REQUEST_LOG_RETENTION_MS : 0;
+  const retainedFromMs = requestLogRetainedFrom();
   const servedFromMs = Math.max(fromMs, retainedFromMs);
   const attribution = attributionConditions({ teamRunId: query.teamRunId, nodeRunId: query.nodeRunId });
   // Without an id filter the timeline would be every request in the window.
@@ -1312,9 +1320,73 @@ export function requestLogTimeline(query: GatewayTimeRangeQuery & Pick<GatewayAt
   };
 }
 
-export function requestLog(requestLogId: string) {
+function requestLogDetail(row: GatewayRequestLogListRow, bodies?: GatewayRequestLogRow) {
+  const response: GatewayRequestLogResponse = bodies ? requestLogResponse(bodies) : {
+    kind: 'unavailable',
+    reason: 'Request and response bodies require authorized Gateway replay access.',
+  };
+  return { ...requestLogListItem(row), request: bodies ? parseStoredJson(bodies.request_body) : null, response };
+}
+
+function requestLogRetainedFrom(): number {
+  return REQUEST_LOG_RETENTION_MS ? Date.now() - REQUEST_LOG_RETENTION_MS : 0;
+}
+
+export function requestLog(requestLogId: string, includeBodies = false) {
   const database = getDatabase();
-  const row = database.prepare('SELECT * FROM gateway_request_logs WHERE id = ? AND occurred_at >= ?').get(requestLogId, REQUEST_LOG_RETENTION_MS ? Date.now() - REQUEST_LOG_RETENTION_MS : 0) as GatewayRequestLogRow | undefined;
-  if (!row) return null;
-  return { ...requestLogListItem(row), request: parseStoredJson(row.request_body), response: requestLogResponse(row) };
+  const columns = includeBodies ? '*' : REQUEST_LOG_LIST_COLUMNS;
+  const row = database.prepare(`SELECT ${columns} FROM gateway_request_logs WHERE id = ? AND occurred_at >= ?`)
+    .get(requestLogId, requestLogRetainedFrom()) as GatewayRequestLogRow | undefined;
+  return row ? requestLogDetail(row, includeBodies ? row : undefined) : null;
+}
+
+const REPLAY_SCOPE_COLUMNS = {
+  conversationId: 'conversation_id',
+  agentExecutionId: 'agent_execution_id',
+  agentRunId: 'agent_run_id',
+  workflowRunId: 'workflow_run_id',
+  teamRunId: 'team_run_id',
+} as const;
+
+export function requestLogReplay(query: Record<string, string | undefined>) {
+  const scopes = Object.entries(REPLAY_SCOPE_COLUMNS)
+    .flatMap(([key, column]) => query[key]?.trim() ? [{ key, column, value: query[key].trim() }] : []);
+  if (scopes.length !== 1) throw new RangeError('Provide exactly one conversation or execution ID.');
+  const [{ key, column, value }] = scopes;
+  const retainedFrom = requestLogRetainedFrom();
+  const start = '(occurred_at - duration_ms)';
+  const values: Array<string | number> = [value, retainedFrom];
+  let after = '';
+  if (query.cursor !== undefined) {
+    const cursor = /^(-?\d+):([\s\S]+)$/.exec(query.cursor);
+    const time = Number(cursor?.[1]);
+    if (!cursor || !Number.isSafeInteger(time)) throw new RangeError('Invalid Gateway replay cursor.');
+    after = `AND (${start}, id) > (?, ?)`;
+    values.push(time, cursor[2]);
+  }
+
+  // Fetch at most one payload per page, even if both bodies are at the capture limit.
+  const database = getDatabase();
+  const row = database.prepare(`
+    WITH page AS (
+      SELECT id, ${start} AS started_at FROM gateway_request_logs
+      WHERE ${column} = ? AND occurred_at >= ? ${after}
+      ORDER BY started_at, id LIMIT 2
+    )
+    SELECT logs.*, page.started_at, (SELECT count(*) FROM page) AS page_count
+    FROM page JOIN gateway_request_logs AS logs USING (id)
+    ORDER BY page.started_at, page.id LIMIT 1
+  `).get(...values) as (GatewayRequestLogRow & { started_at: number; page_count: number }) | undefined;
+  const detail = row ? requestLogDetail(row, row) : null;
+  return {
+    scope: { [key]: value },
+    retentionHours: REQUEST_LOG_RETENTION_HOURS,
+    retainedFrom: new Date(retainedFrom).toISOString(),
+    item: row && detail ? {
+      ...detail,
+      startedAt: new Date(row.started_at).toISOString(),
+      requestSectionBytes: requestSectionBytes(detail.request),
+    } : null,
+    nextCursor: row && row.page_count > 1 ? `${row.started_at}:${row.id}` : null,
+  };
 }
