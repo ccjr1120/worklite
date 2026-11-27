@@ -1,11 +1,9 @@
-import { ANTIGRAVITY_PROXY_BASE_URL, isLocalAntigravityProxy, modelRequestParameters, type ModelParameters } from '@worklite/contracts';
+import { modelRequestParameters, type ModelParameters } from '@worklite/contracts';
 import { agentFiles } from '../agents/agent-file-store';
 import { createRequire } from 'node:module';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { BadRequestException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
@@ -80,22 +78,6 @@ function protocolParts(protocol: ModelProviderProtocol): { adapter: 'openai' | '
   throw new BadRequestException('Unsupported model provider protocol.');
 }
 
-async function withLocalProxyKey<T extends { protocol?: ModelProviderProtocol; baseURL?: string | null; apiKey?: string }>(input: T): Promise<T> {
-  if (!isLocalAntigravityProxy(input)) return input;
-  const configInput = { ...input, baseURL: ANTIGRAVITY_PROXY_BASE_URL };
-  if (input.apiKey?.trim()) return configInput;
-  const path = resolve(process.env.WORKLITE_PROJECT_ROOT || process.cwd(), '.data/cliproxyapi/config.yaml');
-  try {
-    const config = parseYaml(await readFile(path, 'utf8')) as { access?: { 'api-keys'?: unknown } } | null;
-    const keys = config?.access?.['api-keys'];
-    const apiKey = Array.isArray(keys) ? keys.find((key) => typeof key === 'string' && key.trim()) : undefined;
-    if (typeof apiKey === 'string') return { ...configInput, apiKey: apiKey.trim() };
-  } catch {
-    // Do not include configuration contents in the response.
-  }
-  throw new ServiceUnavailableException('未找到本机 CLIProxyAPI 的客户端密钥。请先初始化 CLIProxyAPI，或手动填写 API 密钥。');
-}
-
 function discoveryConfig(input: DiscoverModelProviderRequest) {
   const protocol = input.protocol;
   if (protocol !== 'openai/chat' && protocol !== 'openai/responses' && protocol !== 'anthropic/messages' && protocol !== 'codex/responses') throw new BadRequestException('Unsupported model provider protocol.');
@@ -143,7 +125,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   private gateway: ChildProcess | null = null;
   private gatewayReady = false;
   private startup: Promise<void> | null = null;
-  private antigravitySync?: Promise<DiscoverModelProviderResult>;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private gatewayStatus: GatewayStatus = 'starting';
@@ -249,12 +230,10 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createProvider(input: CreateModelProviderRequest): Promise<ModelProviderView> {
-    input = await withLocalProxyKey(input);
     return this.gatewayJson<ModelProviderView>('/worklite/providers', { method: 'POST', body: JSON.stringify(input), headers: { 'content-type': 'application/json' } });
   }
 
   async updateProvider(providerId: string, input: UpdateModelProviderRequest): Promise<ModelProviderView> {
-    input = await withLocalProxyKey(input);
     const provider = await this.gatewayJson<ModelProviderView>(`/worklite/providers/${encodeURIComponent(providerId)}`, { method: 'PATCH', body: JSON.stringify(input), headers: { 'content-type': 'application/json' } });
     if (input.models !== undefined) {
       const fallbackModel = provider.models[0] ?? '';
@@ -271,30 +250,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   async discoverProviderModels(providerId: string): Promise<DiscoverModelProviderResult> {
     await this.ensureGatewayForDiscovery();
     return this.gatewayJson<DiscoverModelProviderResult>('/worklite/providers/' + encodeURIComponent(providerId) + '/discover-models', { method: 'POST' });
-  }
-
-  syncAntigravityModels(): Promise<DiscoverModelProviderResult> {
-    this.antigravitySync ??= this.fetchAndSaveAntigravityModels().finally(() => { this.antigravitySync = undefined; });
-    return this.antigravitySync;
-  }
-
-  private async fetchAndSaveAntigravityModels(): Promise<DiscoverModelProviderResult> {
-    const config = await withLocalProxyKey<CreateModelProviderRequest>({
-      name: 'antigravity',
-      protocol: 'openai/chat',
-      baseURL: ANTIGRAVITY_PROXY_BASE_URL,
-    });
-    const { models } = await this.discoverModels(config, 'antigravity');
-    const existing = (await this.providers()).find((provider) => provider.name === config.name);
-    if (existing && !isLocalAntigravityProxy(existing)) {
-      throw new BadRequestException('名称 antigravity 已被其他提供商使用，请在模型提供商列表中更改该名称。');
-    }
-    if (existing) {
-      await this.updateProvider(existing.id, { apiKey: config.apiKey, models: [...new Set([...existing.models, ...models])] });
-    } else {
-      await this.createProvider({ ...config, models });
-    }
-    return { models };
   }
 
   async updateProviderModels(providerId: string, input: UpdateModelProviderModelsRequest): Promise<UpdateModelProviderModelsResult> {
@@ -524,13 +479,13 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     await this.proxy(request, response, provider.id, operation, modelId);
   }
 
-  async discoverModels(input: DiscoverModelProviderRequest, owner?: string): Promise<DiscoverModelProviderResult> {
-    const provider = discoveryConfig(await withLocalProxyKey(input));
+  async discoverModels(input: DiscoverModelProviderRequest): Promise<DiscoverModelProviderResult> {
+    const provider = discoveryConfig(input);
     await this.ensureGatewayForDiscovery();
     return this.gatewayJson<DiscoverModelProviderResult>('/worklite/discover-models', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...provider, owner }),
+      body: JSON.stringify(provider),
     });
   }
 

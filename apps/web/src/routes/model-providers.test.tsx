@@ -1,12 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
 import type { CodexAuthStatus, ModelProviderView } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Route } from './model-providers';
-import { Route as AntigravityRoute } from './model-providers_.antigravity';
 import { Route as CodexRoute } from './model-providers_.codex';
 
 const providers: ModelProviderView[] = [
@@ -33,16 +31,9 @@ vi.mock('@/api/queries', () => ({
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
-const startAntigravityLogin = vi.hoisted(() => vi.fn(async () => ({
-  authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-  sessionId: 'antigravity-session',
-})));
-const antigravityLoginStatus = vi.hoisted(() => vi.fn(async () => ({ status: 'connected' })));
-const antigravityAuthStatus = vi.hoisted(() => vi.fn<() => Promise<{ status: 'connected' | 'disconnected' }>>());
-const syncAntigravityModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
-  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels, startAntigravityLogin, antigravityLoginStatus, antigravityAuthStatus, syncAntigravityModels },
+  api: { saveModelProvider: createProvider, discoverModelProviderModels: discoverModels },
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
 vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
@@ -68,11 +59,6 @@ function renderPage() {
   return render(<TooltipProvider><ModelProvidersPage /></TooltipProvider>);
 }
 
-function renderAntigravityPage() {
-  const AntigravityAccountsPage = page(AntigravityRoute);
-  return render(<QueryClientProvider client={new QueryClient()}><AntigravityAccountsPage /></QueryClientProvider>);
-}
-
 function rowOf(providerName: string): HTMLElement {
   const row = screen.getByRole('button', { name: new RegExp(providerName) }).parentElement;
   if (!row) throw new Error(`row for ${providerName} not found`);
@@ -80,13 +66,12 @@ function rowOf(providerName: string): HTMLElement {
 }
 
 describe('model providers page', () => {
-  it('links to the account pages below Magpie Gateway and keeps account actions out of the creation form', () => {
+  it('links to the Codex account pool below Magpie Gateway and keeps account actions out of the creation form', () => {
     renderPage();
     const gateway = screen.getByRole('heading', { name: 'Magpie Gateway' }).closest('section');
     const accountLinks = gateway?.nextElementSibling;
     expect(accountLinks).toBeInstanceOf(HTMLElement);
     expect(within(accountLinks as HTMLElement).getByRole('link', { name: 'Codex 账号池' })).toHaveAttribute('href', '/model-providers/codex');
-    expect(within(accountLinks as HTMLElement).getByRole('link', { name: 'Antigravity 账号' })).toHaveAttribute('href', '/model-providers/antigravity');
     fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
     expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '登录 Google' })).not.toBeInTheDocument();
   });
@@ -126,56 +111,20 @@ describe('model providers page', () => {
     await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', expect.objectContaining({ name: 'custom-codex', protocol: 'codex/responses', apiKey: undefined })));
   });
 
-  it('discovers local Antigravity models without a manually entered API key', async () => {
+  it('uses the explicitly configured key to discover a chat provider model', async () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
     const dialog = within(screen.getByRole('dialog'));
-    const baseURL = 'http://127.0.0.1:8317/v1';
-    fireEvent.change(dialog.getByLabelText('提供商名称'), { target: { value: 'antigravity' } });
+    const baseURL = 'https://api.example.com/v1';
     fireEvent.change(dialog.getByLabelText('Base URL'), { target: { value: baseURL } });
     fireEvent.click(dialog.getByRole('combobox'));
     fireEvent.click(screen.getByRole('option', { name: 'openai/chat' }));
     fireEvent.click(dialog.getByRole('button', { name: '获取模型' }));
+    expect(discoverModels).not.toHaveBeenCalled();
 
-    expect(discoverModels).toHaveBeenCalledWith({ protocol: 'openai/chat', baseURL, apiKey: '' });
+    fireEvent.change(dialog.getByLabelText('API 密钥'), { target: { value: 'test-key' } });
+    fireEvent.click(dialog.getByRole('button', { name: '获取模型' }));
+    expect(discoverModels).toHaveBeenCalledWith({ protocol: 'openai/chat', baseURL, apiKey: 'test-key' });
     await dialog.findByText('gemini-4-hydrogen');
-    fireEvent.click(dialog.getByRole('button', { name: '创建提供商' }));
-    await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', {
-      protocol: 'openai/chat',
-      baseURL,
-      apiKey: undefined,
-      name: 'antigravity',
-      models: ['gemini-4-hydrogen'],
-    }));
-  });
-
-  it('shows a link when the Google popup is blocked and reports the authorization result', async () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    antigravityAuthStatus
-      .mockResolvedValueOnce({ status: 'disconnected' })
-      .mockResolvedValueOnce({ status: 'connected' });
-    try {
-      renderAntigravityPage();
-      await screen.findByText('Antigravity 未登录。');
-      fireEvent.click(screen.getByRole('button', { name: '登录 Google' }));
-      expect(await screen.findByRole('link', { name: '打开 Google 授权页' }))
-        .toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/v2/auth');
-      await screen.findByText('Antigravity 已登录。', {}, { timeout: 3_000 });
-      expect(antigravityLoginStatus).toHaveBeenCalledWith('antigravity-session');
-      expect(antigravityAuthStatus).toHaveBeenCalledTimes(2);
-      fireEvent.click(screen.getByRole('button', { name: '获取模型并保存' }));
-      await screen.findByText('已同步 1 个模型。');
-      expect(syncAntigravityModels).toHaveBeenCalledOnce();
-    } finally {
-      open.mockRestore();
-    }
-  });
-
-  it('shows the saved Antigravity login status on a fresh page without an OAuth session', async () => {
-    antigravityAuthStatus.mockResolvedValueOnce({ status: 'connected' });
-    renderAntigravityPage();
-    await screen.findByText('Antigravity 已登录。');
-    expect(startAntigravityLogin).not.toHaveBeenCalled();
-    expect(antigravityLoginStatus).not.toHaveBeenCalled();
   });
 });

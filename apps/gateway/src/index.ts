@@ -240,8 +240,8 @@ app.delete('/worklite/providers/:providerId', async (c) => {
 
 app.post('/worklite/discover-models', async (c) => {
   try {
-    const input = await c.req.json<Parameters<typeof discoverModels>[0] & { owner?: string }>();
-    return c.json({ models: await discoverModels(input, c.req.raw.signal, input.owner) });
+    const input = await c.req.json<Parameters<typeof discoverModels>[0]>();
+    return c.json({ models: await discoverModels(input, c.req.raw.signal) });
   } catch (error) {
     return c.json({ message: error instanceof Error ? error.message : 'Provider model discovery failed.' }, 502);
   }

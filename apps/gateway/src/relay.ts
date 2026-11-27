@@ -108,7 +108,7 @@ export async function relayModel(input: ModelRequest): Promise<Response> {
 
 type DiscoveryProvider = Pick<GatewayProvider, 'protocol' | 'baseURL' | 'apiKey' | 'headers'>;
 
-export async function discoverModels(provider: DiscoveryProvider, signal: AbortSignal, owner?: string): Promise<string[]> {
+export async function discoverModels(provider: DiscoveryProvider, signal: AbortSignal): Promise<string[]> {
   if (provider.protocol === 'typesafe/systemone') throw new Error('This Provider protocol does not support model discovery.');
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let response: Response;
@@ -135,15 +135,12 @@ export async function discoverModels(provider: DiscoveryProvider, signal: AbortS
   const rows: unknown[] = Array.isArray(payload) ? payload : payload && typeof payload === 'object'
     ? Object.values(payload).find((value) => Array.isArray(value)) ?? [] : [];
   const models = [...new Set(rows.flatMap((row) => {
-    if (typeof row === 'string') return owner ? [] : [row.trim()];
+    if (typeof row === 'string') return [row.trim()];
     if (!row || typeof row !== 'object') return [];
-    const { id, name, model, owned_by } = row as Record<string, unknown>;
-    if (owner && owned_by !== owner) return [];
+    const { id, name, model } = row as Record<string, unknown>;
     const value = [id, name, model].find((item): item is string => typeof item === 'string' && Boolean(item.trim()));
     return value ? [value.trim()] : [];
   }).filter(Boolean))];
-  if (models.length === 0) throw new Error(owner === 'antigravity'
-    ? '本机 CLIProxyAPI 未返回 Antigravity 模型。请先完成 Google 授权。'
-    : 'The provider returned no usable models.');
+  if (models.length === 0) throw new Error('The provider returned no usable models.');
   return models;
 }

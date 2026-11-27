@@ -163,24 +163,9 @@ Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求�
 
 在 Agent 配置页的「运行时」选择 **Antigravity**，填写主机上的项目绝对路径，也可在派发时传入 `projectDirectory`。使用文件配置时设置 `runtime.kind: antigravity`。模型留空时使用本机 `agy` 的默认模型，也可填写 Antigravity 模型 ID（`AGENT.md` 的 `model`）。认证沿用运行 WorkLite 服务的系统用户的 CLI 登录。
 
-WorkLite 通过 `agy acp` 启动引擎，已验证版本为 `1.5.11`。可用 `WORKLITE_AGY_BIN` 指定可执行文件，默认查找 `~/.local/bin/agy`，之后由 `PATH` 解析 `agy`。继续执行会恢复原 ACP 会话。WorkLite 会传入 Agent 提示词、选中的 Skills，以及按当前工具权限筛选后的 MCP 连接。独立 Agent 可通过 `runtime.approvalPolicy: ask` 将 ACP 工具审批交给 WorkLite。Antigravity 模型来自 CLI 自身，Chat 模型仍在 WorkLite 的模型提供商中设置。
+WorkLite 通过 `agy acp` 启动引擎，已验证版本为 `1.5.11`。可用 `WORKLITE_AGY_BIN` 指定可执行文件，默认查找 `~/.local/bin/agy`，之后由 `PATH` 解析 `agy`。继续执行会恢复原 ACP 会话。WorkLite 会传入 Agent 提示词、选中的 Skills，以及按当前工具权限筛选后的 MCP 连接。独立 Agent 可通过 `runtime.approvalPolicy: ask` 将 ACP 工具审批交给 WorkLite。Antigravity Agent 直接使用 CLI 提供的模型。Chat 和 Workflow 的模型调用由 Magpie 网关处理。
 
 设置 `WORKLITE_LIVE_AGY_SMOKE=1` 可运行 `antigravity-live.smoke.test.ts`，验证真实 MCP 调用和续跑。
-
-### Antigravity（CLIProxyAPI）
-
-WorkLite 可以通过独立的 CLIProxyAPI 服务使用 Antigravity 模型。首次在运行 WorkLite 网关的主机上，从项目根目录执行以下命令，需要 Docker Compose。
-
-```sh
-node scripts/setup-antigravity-proxy.mjs
-docker compose -f infra/docker/cliproxyapi.compose.yaml up -d
-```
-
-代理监听 `127.0.0.1:8317`。配置、客户端密钥、管理密钥和 OAuth 凭据保存在 `.data/cliproxyapi`，重复初始化会沿用已有文件。
-
-在运行 WorkLite 的电脑上打开「模型提供商 → Antigravity 账号 → 登录 Google」，在弹出的 Google 页面完成授权。WorkLite 在登录期间接收本机端口 `51121` 的回调并显示结果。授权后点击「获取模型并保存」，WorkLite 会使用本机 CLIProxyAPI 的客户端密钥，将目录中的 Antigravity 模型同步到 `antigravity` 提供商，随后可在 Chat 中选择。Codex 的登录、导入和用量管理位于「模型提供商 → Codex 账号池」。自有的远程 CLIProxyAPI 实例可在其所在主机完成登录，再从通用提供商表单创建 `openai/chat` 提供商，填写其 API 密钥和带 `/v1` 的 Base URL。
-
-Google 的 Antigravity 条款限制第三方 OAuth 接入，上游可能拒绝请求或停用该账号的 Antigravity 访问。 [CLIProxyAPI 登录文档](https://help.router-for.me/configuration/provider/antigravity) · [Google Antigravity 服务条款](https://antigravity.google/terms)
 
 验证：`pnpm typecheck`；构建使用 `pnpm --filter @worklite/gateway build`、API 的 `nest build --builder webpack --webpackPath webpack.config.js` 和 Web 的 `vite build`。
 

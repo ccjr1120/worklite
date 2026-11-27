@@ -1,5 +1,5 @@
 import { ModelParametersFields } from '@/components/model-parameters-fields';
-import { isLocalAntigravityProxy, type ModelParameters } from '@worklite/contracts';
+import { type ModelParameters } from '@worklite/contracts';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { BarChart3, Bot, ChevronDown, Copy, GripVertical, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, ScrollText, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -325,7 +325,7 @@ function ModelProvidersPage() {
       setProtocolError(t('providers.protocolRequired'));
       return;
     }
-    if (selectedProtocol !== 'codex/responses' && !apiKey.trim() && !isLocalAntigravityProxy({ protocol: selectedProtocol, baseURL })) {
+    if (selectedProtocol !== 'codex/responses' && !apiKey.trim()) {
       setModelsError(t('providers.modelsApiKeyRequired'));
       return;
     }
@@ -419,9 +419,6 @@ function ModelProvidersPage() {
       <div className="my-4 flex flex-wrap gap-2">
         <Button asChild variant="secondary">
           <Link to="/model-providers/codex">{t('providers.codexPool.title')}</Link>
-        </Button>
-        <Button asChild variant="secondary">
-          <Link to="/model-providers/antigravity">{t('providers.antigravity.title')}</Link>
         </Button>
       </div>
       <section aria-labelledby="model-providers-section-title">
