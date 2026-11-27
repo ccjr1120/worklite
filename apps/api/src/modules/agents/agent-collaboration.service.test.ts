@@ -477,12 +477,12 @@ describe('Agent-selected collaboration', () => {
     db.insert(chatConversationSessions).values({ id: 'aex_chat', workspaceId }).run();
     db.insert(agentExecutions).values({ id: 'aex_chat', workspaceId, agentId: 'agt_system_helper_chat', status: 'completed' }).run();
     db.update(agentExecutions).set({ conversationId: 'aex_chat' }).where(eq(agentExecutions.id, 'execution')).run();
-    db.insert(auditLogs).values({ id: 'audit_dispatch', workspaceId, action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'aex_chat', questionMode: 'direct' } }).run();
+    db.insert(auditLogs).values({ id: 'audit_dispatch', workspaceId, action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'aex_chat' } }).run();
     db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: '' } }).where(eq(agents.id, 'writer')).run();
     const question = 'Which project directory should I use?';
     execute.mockImplementationOnce(async (request) => {
       expect(request.systemPrompt).toContain(JSON.stringify({ format: 'question', payload: { question } }));
-      const answer = JSON.parse(await request.executeManagedTool!(tool('send_chat_message', { format: 'question', payload: { question } })));
+      const answer = JSON.parse(await request.executeManagedTool!(tool('report_background_task', { format: 'question', payload: { question } })));
       const result = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Inspect the project', projectDirectory: answer.answer })));
       expect(result.result).toMatchObject({ status: 'completed', result: 'Engine result' });
       expect(db.select().from(auditLogs).where(eq(auditLogs.id, result.result.runId)).get()?.metadata).toMatchObject({
@@ -494,7 +494,7 @@ describe('Agent-selected collaboration', () => {
     await vi.waitFor(() => expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, 'execution')).get()).toMatchObject({ status: 'waiting_for_input', pendingQuestion: { question } }));
     expect(executeEngine).not.toHaveBeenCalled();
     const pending = db.select().from(agentExecutions).where(eq(agentExecutions.id, 'execution')).get()!.pendingQuestion!;
-    messageChannel.answer(workspaceId, 'aex_chat', pending.id, '/tmp');
+    messageChannel.answer(workspaceId, 'execution', pending.id, '/tmp');
     await expect(work).resolves.toBe('Complete');
     expect(executeEngine).toHaveBeenCalledWith(expect.objectContaining({ projectDirectory: await realpath('/tmp') }));
   });

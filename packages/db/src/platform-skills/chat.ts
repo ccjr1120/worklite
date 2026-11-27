@@ -1,6 +1,6 @@
 import { toolInput, toolString, toolStrings } from './shared';
 import type { PlatformSkillModule } from './types';
-import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
+import { REPORT_BACKGROUND_TASK_TOOL } from '@worklite/contracts';
 
 export const chatSkill: PlatformSkillModule = {
   name: 'worklite-chat',
@@ -39,7 +39,7 @@ export const chatSkill: PlatformSkillModule = {
   }, ['conversationId', 'message'])]
   ],
   runtimeTools: [
-    ['@runtime/send-chat-message', SEND_CHAT_MESSAGE_TOOL.name, SEND_CHAT_MESSAGE_TOOL.description, SEND_CHAT_MESSAGE_TOOL.inputSchema]
+    ['@runtime/report-background-task', REPORT_BACKGROUND_TASK_TOOL.name, REPORT_BACKGROUND_TASK_TOOL.description, REPORT_BACKGROUND_TASK_TOOL.inputSchema]
   ],
   files: [
     ['scripts/inspect-chat.mjs', `#!/usr/bin/env node

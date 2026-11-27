@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { and, desc, eq, inArray, isNotNull, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type AgentPendingQuestion, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatProgressReport } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type ChatAgentBackgroundTask, type ChatBackgroundTask, type ChatTurnBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatBackgroundTaskProgress, type ChatProgressReport } from '@worklite/contracts';
 import { displayMessagesColumn, agentExecutions, agents, auditLogs, chatBackgroundTasks, chatTaskProgress, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
@@ -106,17 +106,9 @@ export function backgroundChatQuestions(db: AgentTaskReader, workspaceId: string
     conversationId: agentConversationId, executionId: agentExecutions.id, question: agentExecutions.pendingQuestion,
   }).from(agentExecutions).leftJoin(auditLogs, agentTaskBinding)
     .where(and(eq(agentExecutions.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID),
-      inArray(agentConversationId, conversationIds), eq(agentExecutions.status, 'waiting_for_input'), isNotNull(agentExecutions.pendingQuestion),
-      sql`(coalesce(json_extract(${auditLogs.metadata}, '$.questionMode'), 'direct') <> 'chat' or json_extract(${agentExecutions.pendingQuestion}, '$.forwardedByChat') = 1)`))
+      inArray(agentConversationId, conversationIds), eq(agentExecutions.status, 'waiting_for_input'), isNotNull(agentExecutions.pendingQuestion)))
     .orderBy(sql`json_extract(${agentExecutions.pendingQuestion}, '$.createdAt')`, agentExecutions.id).all()
-    .map(({ conversationId, executionId, question }) => ({
-      conversationId, question: { ...question!, ownerExecutionId: executionId, background: true } satisfies AgentPendingQuestion,
-    }));
-}
-
-export function backgroundAgentBinding(db: Reader, workspaceId: string, executionId: string) {
-  return db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId),
-    eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, executionId))).get();
+    .map(({ conversationId, executionId, question }) => ({ conversationId, executionId, question: question! }));
 }
 
 export function restartedChatAgentBackgroundExecutions(db: AgentTaskReader) {
@@ -203,17 +195,44 @@ export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspa
     .where(and(eq(agents.workspaceId, workspaceId), inArray(agents.id, agentIds))).all().map((agent) => [agent.id, agent.name]) : []);
   const blocks = new Map(page.length ? db.select({ taskId: chatTaskProgress.taskId, items: chatTaskProgress.items, updatedAt: chatTaskProgress.updatedAt }).from(chatTaskProgress)
     .where(and(eq(chatTaskProgress.workspaceId, workspaceId), inArray(chatTaskProgress.taskId, page.map((task) => task.taskId)))).all().map((block) => [block.taskId, block]) : []);
+  const focusedAgent = taskId && page.find((task) => task.kind === 'agent');
+  const details = focusedAgent ? readBackgroundReports(db, workspaceId, focusedAgent.taskId) : undefined;
   return {
     items: page.map(({ updatedAt: _stateUpdatedAt, ...task }) => {
       const block = blocks.get(task.taskId);
       return { ...task, ...('agentId' in task ? { agentName: names.get(task.agentId) } : {}),
-        updatedAt: block?.updatedAt.toISOString() ?? null, items: block?.items ?? [] };
+        updatedAt: block?.updatedAt.toISOString() ?? null, items: block?.items ?? [],
+        ...(focusedAgent && task.taskId === focusedAgent.taskId ? details : undefined) };
     }),
     hasMore: tasks.length > limit,
   };
 }
 
 /** Context payloads are bounded independently of the complete report used by clients. */
+function readBackgroundReports(db: Reader, workspaceId: string, taskId: string): Pick<ChatBackgroundTaskProgress, 'reports' | 'finalReply' | 'pendingQuestion' | 'truncated'> {
+  const execution = db.select({ messages: displayMessagesColumn, status: agentExecutions.status, pending: agentExecutions.pendingQuestion }).from(agentExecutions)
+    .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, taskId))).get()!;
+  const saved = execution.messages.flatMap(({ agentMessage, content, createdAt }) => {
+    const format = agentMessage?.executionId === taskId ? agentMessage.format : undefined;
+    return format === 'note' || format === 'result' || format === 'artifact' ? [{ format, content, createdAt }] : [];
+  });
+  const maxReports = 4;
+  const maxLength = 4000;
+  const recent = saved.slice(-maxReports);
+  const clip = (content: string) => content.length > maxLength ? `${content.slice(0, maxLength - 1)}…` : content;
+  const lastInput = execution.messages.map((message) => message.role).lastIndexOf('user');
+  const currentTurn = execution.messages.slice(lastInput + 1);
+  const resultReported = currentTurn.some((message) => message.agentMessage?.format === 'result');
+  const finalReply = execution.status === 'completed' && !resultReported
+    ? currentTurn.filter((message) => message.role === 'assistant' && !message.agentMessage && message.content.trim()).at(-1)?.content
+    : undefined;
+  const truncated = saved.length > maxReports || recent.some((report) => report.content.length > maxLength) || (finalReply?.length ?? 0) > maxLength;
+  const reports = recent.map((report) => ({ ...report, content: clip(report.content) }));
+  const { pending } = execution;
+  const pendingQuestion = pending ? { id: pending.id, question: pending.question, options: pending.options, ...(pending.recovery ? { recovery: pending.recovery } : {}) } : undefined;
+  return { reports, ...(finalReply ? { finalReply: clip(finalReply) } : {}), ...(pendingQuestion ? { pendingQuestion } : {}), ...(truncated ? { truncated: true } : {}) };
+}
+
 export function compactChatBackgroundProgress(response: ChatBackgroundProgressResponse, focused: boolean): ChatBackgroundProgressResponse {
   const maxItems = focused ? 6 : 2;
   return { ...response, items: response.items.map((task) => {

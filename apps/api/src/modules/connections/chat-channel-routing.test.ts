@@ -44,11 +44,13 @@ describe('independent channel bindings', () => {
     expect(db.select().from(chatSubmissions).all()).toEqual([]);
   });
 
-  it('routes authorization to the task origin and deduplicates every recipient', () => {
+  it('deduplicates Chat-owned authorization notices and keeps task authorizations private', () => {
     db.insert(auditLogs).values({ id: 'origin', workspaceId, action: 'chat_agent.dispatched', resource: 'worker', metadata: { conversationId: 'conversation' } }).run();
     const delivery = { id: 'action', qrCode: null, expiresAt: null, scanUrl: 'https://example.com', markdown: 'Authorization' };
-    expect(queueAuthorizationNotice(db, workspaceId, 'worker', delivery)).toBe(true);
-    expect(queueAuthorizationNotice(db, workspaceId, 'worker', delivery)).toBe(true);
+    expect(queueAuthorizationNotice(db, workspaceId, 'worker', delivery)).toBe(false);
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
+    expect(queueAuthorizationNotice(db, workspaceId, 'conversation', delivery)).toBe(true);
+    expect(queueAuthorizationNotice(db, workspaceId, 'conversation', delivery)).toBe(true);
     expect(db.select().from(chatSubmissions).all().map((row) => row.chatId).sort()).toEqual(['wx1', 'wx2']);
     expect(queueAuthorizationNotice(db, workspaceId, 'unbound', delivery)).toBe(false);
   });

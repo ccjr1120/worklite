@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { join } from 'node:path';
-import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
+import { REPORT_BACKGROUND_TASK_TOOL } from '@worklite/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { McpClientService } from '../mcp-servers/mcp-client.service';
 import { AntigravityService, antigravityToolSchema } from './antigravity.service';
@@ -111,7 +111,7 @@ describe('Antigravity ACP runtime', () => {
   });
 
   it('adapts root anyOf MCP schemas for agy toolSummary validation without weakening payload validation', async () => {
-    const adapted = antigravityToolSchema(SEND_CHAT_MESSAGE_TOOL.inputSchema);
+    const adapted = antigravityToolSchema(REPORT_BACKGROUND_TASK_TOOL.inputSchema);
     expect(((adapted.properties as Record<string, Record<string, unknown>>).payload).description).toContain('result: {text, attachments?}');
     const agyAugmented = {
       ...adapted,
@@ -127,7 +127,7 @@ describe('Antigravity ACP runtime', () => {
     const forwardedInputs: Array<{ name: string; input: Record<string, unknown> }> = [];
     const upstream = await openChatRuntimeMcp({
       definitions: [
-        SEND_CHAT_MESSAGE_TOOL,
+        REPORT_BACKGROUND_TASK_TOOL,
         {
           name: 'custom_summary_tool',
           description: 'Tool that owns toolSummary.',
@@ -136,8 +136,8 @@ describe('Antigravity ACP runtime', () => {
       ],
       execute: async (name, input) => {
         forwardedInputs.push({ name, input });
-        if (name === 'send_chat_message') {
-          expect(platformInputIssues(input, SEND_CHAT_MESSAGE_TOOL.inputSchema)).toEqual([]);
+        if (name === 'report_background_task') {
+          expect(platformInputIssues(input, REPORT_BACKGROUND_TASK_TOOL.inputSchema)).toEqual([]);
         }
         return JSON.stringify({ ok: true });
       },
@@ -160,7 +160,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     };
     const listed = await call(1, 'tools/list', {});
     globalThis.__listedTools = listed.result.tools;
-    await call(2, 'tools/call', { name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Bridged' }, toolSummary: 'Deliver result' } });
+    await call(2, 'tools/call', { name: 'report_background_task', arguments: { format: 'result', payload: { text: 'Bridged' }, toolSummary: 'Deliver result' } });
     await call(3, 'tools/call', { name: 'custom_summary_tool', arguments: { toolSummary: 'Kept summary' } });
     return send({ id, result: { sessionId: 'agy-mcp' } });
   }
@@ -176,11 +176,11 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
         launch: { executor: 'antigravity', commandArguments: [process.execPath, '-e', bridgeFixture, '--'], model: null },
       }), {
         ...prepared,
-        mcpServers: [{ ...upstream.runtime, id: 'agent_tools', key: 'worklite_agent_tools', name: 'Assigned Agent tools', allowedTools: ['send_chat_message', 'custom_summary_tool'] }],
+        mcpServers: [{ ...upstream.runtime, id: 'agent_tools', key: 'worklite_agent_tools', name: 'Assigned Agent tools', allowedTools: ['report_background_task', 'custom_summary_tool'] }],
       });
-      expect(JSON.parse(output)).toEqual(['send_chat_message', 'custom_summary_tool']);
+      expect(JSON.parse(output)).toEqual(['report_background_task', 'custom_summary_tool']);
       expect(forwardedInputs).toEqual([
-        { name: 'send_chat_message', input: { format: 'result', payload: { text: 'Bridged' } } },
+        { name: 'report_background_task', input: { format: 'result', payload: { text: 'Bridged' } } },
         { name: 'custom_summary_tool', input: { toolSummary: 'Kept summary' } },
       ]);
     } finally {

@@ -21,7 +21,6 @@ import { UpgradesService } from '../../upgrades/upgrades.service';
 import { encryptSecret } from '../connection-secrets';
 import { ChatChannelConfigurationService } from '../chat-channel-configuration.service';
 import { fetchBotQrCode, fetchTypingTicket, getUpdates, ILINK_DEFAULT_BASE_URL, ILINK_STALE_TOKEN_ERRCODE, ILinkApiError, mediaLabel, parseInboundMessage, pollQrCodeStatus, sendFileMessage, sendImageMessage, sendTextMessage, sendTyping, uploadFileToCdn, uploadImageToCdn, MESSAGE_TYPE_USER, type FetchLike, type ILinkInboundMessage, type ILinkRawMessage } from './ilink';
-import { backgroundChatQuestions } from '../../agents/chat-background-tasks';
 import { formatWechatReply } from './wechat-reply-format';
 
 type Json = Record<string, unknown>;
@@ -364,8 +363,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     }
     const execution = chat.executionId ? await this.executions.get(request, 'personal', CHAT_AGENT_ID, chat.executionId) : undefined;
     let boundAction: WechatAction | undefined;
-    if (execution?.pendingQuestion && (!execution.pendingQuestion.background
-      || await this.deliveryReceipt(`question:${chatId}:${execution.pendingQuestion.id}:part:0`))) {
+    if (execution?.pendingQuestion) {
       const question = execution.pendingQuestion;
       // Recovery decisions have no buttons here; the two exact texts map to the domain decision.
       const recoveryDecision = question.recovery
@@ -527,9 +525,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const current = await this.executions.get(request, 'personal', CHAT_AGENT_ID, action.executionId);
-    const chat = this.db.select({ workspaceId: externalChats.workspaceId }).from(externalChats).where(eq(externalChats.id, chatId)).get()!;
-    if (current.pendingQuestion?.id !== action.questionId && !backgroundChatQuestions(this.db, chat.workspaceId, [action.executionId])
-      .some(({ question }) => question.id === action.questionId)) throw new ConflictException('该问题已失效，请直接发送新的请求。');
+    if (current.pendingQuestion?.id !== action.questionId) throw new ConflictException('该问题已失效，请直接发送新的请求。');
     await this.dispatchFromChannel({ submissionId: eventId, message: action.answer ?? answer, target: { kind: 'conversation' }, executionId: action.executionId, questionId: action.questionId, recoveryDecision: action.recoveryDecision }, chatId);
   }
 
@@ -604,15 +600,11 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       const message = execution.messages.find((item) => item.id === reference.agentMessageId);
       if (!message) throw new Error('Agent message is unavailable.');
       deliveredAgentSeq = message.agentMessage?.seq;
-      if (message.agentMessage?.format === 'question') {
-        if (execution.pendingQuestion?.id !== message.id) {
-          const stillPending = backgroundChatQuestions(this.db, submission.workspaceId, [execution.id])
-            .some(({ question }) => question.id === message.id);
-          if (!stillPending) this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id)).run();
-          return;
-        }
-        questionId = message.id;
+      if (message.agentMessage?.executionId !== execution.id || (message.agentMessage.format === 'question' && execution.pendingQuestion?.id !== message.id)) {
+        this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id)).run();
+        return;
       }
+      if (message.agentMessage.format === 'question') questionId = message.id;
       text = message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : `${message.agentMessage ? `@${message.agentMessage.agentName}\n` : ''}${message.content}`;
       terminal = true;
     } else if (reference?.kind === 'conversation' && reference.dispatchNotice !== undefined) {

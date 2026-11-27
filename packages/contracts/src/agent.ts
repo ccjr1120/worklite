@@ -126,13 +126,8 @@ export type AgentPlanStep = {
   status: 'pending' | 'in_progress' | 'completed';
 };
 
-export type BackgroundQuestionMode = 'direct' | 'chat';
-
 export type AgentPendingQuestion = {
-  /** A question owned by another execution, shown in its Chat conversation. */
-  background?: true;
   chatMessageExecutionId?: string;
-  ownerExecutionId?: string;
   runtimeInteractionId?: string;
   recovery?: { operationKey: string; commandExecutionId?: string };
   id: string;
@@ -249,6 +244,9 @@ export type ChatBackgroundTaskProgress = {
   status: BackgroundTaskState['status'];
   updatedAt: string | null;
   items: ChatProgressReport['items'];
+  reports?: Array<{ format: 'note' | 'result' | 'artifact'; content: string; createdAt: string }>;
+  finalReply?: string;
+  pendingQuestion?: Pick<AgentPendingQuestion, 'id' | 'question' | 'options' | 'recovery'>;
   truncated?: true;
 };
 

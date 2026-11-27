@@ -59,17 +59,18 @@ describe('Agent authorization delivery and browser entry', () => {
     expect(expired.scanUrl).toBe('https://mp.weixin.qq.com/');
   });
 
-  it('queues the QR immediately to the task’s originating WeChat conversation without waiting for its model', async () => {
+  it('keeps a background authorization on its task even when its conversation is bound to WeChat', async () => {
     db.insert(agentExecutions).values({ id: 'conversation', workspaceId: 'workspace_personal', agentId: 'agent_chat', status: 'running' }).run();
     db.insert(externalChats).values({ id: 'wechat:origin', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'origin', userId: 'user', executionId: 'conversation' }).run();
     db.insert(chatConversationSessions).values({ id: 'conversation', workspaceId: 'workspace_personal', instanceId: 'wechat' }).run();
     db.insert(externalChats).values({ id: 'wechat:other', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'other', userId: 'other', executionId: 'other-conversation' }).run();
     db.insert(auditLogs).values({ id: 'dispatch', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'conversation' } }).run();
     const result = await service.save('workspace_personal', 'execution', 'call', pending());
-    expect(result.channelDelivery).toBe('queued');
-    expect(db.select().from(chatSubmissions).all()).toMatchObject([{ chatId: 'wechat:origin', reference: { authorizationNotice: { actionId: 'apa_action', markdown: result.markdown, scanUrl: result.scanUrl } } }]);
+    expect(result.channelDelivery).toBeNull();
+    expect(result.markdown).toContain(result.scanUrl);
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
     await service.save('workspace_personal', 'execution', 'call', { ...pending(), expiresAt: new Date(result.expiresAt!) });
-    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
   });
 
   it('hands the Agent the exact PNG as a native-image attachment plus a working LAN page', async () => {

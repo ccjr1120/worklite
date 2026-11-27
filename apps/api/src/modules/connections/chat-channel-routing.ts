@@ -1,8 +1,8 @@
 import { chatChannelManager } from './chat-channel-manager';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import type { ChatChannelBinding } from '@worklite/contracts';
-import { auditLogs, chatSubmissions, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
+import { CHAT_AGENT_ID, type ChatChannelBinding } from '@worklite/contracts';
+import { agentExecutions, chatSubmissions, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Reader = Pick<Database, 'select'>;
@@ -61,8 +61,11 @@ function shortDispatchText(value: string, limit: number): string {
 
 /** Authorization is canonical content; adapters decide whether to queue native media delivery. */
 export function queueAuthorizationNotice(db: Database, workspaceId: string, runId: string, delivery: { id: string; qrCode: string | null; expiresAt: string | null; scanUrl: string; markdown: string }): boolean {
-  const origin = db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, runId))).get();
-  const conversationId = typeof origin?.metadata.conversationId === 'string' ? origin.metadata.conversationId : runId;
+  const conversation = db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(
+    eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, runId), eq(agentExecutions.agentId, CHAT_AGENT_ID),
+  )).get();
+  if (!conversation) return false;
+  const conversationId = conversation.id;
   const revision = createHash('sha256').update(`${delivery.qrCode}:${delivery.expiresAt}:${delivery.scanUrl}`).digest('hex').slice(0, 24);
   const noticeId = `authorization_${delivery.id}_${revision}`;
   let queued = false;

@@ -1,4 +1,4 @@
-import { agentExecutionColumns, agentExecutions, agents, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agentExecutionColumns, agentExecutionEvents, agentExecutions, agents, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq, and } from 'drizzle-orm';
 
@@ -29,8 +29,6 @@ async function setup() {
   gateway.generateAgentStep.mockResolvedValue({ text: 'Accepted.', responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: 'Accepted.' }] }], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
   const internal = service as unknown as {
     executeToolCall(request: unknown, slug: string, workspace: string, agent: string, execution: string, call: string): Promise<void>;
-    reportBackgroundAgent(binding: string): Promise<void>;
-    scheduleBackgroundAgentReports(): void;
   };
   return { internal, collaboration, finish, fail };
 }
@@ -68,45 +66,37 @@ describe('background Agent dispatch from Chat', () => {
     expect(collaboration.run).not.toHaveBeenCalled();
   });
 
-  it.each(['answer', 'forward', 'provider-error', 'invalid-authorization'] as const)('handles takeover questions with decision %s', async (decision) => {
+  it('reads and answers a task-owned question through explicit Chat tools', async () => {
     const { internal } = await setup();
     vi.spyOn(service, 'schedule').mockImplementation(() => {});
-    vi.spyOn(internal, 'scheduleBackgroundAgentReports').mockImplementation(() => {});
-    const instructions = 'Chat may choose the main branch when the worker asks for a branch.';
-    db.update(agentExecutions).set({ displayMessages: [{ id: 'request', role: 'user', content: instructions, createdAt: new Date().toISOString() }] }).where(eq(agentExecutions.id, 'chat')).run();
-    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Investigate', mode: 'new', questionMode: 'chat' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
-    const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
-    expect(binding.metadata).toMatchObject({ questionMode: 'chat', questionAuthorization: instructions });
+    const taskId = JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output).executionId;
     const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
-    const waiting = channel.execute({ workspaceId: 'workspace_personal', executionId: binding.resource }, {
+    const waiting = channel.execute({ workspaceId: 'workspace_personal', executionId: taskId }, {
       format: 'question', payload: { question: 'Which branch?', options: ['main', 'release'] },
     }, new AbortController().signal);
-    const get = () => service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat');
-    const child = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, binding.resource)).get()!;
-    await vi.waitFor(() => expect(child().pendingQuestion).not.toBeNull());
-    const questionId = child().pendingQuestion!.id;
-    expect(await get()).toMatchObject({ status: 'completed', conversationStatus: 'running', pendingQuestion: null, messages: [{ id: 'request' }] });
-    await expect(service.answer({} as never, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'release' })).rejects.toThrow('no longer pending');
-    if (decision === 'provider-error') gateway.generateAgentStep.mockRejectedValueOnce(new Error('provider unavailable'));
-    else gateway.generateAgentStep.mockResolvedValueOnce({ text: JSON.stringify(decision === 'forward' ? { action: 'forward' } : {
-      action: 'answer', answer: 'main', authorizationQuote: decision === 'answer' ? instructions : 'invented authority',
-    }) });
-    await internal.reportBackgroundAgent(binding.id);
-    expect(gateway.generateAgentStep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolsDisabled: true, skillScripts: [], jsonOutput: true }));
-    if (decision === 'answer') {
-      expect(JSON.parse(await waiting)).toMatchObject({ answer: 'main' });
-      expect(await get()).toMatchObject({ pendingQuestion: null, messages: [{ id: 'request' }] });
-      expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_message.answered')).get()?.metadata).toMatchObject({ questionId, answeredBy: 'chat' });
-    } else {
-      const view = await get();
-      expect(view).toMatchObject({ status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: { id: questionId, background: true } });
-      expect(view.messages.find((message) => message.id === questionId)?.agentMessage).toMatchObject({ agentName: 'Chat', executionId: binding.resource, format: 'question' });
-      await internal.reportBackgroundAgent(binding.id);
-      expect((await get()).messages.filter((message) => message.id === questionId)).toHaveLength(1);
-      await service.answer({} as never, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'release' });
-      expect(JSON.parse(await waiting)).toMatchObject({ answer: 'release' });
-    }
+    const task = () => service.get({} as never, 'personal', 'lead', taskId);
+    await vi.waitFor(async () => expect((await task()).pendingQuestion).toMatchObject({ question: 'Which branch?' }));
+    const questionId = (await task()).pendingQuestion!.id;
+    expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat')).toMatchObject({
+      status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: null, messages: [],
+    });
+
+    vi.spyOn(service as unknown as { resumeAfterToolCalls: () => Promise<void> }, 'resumeAfterToolCalls').mockResolvedValue();
+    const call = async (id: string, tool: string, input: Record<string, unknown>) => {
+      db.insert(agentToolCalls).values({ id, executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID,
+        toolCallId: id, toolName: 'builtin', mcpToolName: tool, workingDirectory: '', input, status: 'running' }).run();
+      await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', id);
+      return JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!.output);
+    };
+    expect(await call('read', 'read_background_progress', { taskId })).toMatchObject({ items: [
+      { taskId, status: 'waiting_for_input', pendingQuestion: { id: questionId, question: 'Which branch?', options: ['main', 'release'] } },
+    ] });
+    expect(await call('wrong', 'answer_background_question', { taskId: 'another-task', questionId, answer: 'main' })).toHaveProperty('failure');
+    expect(await call('answer', 'answer_background_question', { taskId, questionId, answer: 'main' })).toMatchObject({ status: 'accepted' });
+    expect(JSON.parse(await waiting)).toMatchObject({ answer: 'main' });
+    expect((await task()).pendingQuestion).toBeNull();
+    expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
   it('atomically queues one short WeChat launch notice without adding a Web reply', async () => {
@@ -251,8 +241,7 @@ describe('background Agent dispatch from Chat', () => {
   });
 
   it.each(['running', 'waiting_for_input', 'completed', 'failed', 'cancelled'] as const)('uses the live %s Agent state consistently across conversation reads and events', async (status) => {
-    const { internal } = await savedInstance(status);
-    vi.spyOn(internal, 'scheduleBackgroundAgentReports').mockImplementation(() => {});
+    await savedInstance(status);
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
     const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
     const expected = status === 'running' || status === 'waiting_for_input' ? 'running' : 'completed';
@@ -274,8 +263,7 @@ describe('background Agent dispatch from Chat', () => {
   });
 
   it('keeps the conversation active until the last Agent settles and becomes active again on continuation', async () => {
-    const { internal } = await savedInstance('running');
-    vi.spyOn(internal, 'scheduleBackgroundAgentReports').mockImplementation(() => {});
+    await savedInstance('running');
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
     db.insert(agentExecutions).values({ id: 'second', workspaceId: 'workspace_personal', agentId: 'lead', conversationId: 'chat', status: 'running' }).run();
     db.insert(auditLogs).values({ id: 'second-binding', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'second', metadata: { conversationId: 'chat', reportedStatus: 'completed' } }).run();
@@ -379,7 +367,7 @@ describe('background Agent dispatch from Chat', () => {
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['completed', 'failed'] as const)('preserves a delivered result and still reports a subsequent %s state correctly', async (status) => {
+  it.each(['completed', 'failed'] as const)('keeps a saved result task-scoped and publishes its subsequent %s state correctly', async (status) => {
     const { internal, finish, fail } = await setup();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     const worker = db.select(agentExecutionColumns).from(agentExecutions).all().find((row) => row.agentId === 'lead')!;
@@ -387,11 +375,13 @@ describe('background Agent dispatch from Chat', () => {
     expect(await channel.send({ workspaceId: 'workspace_personal', executionId: worker.id }, { format: 'result', payload: { text: '交付内容' } })).toMatchObject({ status: 'accepted' });
     if (status === 'completed') finish(''); else fail(new Error('failure after delivery'));
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, worker.id)).get()!.status).toBe(status));
-    const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
-    await internal.reportBackgroundAgent(binding.id);
     const messages = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages;
-    expect(messages[0].content).toBe('交付内容');
-    expect(messages).toHaveLength(1);
+    expect(messages).toEqual([]);
+    const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
+    expect(await conversations.backgroundProgress({} as never, 'chat', worker.id)).toMatchObject({
+      items: [{ taskId: worker.id, status, reports: [{ format: 'result', content: '交付内容' }] }],
+    });
+    expect(db.select().from(agentExecutionEvents).where(and(eq(agentExecutionEvents.kind, 'agent_message'), eq(agentExecutionEvents.executionId, 'chat'))).all()).toEqual([]);
   });
 
   it('publishes a failed Agent task with its provider error and skips the conversation note', async () => {
@@ -402,8 +392,6 @@ describe('background Agent dispatch from Chat', () => {
     const error = 'unexpected status 403 Forbidden: insufficient quota';
     fail(new Error(error));
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, background.id)).get()?.status).toBe('failed'));
-    const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
-    await internal.reportBackgroundAgent(binding.id);
     expect(schedule).not.toHaveBeenCalled();
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()?.status).toBe('completed');
     const failure = { kind: 'agent', id: background.id, status: 'failed', errorCode: 'provider_request', error };
@@ -416,7 +404,7 @@ describe('background Agent dispatch from Chat', () => {
     expect(view.messages.some((message) => message.agentMessage?.format === 'note')).toBe(false);
   });
 
-  it('releases Chat before the Agent finishes, keeps execution independent, and reports once', async () => {
+  it('releases Chat before the Agent finishes and keeps its final reply in the execution', async () => {
     const { internal, collaboration, finish } = await setup();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     expect(collaboration.run).toHaveBeenCalledTimes(1);
@@ -444,22 +432,17 @@ describe('background Agent dispatch from Chat', () => {
     db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
     await service.cancel({} as never, 'personal', CHAT_AGENT_ID, 'chat');
     expect(collaboration.run.mock.calls[0]?.[4].aborted).toBe(false);
-    const binding = db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()!;
-    // A result that arrives during another Chat turn stays pending until that turn settles.
     db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
     finish('Investigation complete');
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, background.id)).get()?.status).toBe('completed'));
-    await internal.reportBackgroundAgent(binding.id);
-    expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).toHaveProperty('reportedStatus', 'completed');
-    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
-    const schedule = vi.spyOn(service, 'schedule').mockImplementation(() => {});
-    await internal.reportBackgroundAgent(binding.id);
-    await internal.reportBackgroundAgent(binding.id);
-    expect(schedule).not.toHaveBeenCalled();
     const chat = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!;
-    expect(chat.displayMessages.at(-1)).toMatchObject({ role: 'assistant', content: 'Investigation complete' });
+    expect(chat.displayMessages).toEqual([]);
     expect(chat.modelMessages.some((message) => typeof message.content === 'string' && message.content.includes('Investigation complete'))).toBe(false);
-    expect(db.select().from(auditLogs).where(eq(auditLogs.id, binding.id)).get()?.metadata).toHaveProperty('reportedStatus', 'completed');
+    const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
+    expect((await conversations.backgroundProgress({} as never, 'chat', background.id)).items).toMatchObject([
+      { status: 'completed', finalReply: 'Investigation complete' },
+    ]);
+    expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 });
 
@@ -483,7 +466,6 @@ it('transfers a live Agent and shows its failure in the destination tasks withou
   expect(JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output)).toMatchObject({ executionId: binding.resource });
   const error = 'HTTP 500: provider unavailable';
   db.update(agentExecutions).set({ status: 'failed', errorCode: 'provider_request', error }).where(eq(agentExecutions.id, binding.resource)).run();
-  await internal.reportBackgroundAgent(binding.id);
   expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages).toEqual([]);
   expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'target')).toMatchObject({
     messages: [],

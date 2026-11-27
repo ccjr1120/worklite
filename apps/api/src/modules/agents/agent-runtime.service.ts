@@ -12,12 +12,12 @@ import { ProjectExecutorService } from './project-executor.service';
 import type { ChatRuntimeQuestion } from './chat-runtime-mcp';
 import { EmptyExecutorResultError, type ProjectExecutorActivity, type ProjectExecutorRequest, type ProjectExecutorSteerPort } from './project-executor.types';
 
-// Sent once per run when a turn ends with no text and no delivered send_chat_message result,
+// Sent once per run when a turn ends with no text and no delivered report_background_task result,
 // but the session can be resumed (an external session id exists). Gives the model a chance to
 // deliver what it actually did instead of the turn failing or reporting a false empty result.
-const DELIVERY_NUDGE_MESSAGE = 'Your last turn ended without any text output and without calling send_chat_message to deliver a result. '
-  + 'If the task is already done, call send_chat_message now (format: result) summarizing exactly what you did. '
-  + 'If it is not done, continue the work and call send_chat_message with the result once it is. '
+const DELIVERY_NUDGE_MESSAGE = 'Your last turn ended without any text output and without calling report_background_task to deliver a result. '
+  + 'If the task is already done, call report_background_task now (format: result) summarizing exactly what you did. '
+  + 'If it is not done, continue the work and call report_background_task with the result once it is. '
   + 'Do not end this turn again without delivering a result.';
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];

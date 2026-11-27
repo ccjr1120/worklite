@@ -33,11 +33,10 @@ describe('Chat terminal-state host notification hook', () => {
     expect(notify).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'WorkLite', sound: 'Glass' }));
   });
-  it('does not notify for a cancelled turn, another Agent, or periodic progress', async () => {
+  it('does not notify for a cancelled turn or another Agent', async () => {
     const { notify, publish } = fixture();
     await publish({ status: 'cancelled' });
     await publish({ agentId: 'background-agent' });
-    await publish({ messages: [{ id: 'p', role: 'assistant', content: '进展', createdAt: '', progressReport: { items: [] } }] });
     expect(notify).not.toHaveBeenCalled();
   });
   it('honors disabled configuration and deduplicates snapshots while allowing the next turn', async () => {

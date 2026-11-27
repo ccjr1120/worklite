@@ -36,11 +36,10 @@ describe('workspace coders and transfer', () => {
     expect(listChatCoders(db, workspaceId)).toMatchObject([{ id: 'coder', conversationId: 'target', conversationTitle: 'target chat', status: 'running', createdAt: createdAt.toISOString() }]);
   });
 
-  it('keeps history and running execution, reroutes messages/progress/results and conversation activity', async () => {
+  it('keeps reports with a running execution after moving it to another conversation', async () => {
     const channel = new ChatMessageChannelService(db);
     const source = { workspaceId, executionId: 'coder' };
     await channel.send(source, { format: 'progress', payload: { items: [{ id: 'before', kind: 'coder', title: 'Before', status: 'running' }] } });
-    const original = read('source').displayMessages;
     const execution = read('coder');
     expect(transfer()).toMatchObject({ previousConversationId: 'source', conversationId: 'target' });
     expect(read('coder')).toEqual({ ...execution, conversationId: 'target' });
@@ -48,15 +47,15 @@ describe('workspace coders and transfer', () => {
     expect(listChatBackgroundTasks(db, workspaceId, 'source').items).toEqual([]);
     expect(listChatBackgroundTasks(db, workspaceId, 'target').items).toMatchObject([{ kind: 'agent', id: 'coder', conversationId: 'target', status: 'running' }]);
     const progress = await channel.send(source, { format: 'progress', payload: { items: [{ id: 'after', kind: 'coder', title: 'After', status: 'running' }] } });
-    expect(progress).toMatchObject({ status: 'accepted' });
-    expect(progress.merged).toBeUndefined();
+    expect(progress).toMatchObject({ status: 'accepted', merged: true });
+    expect(read('coder').displayMessages.at(-1)?.progressReport?.items.map((item) => item.id)).toEqual(['before', 'after']);
     await channel.send(source, { format: 'result', payload: { text: 'Done' } });
-    expect(read('source').displayMessages).toEqual(original);
-    expect(read('target').displayMessages.at(-1)?.content).toBe('Done');
-    expect(read('target').displayMessages.at(-2)?.progressReport?.items.map((item) => item.id)).toEqual(['after']);
-    // Fresh service instances read durable ownership, with no process-local transfer map.
-    expect(await new ChatMessageChannelService(db).send(source, { format: 'note', payload: { text: 'After reconnect' } })).toMatchObject({ status: 'accepted' });
-    expect(read('target').displayMessages.at(-1)?.content).toBe('After reconnect');
+    expect(read('source').displayMessages).toHaveLength(1);
+    expect(read('target').displayMessages.map((message) => message.id)).toEqual(['target-user']);
+    expect(read('coder')).toMatchObject({ status: 'running', conversationId: 'target', displayMessages: expect.arrayContaining([
+      expect.objectContaining({ content: 'Done' }),
+    ]) });
+    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'coder')?.conversationId).toBe('target');
   });
 
   it('adopts an unbound running execution and retains its existing native invocation ID', async () => {
@@ -66,7 +65,8 @@ describe('workspace coders and transfer', () => {
     transfer('coder', 'target', null);
     expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'chat_agent.dispatched')).get()?.metadata).toMatchObject({ conversationId: 'target', invocationId: 'native-root' });
     expect(await new ChatMessageChannelService(db).send({ workspaceId, executionId: 'coder' }, { format: 'note', payload: { text: 'Adopted' } })).toMatchObject({ status: 'accepted' });
-    expect(read('target').displayMessages.at(-1)?.content).toBe('Adopted');
+    expect(read('coder').displayMessages.at(-1)?.content).toBe('Adopted');
+    expect(read('target').displayMessages.map((message) => message.id)).toEqual(['target-user']);
   });
 
   it('replaces live tool activity with the persisted failure reason when execution settles', () => {
@@ -79,16 +79,17 @@ describe('workspace coders and transfer', () => {
     expect(coder.currentActivity).toBeUndefined();
   });
 
-  it('routes already queued sends using the committed current owner', async () => {
+  it('stores an in-flight report on the task even when its conversation changes', async () => {
     const channel = new ChatMessageChannelService(db);
     const pending = channel.send({ workspaceId, executionId: 'coder' }, { format: 'note', payload: { text: 'queued' } });
     transfer();
     await pending;
     expect(read('source').displayMessages).toHaveLength(1);
-    expect(read('target').displayMessages.at(-1)?.content).toBe('queued');
+    expect(read('target').displayMessages.map((message) => message.id)).toEqual(['target-user']);
+    expect(read('coder').displayMessages.at(-1)?.content).toBe('queued');
   });
 
-  it('routes subsequent pending questions to the target', async () => {
+  it('keeps a pending question on the transferred task', async () => {
     transfer();
     const channel = new ChatMessageChannelService(db);
     expect(await channel.send({ workspaceId, executionId: 'coder' }, { format: 'question', payload: { question: 'Which file?' } })).toMatchObject({ status: 'accepted' });

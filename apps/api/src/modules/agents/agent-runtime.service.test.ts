@@ -207,7 +207,7 @@ describe('AgentRuntimeService', () => {
         await request.runtimeSession!.onSession('native-thread');
         throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
       }
-      expect(request.input).toContain('send_chat_message');
+      expect(request.input).toContain('report_background_task');
       expect(request.runtimeSession?.resumeId).toBe('native-thread');
       return 'Delivered after nudge.';
     });

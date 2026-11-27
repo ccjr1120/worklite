@@ -796,7 +796,7 @@ describe('native Chat tools', () => {
 
   it('does not let Chat deliver notes through the Agent delivery tool', async () => {
     const { db, service } = await setup(0);
-    gateway.generateAgentStep.mockResolvedValueOnce(step('deliver', 'send_chat_message', { format: 'note', payload: { text: '主动投递内容' }, dedupeKey: 'one' })).mockResolvedValue(done);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('deliver', 'report_background_task', { format: 'note', payload: { text: '主动投递内容' }, dedupeKey: 'one' })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'deliver')).get()).toMatchObject({ status: 'failed' });

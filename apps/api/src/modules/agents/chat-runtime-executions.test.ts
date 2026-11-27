@@ -266,8 +266,8 @@ describe('Chat', () => {
 
 
 describe('Chat native final replies', () => {
-  const toolReply = (input: unknown) => ({ ...reply(''), toolCalls: [{ toolCallId: 'delivery', toolName: 'send_chat_message', input }],
-    responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'delivery', toolName: 'send_chat_message', input }] }] });
+  const toolReply = (input: unknown) => ({ ...reply(''), toolCalls: [{ toolCallId: 'delivery', toolName: 'report_background_task', input }],
+    responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'delivery', toolName: 'report_background_task', input }] }] });
 
   it('lists ask_question, rejects Agent delivery calls and finishes with native text', async () => {
     await setup();
@@ -279,10 +279,10 @@ describe('Chat native final replies', () => {
     const result = await settled(first.id);
     const initial = gateway.generateAgentStep.mock.calls[0]![0];
     expect(initial.systemPrompt).toContain('Write your final reply directly as assistant text.');
-    expect(initial.systemPrompt).not.toContain('Call send_chat_message (format: result)');
+    expect(initial.systemPrompt).not.toContain('Call report_background_task (format: result)');
     expect(initial.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['load_tool']);
     expect(JSON.stringify(initial.builtinTools)).toContain('ask_question');
-    expect(JSON.stringify(initial.builtinTools)).not.toContain('send_chat_message');
+    expect(JSON.stringify(initial.builtinTools)).not.toContain('report_background_task');
     expect(result.status).toBe('completed');
     expect(result.messages.filter((message) => message.role === 'assistant')).toEqual([
       expect.objectContaining({ content: final }),
@@ -296,7 +296,7 @@ describe('Chat native final replies', () => {
     ]);
   });
 
-  it('preserves a Coder report committed while Chat is saving its native reply', async () => {
+  it('isolates a Coder report committed while Chat is saving its reply', async () => {
     await setup();
     const workspaceId = 'workspace_personal';
     db.insert(agents).values({ id: 'coder', workspaceId, name: 'Coder', systemPrompt: 'Coder', responsibility: 'Investigate', model: '' }).run();
@@ -321,9 +321,10 @@ describe('Chat native final replies', () => {
     });
     try {
       const first = await executions.create(request, 'personal', chat, { message: '继续对话' });
-      expect((await settled(first.id)).messages.map((message) => message.content)).toEqual(['继续对话', 'Coder 报告', 'Chat 正文']);
+      expect((await settled(first.id)).messages.map((message) => message.content)).toEqual(['继续对话', 'Chat 正文']);
+      expect((await executions.get(request, 'personal', 'coder', 'coder-execution')).messages.map((message) => message.content)).toEqual(['Coder 报告']);
       expect((await executions.events(request, 'personal', chat, first.id)).flatMap(({ data }) =>
-        data.kind === 'agent_message' ? [data.content] : data.kind === 'message_delta' && data.finalText ? [data.finalText] : [])).toEqual(['Coder 报告', 'Chat 正文']);
+        data.kind === 'agent_message' ? [data.content] : data.kind === 'message_delta' && data.finalText ? [data.finalText] : [])).toEqual(['Chat 正文']);
     } finally { read.mockRestore(); }
   });
 });

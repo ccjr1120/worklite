@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { readFileSync } from 'node:fs';
 import { CHAT_AGENT_ID, type AgentExecutionEvent } from '@worklite/contracts';
 import { agents, agentExecutions, agentExecutionEvents, agentToolCalls, auditLogs, chatBackgroundTasks, createDb, initializeDatabase, type Database, chatConversationSessions } from '@worklite/db';
 import { compactChatBackgroundProgress, readChatBackgroundProgress } from './chat-background-tasks';
@@ -118,53 +117,12 @@ describe('Chat background task lifecycle', () => {
     expect(JSON.stringify(before)).not.toContain('private context');
     expect(readChatBackgroundProgress(db, 'other_workspace', 'chat_source').items).toEqual([]);
 
-    // Existing structured messages can reconstruct the block on an upgraded database.
-    db.$client.exec('DROP TABLE chat_task_progress');
-    db.$client.exec(readFileSync('packages/db/drizzle/0090_chat_task_progress.sql', 'utf8'));
-    expect((await conversations.backgroundProgress(request, 'chat_source', 'aex_worker')).items).toEqual(before.items);
-
     await executions.transferCoder(request, 'personal', 'aex_worker', { kind: 'execution', expectedConversationId: 'chat_source', conversationId: 'chat_target' });
     expect((await conversations.backgroundProgress(request, 'chat_source')).items).toEqual([]);
     db.update(agentExecutions).set({ status: 'failed' }).where(eq(agentExecutions.id, 'aex_worker')).run();
     expect((await conversations.backgroundProgress(request, 'chat_target', 'aex_worker')).items).toEqual([
       { ...before.items[0], status: 'failed' },
     ]);
-  });
-
-  it('delivers identical updates in separate jobs while keeping retries within a job idempotent', async () => {
-    const input = { format: 'note', payload: { text: 'Update' }, dedupeKey: 'update' };
-    gateway.generateAgentStep.mockResolvedValueOnce(reply('Done')).mockResolvedValueOnce(reply('Done'));
-    const first = await executions.create(request, 'personal', CHAT_AGENT_ID, { message: 'First task' });
-    await settled(first.id);
-    const channel = new ChatMessageChannelService(db);
-    const source = { workspaceId, executionId: first.id, backgroundTaskId: first.backgroundTask!.id };
-    const original = await channel.send(source, input);
-    expect(await channel.send(source, input)).toEqual(original);
-    await executions.continue(request, 'personal', CHAT_AGENT_ID, first.id, { message: 'Second task' });
-    await settled(first.id);
-    await channel.send({ ...source, backgroundTaskId: tasks()[1].id }, input);
-    const done = await get(first.id);
-    expect(done.status).toBe('completed');
-    const updates = done.messages.filter((message) => message.agentMessage?.format === 'note');
-    expect(updates.map((message) => message.content)).toEqual(['Update', 'Update']);
-    expect(updates.map((message) => message.agentMessage!.backgroundTaskId)).toEqual(tasks().map((task) => task.id));
-  });
-
-  it('rejects a late result from an old job after the conversation has started a new job', async () => {
-    gateway.generateAgentStep.mockResolvedValueOnce(reply('First result'));
-    const first = await executions.create(request, 'personal', CHAT_AGENT_ID, { message: 'First task' });
-    await settled(first.id);
-    blockedReply();
-    await executions.continue(request, 'personal', CHAT_AGENT_ID, first.id, { message: 'Second task' });
-    const channel = new ChatMessageChannelService(db);
-    const old = { workspaceId, executionId: first.id, backgroundTaskId: first.backgroundTask!.id };
-    expect(await channel.send(old, { format: 'result', payload: { text: 'Old late result' } })).toMatchObject({ status: 'rejected', reason: 'execution_terminal' });
-    expect(await channel.send(old, { format: 'note', payload: { text: 'First result' } })).toMatchObject({ status: 'accepted' });
-    await vi.waitFor(() => expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2));
-    release!();
-    const done = await settled(first.id);
-    // A late note with the same text must not suppress the current job's reply.
-    expect(done.messages.filter((message) => message.role === 'assistant' && !message.agentMessage)).toHaveLength(2);
   });
 
   it('keeps question/answer and tool phases on the same background task', async () => {
@@ -234,11 +192,11 @@ describe('Chat background task lifecycle', () => {
 
   it.each(['queued', 'running', 'waiting_for_input'] as const)('recovers an interrupted %s job without replaying model or tool work', async (status) => {
     db.insert(agentExecutions).values({ id: 'restarted', workspaceId, agentId: CHAT_AGENT_ID, status: status === 'waiting_for_input' ? status : 'running',
-      modelMessages: [{ role: 'user', content: 'Task' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tool', toolName: 'send_chat_message', input: {} }] }],
+      modelMessages: [{ role: 'user', content: 'Task' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tool', toolName: 'report_background_task', input: {} }] }],
       pendingQuestion: status === 'waiting_for_input' ? { id: 'question', question: 'Question', options: [], createdAt: new Date().toISOString(), chatMessageExecutionId: 'restarted' } : null,
       displayMessages: [{ id: 'user', role: 'user', content: 'Task', createdAt: new Date().toISOString() }] }).run();
     db.insert(chatBackgroundTasks).values({ id: 'job', workspaceId, executionId: 'restarted', userMessageId: 'user', status }).run();
-    db.insert(agentToolCalls).values({ id: 'tool', executionId: 'restarted', workspaceId, agentId: CHAT_AGENT_ID, toolCallId: 'tool', toolName: 'builtin', mcpToolName: 'send_chat_message', workingDirectory: '', status: 'running' }).run();
+    db.insert(agentToolCalls).values({ id: 'tool', executionId: 'restarted', workspaceId, agentId: CHAT_AGENT_ID, toolCallId: 'tool', toolName: 'builtin', mcpToolName: 'report_background_task', workingDirectory: '', status: 'running' }).run();
     await initializeDatabase(db);
     expect(tasks()[0]).toMatchObject({ status: 'failed', errorCode: 'restarted', finishedAt: expect.any(Date) });
     expect(db.select().from(agentToolCalls).get()).toMatchObject({ status: 'failed', resultAppended: true });

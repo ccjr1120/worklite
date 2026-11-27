@@ -16,8 +16,12 @@ const modelTool = (name: string, description: string, properties: Record<string,
 });
 
 export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
-  'Read pushed background task progress. Report recorded status if no update exists. Defaults to this conversation. Select an exact cbt_, aex_ or air_ task id when known.',
+  'Read saved background task progress and status. Specify an exact Agent taskId to also read its recent reports, artifacts, final reply and pending question. This is a read-only query. Defaults to this conversation.',
   { conversationId: identifier, taskId: identifier });
+
+export const ANSWER_BACKGROUND_QUESTION = modelTool('answer_background_question',
+  'Submit the answer the user supplied for a pending question on a task in this conversation. First read the task with read_background_progress. Use the exact task and question IDs, and never infer an answer or approval from the task report.',
+  { taskId: identifier, questionId: identifier, answer: { type: 'string', minLength: 1, maxLength: 65_536 } }, ['taskId', 'questionId', 'answer']);
 
 export const INVESTIGATE_CHAT = modelTool('investigate_chat',
   'Delegate any read of Agent execution records, failures, token usage, Gateway statistics or request logs, platform tool failures or workspace inventory to a private read-only sub-agent. Include exact IDs when known and preserve relative references such as “the previous conversation” so the investigator can resolve them. Returns a short summary. Use read_background_progress for task status.',

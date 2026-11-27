@@ -5,7 +5,6 @@ import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { agents, agentExecutions, auditLogs, chatSubmissions, externalChats, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatDispatchService } from './chat-dispatch.service';
-import { ChatMessageChannelService } from './chat-message-channel.service';
 import { WechatService } from '../connections/wechat/wechat.service';
 import { WorkspaceService } from '../teams/teams.service';
 
@@ -69,9 +68,6 @@ describe('Chat interruption delivery', () => {
   it('retires superseded windows before cleanup, survives stale reads and restart, and delivers the new reply', async () => {
     const { executionId, aborted } = await runningTurn();
     const stale = submission('first');
-    const channel = new ChatMessageChannelService(db);
-    await channel.send({ workspaceId, executionId }, { format: 'note', payload: { text: '已保存的进展' } });
-    const note = db.select().from(chatSubmissions).all().find((row) => row.reference?.kind === 'conversation' && row.reference.agentMessageId)!;
     db.insert(chatSubmissions).values({ id: 'notice', workspaceId, chatId: 'wx', executionId, message: '', target: { kind: 'conversation' },
       reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0, completionStatus: 'completed', dispatchNotice: '已派 @coder：正在执行' } }).run();
     db.insert(chatSubmissions).values({ id: 'report', workspaceId, chatId: 'wx', executionId, message: '', target: { kind: 'conversation' }, reference: stale.reference }).run();
@@ -93,14 +89,11 @@ describe('Chat interruption delivery', () => {
       expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, executionId)).get()!.status).toBe('cancelled');
       expect(submission('first')).toMatchObject({ settled: true, reference: { completionStatus: 'cancelled' } });
       expect(submission('report').settled).toBe(true);
-      expect(submission(note.id).settled).toBe(false);
       expect(submission('notice').settled).toBe(false);
       resumeRead(); await inFlightDelivery;
       await adapter.deliver(stale);
       expect(adapter.texts).toEqual([]);
-      await adapter.deliver(submission(note.id));
       await adapter.deliver(submission('notice'));
-      expect(adapter.texts.join('\n')).toContain('已保存的进展');
       expect(adapter.texts.join('\n')).toContain('已派 @coder');
     } finally { resumeRead(); await inFlightDelivery; release!(); }
     await continuing;

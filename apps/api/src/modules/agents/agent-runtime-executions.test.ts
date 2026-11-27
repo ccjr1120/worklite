@@ -64,7 +64,7 @@ async function settled(id: string) {
 }
 
 describe('runtime-backed Agent execution API', () => {
-  it('presents an engine question from its owner, then resumes the original engine from the session answer', async () => {
+  it('keeps the engine question on its owner and resumes the original engine on answer', async () => {
     const { agent, adapter } = await setup(async (turn) => `Selected: ${await turn.onQuestion!('Which branch?')}`);
     const conversation = await executions.createConversation(request, 'personal');
     const execution = await executions.create(request, 'personal', agent.id, { message: 'Work' }, (tx, id) => {
@@ -72,9 +72,9 @@ describe('runtime-backed Agent execution API', () => {
     });
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, execution.id)).get()!.status).toBe('waiting_for_input'));
     const parent = await executions.get(request, 'personal', 'agt_system_helper_chat', conversation.id);
-    expect(parent).toMatchObject({ status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: { ownerExecutionId: execution.id, background: true } });
-    expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion!.id).toBe(parent.pendingQuestion!.id);
-    await executions.answer(request, 'personal', 'agt_system_helper_chat', conversation.id, { questionId: parent.pendingQuestion!.id, answer: 'main' });
+    expect(parent).toMatchObject({ status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: null });
+    const questionId = (await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion!.id;
+    await executions.answer(request, 'personal', 'agt_system_helper_chat', conversation.id, { questionId, answer: 'main' });
     expect((await settled(execution.id)).displayMessages.at(-1)!.content).toBe('Selected: main');
     expect((await executions.get(request, 'personal', 'agt_system_helper_chat', conversation.id)).pendingQuestion).toBeNull();
     expect(adapter.execute).toHaveBeenCalledOnce();
@@ -264,7 +264,7 @@ describe('runtime-backed Agent execution API', () => {
     const second = adapter.execute.mock.calls[1][0];
     expect(second.launch.executor).toBe('codex');
     expect(second.systemPrompt).toContain('Original instructions');
-    expect(second.systemPrompt).toContain('send_chat_message');
+    expect(second.systemPrompt).toContain('report_background_task');
     expect(second.systemPrompt).not.toContain('Changed instructions');
     expect(second.runtimeSession?.resumeId).toBe('saved-thread');
     expect(second.input).toBe('continue');
@@ -420,7 +420,7 @@ async function codexTurn(turn: ProjectExecutorRequest, work: (client: Client) =>
           if (rpc.method === 'thread/start' || rpc.method === 'thread/resume') emit({ id: rpc.id, result: { thread: { id: 'test-thread' }, model: rpc.params.model, modelProvider: rpc.params.modelProvider } });
           if (rpc.method === 'turn/start') {
             emit({ id: rpc.id, result: { turn: { id: 'test-turn' } } });
-            const server = turn.mcpServers.find((server) => server.allowedTools.includes('send_chat_message'))!;
+            const server = turn.mcpServers.find((server) => server.allowedTools.includes('report_background_task'))!;
             const client = new Client({ name: 'codex-result-test', version: '1' });
             try {
               await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } } }));
@@ -454,7 +454,7 @@ describe('Codex empty closing messages through Agent settlement', () => {
   it.each([false, true])('completes a delivered result with no final text (assigned tools=%s)', async (assignedTools) => {
     const { agent } = await setup((turn) => codexTurn(turn, async (client) => {
       if (assignedTools) expect((await client.callTool({ name: 'store_result', arguments: { value: { report: 'Verified report' } } })).isError).not.toBe(true);
-      const receipt = await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Verified report' }, dedupeKey: 'first-result' } });
+      const receipt = await client.callTool({ name: 'report_background_task', arguments: { format: 'result', payload: { text: 'Verified report' }, dedupeKey: 'first-result' } });
       expect(receipt.content).toEqual([expect.objectContaining({ text: expect.stringContaining('accepted') })]);
     }), 'codex', assignedTools);
     if (assignedTools) enableAssignedTools(agent.id);
@@ -467,7 +467,7 @@ describe('Codex empty closing messages through Agent settlement', () => {
     const result = await settled(execution.id);
     expect(result).toMatchObject({ status: 'completed', error: null, errorCode: null });
     expect((await executions.get(request, 'personal', agent.id, execution.id)).messages.at(-1)?.content).toBe('Verified report');
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.displayMessages.map((message) => message.content)).toEqual(['Verified report']);
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.displayMessages).toEqual([]);
     if (assignedTools) {
       expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).get()!.metadata).toMatchObject({ status: 'completed', output: 'Verified report', error: null });
     } else expect(db.select().from(agentRuntimeRuns).all()).toEqual([expect.objectContaining({ status: 'completed', error: null })]);
@@ -479,7 +479,7 @@ describe('Codex empty closing messages through Agent settlement', () => {
   it('routes a native Codex question through Chat and accepts only its bound answer', async () => {
     const received = vi.fn();
     const { agent, adapter, workspaces } = await setup((turn) => codexTurn(turn, async (client) => {
-      await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: '已按方案实施' } } });
+      await client.callTool({ name: 'report_background_task', arguments: { format: 'result', payload: { text: '已按方案实施' } } });
     }, '', received), 'codex', true);
     enableAssignedTools(agent.id);
     vi.unstubAllGlobals();
@@ -490,9 +490,10 @@ describe('Codex empty closing messages through Agent settlement', () => {
       tx.insert(auditLogs).values({ id: 'delivery-binding', workspaceId: 'workspace_personal', resource: id, action: 'chat_agent.dispatched', metadata: { conversationId: conversation.id } }).run();
     });
     const chat = () => executions.get(request, 'personal', conversation.agentId, conversation.id);
-    await vi.waitFor(async () => expect((await chat()).pendingQuestion).toMatchObject({ question: '按方案实施？', options: ['确认', '调整'], chatMessageExecutionId: execution.id }));
-    const questionId = (await chat()).pendingQuestion!.id;
-    expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion?.id).toBe(questionId);
+    const task = () => executions.get(request, 'personal', agent.id, execution.id);
+    await vi.waitFor(async () => expect((await task()).pendingQuestion).toMatchObject({ question: '按方案实施？', options: ['确认', '调整'], chatMessageExecutionId: execution.id }));
+    const questionId = (await task()).pendingQuestion!.id;
+    expect((await chat()).pendingQuestion).toBeNull();
     const dispatch = new ChatDispatchService(db, workspaces, executions);
     const foregroundReference = { kind: 'conversation' as const, executionId: conversation.id, afterMessageId: null, afterSequence: 0 };
     db.insert(chatSubmissions).values({ id: 'foreground', executionId: conversation.id, workspaceId: 'workspace_personal',
@@ -505,7 +506,8 @@ describe('Codex empty closing messages through Agent settlement', () => {
     await vi.waitFor(() => expect(received).toHaveBeenCalledWith({ answers: { confirm: { answers: ['确认'] } } }));
     expect((await settled(execution.id))).toMatchObject({ status: 'completed', pendingQuestion: null });
     expect((await chat()).pendingQuestion).toBeNull();
-    expect((await chat()).messages.filter((message) => message.agentMessage?.format === 'result').map((message) => message.content)).toEqual(['已按方案实施']);
+    expect((await chat()).messages).toEqual([]);
+    expect((await task()).messages.filter((message) => message.agentMessage?.format === 'result').map((message) => message.content)).toEqual(['已按方案实施']);
     await expect(dispatch.receive(request, conversation.id, { id: 'stale', kind: 'answer', text: '确认', questionId })).rejects.toThrow('no longer pending');
     expect(adapter.execute).toHaveBeenCalledOnce();
   });
@@ -515,9 +517,9 @@ describe('Codex empty closing messages through Agent settlement', () => {
     const engineExit = new Promise<void>((resolve) => { releaseEngine = resolve; });
     const client = new Client({ name: 'unfinished-question-test', version: '1' });
     const { agent } = await setup(async (turn) => {
-      const bridge = turn.mcpServers.find((server) => server.allowedTools.includes('send_chat_message'))!;
+      const bridge = turn.mcpServers.find((server) => server.allowedTools.includes('report_background_task'))!;
       await client.connect(new StreamableHTTPClientTransport(new URL(bridge.endpoint), { requestInit: { headers: { Authorization: `Bearer ${bridge.authToken}` } } }));
-      void client.callTool({ name: 'send_chat_message', arguments: { format: 'question', payload: { question: '是否继续？' } } }).catch(() => undefined);
+      void client.callTool({ name: 'report_background_task', arguments: { format: 'question', payload: { question: '是否继续？' } } }).catch(() => undefined);
       await engineExit;
       return 'Engine stopped';
     }, 'codex', assignedTools);
@@ -530,7 +532,8 @@ describe('Codex empty closing messages through Agent settlement', () => {
     });
     const chat = () => executions.get(request, 'personal', conversation.agentId, conversation.id);
     try {
-      await vi.waitFor(async () => expect((await chat()).pendingQuestion?.question).toBe('是否继续？'));
+      await vi.waitFor(async () => expect((await executions.get(request, 'personal', agent.id, execution.id)).pendingQuestion?.question).toBe('是否继续？'));
+      expect((await chat()).pendingQuestion).toBeNull();
       releaseEngine();
       expect(await settled(execution.id)).toMatchObject({ status: 'failed', pendingQuestion: null });
       expect((await chat()).pendingQuestion).toBeNull();
@@ -542,11 +545,11 @@ describe('Codex empty closing messages through Agent settlement', () => {
 
   it.each(['note', 'store_result', 'rejected-result', 'contract-result', 'answer'] as const)('handles %s followed by an empty closing message', async (scenario) => {
     const { agent } = await setup((turn) => codexTurn(turn, async (client) => {
-      if (scenario === 'contract-result') await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Delivered without required JSON' } } });
-      if (scenario === 'note') await client.callTool({ name: 'send_chat_message', arguments: { format: 'note', payload: { text: 'Still working' } } });
+      if (scenario === 'contract-result') await client.callTool({ name: 'report_background_task', arguments: { format: 'result', payload: { text: 'Delivered without required JSON' } } });
+      if (scenario === 'note') await client.callTool({ name: 'report_background_task', arguments: { format: 'note', payload: { text: 'Still working' } } });
       if (scenario === 'store_result') await client.callTool({ name: 'store_result', arguments: { value: { report: 'Saved only' } } });
       if (scenario === 'rejected-result') {
-        const receipt = await client.callTool({ name: 'send_chat_message', arguments: { format: 'result', payload: { text: 'Unbound report' } } });
+        const receipt = await client.callTool({ name: 'report_background_task', arguments: { format: 'result', payload: { text: '   ' } } });
         expect(receipt.content).toEqual([expect.objectContaining({ text: expect.stringContaining('rejected') })]);
       }
     }, scenario === 'answer' ? 'Verified answer' : ''), 'codex', true);

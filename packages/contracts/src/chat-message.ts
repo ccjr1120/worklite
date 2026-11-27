@@ -28,18 +28,18 @@ const messagePayloads = {
   artifact: { anyOf: [object({ artifactId: text, caption: text }, ['artifactId']), object({ path: text, caption: text }, ['path'])] },
 };
 
-function sendChatMessageTool(formats: ChatMessageInput['format'][], purpose: string) {
+function reportBackgroundTaskTool(formats: ChatMessageInput['format'][], purpose: string) {
   return {
-    name: 'send_chat_message',
-    description: purpose + ' A question atomically waits for user input. Status belongs to the platform. No conversationId/executionId arguments. Text must fit 65536 UTF-8 bytes; channel adapters handle presentation and transport splitting. dedupeKey retries are idempotent.',
+    name: 'report_background_task',
+    description: purpose + ' A question atomically waits for user input. Status belongs to the platform. No conversationId/executionId arguments. Text must fit 65536 UTF-8 bytes. dedupeKey retries are idempotent.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['format', 'payload'], properties: { format: { type: 'string', enum: formats }, payload: { type: 'object' }, dedupeKey: text, replyTo: text }, anyOf: formats.map((format) =>
       object({ format: { enum: [format] }, payload: messagePayloads[format], dedupeKey: text, replyTo: text }, ['format', 'payload'])) },
   };
 }
 
-export const SEND_CHAT_MESSAGE_TOOL = sendChatMessageTool(
+export const REPORT_BACKGROUND_TASK_TOOL = reportBackgroundTaskTool(
   ['note', 'progress', 'question', 'result', 'artifact'],
-  'Deliver to your bound Chat without starting a turn. Choose note, structured progress, question, result or artifact.',
+  'Save a report in your own task record for later reading. Choose note, structured progress, question, result or artifact.',
 );
 
 /** Chat's only delivery tool: a blocking question whose tool result is the user's answer. */
@@ -56,19 +56,6 @@ export function chatProgressText(report: ChatProgressReport, createdAt: string):
   return [header, ...lines, `（共 ${report.items.filter((item) => ['running', 'waiting_for_input'].includes(item.status)).length} 项进行中）`].join('\n');
 }
 
-/** Partition oversized platform reports without changing their literal contents. */
-export function splitChatMessageText(text: string): string[] {
-  const encoder = new TextEncoder();
-  const parts: string[] = [];
-  let part = '', size = 0;
-  for (const char of text) {
-    const bytes = encoder.encode(char).length;
-    if (size + bytes > CHAT_MESSAGE_MAX_BYTES) { parts.push(part); part = ''; size = 0; }
-    part += char; size += bytes;
-  }
-  if (part) parts.push(part);
-  return parts;
-}
 export function chatTerminalSummary(state: string, errorCode?: string | null): string {
   return state === 'failed' ? `失败：${errorCode || 'internal'}` : state === 'cancelled' ? '已取消' : '完成（无结果输出）';
 }

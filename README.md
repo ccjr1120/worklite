@@ -131,15 +131,15 @@ collaboration:
 
 渠道通过 `ChatDispatchService.registerChannel(instanceId)` 获取自己的 Chat 端口，提供创建、入站、派发、终止与统一输出订阅。Web 默认使用 `web`；微信使用 `wechat`，开新对话前先终止旧会话，关闭提示由微信自己发送。`POST /api/chat/conversations/:id/input` 接受 Chat 定义的入站信封：`message`（文本和附件引用）、`answer`、`authorization_result`、`reconnect_result`。回答和恢复结果必须绑定原 `questionId`。原 `/api/chat/dispatch` 继续兼容；渠道负责渲染、传输与重试，订阅异常不会阻断其他订阅者。
 
-Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获。继续同一执行开启新一轮时，使用 Agent 当前配置的模型、Provider 和模型参数。引擎会话沿用原引擎和会话 ID，无法恢复会话或使用所选模型时会报错。投递给正在运行轮次的消息沿用该轮模型。Chat 自身每轮重新装配共享配置。Agent 提问时执行和母会话同步挂起，用户从会话回答后原执行继续；取消单执行只撤回它所属的问题，终止整会话则撤回所有问题并停止后续投递。
+Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获。继续同一执行开启新一轮时，使用 Agent 当前配置的模型、Provider 和模型参数。引擎会话沿用原引擎和会话 ID，无法恢复会话或使用所选模型时会报错。投递给正在运行轮次的消息沿用该轮模型。Chat 自身每轮重新装配共享配置。后台 Agent 提问时，待答记录保存在该任务。收到回答后继续原执行。取消单执行会撤回其待答记录，终止整会话会撤回全部待答并停止后续投递。
 
-## Agent → Chat 投递
+## 后台任务上报
 
-Agent 使用 `send_chat_message` 向所属 Chat 投递 `note`、结构化 `progress`、`question`、`result` 或 `artifact`。工具由执行上下文绑定目标会话，不接受会话或执行 ID；投递仅追加 Agent 侧事件，不唤醒 Chat 模型，不伪造用户消息。`question` 与待回答记录、等待状态在同一事务中提交，回答继续原执行。Chat 自身不使用该工具：需要用户决定时调用 `ask_question`（问题和可选项），会话挂起至用户回答，答案作为工具结果返回；最终回复直接以文本输出。
+后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 按任务 ID 主动读取。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
 
-执行状态和派发通知仍由平台负责。默认在有实质进展时汇报、需要决定时提问、收尾时交付结果。Agent 的 `AGENT.md` 正文或 `skills/chat-delivery/SKILL.md` 可覆盖投递时机；新调用加载，运行中的调用使用快照。状态所有权、终态交付、schema 和长度限制不可覆盖。周期汇报仅作结构化兜底，不再要求模型复述；工具开始通知保留，20 秒心跳已取消。
+执行状态和派发通知仍由平台负责。默认在有实质进展时汇报、需要决定时提问、收尾时交付结果。Agent 可在 `AGENT.md` 正文或 `skills/chat-delivery/SKILL.md` 调整上报时机。工具会去重重试请求，并在任务内合并短时间内的进度更新。
 
-微信只发送文本和原生附件，没有交互卡片。微信的进度摘要只读取结构化 items；正文按 3500 UTF-8 字节分片发送，保留全部条目。无结果的终态由平台合成“完成（无结果输出）”“失败：错误码”或“已取消”。投递支持持久化 dedupeKey、每执行递增 seq、60 秒内进度合并和 sent/rejected 审计。
+微信发送 Chat 自己的文本和原生附件，正文按 3500 UTF-8 字节分片。
 
 授权二维码刷新留在授权页及过期自动刷新流程内部，模型工具不再提供 `refresh_agent_action`。
 

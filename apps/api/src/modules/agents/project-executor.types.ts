@@ -23,7 +23,7 @@ export type ProjectExecutorActivity = {
 };
 
 // Thrown by an executor adapter when its turn ended with no text and no accepted
-// send_chat_message result delivery. Distinct from a generic failure so a caller that can
+// report_background_task result. Distinct from a generic failure so a caller that can
 // resume the session (AgentRuntimeService) may nudge the model to deliver instead of failing.
 export class EmptyExecutorResultError extends Error {}
 
