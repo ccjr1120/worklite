@@ -1,0 +1,29 @@
+# Copy to ~/.worklite/status-panels/deploys.yaml and replace the placeholder repositories.
+# This file lives outside the panels directory on purpose: nothing is fetched until you copy it.
+id: deploys
+title: Deployments
+refreshSeconds: 60            # minimum 30
+provider: github-actions
+auth:
+  tokenEnv: GITHUB_TOKEN      # name of a backend environment variable; optional for public repositories
+layout: table                 # table | cards | timeline | metrics
+statusMap:                    # optional overrides of raw GitHub status/conclusion -> normalized status
+  cancelled: failed
+columns:
+  - { field: title, label: Service, display: text, link: run }
+  - { field: status, label: Status, display: badge }
+  - { field: commitMessage, label: Commit, display: text, link: commit }
+  - { field: sha, label: SHA, display: shortSha }
+  - { field: completedAt, label: Finished, display: relativeTime }
+rules:
+  - id: deploy-failed
+    when: { status: failed }
+    highlight: danger
+    notify: true              # native notification when an item transitions into this match
+items:
+  - id: api
+    title: API
+    source: { repo: example-owner/example-api, workflow: deploy.yml, branch: main }
+  - id: web
+    title: Web
+    source: { repo: example-owner/example-web, workflow: deploy.yml, branch: main }

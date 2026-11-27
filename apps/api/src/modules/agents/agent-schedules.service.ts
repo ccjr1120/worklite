@@ -6,13 +6,14 @@ import type { Request } from 'express';
 import { DATABASE } from '../../infrastructure/database.module';
 import { runtimeAdmissionClosed } from '../../infrastructure/runtime-upgrade-state';
 import { AgentExecutionsService } from './agent-executions.service';
+import { StatusPanelsService } from '../status-panels/status-panels.service';
 
 @Injectable()
 export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentSchedulesService.name);
   private timer?: NodeJS.Timeout;
   private ticking = false;
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly executions: AgentExecutionsService) {}
+  constructor(@Inject(DATABASE) private readonly db: Database, private readonly executions: AgentExecutionsService, private readonly statusPanels: StatusPanelsService) {}
   onModuleInit(): void {
     if (process.env.WORKLITE_PREFLIGHT === '1') return;
     this.timer = setInterval(() => void this.tick(), 10_000); this.timer.unref();
@@ -22,6 +23,8 @@ export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
   async tick(): Promise<void> {
     if (this.ticking || runtimeAdmissionClosed()) return;
     this.ticking = true;
+    // Status Tasks are deterministic refreshes (no Agent run); they only start background work here.
+    void this.statusPanels.tick().catch((error) => this.logger.warn(`Status panel check failed: ${error instanceof Error ? error.message : String(error)}`));
     try {
       const running = this.db.select().from(scheduledAgentTasks).where(eq(scheduledAgentTasks.running, true)).all();
       for (const task of running) {

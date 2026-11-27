@@ -10,3 +10,4 @@ export * from './skill-mcp.ts';
 export * from './model-provider.ts';
 export * from './artifact.ts';
 export * from './agent-team.ts';
+export * from './status-panel.ts';
