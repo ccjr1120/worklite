@@ -24,7 +24,7 @@ export function ModelParametersFields({ value, onChange, protocol, runtime = 'na
   const [error, setError] = useState('');
   useEffect(() => { setJson(serialized); setError(''); onValidityChange?.(true); }, [serialized, onValidityChange]);
   const anthropic = runtime === 'claude' || protocol === 'anthropic/messages';
-  const structured = runtime !== 'native' || anthropic || protocol?.startsWith('openai/') || protocol === 'codex/responses';
+  const structured = runtime !== 'native' || anthropic || protocol?.startsWith('openai/') || protocol === 'magpie/responses';
   const efforts = anthropic || runtime === 'antigravity' ? MODEL_REASONING_EFFORTS.filter((item) => ['low', 'medium', 'high', 'xhigh', 'max'].includes(item)) : MODEL_REASONING_EFFORTS;
   const tiers = anthropic ? ['default', 'fast'] as const : runtime === 'codex' ? ['default', 'fast', 'flex'] as const : MODEL_SERVICE_TIERS;
   return <div className="space-y-3">

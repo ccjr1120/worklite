@@ -19,68 +19,6 @@ export type LocalClaudeProxyView = {
 
 export type LocalClaudeProxyRequest = { models: LocalClaudeProxyModels | null };
 
-export type CodexAccountView = {
-  id: string;
-  name: string;
-  enabled: boolean;
-  autoPauseOnExpired: boolean;
-  concurrency: number;
-  priority: number;
-  rateMultiplier: number;
-  email: string | null;
-  accountId: string | null;
-  planType: string | null;
-  expiresAt: string | null;
-  status: 'connected' | 'expired' | 'disabled' | 'error';
-  error?: string;
-};
-
-export type CodexAuthStatus = {
-  status: 'connected' | 'disconnected' | 'login_pending' | 'error';
-  authMethod: 'oauth' | 'environment' | null;
-  email: string | null;
-  accountId: string | null;
-  planType: string | null;
-  expiresAt: string | null;
-  accounts: CodexAccountView[];
-  authorizationUrl?: string;
-  sessionId?: string;
-  error?: string;
-};
-
-export type CodexRateLimitWindow = {
-  usedPercent: number;
-  limitWindowSeconds: number;
-  resetsAt: string;
-};
-
-export type CodexRateLimit = {
-  id: string;
-  name: string | null;
-  primary: CodexRateLimitWindow | null;
-  secondary: CodexRateLimitWindow | null;
-};
-
-export type CodexRateLimitSnapshot = {
-  planType: string | null;
-  limits: CodexRateLimit[];
-};
-
-export type CodexAccountUsageView = {
-  accountId: string;
-  status: 'connected' | 'disabled' | 'expired' | 'error' | 'unavailable';
-  planType: string | null;
-  primary: CodexRateLimitWindow | null;
-  secondary: CodexRateLimitWindow | null;
-  fetchedAt: string | null;
-  error?: string;
-};
-
-export type CodexAccountUsageSnapshot = {
-  accounts: CodexAccountUsageView[];
-  fetchedAt: string;
-};
-
 export type GatewayTimeRange = {
   from?: string;
   to?: string;

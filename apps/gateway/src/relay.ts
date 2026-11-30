@@ -1,6 +1,5 @@
 import { forwardToMagpie, magpieModelId } from './magpie.ts';
 import { readAttribution } from './worklite/attribution.ts';
-import { codexModels } from './worklite/codex-transport.ts';
 import { providerBaseURL, recordRequestLog, recordRequestStat, type GatewayProvider } from './worklite/provider-registry.ts';
 import { requestBodyCaptureEnabled, requestLogBodyLimit } from './worklite/request-log-capture.ts';
 import { captureResponse } from './worklite/response-capture.ts';
@@ -94,12 +93,14 @@ export async function relayModel(input: ModelRequest): Promise<Response> {
   headers.delete('content-length');
   headers.delete('transfer-encoding');
   const contentType = headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  const internalId = magpieModelId(input.provider.id, input.model);
   let body: ConstructorParameters<typeof Response>[0] = upstream.body;
-  if (upstream.ok && upstream.body && contentType === 'text/event-stream') {
-    body = restoreStreamingModel(upstream.body, internalId, input.model);
-  } else if (upstream.ok && contentType === 'application/json') {
-    body = replaceModelField(await upstream.text(), internalId, input.model);
+  if (upstream.ok && input.provider.protocol !== 'magpie/responses') {
+    const internalId = magpieModelId(input.provider.id, input.model);
+    if (upstream.body && contentType === 'text/event-stream') {
+      body = restoreStreamingModel(upstream.body, internalId, input.model);
+    } else if (contentType === 'application/json') {
+      body = replaceModelField(await upstream.text(), internalId, input.model);
+    }
   }
   const relayed = new Response(body, { status: upstream.status, headers });
   void recordModelRequest(relayed, input, start, received).catch((error) => console.error('Gateway request recording failed:', error));
@@ -110,20 +111,21 @@ type DiscoveryProvider = Pick<GatewayProvider, 'protocol' | 'baseURL' | 'apiKey'
 
 export async function discoverModels(provider: DiscoveryProvider, signal: AbortSignal): Promise<string[]> {
   if (provider.protocol === 'typesafe/systemone') throw new Error('This Provider protocol does not support model discovery.');
+  const magpie = provider.protocol === 'magpie/responses';
+  if (magpie && !provider.apiKey) throw new Error('A Magpie gateway key is required.');
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let response: Response;
   try {
-    if (provider.protocol === 'codex/responses') {
-      response = await codexModels(new Request('http://localhost/v1/models', { signal: deadline }));
-    } else {
-      const url = new URL(providerBaseURL(provider));
-      url.pathname = `${url.pathname.replace(/\/+$/, '')}/models`;
-      const headers = new Headers(provider.protocol === 'anthropic/messages'
-        ? { 'x-api-key': provider.apiKey, 'anthropic-version': '2023-06-01' }
-        : { authorization: `Bearer ${provider.apiKey}` });
-      for (const [name, value] of Object.entries(provider.headers ?? {})) headers.set(name, value);
-      response = await fetch(url, { headers, redirect: 'error', signal: deadline });
+    const url = new URL(`${providerBaseURL(provider)}/models`);
+    if (magpie) url.searchParams.set('kind', 'all');
+    const headers = new Headers(provider.headers);
+    if (provider.protocol === 'anthropic/messages') {
+      if (!headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01');
+      if (!headers.has('x-api-key')) headers.set('x-api-key', provider.apiKey);
+    } else if (magpie || !headers.has('authorization')) {
+      headers.set('authorization', `Bearer ${provider.apiKey}`);
     }
+    response = await fetch(url, { headers, redirect: 'error', signal: deadline });
   } catch {
     throw new Error('Provider model discovery failed.');
   }
@@ -137,7 +139,8 @@ export async function discoverModels(provider: DiscoveryProvider, signal: AbortS
   const models = [...new Set(rows.flatMap((row) => {
     if (typeof row === 'string') return [row.trim()];
     if (!row || typeof row !== 'object') return [];
-    const { id, name, model } = row as Record<string, unknown>;
+    const { id, name, model, kind } = row as Record<string, unknown>;
+    if (provider.protocol === 'magpie/responses' && kind && kind !== 'chat' && kind !== 'image') return [];
     const value = [id, name, model].find((item): item is string => typeof item === 'string' && Boolean(item.trim()));
     return value ? [value.trim()] : [];
   }).filter(Boolean))];

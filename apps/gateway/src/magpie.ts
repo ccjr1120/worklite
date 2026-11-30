@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
@@ -7,9 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { magpieVersion, prepareMagpie } from '../../../scripts/magpie-binary.mjs';
-import { providerBaseURL, type GatewayProvider } from './worklite/provider-registry.ts';
+import { providerBaseURL, type GatewayProvider, type GatewayProviderProtocol } from './worklite/provider-registry.ts';
 
-const bridgeKey = randomBytes(32).toString('hex');
 const registeredProviders = new Set<string>();
 const providerWrites = new Map<string, { config: string; ready: Promise<void> }>();
 let runtime: { url: string; adminKey: string; child: ChildProcess; stopped: Promise<void>; directory: string } | undefined;
@@ -19,7 +18,6 @@ const MAGPIE_PROTOCOL = {
   'openai/chat': 'chat',
   'openai/responses': 'responses',
   'anthropic/messages': 'anthropic',
-  'codex/responses': 'responses',
   'typesafe/systemone': 'decide',
 } as const;
 const CODEX_HEADERS = [
@@ -27,15 +25,6 @@ const CODEX_HEADERS = [
   'x-codex-turn-metadata', 'x-codex-window-id', 'x-codex-parent-thread-id',
   'x-codex-beta-features', 'x-codex-routing-hint', 'x-openai-subagent', 'x-openai-memgen-request',
   'x-openai-internal-codex-responses-lite', 'x-oai-attestation',
-];
-const CODEX_REPLY_HEADERS = [
-  'x-codex-turn-state', 'x-codex-primary-used-percent', 'x-codex-secondary-used-percent',
-  'x-codex-primary-window-minutes', 'x-codex-secondary-window-minutes',
-  'x-codex-primary-reset-at', 'x-codex-secondary-reset-at',
-  'x-codex-credits-has-credits', 'x-codex-credits-unlimited', 'x-codex-credits-balance',
-  'x-oai-request-id', 'openai-model', 'x-openai-model', 'x-reasoning-included',
-  'openai-verification-recommendation', 'x-ratelimit-limit-requests',
-  'x-ratelimit-remaining-requests', 'x-ratelimit-reset-requests',
 ];
 
 function loopbackPort(): Promise<number> {
@@ -159,27 +148,21 @@ export async function removeMagpieProvider(id: string): Promise<void> {
   providerWrites.delete(id);
 }
 
-function configureProvider(provider: GatewayProvider): Promise<void> {
+function configureProvider(provider: GatewayProvider, protocol: Exclude<GatewayProviderProtocol, 'magpie/responses'>): Promise<void> {
   const id = providerId(provider.id);
-  const codex = provider.protocol === 'codex/responses';
-  const baseURL = codex
-    ? `http://127.0.0.1:${process.env.WORKLITE_GATEWAY_PORT ?? '23392'}/worklite/codex-upstream`
-    : providerBaseURL(provider);
+  const baseURL = providerBaseURL(provider);
   const config = {
     id,
     name: provider.name,
-    [MAGPIE_PROTOCOL[provider.protocol]]: baseURL,
+    [MAGPIE_PROTOCOL[protocol]]: baseURL,
     // Image generation uses Magpie's OpenAI image transport on the same vendor base.
-    ...(provider.protocol === 'openai/responses' || codex ? { chat: baseURL } : {}),
-    key: codex ? bridgeKey : provider.apiKey,
+    ...(protocol === 'openai/responses' ? { chat: baseURL } : {}),
+    key: provider.apiKey,
     models: provider.models,
     listOff: true,
     headers: provider.headers ?? {},
     pinUpstream: true,
     noStandIn: true,
-    passHeaders: codex ? CODEX_HEADERS : [],
-    replyHeaders: codex ? CODEX_REPLY_HEADERS : [],
-    nativeCompaction: codex,
   };
   const value = JSON.stringify(config);
   const previous = providerWrites.get(provider.id);
@@ -196,15 +179,9 @@ function configureProvider(provider: GatewayProvider): Promise<void> {
   return ready;
 }
 
-export function codexBridgeAuthorized(authorization: string | undefined): boolean {
-  return authorization === `Bearer ${bridgeKey}`;
-}
-
 export const magpieModelId = (id: string, model: string): string => `${providerId(id)}/${model}`;
 
 export async function forwardToMagpie(provider: GatewayProvider, operation: string, model: string, body: Record<string, unknown>, headers: Headers, signal: AbortSignal, search = ''): Promise<Response> {
-  await configureProvider(provider);
-  if (!runtime) throw new Error('Magpie is unavailable.');
   const session = headers.get('x-worklite-conversation-id') ?? headers.get('x-worklite-agent-execution-id') ?? headers.get('x-worklite-workflow-run-id') ?? headers.get('x-worklite-team-run-id');
   const forwarded = new Headers({
     authorization: 'Bearer magpie-worklite',
@@ -215,6 +192,24 @@ export async function forwardToMagpie(provider: GatewayProvider, operation: stri
     const value = headers.get(name);
     if (value) forwarded.set(name, value);
   }
+  const protocol = provider.protocol;
+  if (protocol === 'magpie/responses') {
+    if (!provider.apiKey) throw new Error('A Magpie gateway key is required.');
+    for (const [name, value] of Object.entries(provider.headers ?? {})) forwarded.set(name, value);
+    forwarded.set('authorization', `Bearer ${provider.apiKey}`);
+    forwarded.set('content-type', 'application/json');
+    const parameters = model.startsWith('codex/') && body.service_tier === 'fast' ? { service_tier: 'priority' } : {};
+    return fetch(`${providerBaseURL(provider)}/${operation}${search}`, {
+      method: 'POST',
+      headers: forwarded,
+      body: JSON.stringify({ ...body, ...parameters, model }),
+      redirect: 'error',
+      signal,
+    });
+  }
+  if (!Object.hasOwn(MAGPIE_PROTOCOL, protocol)) throw new Error('Unsupported model provider protocol.');
+  await configureProvider(provider, protocol);
+  if (!runtime) throw new Error('Magpie is unavailable.');
   return fetch(`${runtime.url}/v1/${operation}${search}`, {
     method: 'POST',
     headers: forwarded,

@@ -28,10 +28,8 @@ afterEach(() => {
 });
 
 describe('Responses-protocol requests never rely on server-side item storage', () => {
-  it.each([
-    ['openai', { id: 'p', adapter: 'openai', operation: 'responses', apiKey: 'key' } satisfies ModelProviderConfig],
-    ['codex', { id: 'p', adapter: 'codex', apiKey: 'key' } satisfies ModelProviderConfig],
-  ])('sets store:false for a %s Responses request so reasoning history never becomes an unresolvable item_reference', async (_label, provider) => {
+  it('keeps reasoning history inline with store:false', async () => {
+    const provider: ModelProviderConfig = { id: 'p', adapter: 'openai', operation: 'responses', apiKey: 'key' };
     const bodies = captureRequests();
     await createModelGateway().generateAgentStep({
       candidates: [{ provider, model: 'model' }],

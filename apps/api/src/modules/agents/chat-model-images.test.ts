@@ -37,7 +37,7 @@ describe('protocolAcceptsImageInput', () => {
     expect(protocolAcceptsImageInput('anthropic/messages')).toBe(true);
     expect(protocolAcceptsImageInput('openai/chat')).toBe(true);
     expect(protocolAcceptsImageInput('openai/responses')).toBe(true);
-    expect(protocolAcceptsImageInput('codex/responses')).toBe(true);
+    expect(protocolAcceptsImageInput('magpie/responses')).toBe(true);
     expect(protocolAcceptsImageInput('typesafe/systemone')).toBe(false);
   });
 });

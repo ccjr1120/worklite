@@ -20,7 +20,7 @@ export function normalizePublicModelList(value: PublicModelList): string[] {
 }
 
 export function isResponsesProvider(provider: ModelProviderConfig): boolean {
-  return provider.adapter === 'codex' || provider.operation === 'responses';
+  return provider.operation === 'responses';
 }
 
 export function resolveModel(provider: ModelProviderConfig, modelId: string, correlation?: GatewayCorrelation, parameters?: ModelParameters): LanguageModel {
@@ -28,12 +28,12 @@ export function resolveModel(provider: ModelProviderConfig, modelId: string, cor
     throw new ModelGatewayError('INVALID_REQUEST', 'A model id is required.');
   }
 
-  if (!provider.apiKey.trim() && provider.adapter !== 'codex') {
+  if (!provider.apiKey.trim()) {
     throw new ModelGatewayError('INVALID_PROVIDER', `Provider ${provider.id} has no usable API key.`);
   }
 
   const headers = gatewayAttributionHeaders(correlation);
-  const protocol = provider.adapter === 'codex' ? 'codex/responses' : provider.adapter === 'anthropic' ? 'anthropic/messages' : isResponsesProvider(provider) ? 'openai/responses' : 'openai/chat';
+  const protocol = provider.adapter === 'anthropic' ? 'anthropic/messages' : isResponsesProvider(provider) ? 'openai/responses' : 'openai/chat';
   const requestParameters = modelRequestParameters(protocol, parameters);
   const parameterFetch: typeof fetch = (input, init) => {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;

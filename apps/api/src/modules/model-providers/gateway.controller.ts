@@ -3,7 +3,7 @@ import type { Request } from 'express';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
 import { GatewayService } from './gateway.service';
 import { LocalClaudeProxyService } from './local-claude-proxy.service';
-import type { CodexAccountUsageSnapshot, CodexRateLimitSnapshot, CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
 // one string before it is validated or forwarded; a repeated filter takes its first
@@ -121,46 +121,6 @@ export class GatewayController {
     requireLocalClaudeRequest(request);
     if (body?.models === null) return this.localClaude.restore();
     return this.localClaude.apply(body?.models);
-  }
-
-  @Get('codex/auth/status')
-  codexAuthStatus() {
-    return this.gateway.codexAuthStatus();
-  }
-
-  @Get('codex/rate-limits')
-  codexRateLimits(): Promise<CodexRateLimitSnapshot> {
-    return this.gateway.codexRateLimits();
-  }
-
-  @Get('codex/accounts/usage')
-  codexAccountUsages(): Promise<CodexAccountUsageSnapshot> {
-    return this.gateway.codexAccountUsages();
-  }
-
-  @Post('codex/auth/login')
-  codexAuthLogin() {
-    return this.gateway.startCodexLogin();
-  }
-
-  @Post('codex/accounts/import')
-  codexAccountsImport(@Body() body: unknown) {
-    return this.gateway.importCodexAccounts(body);
-  }
-
-  @Patch('codex/accounts/:accountId')
-  codexAccountUpdate(@Param('accountId') accountId: string, @Body() body: { enabled: boolean }) {
-    return this.gateway.updateCodexAccount(accountId, body.enabled);
-  }
-
-  @Post('codex/accounts/:accountId/refresh')
-  codexAccountRefresh(@Param('accountId') accountId: string) {
-    return this.gateway.refreshCodexAccount(accountId);
-  }
-
-  @Delete('codex/accounts/:accountId')
-  codexAccountDelete(@Param('accountId') accountId: string) {
-    return this.gateway.deleteCodexAccount(accountId);
   }
 
   @Post('providers')

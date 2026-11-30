@@ -31,9 +31,9 @@ describe('Chat configuration', () => {
     expect(screen.queryByText(/运行时/)).not.toBeInTheDocument();
   });
 
-  it('offers configured models including codex/responses Providers to Chat', () => {
+  it('offers configured models including magpie/responses Providers to Chat', () => {
     const selected = vi.fn();
-    const provider = { id: 'proxy', name: 'proxy', protocol: 'codex/responses' as const, baseURL: 'https://example.com', models: ['gpt-test'], apiKey: '', maskedKey: '', headerNames: [], status: 'connected' as const };
+    const provider = { id: 'proxy', name: 'proxy', protocol: 'magpie/responses' as const, baseURL: 'https://example.com', models: ['gpt-test'], apiKey: '', maskedKey: '', headerNames: [], status: 'connected' as const };
     render(<Configuration {...props()} providers={[provider]} onSelectionChange={selected} />);
     fireEvent.keyDown(screen.getByRole('combobox', { name: '提供商和模型' }), { key: 'ArrowDown' });
     fireEvent.click(screen.getByRole('option', { name: 'proxy / gpt-test' }));

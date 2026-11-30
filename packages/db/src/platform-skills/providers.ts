@@ -8,7 +8,7 @@ export const providersSkill: PlatformSkillModule = {
   tools: [
     ['scripts/create-provider.mjs', 'Create a model Provider draft. The protocol must be chosen explicitly and is never defaulted. System One model ids are entered manually because it has no discovery endpoint.', toolInput({
     name: toolString('Unique Provider name; it becomes the prefix of public model ids.'),
-    protocol: { type: 'string', enum: ['openai/chat', 'openai/responses', 'anthropic/messages', 'codex/responses', 'typesafe/systemone'] },
+    protocol: { type: 'string', enum: ['openai/chat', 'openai/responses', 'anthropic/messages', 'magpie/responses', 'typesafe/systemone'] },
     baseURL: toolString(),
     models: toolStrings('Model ids offered by the Provider.'),
   }, ['name', 'protocol', 'baseURL', 'models'])],
@@ -50,7 +50,7 @@ export const providersSkill: PlatformSkillModule = {
 import { call, exactKeys, input, oneOf, optionalString, print, requiredString, stringArray } from './lib.mjs';
 const raw = input();
 exactKeys(raw, ['name', 'protocol', 'baseURL', 'models']);
-const body = { name: requiredString(raw.name, 'name', 120), protocol: oneOf(raw.protocol, 'protocol', ['openai/chat', 'openai/responses', 'anthropic/messages', 'codex/responses', 'typesafe/systemone']), baseURL: requiredString(raw.baseURL, 'baseURL', 2048), models: stringArray(raw.models, 'models', 100, 200) };
+const body = { name: requiredString(raw.name, 'name', 120), protocol: oneOf(raw.protocol, 'protocol', ['openai/chat', 'openai/responses', 'anthropic/messages', 'magpie/responses', 'typesafe/systemone']), baseURL: requiredString(raw.baseURL, 'baseURL', 2048), models: stringArray(raw.models, 'models', 100, 200) };
 for (const [field, maxLength] of [['baseURL', 2048]]) {
   const value = optionalString(raw[field], field, maxLength);
   if (value !== undefined) body[field] = value;

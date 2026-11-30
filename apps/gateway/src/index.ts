@@ -1,16 +1,14 @@
 import { modelRequestParameters, type ModelParameters } from '@worklite/contracts';
 import { type Context, Hono } from 'hono';
 import { addProviderModels, createProvider, deleteProvider, getProvider, listProviders, providerView, requestLog, requestLogReplay, requestLogs, requestLogTimeline, requestStats, updateProvider } from './worklite/provider-registry.ts';
-import { codexAuthStatus, deleteCodexAccount, importCodexAccounts, refreshCodexAccount, startCodexLogin, updateCodexAccount } from './worklite/codex-auth.ts';
-import { codexAccountUsages, codexRateLimits, codexRequestHandler } from './worklite/codex-transport.ts';
 import { SYSTEM_ONE_TEST_INPUT, parseSystemOneTestOutput } from './worklite/systemone-test.ts';
 import { canReadRequestLogBodies } from './worklite/request-log-capture.ts';
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyOperation } from './worklite/unified-proxy.ts';
-import { codexBridgeAuthorized, magpieHealthy, removeMagpieProvider } from './magpie.ts';
+import { magpieHealthy, removeMagpieProvider } from './magpie.ts';
 import { discoverModels, relayModel } from './relay.ts';
 
 const app = new Hono();
-const operations = ['chat/completions', 'responses', 'messages', 'images/generations', 'systemone'] as const;
+const operations = ['chat/completions', 'responses', 'responses/compact', 'messages', 'images/generations', 'systemone'] as const;
 
 function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { return null; }
@@ -88,26 +86,6 @@ app.get('/worklite/request-logs/:requestLogId', (c) => {
   const log = requestLog(c.req.param('requestLogId'), canReadRequestLogBodies(c.req.header('Authorization')));
   return log ? c.json(log) : c.json({ message: 'Request log not found.' }, 404);
 });
-app.get('/worklite/codex/auth/status', (c) => c.json(codexAuthStatus()));
-app.get('/worklite/codex/rate-limits', async (c) => {
-  try { return c.json(await codexRateLimits()); } catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Codex rate limits are unavailable.' }, 502); }
-});
-app.get('/worklite/codex/accounts/usage', async (c) => {
-  try { return c.json(await codexAccountUsages()); } catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Codex account usage is unavailable.' }, 502); }
-});
-app.post('/worklite/codex/auth/login', (c) => c.json(startCodexLogin()));
-app.post('/worklite/codex/accounts/import', async (c) => {
-  try { return c.json(importCodexAccounts(await c.req.json())); } catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Codex account import failed.' }, 400); }
-});
-app.patch('/worklite/codex/accounts/:accountId', async (c) => {
-  const body = await c.req.json().catch(() => null) as { enabled?: unknown } | null;
-  if (typeof body?.enabled !== 'boolean') return c.json({ message: 'Enabled must be a boolean.' }, 400);
-  try { return c.json(updateCodexAccount(c.req.param('accountId'), body.enabled)); } catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Codex account update failed.' }, 404); }
-});
-app.post('/worklite/codex/accounts/:accountId/refresh', async (c) => {
-  try { return c.json(await refreshCodexAccount(c.req.param('accountId'))); } catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Codex token refresh failed.' }, 502); }
-});
-app.delete('/worklite/codex/accounts/:accountId', (c) => c.json(deleteCodexAccount(c.req.param('accountId'))));
 app.get('/worklite/providers/:providerId', async (c) => {
   const provider = await getProvider(c.req.param('providerId'));
   return provider ? c.json(providerView(provider)) : c.json({ message: 'Model provider not found.' }, 404);
@@ -185,13 +163,12 @@ app.post('/worklite/providers/:providerId/test', async (c) => {
   const requestLogId = `glog_${crypto.randomUUID()}`;
   const headers = new Headers({ 'content-type': 'application/json', 'x-worklite-surface': 'provider_test', 'x-worklite-log-id': requestLogId });
   const prompt = '你好';
-  const isCodex = provider.protocol === 'codex/responses';
   const isMessages = provider.protocol === 'anthropic/messages';
-  const isResponses = isCodex || provider.protocol === 'openai/responses';
+  const isResponses = provider.protocol === 'magpie/responses' || provider.protocol === 'openai/responses';
   const isSystemOne = provider.protocol === 'typesafe/systemone';
   const operation = isSystemOne ? 'systemone' : isMessages ? 'messages' : isResponses ? 'responses' : 'chat/completions';
   const body = isSystemOne ? SYSTEM_ONE_TEST_INPUT
-    : isCodex ? { input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }] }], store: false, stream: true }
+    : provider.protocol === 'magpie/responses' ? { input: prompt, store: false }
     : isMessages ? { max_tokens: 1024, messages: [{ role: 'user', content: prompt }] }
     : isResponses ? { input: prompt, max_output_tokens: 1024 }
     : { messages: [{ role: 'user', content: prompt }], max_tokens: 32 };
@@ -247,17 +224,12 @@ app.post('/worklite/discover-models', async (c) => {
   }
 });
 
-app.on(['GET', 'POST'], '/worklite/codex-upstream/*', async (c) => {
-  if (!codexBridgeAuthorized(c.req.header('authorization'))) return c.notFound();
-  return codexRequestHandler(c.req.raw, c.req.method === 'POST' ? await c.req.json() : undefined);
-});
-
-async function proxy(c: Context, operation: UnifiedProxyOperation | 'messages/count_tokens', providerId?: string): Promise<Response> {
+async function proxy(c: Context, operation: UnifiedProxyOperation | 'messages/count_tokens' | 'responses/compact', providerId?: string): Promise<Response> {
   const body = await c.req.json<Record<string, unknown>>().catch(() => null);
   if (!body || typeof body.model !== 'string') return c.json({ error: { message: 'A model is required.' } }, 400);
   const headers = new Headers(c.req.raw.headers);
   let model = body.model;
-  const protocolOperation = operation === 'messages/count_tokens' ? 'messages' : operation;
+  const protocolOperation = operation === 'messages/count_tokens' ? 'messages' : operation === 'responses/compact' ? 'responses' : operation;
   try {
     if (!providerId) {
       const selection = resolveUnifiedModel(model, protocolOperation, await listProviders());
@@ -290,22 +262,5 @@ for (const operation of operations) {
 }
 
 app.post('/v1/messages/count_tokens', (c) => proxy(c, 'messages/count_tokens'));
-
-app.post('/v1/responses/compact', async (c) => {
-  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-  if (!body) return c.json({ error: { message: 'A model is required.' } }, 400);
-  try {
-    const selection = resolveUnifiedModel(body.model, 'responses', await listProviders());
-    const provider = await getProvider(selection.providerId);
-    if (!provider) return c.notFound();
-    return relayModel({
-      provider, model: selection.modelId, operation: 'responses/compact', body,
-      headers: c.req.raw.headers, signal: c.req.raw.signal,
-    });
-  } catch (error) {
-    if (error instanceof UnifiedProxyError) return c.json({ error: { message: error.message } }, error.status);
-    throw error;
-  }
-});
 
 export default app;

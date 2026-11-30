@@ -26,7 +26,7 @@ export function protocolAcceptsImageInput(protocol: ModelProviderProtocol): bool
     case 'anthropic/messages':
     case 'openai/chat':
     case 'openai/responses':
-    case 'codex/responses':
+    case 'magpie/responses':
       return true;
     case 'typesafe/systemone':
       return false;

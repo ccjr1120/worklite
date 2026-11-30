@@ -157,7 +157,7 @@ Codex App Server 和 Claude Agent SDK 是内置 Agent 运行时，无需插件�
 
 Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求后会先中断当前轮并等待引擎收尾，再沿用同一 `executionId` 和 Codex thread / Claude session 继续；历史、部分回复和已有项目产出保留。Chat 中已派发的独立后台 Agent 不受改方向影响；要修改其任务，使用 `run_agent mode=continue` 指定原 `executionId`。显式停止优先于尚在等待收尾的新消息，停止后仍可按原执行继续。待回答的问题继续使用原回答入口。
 
-`codex/responses` Provider 反代与 Codex App Server / Claude Agent SDK 引擎运行时共存。Provider 页面可创建该协议，也可通过 Codex 账号池登录或导入 OAuth 账号；账号连接后会自动同步默认 `codex` Provider 及模型目录。反代转发 Responses、模型发现和图片生成，在上游边界把 `service_tier: "fast"` 转为 `priority`。拥有子 Agent 或能力工具的引擎 Agent 通过受限 MCP 获得委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
+Codex App Server 和 Claude Agent SDK 可使用各自的引擎运行时，也可通过 WorkLite Gateway 使用选定的模型。拥有子 Agent 或能力工具的引擎 Agent 通过受限 MCP 获得委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
 
 ### Antigravity Agent 运行时
 
@@ -222,4 +222,13 @@ curl -fsS -G 'http://127.0.0.1:23392/worklite/request-logs/replay' \
 
 模型网关由 WorkLite 启动并通过本机 HTTP 调用 Magpie。构建时下载并校验固定版本的 Magpie CLI。WorkLite 管理模型供应商、请求记录与用量归因。
 
-本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。真实 Codex/Claude 冒烟需配置对应凭据。
+### 使用 Magpie 订阅
+
+1. 在能够被 WorkLite Gateway 访问的 Magpie 实例中登录订阅账号，例如运行 `magpie accounts add codex`。在 Magpie 中启用需要参与路由的账号并配置调度。
+2. 在 Magpie 的 Gateway → Connect 复制 OpenAI Base URL 和网关密钥。默认 Base URL 是 `http://127.0.0.1:3425/v1`。
+3. 在 WorkLite 的「模型提供商」中新建或编辑提供商，选择 `magpie/responses`，填入该 Base URL 和密钥。点击「获取模型」，选择需要的模型并保存。保留 Magpie 返回的模型 ID，例如 `codex/gpt-5.5`。提供商名为 `magpie` 时，该模型在 WorkLite 中的完整 ID 为 `magpie/codex/gpt-5.5`。
+4. 在 Chat、Workflow 或 Codex 执行器中选用配置好的模型。WorkLite 将 Responses、上下文压缩和图片生成请求发给 Magpie，并记录 WorkLite 请求用量。登录、更新账号、查看订阅额度和故障切换都在 Magpie 中完成。
+
+从 WorkLite 的旧 Codex 账号池切换时，请在 Magpie 重新登录并更新 WorkLite 提供商和模型选择。
+
+本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。真实订阅调用需要已登录的 Magpie 实例。

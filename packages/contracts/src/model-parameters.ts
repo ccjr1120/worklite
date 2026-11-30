@@ -30,7 +30,7 @@ export function modelRequestParameters(protocol: string, value?: ModelParameters
   const parameters = validateModelParameters(value);
   const body = { ...parameters.requestBody };
   const anthropic = protocol === 'anthropic/messages';
-  const openai = protocol.startsWith('openai/') || protocol === 'codex/responses';
+  const openai = protocol.startsWith('openai/') || protocol === 'magpie/responses';
   if (parameters.reasoningEffort) {
     if (anthropic) {
       if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(parameters.reasoningEffort)) throw new Error('This reasoning effort is not supported by the Anthropic protocol.');
@@ -44,7 +44,7 @@ export function modelRequestParameters(protocol: string, value?: ModelParameters
     if (anthropic) {
       if (!['default', 'fast'].includes(parameters.serviceTier)) throw new Error('Anthropic speed must be default or fast.');
       body.speed = parameters.serviceTier === 'fast' ? 'fast' : 'standard';
-    } else if (openai) body.service_tier = protocol === 'codex/responses' && parameters.serviceTier === 'fast' ? 'priority' : parameters.serviceTier;
+    } else if (openai) body.service_tier = parameters.serviceTier;
     else throw new Error('Select service parameters in the protocol request JSON.');
   }
   return body;

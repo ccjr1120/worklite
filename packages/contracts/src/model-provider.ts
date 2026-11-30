@@ -1,6 +1,6 @@
 import type { ModelParameters } from './model-parameters.ts';
 
-export type ModelProviderProtocol = 'openai/chat' | 'openai/responses' | 'anthropic/messages' | 'codex/responses' | 'typesafe/systemone';
+export type ModelProviderProtocol = 'openai/chat' | 'openai/responses' | 'anthropic/messages' | 'magpie/responses' | 'typesafe/systemone';
 
 export type ModelProviderView = {
   id: string;

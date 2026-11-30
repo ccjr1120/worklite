@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { BadRequestException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import type { Request, Response } from 'express';
-import type { CodexAccountUsageSnapshot, CodexAuthStatus, CodexRateLimitSnapshot, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayRequestLogTimeline, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayModelList, GatewayStats, GatewayStatsQuery, GatewayStatus, GatewayView, SystemOneTestInput, SystemOneWorkflowOutput, SystemOneWorkflowRequest, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import type { CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayRequestLogTimeline, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayModelList, GatewayStats, GatewayStatsQuery, GatewayStatus, GatewayView, SystemOneTestInput, SystemOneWorkflowOutput, SystemOneWorkflowRequest, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 import { gatewayAttributionHeaders, type GatewayCorrelation } from '@worklite/model-gateway';
 import { agents, workspaces, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
@@ -49,7 +49,7 @@ const HOP_BY_HOP_HEADERS = new Set([
   'upgrade',
 ]);
 
-type GatewayProxyOperation = 'models' | 'chat/completions' | 'responses' | 'messages' | 'images/generations' | 'systemone';
+type GatewayProxyOperation = 'models' | 'chat/completions' | 'responses' | 'responses/compact' | 'messages' | 'images/generations' | 'systemone';
 
 function forwardedHeaders(headers: IncomingMessage['headers']): Record<string, string> {
   return Object.fromEntries(
@@ -69,20 +69,19 @@ function responseHeaders(headers: IncomingMessage['headers']): Record<string, st
   );
 }
 
-function protocolParts(protocol: ModelProviderProtocol): { adapter: 'openai' | 'anthropic' | 'codex' | 'typesafe'; operation: 'chat/completions' | 'responses' | 'messages' | 'systemone' } {
-  if (protocol === 'typesafe/systemone') return { adapter: 'typesafe', operation: 'systemone' };
-  if (protocol === 'anthropic/messages') return { adapter: 'anthropic', operation: 'messages' };
-  if (protocol === 'codex/responses') return { adapter: 'codex', operation: 'responses' };
-  if (protocol === 'openai/responses') return { adapter: 'openai', operation: 'responses' };
-  if (protocol === 'openai/chat') return { adapter: 'openai', operation: 'chat/completions' };
+function protocolOperation(protocol: ModelProviderProtocol): 'chat/completions' | 'responses' | 'messages' | 'systemone' {
+  if (protocol === 'typesafe/systemone') return 'systemone';
+  if (protocol === 'anthropic/messages') return 'messages';
+  if (protocol === 'magpie/responses' || protocol === 'openai/responses') return 'responses';
+  if (protocol === 'openai/chat') return 'chat/completions';
   throw new BadRequestException('Unsupported model provider protocol.');
 }
 
 function discoveryConfig(input: DiscoverModelProviderRequest) {
   const protocol = input.protocol;
-  if (protocol !== 'openai/chat' && protocol !== 'openai/responses' && protocol !== 'anthropic/messages' && protocol !== 'codex/responses') throw new BadRequestException('Unsupported model provider protocol.');
+  if (protocol !== 'openai/chat' && protocol !== 'openai/responses' && protocol !== 'anthropic/messages' && protocol !== 'magpie/responses') throw new BadRequestException('Unsupported model provider protocol.');
   const apiKey = input.apiKey?.trim() ?? '';
-  if (protocol !== 'codex/responses' && !apiKey) throw new BadRequestException('An API key is required to fetch models.');
+  if (!apiKey) throw new BadRequestException('An API key is required to fetch models.');
   const baseURL = input.baseURL?.trim();
   if (!baseURL) throw new BadRequestException('Base URL is required to fetch models.');
   if (input.headers !== undefined && (input.headers === null || typeof input.headers !== 'object' || Array.isArray(input.headers) || Object.values(input.headers).some((value) => typeof value !== 'string'))) {
@@ -187,46 +186,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   async requestLog(requestLogId: string): Promise<GatewayRequestLogDetail> {
     await this.ensureGatewayForDiscovery();
     return this.gatewayJson<GatewayRequestLogDetail>(`/worklite/request-logs/${encodeURIComponent(requestLogId)}`);
-  }
-
-  async codexAuthStatus(): Promise<CodexAuthStatus> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexAuthStatus>('/worklite/codex/auth/status');
-  }
-
-  async codexRateLimits(): Promise<CodexRateLimitSnapshot> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexRateLimitSnapshot>('/worklite/codex/rate-limits');
-  }
-
-  async codexAccountUsages(): Promise<CodexAccountUsageSnapshot> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexAccountUsageSnapshot>('/worklite/codex/accounts/usage');
-  }
-
-  async startCodexLogin(): Promise<{ authorizationUrl: string; sessionId: string }> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<{ authorizationUrl: string; sessionId: string }>('/worklite/codex/auth/login', { method: 'POST' });
-  }
-
-  async importCodexAccounts(input: unknown): Promise<CodexAuthStatus> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexAuthStatus>('/worklite/codex/accounts/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
-  }
-
-  async updateCodexAccount(accountId: string, enabled: boolean): Promise<CodexAuthStatus> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexAuthStatus>(`/worklite/codex/accounts/${encodeURIComponent(accountId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) });
-  }
-
-  async refreshCodexAccount(accountId: string): Promise<CodexAuthStatus> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexAuthStatus>(`/worklite/codex/accounts/${encodeURIComponent(accountId)}/refresh`, { method: 'POST' });
-  }
-
-  async deleteCodexAccount(accountId: string): Promise<CodexAuthStatus> {
-    await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<CodexAuthStatus>(`/worklite/codex/accounts/${encodeURIComponent(accountId)}`, { method: 'DELETE' });
   }
 
   async createProvider(input: CreateModelProviderRequest): Promise<ModelProviderView> {
@@ -342,12 +301,12 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     if (!model) throw new BadRequestException('Add at least one model id before using this provider.');
     if (selectedModel && !provider.models.includes(model)) throw new BadRequestException('The selected model is not configured for this provider.');
     const configuredProtocol = provider.protocol;
-    const { operation: configuredOperation } = protocolParts(configuredProtocol);
+    const configuredOperation = protocolOperation(configuredProtocol);
     // System One is forwarded verbatim and shares no operation with the chat
     // protocols, so it is matched exactly instead of through the general rules.
     const operationSupported = configuredProtocol === 'typesafe/systemone' || operation === 'systemone'
       ? configuredProtocol === 'typesafe/systemone' && operation === 'systemone'
-      : operation === 'models' || operation === configuredOperation || ((configuredProtocol === 'codex/responses' || configuredProtocol.startsWith('openai/')) && operation === 'images/generations');
+      : operation === 'models' || operation === configuredOperation || (operation === 'responses/compact' && configuredOperation === 'responses') || ((configuredProtocol === 'magpie/responses' || configuredProtocol.startsWith('openai/')) && operation === 'images/generations');
     if (!operationSupported) throw new BadRequestException(`Provider protocol ${configuredProtocol} does not support ${operation}.`);
     const bodyValue = selectedModel && request.body && typeof request.body === 'object' && !Array.isArray(request.body)
       ? { ...request.body, model }
@@ -407,7 +366,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     if (!providerName || !modelId) throw new BadRequestException('Image node requires a Provider/model id.');
     const provider = (await this.providers()).find((candidate) => candidate.name === providerName);
     if (!provider) throw new BadRequestException('Model provider not found.');
-    if (!(provider.protocol === 'codex/responses' || provider.protocol.startsWith('openai/')) || !provider.models.includes(modelId)) throw new BadRequestException('The Provider does not support this image model.');
+    if (!(provider.protocol === 'magpie/responses' || provider.protocol.startsWith('openai/')) || !provider.models.includes(modelId)) throw new BadRequestException('The Provider does not support this image model.');
 
     const payload = await this.gatewayJson<{ data?: unknown }>(
       '/worklite/proxy/images/generations',

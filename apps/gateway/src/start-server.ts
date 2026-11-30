@@ -1,7 +1,6 @@
 import { serve } from '@hono/node-server';
 import app from './index.ts';
 import { startMagpie, stopMagpie } from './magpie.ts';
-import { startCodexOAuthCallbackServer } from './worklite/codex-auth.ts';
 import { prepareGatewayDatabase, startGatewayDatabaseMaintenance, stopGatewayDatabaseMaintenance } from './worklite/provider-registry.ts';
 
 const port = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
@@ -25,7 +24,6 @@ try {
   await startMagpie(() => void stop(1));
   if (!stopping) {
     startGatewayDatabaseMaintenance();
-    startCodexOAuthCallbackServer();
     server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port });
     server.once('error', (error) => {
       console.error(error.message);

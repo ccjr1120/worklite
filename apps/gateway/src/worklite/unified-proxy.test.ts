@@ -1,7 +1,7 @@
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyProvider } from './unified-proxy';
 
 const providers: UnifiedProxyProvider[] = [
-  { id: 'p_codex', name: 'codex', protocol: 'codex/responses', models: ['gpt-test', 'gpt-image-2'] },
+  { id: 'p_codex', name: 'codex', protocol: 'magpie/responses', models: ['gpt-test', 'gpt-image-2'] },
   { id: 'p_anthropic', name: 'anthropic-main', protocol: 'anthropic/messages', models: ['claude-sonnet-4-5'] },
   { id: 'p_openai', name: 'openai', protocol: 'openai/responses', models: ['gpt-5.1'] },
   { id: 'p_systemone', name: 'typesafe', protocol: 'typesafe/systemone', models: ['system-one-v2'] },

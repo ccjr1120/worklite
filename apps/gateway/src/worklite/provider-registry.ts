@@ -1,16 +1,17 @@
-import { codexAuthStatus } from './codex-auth.ts';
-import { codexModels } from './codex-transport.ts';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import BetterSqlite3 from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { requestBodyCaptureEnabled, requestLogBodyLimit, requestSectionBytes } from './request-log-capture.ts';
 import { freshPromptTokens, type InputTokenSemantics } from './token-usage.ts';
 import { isStatsGroupBy, UNATTRIBUTED_SURFACE, type GatewayAttribution, type GatewayStatsGroupBy, type GatewaySurface } from './attribution.ts';
 
-export type GatewayProviderProtocol = 'openai/chat' | 'openai/responses' | 'anthropic/messages' | 'codex/responses' | 'typesafe/systemone';
+export type GatewayProviderProtocol = 'openai/chat' | 'openai/responses' | 'anthropic/messages' | 'magpie/responses' | 'typesafe/systemone';
 
 export type GatewayProvider = {
   id: string;
@@ -141,16 +142,9 @@ type ProviderRow = {
   updated_at: number | string | null;
 };
 
-const VALID_PROTOCOLS: GatewayProviderProtocol[] = ['openai/chat', 'openai/responses', 'anthropic/messages', 'codex/responses', 'typesafe/systemone'];
+const VALID_PROTOCOLS: GatewayProviderProtocol[] = ['openai/chat', 'openai/responses', 'anthropic/messages', 'magpie/responses', 'typesafe/systemone'];
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
 let database: BetterSqlite3.Database | null = null;
-
-const CODEX_PROVIDER_ID = 'codex-provider';
-const CODEX_PROVIDER_NAME = 'codex';
-const CODEX_PROVIDER_BASE_URL = 'https://chatgpt.com/backend-api/codex';
-const CODEX_IMAGE_MODEL_ID = 'gpt-image-2';
-let codexSyncPromise: Promise<void> | null = null;
-let codexSyncedAt = 0;
 
 function databasePath(): string {
   const configured = process.env.WORKLITE_GATEWAY_DB_PATH?.trim();
@@ -277,7 +271,9 @@ const WAL_SIZE_LIMIT_BYTES = configuredBound('SQLITE_WAL_SIZE_LIMIT_MEGABYTES', 
 const MAINTENANCE_INTERVAL_MS = configuredBound('SQLITE_MAINTENANCE_INTERVAL_MINUTES', 15) * 60_000;
 const MAINTENANCE_CATCH_UP_INTERVAL_MS = configuredBound('SQLITE_MAINTENANCE_CATCH_UP_SECONDS', 5) * 1000;
 
-export function prepareGatewayDatabase(): void { getDatabase(); }
+export function prepareGatewayDatabase(): void {
+  migrate(drizzle(getDatabase()), { migrationsFolder: fileURLToPath(new URL('../../drizzle', import.meta.url)) });
+}
 let maintenanceTimer: ReturnType<typeof setTimeout> | null = null;
 let maintenanceWorker: Worker | null = null;
 let maintenanceStopped = true;
@@ -395,9 +391,7 @@ function maskSecret(value: string): string {
 
 function configured(provider: GatewayProvider): boolean {
   if (!VALID_PROTOCOLS.includes(provider.protocol)) return false;
-  return provider.protocol === 'codex/responses'
-    ? codexAuthStatus().status === 'connected'
-    : Boolean(provider.apiKey);
+  return Boolean(provider.apiKey);
 }
 
 function view(provider: GatewayProvider): GatewayProviderView {
@@ -449,68 +443,27 @@ function validateInput(input: unknown, partial = false): Partial<GatewayProvider
   return result;
 }
 
+function validateProvider(provider: GatewayProvider): void {
+  if (!VALID_PROTOCOLS.includes(provider.protocol)) throw new Error('Unsupported model provider protocol.');
+  if (provider.protocol === 'magpie/responses' && !new URL(providerBaseURL(provider)).pathname.endsWith('/v1')) {
+    throw new Error('The Magpie gateway base URL must end in /v1.');
+  }
+}
+
 function rows(): GatewayProvider[] {
   const records = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id <> ? ORDER BY name').all(GATEWAY_PROVIDER_ID) as ProviderRow[];
-  const codexConfigured = codexAuthStatus().status === 'connected';
-  return records.map(providerFromRow).filter((provider) => !isAutomaticCodexProvider(provider) || codexConfigured);
-}
-
-function isAutomaticCodexProvider(provider: Pick<GatewayProvider, 'id' | 'name' | 'protocol'>): boolean {
-  return provider.id === CODEX_PROVIDER_ID || (provider.name === CODEX_PROVIDER_NAME && provider.protocol === 'codex/responses');
-}
-
-async function syncCodexProvider(): Promise<void> {
-  if (codexAuthStatus().status !== 'connected') return;
-  if (codexSyncPromise) return codexSyncPromise;
-  if (Date.now() - codexSyncedAt < 30_000) return;
-  codexSyncPromise = (async () => {
-    const database = getDatabase();
-    const row = database.prepare("SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id = ? OR (name = ? AND protocol = 'codex/responses') ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1").get(CODEX_PROVIDER_ID, CODEX_PROVIDER_NAME, CODEX_PROVIDER_ID) as ProviderRow | undefined;
-    const current = row ? providerFromRow(row) : undefined;
-    if (!current && database.prepare('SELECT 1 FROM gateway_providers WHERE name = ?').get(CODEX_PROVIDER_NAME)) {
-      codexSyncedAt = Date.now();
-      return;
-    }
-    let models = [...new Set([...current?.models ?? [], CODEX_IMAGE_MODEL_ID])];
-    try {
-      const response = await codexModels(new Request('http://127.0.0.1/v1/models'));
-      if (response.ok) {
-        const payload = await response.json() as { data?: unknown };
-        if (Array.isArray(payload.data)) {
-          models = [...new Set(payload.data.flatMap((item) => {
-            if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
-            const id = (item as Record<string, unknown>).id;
-            return typeof id === 'string' && id.trim() ? [id.trim()] : [];
-          }))];
-          models = [...new Set([...models, CODEX_IMAGE_MODEL_ID])];
-        }
-      }
-    } catch {
-      // Keep the last known model catalog when the Codex endpoint is unavailable.
-    }
-    const id = current?.id ?? CODEX_PROVIDER_ID;
-    const baseURL = process.env.CODEX_UPSTREAM_URL?.trim() || CODEX_PROVIDER_BASE_URL;
-    const values: GatewayProvider = { id, name: CODEX_PROVIDER_NAME, protocol: 'codex/responses', baseURL, apiKey: '', models, updatedAt: new Date().toISOString() };
-    if (current) {
-      database.prepare('UPDATE gateway_providers SET name = ?, base_url = ?, protocol = ?, status = ?, masked_key = ?, models = ?, api_key = NULL, headers = NULL, updated_at = ? WHERE id = ?').run(values.name, values.baseURL, values.protocol, 'connected', '', JSON.stringify(values.models), Date.now(), id);
-    } else {
-      database.prepare('INSERT INTO gateway_providers (id, name, base_url, protocol, status, masked_key, models, api_key, headers, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)').run(values.id, values.name, values.baseURL, values.protocol, 'connected', '', JSON.stringify(values.models), Date.now());
-    }
-    codexSyncedAt = Date.now();
-  })().finally(() => { codexSyncPromise = null; });
-  return codexSyncPromise;
+  return records.map(providerFromRow);
 }
 
 export async function listProviders(): Promise<GatewayProviderView[]> {
-  await syncCodexProvider();
   return rows().map(view);
 }
 
 export async function createProvider(input: unknown): Promise<GatewayProviderView> {
   const values = validateInput(input);
-  const provider: GatewayProvider = { id: `prov_${randomUUID()}`, name: values.name!, protocol: values.protocol!, baseURL: values.baseURL!, apiKey: values.protocol === 'codex/responses' ? '' : values.apiKey ?? '', models: values.models ?? [], ...(values.headers ? { headers: values.headers } : {}), updatedAt: new Date().toISOString() };
-  if (provider.name === CODEX_PROVIDER_NAME) throw new Error('The codex Provider is managed automatically by the Gateway.');
+  const provider: GatewayProvider = { id: `prov_${randomUUID()}`, name: values.name!, protocol: values.protocol!, baseURL: values.baseURL!, apiKey: values.apiKey ?? '', models: values.models ?? [], ...(values.headers ? { headers: values.headers } : {}), updatedAt: new Date().toISOString() };
   const db = getDatabase();
+  validateProvider(provider);
   if (rows().some((candidate) => candidate.name === provider.name)) throw new Error('A provider with this name already exists.');
   db.prepare('INSERT INTO gateway_providers (id, name, base_url, protocol, status, masked_key, models, api_key, headers, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(provider.id, provider.name, provider.baseURL, provider.protocol, configured(provider) ? 'connected' : 'unconfigured', provider.apiKey ? maskSecret(provider.apiKey) : '', JSON.stringify(provider.models), provider.apiKey ? encryptSecret(provider.apiKey) : null, provider.headers ? encryptSecret(JSON.stringify(provider.headers)) : null, Date.now());
   return view(provider);
@@ -519,12 +472,11 @@ export async function createProvider(input: unknown): Promise<GatewayProviderVie
 export async function updateProvider(id: string, input: unknown): Promise<GatewayProviderView> {
   const current = await getProvider(id);
   if (!current) throw new Error('Model provider not found.');
-  if (isAutomaticCodexProvider(current)) throw new Error('The codex Provider is managed automatically by the Gateway.');
   const values = validateInput(input, true);
-  if (values.name === CODEX_PROVIDER_NAME) throw new Error('The codex Provider is managed automatically by the Gateway.');
   if (values.name && rows().some((provider) => provider.id !== id && provider.name === values.name)) throw new Error('A provider with this name already exists.');
   const provider: GatewayProvider = { ...current, ...values, updatedAt: new Date().toISOString() };
-  const apiKey = provider.protocol === 'codex/responses' ? '' : values.apiKey === undefined ? current.apiKey : provider.apiKey;
+  validateProvider(provider);
+  const apiKey = provider.apiKey;
   const headers = values.headers === undefined ? current.headers : provider.headers;
   getDatabase().prepare('UPDATE gateway_providers SET name = ?, base_url = ?, protocol = ?, status = ?, masked_key = ?, models = ?, api_key = ?, headers = ?, updated_at = ? WHERE id = ?').run(provider.name, provider.baseURL, provider.protocol, configured({ ...provider, apiKey, ...(headers ? { headers } : {}) }) ? 'connected' : 'unconfigured', apiKey ? maskSecret(apiKey) : '', JSON.stringify(provider.models), apiKey ? encryptSecret(apiKey) : null, headers ? encryptSecret(JSON.stringify(headers)) : null, Date.now(), id);
   return view({ ...provider, apiKey, ...(headers ? { headers } : {}) });
@@ -545,7 +497,6 @@ export function addProviderModels(id: string, input: unknown): { providerId: str
     const row = database.prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id = ?').get(id) as ProviderRow | undefined;
     if (!row) throw new Error('Model provider not found.');
     const current = providerFromRow(row);
-    if (isAutomaticCodexProvider(current)) throw new Error('The codex Provider is managed automatically by the Gateway.');
     const models = [...new Set([...current.models, ...additions])];
     database.prepare('UPDATE gateway_providers SET models = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(models), Date.now(), id);
     return { providerId: current.id, models };
@@ -554,9 +505,6 @@ export function addProviderModels(id: string, input: unknown): { providerId: str
 }
 
 export async function deleteProvider(id: string): Promise<void> {
-  const row = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id = ?').get(id) as ProviderRow | undefined;
-  const current = row ? providerFromRow(row) : undefined;
-  if (current && isAutomaticCodexProvider(current)) throw new Error('The codex Provider is managed automatically by the Gateway.');
   const result = getDatabase().prepare('DELETE FROM gateway_providers WHERE id = ? AND id <> ?').run(id, GATEWAY_PROVIDER_ID);
   if (result.changes === 0) throw new Error('Model provider not found.');
 }
@@ -564,9 +512,7 @@ export async function deleteProvider(id: string): Promise<void> {
 export async function getProvider(id: string): Promise<GatewayProvider | undefined> {
   if (id === GATEWAY_PROVIDER_ID) return undefined;
   const row = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id = ?').get(id) as ProviderRow | undefined;
-  if (!row) return undefined;
-  const provider = providerFromRow(row);
-  return isAutomaticCodexProvider(provider) && codexAuthStatus().status !== 'connected' ? undefined : provider;
+  return row ? providerFromRow(row) : undefined;
 }
 
 export function providerView(provider: GatewayProvider): GatewayProviderView {

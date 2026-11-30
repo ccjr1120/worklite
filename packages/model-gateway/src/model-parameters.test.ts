@@ -19,14 +19,14 @@ async function step(candidate: ModelCandidate) {
 }
 
 describe('parameters selected at each model use site', () => {
-  it.each(['openai', 'codex'] as const)('sends Responses effort and fast for %s without changing another invocation', async (adapter) => {
+  it('sends Responses effort and fast without changing another invocation', async () => {
     const bodies = capture();
-    const provider = { id: 'shared', adapter, operation: 'responses' as const, apiKey: 'key' };
+    const provider = { id: 'shared', adapter: 'openai' as const, operation: 'responses' as const, apiKey: 'key' };
     await step({ provider, model: 'model', modelParameters: parameters });
     const count = bodies.length;
     expect(count).toBeGreaterThan(0);
-    expect(bodies[0]).toMatchObject({ model: 'model', reasoning: { effort: 'high' }, service_tier: adapter === 'codex' ? 'priority' : 'fast', temperature: 0.2 });
-    if (adapter === 'codex') expect(bodies[0]).toMatchObject({ store: false, include: ['reasoning.encrypted_content'] });
+    expect(bodies[0]).toMatchObject({ model: 'model', reasoning: { effort: 'high' }, service_tier: 'fast', temperature: 0.2 });
+    expect(bodies[0]).toMatchObject({ store: false, include: ['reasoning.encrypted_content'] });
     await step({ provider, model: 'model' });
     expect(bodies[count]).not.toHaveProperty('service_tier');
     expect(bodies[count]).not.toHaveProperty('reasoning');

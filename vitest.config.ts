@@ -27,7 +27,6 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'gateway',
-          env: { CODEX_OAUTH_CALLBACK_ENABLED: 'false' },
           environment: 'node',
           globals: true,
           include: ['apps/gateway/src/**/*.test.ts'],

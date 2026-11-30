@@ -39,10 +39,6 @@ type ModelProvidersSearch = {
   provider?: string;
 };
 
-function isBuiltInCodexProvider(provider: ModelProviderView): boolean {
-  return provider.name === 'codex' && provider.protocol === 'codex/responses';
-}
-
 export const Route = createFileRoute('/model-providers')({
   validateSearch: (search: Record<string, unknown>): ModelProvidersSearch => ({
     provider: typeof search.provider === 'string' && search.provider.trim() ? search.provider.trim() : undefined,
@@ -325,7 +321,7 @@ function ModelProvidersPage() {
       setProtocolError(t('providers.protocolRequired'));
       return;
     }
-    if (selectedProtocol !== 'codex/responses' && !apiKey.trim()) {
+    if (!apiKey.trim()) {
       setModelsError(t('providers.modelsApiKeyRequired'));
       return;
     }
@@ -418,9 +414,6 @@ function ModelProvidersPage() {
       />
       <div className="my-4 flex flex-wrap gap-2">
         <Button asChild variant="secondary">
-          <Link to="/model-providers/codex">{t('providers.codexPool.title')}</Link>
-        </Button>
-        <Button asChild variant="secondary">
           <Link to="/model-providers/claude-code">{t('providers.localClaudeProxy.title')}</Link>
         </Button>
       </div>
@@ -463,16 +456,16 @@ function ModelProvidersPage() {
                     </Button>
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <Button variant="ghost" size="icon-compact" aria-label={t('providers.edit')} onClick={() => isBuiltInCodexProvider(provider) ? void navigate({ to: '/model-providers/codex' }) : openEdit(provider)}><Pencil /></Button>
+                        <Button variant="ghost" size="icon-compact" aria-label={t('providers.edit')} onClick={() => openEdit(provider)}><Pencil /></Button>
                       </TooltipTrigger>
                       <TooltipContent>{t('providers.edit')}</TooltipContent>
                     </Tooltip>
-                    {isBuiltInCodexProvider(provider) ? null : <Tooltip>
+                    <Tooltip>
                       <TooltipTrigger asChild>
                         <Button variant="ghost" size="icon-compact" aria-label={t('providers.delete')} onClick={() => { setDeleteError(''); setDeleteProvider(provider); }}><Trash2 /></Button>
                       </TooltipTrigger>
                       <TooltipContent>{t('providers.delete')}</TooltipContent>
-                    </Tooltip>}
+                    </Tooltip>
                   </div>
                 </CollectionRow>
               ))}
@@ -489,7 +482,7 @@ function ModelProvidersPage() {
                 <DialogTitle>{providerActivity?.provider.name}</DialogTitle>
                 <DialogDescription>{providerActivity?.provider.protocol} · {t('providers.activity.last24h')}</DialogDescription>
               </div>
-              {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}<Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); if (isBuiltInCodexProvider(provider)) void navigate({ to: '/model-providers/codex' }); else openEdit(provider); }}><Pencil className="size-4" aria-hidden="true" />{t('providers.edit')}</Button></div> : null}
+              {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}<Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); openEdit(provider); }}><Pencil className="size-4" aria-hidden="true" />{t('providers.edit')}</Button></div> : null}
             </div>
           </DialogHeader>
           {providerActivity ? <>
@@ -548,7 +541,7 @@ function ModelProvidersPage() {
                 <SelectItem value="openai/responses">openai/responses</SelectItem>
                 <SelectItem value="anthropic/messages">anthropic/messages</SelectItem>
                 <SelectItem value="typesafe/systemone">typesafe/systemone</SelectItem>
-                <SelectItem value="codex/responses">codex/responses</SelectItem>
+                <SelectItem value="magpie/responses">magpie/responses</SelectItem>
               </SelectContent>
             </Select>
           </Field>

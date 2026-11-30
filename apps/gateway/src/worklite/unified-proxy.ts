@@ -33,7 +33,7 @@ export function resolveUnifiedModel(model: unknown, operation: UnifiedProxyOpera
     ? operation === 'systemone'
     : provider.protocol === 'anthropic/messages'
       ? operation === 'messages'
-        : provider.protocol === 'codex/responses' || provider.protocol === 'openai/responses'
+        : provider.protocol === 'magpie/responses' || provider.protocol === 'openai/responses'
           ? operation === 'responses' || operation === 'images/generations'
           : provider.protocol === 'openai/chat'
             ? operation === 'chat/completions' || operation === 'images/generations'

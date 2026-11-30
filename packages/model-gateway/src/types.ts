@@ -13,7 +13,7 @@ export type ModelProviderConfig =
     }
   | {
       id: string;
-      adapter: 'openai' | 'codex';
+      adapter: 'openai';
       apiKey: string;
       baseURL?: string;
       headers?: Readonly<Record<string, string>>;
