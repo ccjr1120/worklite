@@ -25,11 +25,15 @@ if (provider === 'agy' && args.includes('--version')) {
 }
 
 if (provider === 'agy' && args.includes('/usage')) {
-  const credentials = join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  const profile = join(process.env.HOME, '.gemini', 'antigravity-cli');
+  const credentials = join(profile, 'antigravity-oauth-token');
   if (!isolatedAgy || !args.includes('--sandbox') || !existsSync(credentials)) process.exit(13);
+  const usagePath = join(profile, 'fixture-usage');
+  const usage = existsSync(usagePath) ? readFileSync(usagePath, 'utf8') : '';
+  await new Promise((resolve) => setTimeout(resolve, 50));
   console.log(JSON.stringify({ status: 'SUCCESS', num_turns: 0, conversation_id: '', command: {
-    name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets: [
-      { window: 'weekly', remaining_fraction: 0.72, reset_time: '2030-01-01T00:00:00Z' },
+    name: 'usage', data: { groups: usage === 'empty' ? [] : [{ name: 'Gemini Models', buckets: [
+      { window: 'weekly', remaining_fraction: usage === 'recovered' ? 0.52 : 0.72, reset_time: '2030-01-01T00:00:00Z' },
     ] }] },
   } }));
   process.exit(0);

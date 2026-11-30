@@ -147,6 +147,7 @@
       "resetCreditsUnavailable": "暂无数据",
       "resetCreditCount": "{{count}} 张",
       "nextResetExpiry": "最近到期",
+      "nextResetExpiryDays": "{{count}} 天内",
       "remove": "移除",
       "removeAccount": "移除 {{account}}",
       "removeTitle": "移除 {{account}}？",

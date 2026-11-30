@@ -43,6 +43,10 @@ function post(path: string, body: unknown) {
     body: JSON.stringify(body) });
 }
 
+async function listAccounts(): Promise<SubscriptionAccount[]> {
+  return (await app.request(`${prefix}/accounts`)).json() as Promise<SubscriptionAccount[]>;
+}
+
 async function signInState(id: string) {
   return (await app.request(`${prefix}/sign-in/${id}`)).json() as Promise<SubscriptionSignIn>;
 }
@@ -81,7 +85,8 @@ it('connects the two official CLIs through isolated native sign-ins and lists th
   expect((await post(`${prefix}/sign-in/${agy.id}/complete`, { value: agyCallback.href })).status).toBe(204);
   await vi.waitFor(async () => expect(await signInState(agy.id)).toMatchObject({ state: 'done' }), { timeout: 5_000 });
 
-  const accounts = await (await app.request(`${prefix}/accounts`)).json() as SubscriptionAccount[];
+  const [accounts, parallelAccounts] = await Promise.all([listAccounts(), listAccounts()]);
+  expect(parallelAccounts).toEqual(accounts);
   expect(accounts).toEqual(expect.arrayContaining([
     { id: codex.id, provider: 'codex', label: 'codex@example.invalid', enabled: true, quota: [{ name: '5h', remaining: 86 }], resetCredits },
     { id: agy.id, provider: 'antigravity', label: 'agy@example.invalid', enabled: true,
@@ -102,6 +107,25 @@ it('connects the two official CLIs through isolated native sign-ins and lists th
   expect(reserved.status).toBe(400);
   expect(await reserved.json()).toMatchObject({ message: 'The subscription provider is managed by WorkLite.' });
 }, 12_000);
+
+it('keeps Antigravity quota through an empty response and retries the read', async () => {
+  const usage = join(subscriptionDirectory(agyId), 'auth', 'antigravity-acp', 'fixture-usage');
+  const initialTime = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(initialTime + 61_000);
+  try {
+    writeFileSync(usage, 'empty');
+    const stale = (await listAccounts()).find(({ id }) => id === agyId);
+    expect(stale?.quota[0]?.remaining).toBe(72);
+
+    writeFileSync(usage, 'recovered');
+    clock.mockReturnValue(initialTime + 72_000);
+    const refreshed = (await listAccounts()).find(({ id }) => id === agyId);
+    expect(refreshed?.quota[0]?.remaining).toBe(52);
+  } finally {
+    clock.mockRestore();
+    rmSync(usage, { force: true });
+  }
+});
 
 it('reports an Antigravity sign-in that exits without saving credentials', async () => {
   const attempt = await (await post(`${prefix}/sign-in`, { provider: 'antigravity' })).json() as SubscriptionSignIn;

@@ -117,9 +117,9 @@ export async function readAgyQuotas(profile: string): Promise<SubscriptionAccoun
     await mkdir(gemini, { mode: 0o700 });
     await symlink(appData, join(gemini, 'antigravity-cli'), 'junction');
     const usage = execFileAsync(executable, [
-      '-p', '/usage', '--output-format', 'json', '--print-timeout', '8s', '--sandbox', '--log-file', join(directory, 'usage.log'),
+      '-p', '/usage', '--output-format', 'json', '--print-timeout', '15s', '--sandbox', '--log-file', join(directory, 'usage.log'),
     ], {
-      cwd: directory, timeout: 10_000, maxBuffer: 256_000, killSignal: 'SIGKILL',
+      cwd: directory, timeout: 18_000, maxBuffer: 256_000, killSignal: 'SIGKILL',
       env: { ...agyEnvironment(gemini), HOME: directory, USERPROFILE: directory, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
     });
     usage.child.stdin?.end();

@@ -26,8 +26,10 @@ type SignIn = {
 type AccountDetails = Pick<SubscriptionProfile, 'label' | 'identity' | 'models' | 'quota' | 'resetCredits'>;
 const signIns = new Map<string, SignIn>();
 const registering = new Set<string>();
+const usageRefreshes = new Map<string, Promise<void>>();
 const SIGN_IN_TIMEOUT = 10 * 60_000;
 const USAGE_REFRESH_INTERVAL = 60_000;
+const USAGE_RETRY_INTERVAL = 10_000;
 const USAGE_REFRESH_TIMEOUT = 5_000;
 let codexBrowserSignInActive = false;
 
@@ -46,22 +48,36 @@ async function readCodexUsage(directory: string): Promise<Pick<SubscriptionAccou
   }
 }
 
-async function refreshSubscriptionUsage(id: string): Promise<void> {
-  const checkedAt = Date.now();
-  if (checkedAt - (subscriptionUsage(id)?.checkedAt ?? 0) < USAGE_REFRESH_INTERVAL) return;
-  const release = claimSubscription(id);
-  if (!release) return;
+async function loadSubscriptionUsage(id: string): Promise<void> {
   try {
     const account = await readSubscriptionProfile(id);
     if (!account?.enabled) return;
     const directory = subscriptionDirectory(id);
-    const usage = account.provider === 'codex'
+    const usage: Pick<SubscriptionAccount, 'quota' | 'resetCredits'> = account.provider === 'codex'
       ? await readCodexUsage(directory)
       : { quota: await readAgyQuotas(join(directory, 'auth')) };
-    updateSubscriptionUsage(id, { ...usage, checkedAt });
+    if (usage.quota.length || usage.resetCredits) {
+      updateSubscriptionUsage(id, { ...usage, refreshAfter: Date.now() + USAGE_REFRESH_INTERVAL });
+      return;
+    }
   } catch {
-    updateSubscriptionUsage(id, { checkedAt });
+    // Keep the last successful usage snapshot when the CLI read fails.
+  }
+  updateSubscriptionUsage(id, { refreshAfter: Date.now() + USAGE_RETRY_INTERVAL });
+}
+
+async function refreshSubscriptionUsage(id: string): Promise<void> {
+  const pending = usageRefreshes.get(id);
+  if (pending) return pending;
+  if (Date.now() < (subscriptionUsage(id)?.refreshAfter ?? 0)) return;
+  const release = claimSubscription(id);
+  if (!release) return;
+  const refresh = loadSubscriptionUsage(id);
+  usageRefreshes.set(id, refresh);
+  try {
+    await refresh;
   } finally {
+    usageRefreshes.delete(id);
     release();
   }
 }
@@ -254,7 +270,9 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider): Pro
       signal.throwIfAborted();
       await writeSubscriptionProfile({ ...account, id, provider, enabled: true, createdAt: Date.now() });
       signal.throwIfAborted();
-      if (provider === 'codex' && (resetCredits || account.quota.length)) updateSubscriptionUsage(id, { checkedAt: Date.now(), resetCredits });
+      if (provider === 'codex' && (resetCredits || account.quota.length)) {
+        updateSubscriptionUsage(id, { refreshAfter: Date.now() + USAGE_REFRESH_INTERVAL, resetCredits });
+      }
       signIn.view = { id, state: 'done' };
     } finally {
       registering.delete(key);

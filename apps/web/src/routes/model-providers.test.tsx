@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
@@ -196,7 +196,7 @@ describe('model providers page', () => {
   });
 
   it('shows quota bars and the Codex reset credit count with the next expiration', async () => {
-    const expiresAt = '2030-01-01T00:00:00.000Z';
+    const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1_000).toISOString();
     subscriptionAccounts.mockResolvedValueOnce([
       { id: 'codex-fixture', provider: 'codex', label: 'codex@example.test', enabled: true,
         quota: [{ name: '5h', remaining: 86 }, { name: 'Week', remaining: 24.5 }],
@@ -211,8 +211,27 @@ describe('model providers page', () => {
     expect(codex.getByRole('progressbar', { name: '每周剩余' })).toHaveAttribute('aria-valuenow', '24.5');
     expect(codex.getByText('3 张')).toBeVisible();
     expect(codex.getByText('最近到期')).toBeVisible();
-    expect(codex.getByText(/2030/)).toHaveAttribute('datetime', expiresAt);
+    expect(codex.getByText('1 天内')).toHaveAttribute('datetime', expiresAt);
+    expect(codex.queryByText(/\d{4}年/)).not.toBeInTheDocument();
     expect(antigravity.getByRole('progressbar', { name: 'Gemini Models · 每周剩余' })).toHaveAttribute('aria-valuenow', '72');
+  });
+
+  it('reloads the Antigravity quota when the first account listing has no usage', async () => {
+    const account: SubscriptionAccount = { id: 'agy-fixture', provider: 'antigravity', label: 'agy@example.test', enabled: true, quota: [] };
+    subscriptionAccounts.mockResolvedValueOnce([account]).mockResolvedValueOnce([
+      { ...account, quota: [{ name: 'Gemini Models · weekly', remaining: 72 }] },
+    ]);
+    vi.useFakeTimers();
+    try {
+      renderPage();
+      const antigravity = within(screen.getByRole('region', { name: 'Antigravity' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+      expect(antigravity.getByText('暂无额度数据')).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_005); });
+      expect(antigravity.getByRole('progressbar', { name: 'Gemini Models · 每周剩余' })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('submits an Antigravity code and updates the account switch from the server', async () => {
