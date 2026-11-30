@@ -1,5 +1,5 @@
 import type { LocalClaudeProxyModels } from '@worklite/contracts';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyEdits, modify, parse } from 'jsonc-parser';
@@ -131,5 +131,15 @@ describe('local Claude Code proxy', () => {
   it('refuses to route the isolated WorkLite Agent configuration', async () => {
     vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, '.worklite', 'claude'));
     await expect(service.apply(mapping)).rejects.toThrow('WorkLite Agent');
+  });
+
+  it('leaves the settings and backup untouched when the caller cancels during provider lookup', async () => {
+    const controller = new AbortController();
+    const applying = service.apply(mapping, controller.signal);
+    controller.abort();
+
+    await expect(applying).rejects.toMatchObject({ name: 'AbortError' });
+    expect(existsSync(settings)).toBe(false);
+    expect(existsSync(join(home, '.worklite', 'claude-proxy-backups'))).toBe(false);
   });
 });

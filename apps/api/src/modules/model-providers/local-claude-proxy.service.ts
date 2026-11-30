@@ -146,12 +146,13 @@ export class LocalClaudeProxyService {
     return { enabled, models: enabled ? configuredModels(routing.values) : null };
   }
 
-  async apply(selection: unknown): Promise<LocalClaudeProxyView> {
+  async apply(selection: unknown, signal?: AbortSignal): Promise<LocalClaudeProxyView> {
     const parsed = modelSelection.safeParse(selection);
     if (!parsed.success || !parsed.data.default) throw new BadRequestException('请选择 Claude Code 的默认模型及各档位映射。');
     const models = parsed.data;
     const defaultModel = parsed.data.default;
     const providers = await this.gateway.providers();
+    signal?.throwIfAborted();
     const available = new Set(providers
       .filter((provider) => provider.protocol === 'anthropic/messages' && provider.status === 'connected')
       .flatMap((provider) => provider.models.map((id) => `${provider.name}/${id}`)));

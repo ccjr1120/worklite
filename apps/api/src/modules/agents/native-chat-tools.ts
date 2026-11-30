@@ -16,7 +16,7 @@ const TOOL_SUMMARIES: Record<string, string> = {
 
 const CHAT_PLATFORM_MODULES = [
   { name: 'workspace', description: 'Inspect workspace resources and manage shared Skills and MCP servers.', packages: ['worklite-workspace', 'worklite-skills', 'worklite-mcp-servers'] },
-  { name: 'providers', description: 'Configure model providers and add or discover models.', packages: ['worklite-providers'] },
+  { name: 'providers', description: 'Configure model providers, discover models and manage the local Claude Code proxy.', packages: ['worklite-providers'] },
   { name: 'chat', description: 'Read or change Chat settings and manage conversations.', packages: ['worklite-chat'] },
   { name: 'projects', description: 'Find local projects and manage aliases.', packages: ['worklite-projects'] },
   { name: 'artifacts', description: 'Register existing local files and images.', packages: ['worklite-artifacts'] },
@@ -28,9 +28,9 @@ const CHAT_PLATFORM_MODULES = [
 
 type ChatToolSummary = Pick<GatewayToolDefinition, 'name' | 'description'>;
 
-export function chatPlatformToolModules(scripts: readonly { skillName: string; tool: GatewayToolDefinition }[]) {
+export function chatPlatformToolModules(operations: readonly { skillName: string; tool: GatewayToolDefinition }[]) {
   return CHAT_PLATFORM_MODULES.flatMap(({ name, description, packages }) => {
-    const tools = scripts.filter((script) => packages.includes(script.skillName)).map((script) => script.tool);
+    const tools = operations.filter(({ skillName }) => packages.includes(skillName)).map(({ tool }) => tool);
     return tools.length ? [{ name, description, tools }] : [];
   });
 }

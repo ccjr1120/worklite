@@ -377,7 +377,7 @@ export const skillFiles = sqliteTable('skill_files', {
 // resolves those immutable references after their Skills move into local roots.
 
 export type StoredAgentModelMessage =
-  | { role: 'user'; content: string; displayMessageId?: string }
+  | { role: 'user'; content: string; displayMessageId?: string; localChatClient?: boolean }
   | { role: 'assistant'; content: Array<{ type: 'text'; text: string } | { type: 'reasoning'; text: string; providerOptions?: Record<string, Record<string, unknown>> } | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }> }
   | { role: 'tool'; content: Array<{ type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'text' | 'error-text'; value: string } }> };
 
@@ -501,7 +501,7 @@ export const agentExecutions = sqliteTable('agent_executions', {
   usage: text('usage', { mode: 'json' }).$type<StoredAgentExecutionUsage>().notNull().default({}),
   /** First user message of the active turn; steering stays in the turn, a new turn replaces it. */
   turnUserMessageId: text('turn_user_message_id'),
-  queuedMessages: text('queued_messages', { mode: 'json' }).$type<Array<{ id: string; message: string; mode: 'steering' | 'follow_up'; createdAt: string }>>().notNull().default([]),
+  queuedMessages: text('queued_messages', { mode: 'json' }).$type<Array<{ id: string; message: string; mode: 'steering' | 'follow_up'; createdAt: string; localChatClient?: true }>>().notNull().default([]),
   projectDirectory: text('project_directory'),
   capabilitySnapshot: packedJson<StoredChatCapabilities | null>('capability_snapshot'),
   id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), status: text('status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>().notNull().default('running'), phase: text('phase').$type<'model' | 'skill' | 'recovery'>().notNull().default('model'), errorCode: text('error_code').$type<'provider' | 'provider_request' | 'invalid_request' | 'invalid_tool_request' | 'incomplete_tool_request' | 'missing_tool_results' | 'too_many_tool_calls' | 'skill' | 'mcp' | 'restarted' | 'internal'>(), modelMessages: text('model_messages', { mode: 'json' }).$type<StoredAgentModelMessage[]>().notNull().default([]), displayMessages: text('display_messages', { mode: 'json' }).$type<StoredAgentDisplayMessage[]>().notNull().default([]), pendingQuestion: text('pending_question', { mode: 'json' }).$type<StoredAgentPendingQuestion | null>(), contextDropped: integer('context_dropped').notNull().default(0), error: text('error'), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
