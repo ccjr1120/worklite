@@ -8,11 +8,7 @@ const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const isolatedAgy = process.env.AGY_ACP_FORCE_FILE_STORAGE === '1' && Boolean(process.env.SSH_CONNECTION);
 
-if (provider === 'codex') {
-  const config = join(process.env.CODEX_HOME, 'config.toml');
-  if (!args.includes('cli_auth_credentials_store="file"') ||
-    (existsSync(config) && readFileSync(config, 'utf8').includes('fixture_host_only'))) process.exit(10);
-}
+if (provider === 'codex' && !args.includes('cli_auth_credentials_store="file"')) process.exit(10);
 
 const lines = createInterface({ input: process.stdin });
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');

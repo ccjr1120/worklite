@@ -4,7 +4,7 @@ import { addProviderModels, createProvider, deleteProvider, getProvider, listPro
 import { SYSTEM_ONE_TEST_INPUT, parseSystemOneTestOutput } from './worklite/systemone-test.ts';
 import { canReadRequestLogBodies } from './worklite/request-log-capture.ts';
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyOperation } from './worklite/unified-proxy.ts';
-import { SubscriptionCliError } from './subscriptions/rpc.ts';
+import { jsonObject, SubscriptionCliError } from './subscriptions/rpc.ts';
 import { changeSubscription } from './subscriptions/store.ts';
 import { discoverModels, relayModel } from './relay.ts';
 import { cancelSubscriptionSignIn, completeSubscriptionSignIn, subscriptionAccounts, subscriptionSignIn, startSubscriptionSignIn } from './subscriptions/accounts.ts';
@@ -49,8 +49,9 @@ app.post('/worklite/subscriptions/accounts', (c) => subscriptionManagement(c, as
   await changeSubscription(body?.id, body?.action);
 }));
 app.post('/worklite/subscriptions/sign-in', (c) => subscriptionManagement(c, async () => {
-  const body = await c.req.json().catch(() => null);
-  return startSubscriptionSignIn(body?.provider, body?.method);
+  const body = jsonObject(await c.req.json().catch(() => null));
+  if (Object.keys(body).length !== 1) throw new SubscriptionCliError('Provide only the subscription provider.', 400);
+  return startSubscriptionSignIn(body.provider);
 }));
 app.get('/worklite/subscriptions/sign-in/:id', (c) => subscriptionManagement(c, () => subscriptionSignIn(c.req.param('id'))));
 app.post('/worklite/subscriptions/sign-in/:id/complete', (c) => subscriptionManagement(c, async () => {

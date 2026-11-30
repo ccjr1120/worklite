@@ -3,13 +3,13 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join } from 'node:path';
 import { SUBSCRIPTION_PROVIDERS, type SubscriptionAccount, type SubscriptionProvider } from '@worklite/contracts';
 import { gatewayDatabasePath } from '../worklite/data-path.ts';
+import { hasCodexCredentials } from './cli.ts';
 import { SubscriptionCliError } from './rpc.ts';
 
 export type SubscriptionProfile = SubscriptionAccount & {
   models: string[];
   identity: string;
   createdAt: number;
-  hostCli?: true;
 };
 
 const leased = new Set<string>();
@@ -31,11 +31,13 @@ export async function createSubscriptionProfile(): Promise<string> {
 }
 
 export async function readSubscriptionProfile(id: string): Promise<SubscriptionProfile | undefined> {
+  const directory = subscriptionDirectory(id);
   try {
-    const profile = JSON.parse(await readFile(join(subscriptionDirectory(id), 'account.json'), 'utf8')) as SubscriptionProfile;
+    const profile = JSON.parse(await readFile(join(directory, 'account.json'), 'utf8')) as SubscriptionProfile;
     if (profile.id !== id || !SUBSCRIPTION_PROVIDERS.includes(profile.provider)) {
       throw new SubscriptionCliError('The subscription account profile is invalid.', 503);
     }
+    if (profile.provider === 'codex' && !await hasCodexCredentials(join(directory, 'auth'))) return undefined;
     return { ...profile, quota: quotas.get(id) ?? profile.quota };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;

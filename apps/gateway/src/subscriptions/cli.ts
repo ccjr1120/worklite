@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { stat, symlink } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { SubscriptionAccount } from '@worklite/contracts';
-import { cliNotSignedIn, jsonObject, openSubscriptionCli, type JsonObject, SubscriptionCliError } from './rpc.ts';
+import { jsonObject, openSubscriptionCli, type JsonObject, SubscriptionCliError } from './rpc.ts';
 
 export const AGY_DATA_DIR = 'antigravity-acp';
 
@@ -20,16 +20,9 @@ export function codexArguments(): string[] {
   return ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'];
 }
 
-export async function linkCodexCredentials(profile: string): Promise<void> {
-  const credentials = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
-  const file = await stat(credentials).catch(() => undefined);
-  if (!file?.isFile()) throw cliNotSignedIn('Codex');
-
-  try {
-    await symlink(credentials, join(profile, 'auth.json'), 'file');
-  } catch {
-    throw new SubscriptionCliError('Could not link the Codex CLI sign-in. Connect Codex in WorkLite.', 409);
-  }
+export async function hasCodexCredentials(profile: string): Promise<boolean> {
+  const credentials = await lstat(join(profile, 'auth.json')).catch(() => undefined);
+  return credentials?.isFile() ?? false;
 }
 
 export function agyEnvironment(profile: string): NodeJS.ProcessEnv {
@@ -77,11 +70,11 @@ export async function initializeAgy(rpc: SubscriptionRpc): Promise<void> {
   if (initialized.protocolVersion !== 1) throw new SubscriptionCliError('Antigravity must support ACP protocol version 1.', 503);
 }
 
-export async function codexAccount(rpc: SubscriptionRpc, useHostCli: boolean): Promise<{ label: string; identity: string }> {
+export async function codexAccount(rpc: SubscriptionRpc): Promise<{ label: string; identity: string }> {
   const result = await rpc.call('account/read', { refreshToken: false });
   const account = jsonObject(result.account);
   if (account.type !== 'chatgpt' || typeof account.email !== 'string' || !account.email) {
-    throw useHostCli ? cliNotSignedIn('Codex') : new SubscriptionCliError('Codex did not identify the signed-in ChatGPT account.');
+    throw new SubscriptionCliError('Codex did not identify the signed-in ChatGPT account.');
   }
   const workspace = jsonObject(result.workspaceRouting).chatgptAccountId;
   return { label: account.email, identity: `${account.email.toLowerCase()}/${typeof workspace === 'string' ? workspace : ''}` };

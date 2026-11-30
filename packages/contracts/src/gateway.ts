@@ -282,8 +282,6 @@ export type ApiRequestLogStats = {
 export const SUBSCRIPTION_PROVIDERS = ['codex', 'antigravity'] as const;
 export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number];
 export type SubscriptionAction = 'enable' | 'disable' | 'remove';
-export type SubscriptionSignInMethod = 'authorize' | 'cli';
-export type SubscriptionSignInError = 'cliNotSignedIn';
 
 export type SubscriptionAccount = {
   id: string;
@@ -299,5 +297,4 @@ export type SubscriptionSignIn = {
   url?: string;
   paste?: 'code' | 'callback';
   error?: string;
-  errorCode?: SubscriptionSignInError;
 };

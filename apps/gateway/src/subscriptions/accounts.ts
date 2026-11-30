@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
-import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn, SubscriptionSignInMethod } from '@worklite/contracts';
+import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn } from '@worklite/contracts';
 import {
   AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels,
-  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, initializeAgy, initializeCodex, linkCodexCredentials,
+  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, hasCodexCredentials, initializeAgy, initializeCodex,
 } from './cli.ts';
 import { antigravityAuthorization, antigravityLoginResponse, codexAuthorization, forwardCodexCallback } from './oauth.ts';
 import { deferred, jsonObject, openSubscriptionCli, SubscriptionCliError, type JsonObject } from './rpc.ts';
@@ -30,8 +30,7 @@ export async function subscriptionAccounts(): Promise<SubscriptionAccount[]> {
   return (await subscriptionProfiles()).map(({ id, provider, label, enabled, quota }) => ({ id, provider, label, enabled, quota }));
 }
 
-async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHostCli: boolean): Promise<AccountDetails> {
-  if (useHostCli) await linkCodexCredentials(profile);
+async function codexSignIn(signIn: SignIn, profile: string, cwd: string): Promise<AccountDetails> {
   const completion = deferred<void>();
   void completion.promise.catch(() => undefined);
   let loginId: string | undefined;
@@ -56,21 +55,19 @@ async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHost
   try {
     signal.throwIfAborted();
     await initializeCodex(rpc);
-    if (!useHostCli) {
-      const started = await rpc.call('account/login/start', { type: 'chatgpt' });
-      const auth = codexAuthorization(started.authUrl);
-      if (started.type !== 'chatgpt' || typeof started.loginId !== 'string' || !auth) {
-        throw new SubscriptionCliError('Codex did not return a valid browser sign-in.');
-      }
-      loginId = started.loginId;
-      if (earlyCompletion) complete(earlyCompletion);
-      signIn.submit = (value) => forwardCodexCallback(auth, value, signal);
-      signIn.view = { ...signIn.view, url: auth.url, paste: 'callback' };
-      await completion.promise;
-      signal.throwIfAborted();
-      await access(join(profile, 'auth.json'));
+    const started = await rpc.call('account/login/start', { type: 'chatgpt' });
+    const auth = codexAuthorization(started.authUrl);
+    if (started.type !== 'chatgpt' || typeof started.loginId !== 'string' || !auth) {
+      throw new SubscriptionCliError('Codex did not return a valid browser sign-in.');
     }
-    const account = await codexAccount(rpc, useHostCli);
+    loginId = started.loginId;
+    if (earlyCompletion) complete(earlyCompletion);
+    signIn.submit = (value) => forwardCodexCallback(auth, value, signal);
+    signIn.view = { ...signIn.view, url: auth.url, paste: 'callback' };
+    await completion.promise;
+    signal.throwIfAborted();
+    if (!await hasCodexCredentials(profile)) throw new SubscriptionCliError('Codex did not save the authorized account.');
+    const account = await codexAccount(rpc);
     const [models, quota] = await Promise.all([
       codexModels(rpc),
       rpc.call('account/rateLimits/read', {}).then((r) => codexQuotas(r.rateLimits)).catch(() => []),
@@ -176,16 +173,15 @@ async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string): 
   }
 }
 
-async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, method: SubscriptionSignInMethod): Promise<void> {
+async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider): Promise<void> {
   const { id } = signIn.view;
   const cwd = join(subscriptionDirectory(id), 'workspace');
   const profile = join(subscriptionDirectory(id), 'auth');
-  const useHostCli = method === 'cli';
   let reservedCodexBrowser = false;
   const deadline = setTimeout(() => signIn.controller.abort(new Error('Sign-in timed out.')), SIGN_IN_TIMEOUT);
   deadline.unref();
   try {
-    if (provider === 'codex' && !useHostCli) {
+    if (provider === 'codex') {
       // Codex App Server uses a machine-wide browser callback port.
       if (codexBrowserSignInActive) throw new SubscriptionCliError('Finish the current Codex browser sign-in first.', 409);
       codexBrowserSignInActive = true;
@@ -193,32 +189,29 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, meth
     }
     await Promise.all([mkdir(profile, { mode: 0o700 }), mkdir(cwd, { mode: 0o700 })]);
     const account = await (provider === 'codex'
-      ? codexSignIn(signIn, profile, cwd, useHostCli)
+      ? codexSignIn(signIn, profile, cwd)
       : antigravitySignIn(signIn, profile, cwd));
     const { signal } = signIn.controller;
     signal.throwIfAborted();
     if (!account.models.length) throw new SubscriptionCliError('This subscription did not return any available models.', 409);
-    const keys = [provider + '\0' + account.identity];
-    if (useHostCli) keys.push(provider + '\0');
+    const key = provider + '\0' + account.identity;
     const duplicate = () => new SubscriptionCliError('This subscription account is already connected.', 409);
-    if (keys.some((key) => registering.has(key))) throw duplicate();
-    for (const key of keys) registering.add(key);
+    if (registering.has(key)) throw duplicate();
+    registering.add(key);
     try {
-      const existing = (await subscriptionProfiles()).some((saved) => saved.provider === provider &&
-        (saved.identity === account.identity || (useHostCli && saved.hostCli)));
+      const existing = (await subscriptionProfiles()).some((saved) => saved.provider === provider && saved.identity === account.identity);
       if (existing) throw duplicate();
       signal.throwIfAborted();
-      await writeSubscriptionProfile({ ...account, id, provider, enabled: true, createdAt: Date.now(), ...(useHostCli ? { hostCli: true } : {}) });
+      await writeSubscriptionProfile({ ...account, id, provider, enabled: true, createdAt: Date.now() });
       signal.throwIfAborted();
       signIn.view = { id, state: 'done' };
     } finally {
-      for (const key of keys) registering.delete(key);
+      registering.delete(key);
     }
   } catch (error) {
     if (signIn.view.state !== 'canceled') {
-      const detail = error instanceof SubscriptionCliError ? error : undefined;
       signIn.view = { id, state: 'failed',
-        error: detail?.message ?? 'Could not complete the CLI sign-in.', errorCode: detail?.signInError };
+        error: error instanceof SubscriptionCliError ? error.message : 'Could not complete the CLI sign-in.' };
     }
     await rm(subscriptionDirectory(id), { recursive: true, force: true }).catch(() => undefined);
   } finally {
@@ -229,15 +222,12 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, meth
   }
 }
 
-export async function startSubscriptionSignIn(provider: unknown, method: unknown): Promise<SubscriptionSignIn> {
+export async function startSubscriptionSignIn(provider: unknown): Promise<SubscriptionSignIn> {
   if (!subscriptionProvider(provider)) throw new SubscriptionCliError('Unsupported subscription provider.', 400);
-  if (method !== 'authorize' && (provider !== 'codex' || method !== 'cli')) {
-    throw new SubscriptionCliError('Unsupported sign-in method for this provider.', 400);
-  }
   const id = await createSubscriptionProfile();
   const signIn: SignIn = { view: { id, state: 'waiting' }, controller: new AbortController(), done: Promise.resolve() };
   signIns.set(id, signIn);
-  signIn.done = finishSignIn(signIn, provider, method);
+  signIn.done = finishSignIn(signIn, provider);
   return signIn.view;
 }
 

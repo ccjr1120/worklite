@@ -122,9 +122,7 @@
       "manage": "管理账号",
       "services": { "codex": "Codex", "antigravity": "Antigravity" },
       "add": "连接 {{provider}}",
-      "reuseCli": "使用已登录的 CLI",
       "starting": "正在准备授权…",
-      "checkingCli": "正在验证 CLI 登录状态…",
       "expired": "授权已过期，请重新连接",
       "authorize": "打开官方授权页面",
       "remoteCallback": "远程授权时粘贴完整回调地址",
@@ -135,9 +133,6 @@
         "done": "账号已连接",
         "failed": "登录失败",
         "canceled": "登录已取消"
-      },
-      "errors": {
-        "cliNotSignedIn": "运行 Gateway 的用户没有可复用的 Codex 登录文件。请使用「连接 Codex」授权。"
       },
       "loading": "正在加载订阅账号…",
       "empty": "暂无订阅账号。",

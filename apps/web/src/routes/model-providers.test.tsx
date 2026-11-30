@@ -183,7 +183,7 @@ describe('model providers page', () => {
     const accounts = within(screen.getByRole('region', { name: 'Codex' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
-    await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex', 'authorize'));
+    await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex'));
     const input = await accounts.findByLabelText('远程授权时粘贴完整回调地址');
     expect(accounts.getByRole('link', { name: '打开官方授权页面' })).toHaveAttribute('href', url);
     fireEvent.change(screen.getByRole('textbox', { name: '搜索提供商' }), { target: { value: 'openai-main' } });
@@ -195,26 +195,6 @@ describe('model providers page', () => {
     expect(createProvider).not.toHaveBeenCalled();
   });
 
-  it('allows a cached Codex login after browser sign-in fails', async () => {
-    const account = { id: 'cli-account', provider: 'codex' as const, label: 'cli@example.test', enabled: true, quota: [] };
-    startSubscriptionSignIn
-      .mockResolvedValueOnce({ id: 'browser-attempt', state: 'waiting' })
-      .mockResolvedValueOnce({ id: 'cli-account', state: 'waiting' });
-    subscriptionSignIn
-      .mockResolvedValueOnce({ id: 'browser-attempt', state: 'failed', error: 'Codex sign-in did not complete.' })
-      .mockResolvedValueOnce({ id: 'cli-account', state: 'done' });
-    subscriptionAccounts.mockResolvedValueOnce([]).mockResolvedValueOnce([account]);
-    renderPage();
-    const accounts = within(screen.getByRole('region', { name: 'Codex' }));
-    await accounts.findByText('暂无订阅账号。');
-    fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
-    expect(await accounts.findByText('Codex sign-in did not complete.')).toBeVisible();
-    fireEvent.click(accounts.getByRole('button', { name: '使用已登录的 CLI' }));
-    expect(await accounts.findByText('cli@example.test')).toBeVisible();
-    expect(startSubscriptionSignIn).toHaveBeenLastCalledWith('codex', 'cli');
-    expect(accounts.queryByRole('link', { name: '打开官方授权页面' })).not.toBeInTheDocument();
-  });
-
   it('submits an Antigravity code and updates the account switch from the server', async () => {
     const account = { id: 'id-google', provider: 'antigravity' as const, label: 'account@example.test', enabled: true, quota: [] };
     subscriptionSignIn
@@ -224,13 +204,12 @@ describe('model providers page', () => {
     renderPage();
     const accounts = within(screen.getByRole('region', { name: 'Antigravity' }));
     await accounts.findByText('暂无订阅账号。');
-    expect(accounts.queryByRole('button', { name: '使用已登录的 CLI' })).not.toBeInTheDocument();
     fireEvent.click(accounts.getByRole('button', { name: '连接 Antigravity' }));
     const code = await accounts.findByLabelText('Google 授权码或完整回调地址');
     fireEvent.change(code, { target: { value: ' test-code ' } });
     fireEvent.click(accounts.getByRole('button', { name: '提交' }));
     await waitFor(() => expect(completeSubscriptionSignIn).toHaveBeenCalledWith('test-session', 'test-code'));
-    expect(startSubscriptionSignIn).toHaveBeenCalledWith('antigravity', 'authorize');
+    expect(startSubscriptionSignIn).toHaveBeenCalledWith('antigravity');
     const enabled = await accounts.findByRole('switch', { name: '启用 account@example.test' });
     expect(enabled).toBeChecked();
     fireEvent.click(enabled);

@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,6 @@ import { createSubscriptionProfile, subscriptionDirectory, writeSubscriptionProf
 
 const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-gateway-test-'));
 const home = join(directory, 'home');
-const codexHome = join(home, '.codex');
 const fixture = fileURLToPath(new URL('./fixtures/subscription-cli.mjs', import.meta.url));
 const prefix = '/worklite/subscriptions';
 let codexId: string;
@@ -21,14 +20,13 @@ let agyId: string;
 beforeAll(() => {
   const bin = join(directory, 'bin');
   mkdirSync(bin);
-  mkdirSync(codexHome, { recursive: true });
+  mkdirSync(home);
   for (const command of ['codex', 'agy']) {
     copyFileSync(fixture, join(bin, command));
     chmodSync(join(bin, command), 0o700);
   }
   vi.stubEnv('PATH', bin + delimiter + process.env.PATH);
   vi.stubEnv('HOME', home);
-  vi.stubEnv('CODEX_HOME', codexHome);
   vi.stubEnv('WORKLITE_AGY_BIN', join(bin, 'agy'));
   vi.stubEnv('WORKLITE_GATEWAY_DB_PATH', join(directory, 'gateway.db'));
 });
@@ -59,10 +57,9 @@ function callbackFor(view: SubscriptionSignIn): URL {
 it('connects the two official CLIs through isolated native sign-ins and lists their models', async () => {
   const blocked = await app.request(`${prefix}/accounts`, { headers: { origin: 'https://example.invalid' } });
   expect(blocked.status).toBe(403);
-  expect((await post(`${prefix}/sign-in`, { provider: 'unsupported', method: 'cli' })).status).toBe(400);
-  expect((await post(`${prefix}/sign-in`, { provider: 'codex', method: 'unsupported' })).status).toBe(400);
-  expect((await post(`${prefix}/sign-in`, { provider: 'antigravity', method: 'cli' })).status).toBe(400);
-  const codex = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'authorize' })).json() as SubscriptionSignIn;
+  expect((await post(`${prefix}/sign-in`, { provider: 'unsupported' })).status).toBe(400);
+  expect((await post(`${prefix}/sign-in`, { provider: 'codex', extra: true })).status).toBe(400);
+  const codex = await (await post(`${prefix}/sign-in`, { provider: 'codex' })).json() as SubscriptionSignIn;
   codexId = codex.id;
   await vi.waitFor(async () => expect(await signInState(codex.id)).toMatchObject({ state: 'waiting', paste: 'callback' }));
   const codexCallback = callbackFor(await signInState(codex.id));
@@ -75,7 +72,7 @@ it('connects the two official CLIs through isolated native sign-ins and lists th
   }
   expect((await post(`${prefix}/sign-in/${codex.id}/complete`, { value: codexCallback.href })).status).toBe(204);
   await vi.waitFor(async () => expect(await signInState(codex.id)).toMatchObject({ state: 'done' }), { timeout: 5_000 });
-  const agy = await (await post(`${prefix}/sign-in`, { provider: 'antigravity', method: 'authorize' })).json() as SubscriptionSignIn;
+  const agy = await (await post(`${prefix}/sign-in`, { provider: 'antigravity' })).json() as SubscriptionSignIn;
   agyId = agy.id;
   await vi.waitFor(async () => expect(await signInState(agy.id)).toMatchObject({ state: 'waiting', paste: 'code' }), { timeout: 5_000 });
   const agyCallback = callbackFor(await signInState(agy.id));
@@ -166,7 +163,7 @@ it('uses a second account after a pre-response quota error and rejects separate 
 });
 
 it('allows a new Codex browser sign-in after cancelling the previous one', async () => {
-  const start = async () => (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'authorize' })).json() as Promise<SubscriptionSignIn>;
+  const start = async () => (await post(`${prefix}/sign-in`, { provider: 'codex' })).json() as Promise<SubscriptionSignIn>;
   const cancel = (id: string) => app.request(`${prefix}/sign-in/${id}`, { method: 'DELETE' });
   const active = await start();
   try {
@@ -187,46 +184,20 @@ it('allows a new Codex browser sign-in after cancelling the previous one', async
   }
 });
 
-it('asks for a host CLI login when Codex has no cached account', async () => {
-  const attempt = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
-  await vi.waitFor(async () => expect(await signInState(attempt.id)).toMatchObject({
-    state: 'failed', errorCode: 'cliNotSignedIn',
-  }));
-});
+it('excludes Codex accounts whose credentials link outside the account directory', async () => {
+  const id = await createSubscriptionProfile();
+  const auth = join(subscriptionDirectory(id), 'auth');
+  const credentials = join(directory, 'external-auth.json');
+  const model = 'gpt-external-fixture';
+  mkdirSync(auth);
+  writeFileSync(credentials, '{}');
+  symlinkSync(credentials, join(auth, 'auth.json'), 'file');
+  await writeSubscriptionProfile({ id, provider: 'codex', label: 'external@example.invalid', identity: 'external', enabled: true,
+    createdAt: Date.now(), models: [model], quota: [] });
 
-it('uses a separate Codex configuration with the cached CLI login and preserves the login on removal', async () => {
-  const codexAuth = join(codexHome, 'auth.json');
-  const codexConfig = join(codexHome, 'config.toml');
-  const config = 'fixture_host_only = true\n';
-  const credentials = { email: 'cli@example.invalid', tokens: { account_id: 'cli-workspace' } };
-  writeFileSync(codexConfig, config);
-  writeFileSync(codexAuth, JSON.stringify(credentials));
-  const attempt = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
-  await vi.waitFor(async () => expect(await signInState(attempt.id)).toEqual({ id: attempt.id, state: 'done' }));
-  expect(readlinkSync(join(subscriptionDirectory(attempt.id), 'auth', 'auth.json'))).toBe(codexAuth);
-  expect(await (await app.request(`${prefix}/accounts`)).json()).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: attempt.id, provider: 'codex', label: credentials.email, enabled: true }),
-  ]));
-
-  const duplicate = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
-  await vi.waitFor(async () => expect(await signInState(duplicate.id)).toMatchObject({
-    state: 'failed', error: 'This subscription account is already connected.',
-  }));
-
-  const codex = await post('/v1/responses', { model: 'codex/gpt-fixture', input: 'hello' });
-  expect(await codex.json()).toMatchObject({ output: [{ content: [{ text: 'Codex response' }] }] });
-
-  const replacement = join(codexHome, 'replacement.json');
-  writeFileSync(replacement, JSON.stringify({ ...credentials, tokens: { account_id: 'other-workspace' } }));
-  renameSync(replacement, codexAuth);
-  const changed = await post('/v1/responses', { model: 'codex/gpt-fixture', input: 'hello' });
-  expect(changed.status).toBe(503);
-  expect(await changed.json()).toMatchObject({
-    error: { message: 'The Codex CLI signed-in account has changed. Reconnect it in WorkLite.' },
-  });
-  writeFileSync(codexAuth, JSON.stringify(credentials));
-  await closeSubscriptionTurns();
-  expect((await post(`${prefix}/accounts`, { id: attempt.id, action: 'remove' })).status).toBe(204);
-  expect(readFileSync(codexAuth, 'utf8')).toBe(JSON.stringify(credentials));
-  expect(readFileSync(codexConfig, 'utf8')).toBe(config);
+  const accounts = await (await app.request(`${prefix}/accounts`)).json() as SubscriptionAccount[];
+  expect(accounts).not.toContainEqual(expect.objectContaining({ id }));
+  const models = await (await app.request('/v1/models')).json();
+  expect(models.data).not.toContainEqual(expect.objectContaining({ id: `codex/${model}` }));
+  expect((await post('/v1/responses', { model: `codex/${model}`, input: 'hello' })).ok).toBe(false);
 });

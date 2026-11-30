@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { SubscriptionSignInError } from '@worklite/contracts';
 
 export type JsonObject = Record<string, unknown>;
 
@@ -20,17 +19,11 @@ type PendingCall = { method: string; finish: (error: Error | undefined, result?:
 
 export class SubscriptionCliError extends Error {
   readonly status: number;
-  readonly signInError?: SubscriptionSignInError;
 
-  constructor(message: string, status = 502, signInError?: SubscriptionSignInError) {
+  constructor(message: string, status = 502) {
     super(message);
     this.status = status;
-    this.signInError = signInError;
   }
-}
-
-export function cliNotSignedIn(executable: string): SubscriptionCliError {
-  return new SubscriptionCliError(`No file-based ${executable} CLI sign-in is available. Connect the account in WorkLite.`, 409, 'cliNotSignedIn');
 }
 
 export function openSubscriptionCli(
