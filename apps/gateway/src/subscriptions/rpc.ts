@@ -20,10 +20,12 @@ type PendingCall = { method: string; finish: (error: Error | undefined, result?:
 
 export class SubscriptionCliError extends Error {
   readonly status: number;
+  readonly signInError?: SubscriptionSignInError;
 
-  constructor(message: string, status = 502, readonly signInError?: SubscriptionSignInError) {
+  constructor(message: string, status = 502, signInError?: SubscriptionSignInError) {
     super(message);
     this.status = status;
+    this.signInError = signInError;
   }
 }
 

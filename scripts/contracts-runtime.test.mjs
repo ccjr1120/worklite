@@ -17,3 +17,19 @@ for (const [app, args] of [
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   });
 }
+
+test('Gateway loads with Node TypeScript stripping', () => {
+  const result = spawnSync(process.execPath, [
+    '--no-experimental-transform-types', '--input-type=module', '-e',
+    `import assert from 'node:assert/strict';
+      import app from './src/index.ts';
+      const response = await app.request('/');
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).name, 'worklite-gateway');`,
+  ], {
+    cwd: fileURLToPath(new URL('../apps/gateway/', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+});
