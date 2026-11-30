@@ -14,7 +14,7 @@ const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-gateway-test-'));
 const home = join(directory, 'home');
 const fixture = fileURLToPath(new URL('./fixtures/subscription-cli.mjs', import.meta.url));
 const prefix = '/worklite/subscriptions';
-const resetCredits = { availableCount: 3, expirations: ['2030-01-01T00:00:00.000Z', null] };
+const resetCredits = { availableCount: 3, nextExpiresAt: '2030-01-01T00:00:00.000Z' };
 let codexId: string;
 let agyId: string;
 

@@ -158,12 +158,15 @@ export function codexQuotas(data: unknown): SubscriptionAccount['quota'] {
 export function codexResetCredits(data: unknown): SubscriptionAccount['resetCredits'] {
   const { availableCount, credits } = jsonObject(data);
   if (typeof availableCount !== 'number' || !Number.isSafeInteger(availableCount) || availableCount < 0) return undefined;
-  const expirations = (Array.isArray(credits) ? credits : []).flatMap<string | null>((credit) => {
+  if (availableCount === 0 || !Array.isArray(credits)) return { availableCount };
+  const now = Date.now();
+  let nextExpiry = Infinity;
+  for (const credit of credits) {
     const { status, expiresAt } = jsonObject(credit);
-    if (status !== 'available') return [];
-    if (expiresAt === null) return [null];
-    const date = typeof expiresAt === 'number' ? new Date(expiresAt * 1000) : undefined;
-    return date && Number.isFinite(date.getTime()) ? [date.toISOString()] : [];
-  });
-  return { availableCount, expirations: expirations.slice(0, availableCount) };
+    if (status !== 'available' || typeof expiresAt !== 'number') continue;
+    const timestamp = expiresAt * 1000;
+    if (timestamp > now && timestamp < nextExpiry) nextExpiry = timestamp;
+  }
+  const date = new Date(nextExpiry);
+  return { availableCount, nextExpiresAt: Number.isFinite(date.getTime()) ? date.toISOString() : undefined };
 }

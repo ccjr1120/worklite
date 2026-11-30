@@ -195,25 +195,24 @@ describe('model providers page', () => {
     expect(createProvider).not.toHaveBeenCalled();
   });
 
-  it('shows available quota as progress bars and Codex reset credits with their expiration dates', async () => {
+  it('shows quota bars and the Codex reset credit count with the next expiration', async () => {
     const expiresAt = '2030-01-01T00:00:00.000Z';
     subscriptionAccounts.mockResolvedValueOnce([
       { id: 'codex-fixture', provider: 'codex', label: 'codex@example.test', enabled: true,
         quota: [{ name: '5h', remaining: 86 }, { name: 'Week', remaining: 24.5 }],
-        resetCredits: { availableCount: 3, expirations: [expiresAt, null] } },
+        resetCredits: { availableCount: 3, nextExpiresAt: expiresAt } },
       { id: 'agy-fixture', provider: 'antigravity', label: 'agy@example.test', enabled: true,
         quota: [{ name: 'Gemini Models · weekly', remaining: 72 }] },
     ]);
     renderPage();
     const codex = within(screen.getByRole('region', { name: 'Codex' }));
     const antigravity = within(screen.getByRole('region', { name: 'Antigravity' }));
-    expect(await codex.findByRole('progressbar', { name: '5 小时额度' })).toHaveAttribute('aria-valuenow', '86');
-    expect(codex.getByRole('progressbar', { name: '每周额度' })).toHaveAttribute('aria-valuenow', '24.5');
-    expect(codex.getByText('3 张可用')).toBeVisible();
+    expect(await codex.findByRole('progressbar', { name: '5 小时剩余' })).toHaveAttribute('aria-valuenow', '86');
+    expect(codex.getByRole('progressbar', { name: '每周剩余' })).toHaveAttribute('aria-valuenow', '24.5');
+    expect(codex.getByText('3 张')).toBeVisible();
+    expect(codex.getByText('最近到期')).toBeVisible();
     expect(codex.getByText(/2030/)).toHaveAttribute('datetime', expiresAt);
-    expect(codex.getByText('无到期日')).toBeVisible();
-    expect(codex.getByText('另有 1 张有效期未提供')).toBeVisible();
-    expect(antigravity.getByRole('progressbar', { name: 'Gemini Models · 每周额度' })).toHaveAttribute('aria-valuenow', '72');
+    expect(antigravity.getByRole('progressbar', { name: 'Gemini Models · 每周剩余' })).toHaveAttribute('aria-valuenow', '72');
   });
 
   it('submits an Antigravity code and updates the account switch from the server', async () => {

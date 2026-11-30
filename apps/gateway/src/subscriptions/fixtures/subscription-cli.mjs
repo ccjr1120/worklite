@@ -125,8 +125,9 @@ lines.on('line', async (line) => {
       reply(id, {
         rateLimits: { primary: { usedPercent: 14, windowDurationMins: 300 } },
         rateLimitResetCredits: { availableCount: 3, credits: [
-          { status: 'available', expiresAt: 1893456000 }, { status: 'available', expiresAt: null },
-          { status: 'redeemed', expiresAt: 1893542400 },
+          { status: 'available', expiresAt: 1893542400 }, { status: 'available', expiresAt: null },
+          { status: 'redeemed', expiresAt: 1893369600 }, { status: 'available', expiresAt: 1893456000 },
+          { status: 'available', expiresAt: 946684800 },
         ] },
       });
       break;
