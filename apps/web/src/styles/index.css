@@ -428,15 +428,17 @@
   background: radial-gradient(ellipse at 88% 0%, var(--brand-subtle), transparent 45%), var(--background);
 }
 .wl-tool-shelf {
-  justify-content: center;
-  min-height: clamp(5.5rem, 10vw, 8rem);
-  padding: 1.25rem clamp(1.25rem, 3vw, 2.5rem);
-  border-radius: var(--radius-xl);
-  background: linear-gradient(90deg, #263dad 15%, transparent 60%), #263dad url('/illustrations/tool-shelf.webp') right center / auto 100% no-repeat;
-  color: #fff;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--foreground);
 }
-@media (min-width: 640px) {
-  .wl-tool-shelf { justify-content: flex-start; }
+.wl-tool-shelf::after {
+  content: '';
+  flex: none;
+  width: min(30%, 9rem);
+  aspect-ratio: 2 / 1;
+  background: url('/illustrations/tool-shelf.webp') center / contain no-repeat;
 }
 .wl-terminal {
   --term-border: var(--border);
@@ -461,19 +463,22 @@
 }
 .wl-conversation-desk {
   display: flex;
-  align-items: flex-end;
-  aspect-ratio: 3 / 1;
-  max-height: 19rem;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
   flex: none;
   margin-block: auto;
-  padding: clamp(1.1rem, 4cqi, 3rem);
-  border-radius: var(--radius-xl);
-  color: #fff7dc;
-  background: #263dad url('/illustrations/conversation-desk.webp') right center / contain no-repeat;
+  padding-block: clamp(1rem, 4cqi, 2rem);
+  color: var(--foreground);
   animation: wl-rise-in 480ms var(--ease-out) both;
 }
+.wl-conversation-desk img {
+  width: min(66%, 16rem);
+  height: clamp(6rem, 24dvh, 11rem);
+  object-fit: contain;
+}
 .wl-conversation-desk span {
-  font-size: clamp(1.6rem, 8cqi, 5.5rem);
+  font-size: clamp(1.875rem, 6cqi, 3.5rem);
   font-weight: 650;
   letter-spacing: -.075em;
   line-height: 1;

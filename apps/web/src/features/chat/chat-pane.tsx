@@ -671,6 +671,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
         <ConversationContent className="gap-[1lh] py-0">
           {showWelcome ? (
             <div role="img" aria-label="WorkLite" className="wl-conversation-desk">
+              <img src="/illustrations/conversation-desk.webp" alt="" />
               <span aria-hidden="true">WorkLite</span>
             </div>
           ) : null}
