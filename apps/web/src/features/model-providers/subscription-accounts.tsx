@@ -1,6 +1,6 @@
 import {
   SUBSCRIPTION_PROVIDERS, type SubscriptionSignIn, type SubscriptionAccount,
-  type SubscriptionAction, type SubscriptionProvider,
+  type SubscriptionAction, type SubscriptionProvider, type SubscriptionSignInMethod,
 } from '@worklite/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, ExternalLink, LoaderCircle, Plus, Trash2 } from 'lucide-react';
@@ -16,7 +16,7 @@ import { Switch } from '@/components/ui/switch';
 
 const accountKey = ['subscription-accounts'] as const;
 
-type SignIn = { provider: SubscriptionProvider; view?: SubscriptionSignIn };
+type SignIn = { provider: SubscriptionProvider; method: SubscriptionSignInMethod; view?: SubscriptionSignIn };
 type AccountAction = { id: string; action: SubscriptionAction };
 type AccountError = AccountAction & { message: string };
 
@@ -60,10 +60,13 @@ export function SubscriptionAccounts() {
     finally { setSignInBusy(false); }
   }
 
-  function connect(provider: SubscriptionProvider) {
-    setSession({ provider });
+  function connect(provider: SubscriptionProvider, method: SubscriptionSignInMethod) {
+    setSession({ provider, method });
     setAuthorizationCode('');
-    void runSignIn(async () => { setSession({ provider, view: await api.startSubscriptionSignIn(provider) }); });
+    void runSignIn(async () => {
+      const view = await api.startSubscriptionSignIn(provider, method);
+      setSession({ provider, method, view });
+    });
   }
 
   async function changeAccount(account: SubscriptionAccount, action: SubscriptionAction) {
@@ -94,11 +97,16 @@ export function SubscriptionAccounts() {
     }
   }
 
+  const signInMessage = current?.errorCode
+    ? t(`providers.subscriptions.errors.${current.errorCode}`, { command: session?.provider === 'codex' ? 'codex login' : 'agy' })
+    : current?.error;
+  const cliSignIn = session?.method === 'cli';
   const signInPanel = current ? (
     <div className="space-y-3 rounded-md bg-surface-subtle p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span role="status" className={current.state === 'failed' || signInExpired(progress.error) ? 'text-sm text-danger' : 'text-sm text-muted-foreground'}>
-          {signInExpired(progress.error) ? t('providers.subscriptions.expired') : current.error || t(`providers.subscriptions.signIn.${current.state}`)}
+          {signInExpired(progress.error) ? t('providers.subscriptions.expired')
+            : signInMessage || t(current.state === 'waiting' && cliSignIn ? 'providers.subscriptions.checkingCli' : `providers.subscriptions.signIn.${current.state}`)}
         </span>
         {waiting ? (
           <Button type="button" size="compact" variant="ghost" disabled={signInBusy} onClick={() => void runSignIn(async () => {
@@ -166,13 +174,22 @@ export function SubscriptionAccounts() {
             className="space-y-3 rounded-xl border border-border bg-surface p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 id={`subscription-${provider}-title`} className="text-sm font-semibold">{label}</h3>
-              <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider)}>
-                <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: label })}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider, 'cli')}>
+                  {t('providers.subscriptions.reuseCli')}
+                </Button>
+                <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider, 'authorize')}>
+                  <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: label })}
+                </Button>
+              </div>
             </div>
             {session?.provider === provider ? (
               <>
-                {signInBusy && !current ? <p role="status" className="text-sm text-muted-foreground">{t('providers.subscriptions.starting')}</p> : null}
+                {signInBusy && !current ? (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {t(cliSignIn ? 'providers.subscriptions.checkingCli' : 'providers.subscriptions.starting')}
+                  </p>
+                ) : null}
                 {signInPanel}
                 {signInError ? <p className="text-sm text-danger" role="alert">{signInError}</p> : null}
               </>

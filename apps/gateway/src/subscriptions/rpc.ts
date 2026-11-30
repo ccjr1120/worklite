@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import type { SubscriptionSignInError } from '@worklite/contracts';
 
 export type JsonObject = Record<string, unknown>;
 
@@ -15,15 +16,25 @@ export function deferred<T>() {
 }
 
 type RpcId = number | string;
-type PendingCall = { finish: (error: Error | undefined, result?: unknown) => void };
+type PendingCall = { method: string; finish: (error: Error | undefined, result?: unknown) => void };
 
 export class SubscriptionCliError extends Error {
   readonly status: number;
 
-  constructor(message: string, status = 502) {
+  constructor(message: string, status = 502, readonly signInError?: SubscriptionSignInError) {
     super(message);
     this.status = status;
   }
+}
+
+export function codexDeviceAuthDisabled(message: unknown): SubscriptionCliError | undefined {
+  if (typeof message === 'string' && /enable device code sign-in.*ChatGPT Security Settings/i.test(message)) {
+    return new SubscriptionCliError('Enable device code sign-in in ChatGPT Security Settings or use the signed-in Codex CLI.', 409, 'deviceCodeDisabled');
+  }
+}
+
+export function cliNotSignedIn(executable: string): SubscriptionCliError {
+  return new SubscriptionCliError(`Sign in to the ${executable} CLI as the user running WorkLite, then try again.`, 409, 'cliNotSignedIn');
 }
 
 export function openSubscriptionCli(
@@ -84,8 +95,13 @@ export function openSubscriptionCli(
       if (!call) return;
       if (message.error !== undefined) {
         const detail = jsonObject(message.error).message;
+        const signInError = call.method === 'account/login/start' ? codexDeviceAuthDisabled(detail) : undefined;
+        if (call.method === 'session/new' && typeof detail === 'string' && /authentication required/i.test(detail)) {
+          call.finish(cliNotSignedIn('Antigravity'));
+          return;
+        }
         const quota = typeof detail === 'string' && /quota|rate.limit|usage limit|too many requests/i.test(detail);
-        call.finish(new SubscriptionCliError(quota
+        call.finish(signInError ?? new SubscriptionCliError(quota
           ? `The ${executable} CLI reported a subscription limit.`
           : `The ${executable} CLI rejected a request.`, quota ? 429 : 502));
       } else call.finish(undefined, message.result);
@@ -106,7 +122,7 @@ export function openSubscriptionCli(
         };
         const timer = setTimeout(() => finish(new SubscriptionCliError(`The ${executable} CLI timed out during ${method}.`, 504)), timeoutMs);
         timer.unref();
-        pending.set(id, { finish });
+        pending.set(id, { method, finish });
         send({ id, method, params });
       });
     },

@@ -122,7 +122,9 @@
       "manage": "管理账号",
       "services": { "codex": "Codex", "antigravity": "Antigravity" },
       "add": "连接 {{provider}}",
+      "reuseCli": "使用已登录的 CLI",
       "starting": "正在准备授权…",
+      "checkingCli": "正在验证 CLI 登录状态…",
       "expired": "授权已过期，请重新连接",
       "authorize": "打开官方授权页面",
       "deviceCode": "设备验证码",
@@ -136,6 +138,10 @@
         "failed": "登录失败",
         "canceled": "登录已取消"
       },
+      "errors": {
+        "deviceCodeDisabled": "ChatGPT 尚未启用设备码登录。可以选择「使用已登录的 CLI」，或在 ChatGPT 的安全设置中开启设备码登录后重试。",
+        "cliNotSignedIn": "请在运行 Gateway 的机器上用同一系统用户执行「{{command}}」登录，然后重试。"
+      },
       "loading": "正在加载订阅账号…",
       "empty": "暂无订阅账号。",
       "enabled": "已启用",
@@ -145,7 +151,7 @@
       "remove": "移除",
       "removeAccount": "移除 {{account}}",
       "removeTitle": "移除 {{account}}？",
-      "removeDescription": "再次使用此账号时需要重新授权。",
+      "removeDescription": "移除后需要重新连接此账号。",
       "actionError": "订阅账号操作失败。"
     },
     "deleteFailed": "无法删除模型提供商。",

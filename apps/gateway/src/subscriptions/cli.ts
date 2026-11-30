@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { SubscriptionAccount } from '@worklite/contracts';
-import { jsonObject, openSubscriptionCli, type JsonObject, SubscriptionCliError } from './rpc.ts';
+import { cliNotSignedIn, jsonObject, openSubscriptionCli, type JsonObject, SubscriptionCliError } from './rpc.ts';
 
 export const AGY_DATA_DIR = 'antigravity-acp';
 
@@ -11,12 +11,32 @@ export function cliEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TMPDIR|TEMP|TMP|LANG|LC_.*|.*_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR))$/i.test(name)));
 }
 
-export function codexEnvironment(profile: string): NodeJS.ProcessEnv {
-  return { ...cliEnvironment(), CODEX_HOME: profile };
+export function codexEnvironment(profile: string, useHostCli = false): NodeJS.ProcessEnv {
+  const home = useHostCli ? resolve(process.env.CODEX_HOME || join(homedir(), '.codex')) : profile;
+  return {
+    ...cliEnvironment(),
+    CODEX_HOME: home,
+    ...(useHostCli ? { CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' } : {}),
+  };
 }
 
-export function agyEnvironment(profile: string): NodeJS.ProcessEnv {
-  return { ...cliEnvironment(), GEMINI_HOME: profile, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' };
+export function codexArguments(useHostCli = false): string[] {
+  return [
+    'app-server', '--listen', 'stdio://',
+    ...(useHostCli
+      ? [
+        '--disable', 'hooks', '--disable', 'plugins', '--disable', 'remote_control',
+        '--disable', 'browser_use', '--disable', 'in_app_browser', '--disable', 'multi_agent_v2',
+      ]
+      : ['-c', 'cli_auth_credentials_store="file"']),
+  ];
+}
+
+export function agyEnvironment(profile: string, useHostCli = false): NodeJS.ProcessEnv {
+  const env = { ...cliEnvironment(), GEMINI_HOME: profile };
+  return useHostCli
+    ? { ...env, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }
+    : { ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' };
 }
 
 export function agyArguments(profile: string): string[] {
@@ -52,6 +72,23 @@ export async function initializeCodex(rpc: SubscriptionRpc): Promise<void> {
 export async function initializeAgy(rpc: SubscriptionRpc): Promise<void> {
   const initialized = await rpc.call('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: CLIENT });
   if (initialized.protocolVersion !== 1) throw new SubscriptionCliError('Antigravity must support ACP protocol version 1.', 503);
+}
+
+export async function codexAccount(rpc: SubscriptionRpc, useHostCli: boolean): Promise<{ label: string; identity: string }> {
+  const result = await rpc.call('account/read', { refreshToken: false });
+  const account = jsonObject(result.account);
+  if (account.type !== 'chatgpt' || typeof account.email !== 'string' || !account.email) {
+    throw useHostCli ? cliNotSignedIn('Codex') : new SubscriptionCliError('Codex did not identify the signed-in ChatGPT account.');
+  }
+  const workspace = jsonObject(result.workspaceRouting).chatgptAccountId;
+  return { label: account.email, identity: `${account.email.toLowerCase()}/${typeof workspace === 'string' ? workspace : ''}` };
+}
+
+export async function codexToolOverrides(rpc: SubscriptionRpc, cwd: string): Promise<JsonObject> {
+  // The host's credentials are shared with Codex, but the turn only uses WorkLite tools.
+  const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
+  const servers = Object.keys(jsonObject(jsonObject(config).mcp_servers));
+  return { mcp_servers: Object.fromEntries(servers.map((name) => [name, { enabled: false }])) };
 }
 
 export async function codexModels(rpc: SubscriptionRpc): Promise<string[]> {

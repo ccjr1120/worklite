@@ -5,7 +5,12 @@ import { SUBSCRIPTION_PROVIDERS, type SubscriptionAccount, type SubscriptionProv
 import { gatewayDatabasePath } from '../worklite/data-path.ts';
 import { SubscriptionCliError } from './rpc.ts';
 
-export type SubscriptionProfile = SubscriptionAccount & { models: string[]; identity: string; createdAt: number };
+export type SubscriptionProfile = SubscriptionAccount & {
+  models: string[];
+  identity: string;
+  createdAt: number;
+  hostCli?: true;
+};
 
 const leased = new Set<string>();
 const writing = new Set<string>();

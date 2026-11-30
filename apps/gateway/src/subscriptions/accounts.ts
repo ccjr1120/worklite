@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn } from '@worklite/contracts';
-import { AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels, codexEnvironment, codexModels, codexQuotas, initializeAgy, initializeCodex } from './cli.ts';
-import { deferred, jsonObject, openSubscriptionCli, SubscriptionCliError } from './rpc.ts';
+import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn, SubscriptionSignInMethod } from '@worklite/contracts';
+import {
+  AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels,
+  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, initializeAgy, initializeCodex,
+} from './cli.ts';
+import { codexDeviceAuthDisabled, deferred, jsonObject, openSubscriptionCli, SubscriptionCliError } from './rpc.ts';
 import { createSubscriptionProfile, subscriptionDirectory, subscriptionProfiles, subscriptionProvider, writeSubscriptionProfile, type SubscriptionProfile } from './store.ts';
 
 type SignIn = {
@@ -28,18 +31,14 @@ function httpsUrl(value: unknown, host: string): string | undefined {
   return url?.protocol === 'https:' && url.hostname === host && !url.username && !url.password ? url.href : undefined;
 }
 
-function authPath(id: string): string {
-  return join(subscriptionDirectory(id), 'auth');
-}
-
-async function codexSignIn(signIn: SignIn, profile: string, cwd: string): Promise<AccountDetails> {
+async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHostCli: boolean): Promise<AccountDetails> {
   const completion = deferred<void>();
   void completion.promise.catch(() => undefined);
-  const rpc = openSubscriptionCli('codex', ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'], cwd, codexEnvironment(profile),
+  const rpc = openSubscriptionCli('codex', codexArguments(useHostCli), cwd, codexEnvironment(profile, useHostCli),
     (method, params) => {
       if (method !== 'account/login/completed') return;
       if (params.success) completion.resolve();
-      else completion.reject(new SubscriptionCliError('Codex sign-in did not complete.', 409));
+      else completion.reject(codexDeviceAuthDisabled(params.error) ?? new SubscriptionCliError('Codex sign-in did not complete.', 409));
     },
     async () => { throw new Error('Unexpected Codex sign-in request.'); },
     completion.reject,
@@ -50,23 +49,21 @@ async function codexSignIn(signIn: SignIn, profile: string, cwd: string): Promis
   try {
     signal.throwIfAborted();
     await initializeCodex(rpc);
-    const started = await rpc.call('account/login/start', { type: 'chatgptDeviceCode' });
-    const url = httpsUrl(started.verificationUrl, 'auth.openai.com');
-    if (!url || typeof started.userCode !== 'string') throw new SubscriptionCliError('Codex did not return a device sign-in code.');
-    signIn.view = { ...signIn.view, url, code: started.userCode };
-    await completion.promise;
-    signal.throwIfAborted();
-    const account = jsonObject((await rpc.call('account/read', { refreshToken: false })).account);
-    if (account.type !== 'chatgpt' || typeof account.email !== 'string' || !account.email) {
-      throw new SubscriptionCliError('Codex did not identify the signed-in ChatGPT account.');
+    if (!useHostCli) {
+      const started = await rpc.call('account/login/start', { type: 'chatgptDeviceCode' });
+      const url = httpsUrl(started.verificationUrl, 'auth.openai.com');
+      if (!url || typeof started.userCode !== 'string') throw new SubscriptionCliError('Codex did not return a device sign-in code.');
+      signIn.view = { ...signIn.view, url, code: started.userCode };
+      await completion.promise;
+      signal.throwIfAborted();
+      await access(join(profile, 'auth.json'));
     }
-    const auth = jsonObject(JSON.parse(await readFile(join(profile, 'auth.json'), 'utf8')));
-    const workspace = jsonObject(auth.tokens).account_id;
+    const account = await codexAccount(rpc, useHostCli);
     const [models, quota] = await Promise.all([
       codexModels(rpc),
       rpc.call('account/rateLimits/read', {}).then((r) => codexQuotas(r.rateLimits)).catch(() => []),
     ]);
-    return { label: account.email, identity: `${account.email.toLowerCase()}/${typeof workspace === 'string' ? workspace : ''}`, models, quota };
+    return { ...account, models, quota };
   } finally {
     signal.removeEventListener('abort', cancel);
     await rpc.close();
@@ -115,14 +112,21 @@ async function antigravityLogin(signIn: SignIn, executable: string, profile: str
   }
 }
 
-async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string): Promise<AccountDetails> {
-  const executable = await agyExecutable();
-  await antigravityLogin(signIn, executable, profile, cwd);
-  const appData = join(profile, AGY_DATA_DIR);
+async function antigravityAccount(appData: string) {
   const state = jsonObject(JSON.parse(await readFile(join(appData, 'antigravity-oauth-token'), 'utf8')));
   if (typeof state.id_token_email !== 'string' || !state.id_token_email || !state.token) {
     throw new SubscriptionCliError('Antigravity did not create an isolated Google sign-in.');
   }
+  return { label: state.id_token_email, identity: state.id_token_email.toLowerCase() };
+}
+
+async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string, useHostCli: boolean): Promise<AccountDetails> {
+  const executable = await agyExecutable();
+  const appData = join(profile, AGY_DATA_DIR);
+  if (useHostCli) await mkdir(appData, { mode: 0o700 });
+  else await antigravityLogin(signIn, executable, profile, cwd);
+  // ACP validates the cached keyring login through session/new and does not expose the user's email.
+  const account = useHostCli ? { label: 'Antigravity CLI', identity: 'host-cli' } : await antigravityAccount(appData);
   const settingsPath = join(appData, 'settings.json');
   const settings = await readFile(settingsPath, 'utf8').then((contents) => jsonObject(JSON.parse(contents)), (error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return {};
@@ -136,7 +140,8 @@ async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string): 
       deny: ['command(*)', 'unsandboxed(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
     },
   }), { mode: 0o600 });
-  const rpc = openSubscriptionCli(executable, [...agyArguments(profile), '--sandbox'], cwd, agyEnvironment(profile),
+  const rpc = openSubscriptionCli(executable, [...agyArguments(profile), '--sandbox', '--include-default-customizations=false'],
+    cwd, agyEnvironment(profile, useHostCli),
     () => undefined, async () => { throw new Error('Unexpected Antigravity sign-in request.'); }, () => undefined);
   const { signal } = signIn.controller;
   const cancel = () => void rpc.close();
@@ -145,43 +150,48 @@ async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string): 
     signal.throwIfAborted();
     await initializeAgy(rpc);
     const models = agyModels(await rpc.call('session/new', { cwd, mcpServers: [] }));
-    return { label: state.id_token_email, identity: state.id_token_email.toLowerCase(), models, quota: [] };
+    return { ...account, models, quota: [] };
   } finally {
     signal.removeEventListener('abort', cancel);
     await rpc.close();
   }
 }
 
-async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider): Promise<void> {
+async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, method: SubscriptionSignInMethod): Promise<void> {
   const { id } = signIn.view;
   const cwd = join(subscriptionDirectory(id), 'workspace');
-  const profile = authPath(id);
+  const profile = join(subscriptionDirectory(id), 'auth');
+  const useHostCli = method === 'cli';
   const deadline = setTimeout(() => signIn.controller.abort(new Error('Sign-in timed out.')), SIGN_IN_TIMEOUT);
   deadline.unref();
   try {
     await Promise.all([mkdir(profile, { mode: 0o700 }), mkdir(cwd, { mode: 0o700 })]);
-    const account = provider === 'codex' ? await codexSignIn(signIn, profile, cwd) : await antigravitySignIn(signIn, profile, cwd);
+    const signInWithProvider = provider === 'codex' ? codexSignIn : antigravitySignIn;
+    const account = await signInWithProvider(signIn, profile, cwd, useHostCli);
     const { signal } = signIn.controller;
     signal.throwIfAborted();
     if (!account.models.length) throw new SubscriptionCliError('This subscription did not return any available models.', 409);
-    const key = provider + '\0' + account.identity;
+    const keys = [provider + '\0' + account.identity];
+    if (useHostCli) keys.push(provider + '\0');
     const duplicate = () => new SubscriptionCliError('This subscription account is already connected.', 409);
-    if (registering.has(key)) throw duplicate();
-    registering.add(key);
+    if (keys.some((key) => registering.has(key))) throw duplicate();
+    for (const key of keys) registering.add(key);
     try {
-      const existing = (await subscriptionProfiles()).some((saved) => saved.provider === provider && saved.identity === account.identity);
+      const existing = (await subscriptionProfiles()).some((saved) => saved.provider === provider &&
+        (saved.identity === account.identity || (useHostCli && saved.hostCli)));
       if (existing) throw duplicate();
       signal.throwIfAborted();
-      await writeSubscriptionProfile({ ...account, id, provider, enabled: true, createdAt: Date.now() });
+      await writeSubscriptionProfile({ ...account, id, provider, enabled: true, createdAt: Date.now(), ...(useHostCli ? { hostCli: true } : {}) });
       signal.throwIfAborted();
       signIn.view = { id, state: 'done' };
     } finally {
-      registering.delete(key);
+      for (const key of keys) registering.delete(key);
     }
   } catch (error) {
     if (signIn.view.state !== 'canceled') {
+      const detail = error instanceof SubscriptionCliError ? error : undefined;
       signIn.view = { id, state: 'failed',
-        error: error instanceof SubscriptionCliError ? error.message : 'Could not complete the isolated CLI sign-in.' };
+        error: detail?.message ?? 'Could not complete the CLI sign-in.', errorCode: detail?.signInError };
     }
     await rm(subscriptionDirectory(id), { recursive: true, force: true }).catch(() => undefined);
   } finally {
@@ -191,12 +201,13 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider): Pro
   }
 }
 
-export async function startSubscriptionSignIn(provider: unknown): Promise<SubscriptionSignIn> {
+export async function startSubscriptionSignIn(provider: unknown, method: unknown): Promise<SubscriptionSignIn> {
   if (!subscriptionProvider(provider)) throw new SubscriptionCliError('Unsupported subscription provider.', 400);
+  if (method !== 'authorize' && method !== 'cli') throw new SubscriptionCliError('Unsupported sign-in method.', 400);
   const id = await createSubscriptionProfile();
   const signIn: SignIn = { view: { id, state: 'waiting' }, controller: new AbortController(), done: Promise.resolve() };
   signIns.set(id, signIn);
-  signIn.done = finishSignIn(signIn, provider);
+  signIn.done = finishSignIn(signIn, provider, method);
   return signIn.view;
 }
 
