@@ -150,8 +150,9 @@ async function antigravityTurn(account: SubscriptionProfile, input: Subscription
   }, async (method, params) => {
     if (method !== 'session/request_permission') throw new Error('Unsupported ACP client request.');
     const tool = jsonObject(params.toolCall);
-    const allowed = params.sessionId === sessionId && tool.kind === 'other' && input.tools.some(({ name }) =>
-      [`worklite/${name}`, `mcp(worklite/${name})`, `mcp__worklite__${name}`].includes(String(tool.title)));
+    // Antigravity supplies the MCP tool identifier in the ACP name field.
+    const allowed = sessionId !== undefined && params.sessionId === sessionId && tool.kind === 'other'
+      && input.tools.some(({ name }) => tool.name === `mcp_worklite_${name}`);
     const options = Array.isArray(params.options) ? params.options.map(jsonObject) : [];
     const optionId = options.find((option) => option.kind === (allowed ? 'allow_once' : 'reject_once'))?.optionId;
     return { outcome: typeof optionId === 'string' ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } };

@@ -15,6 +15,7 @@ const notice = (method, params) => send({ method, params });
 let dynamicTools = [];
 let injectedOutput;
 let mcpServer;
+const pendingPermissions = new Map();
 
 if (provider === 'agy' && args.includes('--version')) {
   console.log('1.5.18');
@@ -38,10 +39,27 @@ function codexFinish(text) {
   notice('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'completed' } });
 }
 
+function agyPermission(id, sessionId, toolCall) {
+  return new Promise((resolve) => {
+    pendingPermissions.set(id, resolve);
+    send({ id, method: 'session/request_permission', params: {
+      sessionId,
+      toolCall,
+      options: [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'reject' }],
+    } });
+  });
+}
+
 lines.on('line', async (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (id === 'caller-tool') {
     codexFinish(result.contentItems[0].text);
+    return;
+  }
+  const resolvePermission = pendingPermissions.get(id);
+  if (resolvePermission) {
+    pendingPermissions.delete(id);
+    resolvePermission(result?.outcome?.optionId);
     return;
   }
   if (id === undefined) return;
@@ -124,6 +142,14 @@ lines.on('line', async (line) => {
       let text = 'Antigravity response';
       if (mcpServer) {
         if (!args.includes('--process-per-session')) process.exit(5);
+        const echo = { name: 'mcp_worklite_echo', kind: 'other', title: 'Run mcp_worklite_echo' };
+        const [registered, unregistered, wrongSession, wrongKind] = await Promise.all([
+          agyPermission('registered-tool', 'agy-session', echo),
+          agyPermission('unregistered-tool', 'agy-session', { ...echo, name: 'mcp_worklite_unknown', title: 'worklite/echo' }),
+          agyPermission('different-session', 'different-session', echo),
+          agyPermission('unexpected-kind', 'agy-session', { ...echo, kind: 'execute' }),
+        ]);
+        if (registered !== 'allow' || unregistered !== 'reject' || wrongSession !== 'reject' || wrongKind !== 'reject') process.exit(12);
         const fetchResult = await fetch(mcpServer.url, { method: 'POST', headers: {
           accept: 'application/json, text/event-stream', 'content-type': 'application/json',
           ...Object.fromEntries(mcpServer.headers.map(({ name, value }) => [name, value])),
