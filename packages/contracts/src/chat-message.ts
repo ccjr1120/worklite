@@ -8,7 +8,7 @@ export type ChatMessageInput = { dedupeKey?: string; replyTo?: string } & (
   | { format: 'note'; payload: { text: string } }
   | { format: 'progress'; payload: ChatProgressReport & { text?: string } }
   | { format: 'question'; payload: { question: string; options?: string[]; recovery?: { operationKey: string; commandExecutionId?: string } } }
-  | { format: 'result'; payload: { text: string; attachments?: string[] } }
+  | { format: 'result'; payload: { text: string; summary?: string; attachments?: string[] } }
   | { format: 'artifact'; payload: { artifactId?: string; path?: string; caption?: string } }
 );
 export type ChatAgentMessage = ChatMessageInput & {
@@ -24,7 +24,7 @@ const messagePayloads = {
   note: object({ text }, ['text']),
   progress: object({ items: { type: 'array', minItems: 1, maxItems: 100, items: item }, text }, ['items']),
   question: object({ question: text, options: { type: 'array', maxItems: 20, items: text }, recovery: object({ operationKey: text, commandExecutionId: text }, ['operationKey']) }, ['question']),
-  result: object({ text, attachments: { type: 'array', maxItems: 8, items: text } }, ['text']),
+  result: object({ text, summary: { type: 'string', minLength: 1, maxLength: 600, description: 'Standalone user-facing conclusion in one or two sentences. Keep detailed evidence in text.' }, attachments: { type: 'array', maxItems: 8, items: text } }, ['text']),
   artifact: { anyOf: [object({ artifactId: text, caption: text }, ['artifactId']), object({ path: text, caption: text }, ['path'])] },
 };
 

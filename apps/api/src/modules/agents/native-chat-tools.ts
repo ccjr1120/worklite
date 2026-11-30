@@ -1,3 +1,4 @@
+import type { ChatBackgroundProgressResponse } from '@worklite/contracts';
 import type { StoredAgentModelMessage } from '@worklite/db';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
@@ -99,13 +100,36 @@ export function chatToolLoadName(input: unknown): string | undefined {
   return Object.keys(input).length === 1 && typeof name === 'string' && name.length ? name : undefined;
 }
 
-/** Keep load receipts in stored history and omit older exchanges from model requests. */
+type ToolResult = Extract<StoredAgentModelMessage, { role: 'tool' }>['content'][number];
+
+function compactPastReport(part: ToolResult): ToolResult {
+  if (part.toolName !== 'read_background_progress' || part.output.type !== 'text' || part.output.value.length <= 1200) return part;
+  const text = part.output.value;
+  const boundary = text.indexOf('\n\n');
+  if (boundary < 0) return part;
+  try {
+    const progress: ChatBackgroundProgressResponse = JSON.parse(text.slice(boundary + 2));
+    const task = progress.items.length === 1 && progress.items[0];
+    if (!task || task.status !== 'completed' || !task.taskId || task.pendingQuestion) return part;
+    const report = task.reports?.filter((entry) => entry.format === 'result').at(-1);
+    const conclusion = task.finalReply || report?.summary || report?.content;
+    if (!conclusion) return part;
+    const summary = conclusion.length > 600 ? conclusion.slice(0, 599) + '…' : conclusion;
+    const value = text.slice(0, boundary + 2) + JSON.stringify({ taskId: task.taskId, status: task.status, summary, detailTool: 'read_background_progress' });
+    return { ...part, output: { type: 'text', value } };
+  } catch { return part; }
+}
+
+/** Project persisted evidence into a request while keeping active-turn tool results intact. */
 export function chatToolHistory(messages: readonly StoredAgentModelMessage[]) {
   const latestResult = messages.at(-1);
   const keep = new Set(latestResult?.role === 'tool' ? latestResult.content.map((part) => part.toolCallId) : []);
   const loadCalls = new Map<string, string | undefined>();
   const loaded = new Set<string>();
-  for (const message of messages) {
+  let settledBoundary = 0;
+  for (const [index, message] of messages.entries()) {
+    const previous = messages[index - 1];
+    if (message.role === 'user' && previous?.role === 'assistant' && previous.content.some((part) => part.type === 'text') && !previous.content.some(isToolCall)) settledBoundary = index;
     if (message.role === 'assistant') {
       for (const part of message.content) {
         if (isToolCall(part) && part.toolName === LOAD_CHAT_TOOL.name) loadCalls.set(part.toolCallId, chatToolLoadName(part.input));
@@ -118,11 +142,11 @@ export function chatToolHistory(messages: readonly StoredAgentModelMessage[]) {
     }
   }
   const remove = new Set([...loadCalls.keys()].filter((id) => !keep.has(id)));
-  const history = messages.flatMap((message): StoredAgentModelMessage[] => {
+  const history = messages.flatMap((message, index): StoredAgentModelMessage[] => {
     if (message.role === 'user') return [message];
     if (message.role === 'tool') {
       const content = message.content.filter((part) => !remove.has(part.toolCallId));
-      return content.length ? [{ ...message, content }] : [];
+      return content.length ? [{ ...message, content: index < settledBoundary ? content.map(compactPastReport) : content }] : [];
     }
     const content = message.content.filter((part) => !isToolCall(part) || !remove.has(part.toolCallId));
     if (content.length === message.content.length) return [message];

@@ -232,7 +232,7 @@ export type ChatBackgroundTaskProgress = {
   status: AgentExecutionStatus;
   updatedAt: string | null;
   items: ChatProgressReport['items'];
-  reports?: Array<{ format: 'note' | 'result' | 'artifact'; content: string; createdAt: string }>;
+  reports?: Array<{ format: 'note' | 'result' | 'artifact'; content: string; summary?: string; createdAt: string }>;
   finalReply?: string;
   pendingQuestion?: Pick<AgentPendingQuestion, 'id' | 'question' | 'options' | 'recovery'>;
   truncated?: true;

@@ -45,21 +45,23 @@ Agent 使用唯一的 `ChatMessageInput`：`note / progress / question / result 
 本地回归证明删除会话渠道字段不会破坏新链路中的回复保存、事件推送和独立投递。它不证明真实客户端最终收件，也不承诺网络失败时立即送达。此次没有部署或发送真实微信消息。
 
 
-## 后台任务状态：触发 Chat，由 Chat 展示
+## 后台任务的结果交付
 
-渠道（Web、微信、CLI）不直接渲染后台任务（bg task）卡片，也不为后台任务单独推送通知。任务状态变化只作为一条精简的平台消息进入所属 Chat，由 Chat 组织对用户的展示。
+渠道（Web、微信、CLI）不直接渲染后台任务（bg task）卡片，也不为后台任务单独推送通知。派发时通过 `onCompletion` 决定由 Agent 直接交付独立结果（`deliver`），或由 Chat 根据结果继续操作（`follow_up`，默认）。
 
 ### 链路
 
 1. **创建**：Chat 的 `run_agent` 工具调用 `AgentExecutionsService.dispatchBackgroundAgent`（`agent-executions.service.ts`），创建独立执行并写入 `chat_agent.dispatched` 审计记录作为任务与会话的绑定。任务状态只存放在该执行（`agent_executions`）上，进展存放在 `chat_task_progress`，报告、问题和结果经 `report_background_task` 写入任务自己的消息。
 2. **状态发布**：任何状态写入都经 `publishSnapshotForExecution`。对非 Chat 执行，它向所属 Chat 写入 `background_task` 事件（供 `GET /chat/conversations/:id/background-tasks` 读取，不是渠道卡片），然后调用 `queueChatTaskNotice`（`chat-task-notice.ts`）。
-3. **触发 Chat**：`queueChatTaskNotice` 在同一事务内记录任务最后观察到的状态，若进入通知状态，则向 Chat 的 `queuedMessages` 追加一条 `follow_up` 消息。Chat 空闲（`completed`）时 `schedule` 立即起一轮；运行中则在当前轮次结束时由既有排队机制消费。Chat 处于失败、取消或等待回答时，消息保留在队列，下一轮开始前一并处理；取消会话会清空队列。
-4. **Chat 如何知道详情**：通知只含精简字段。需要详情时 Chat 调用 `read_background_progress`（传任务 ID 才返回最近报告、最终回复、待回答问题，且各项有长度上限），回答任务提问用 `answer_background_question`。这两个工具和 `report_background_task` 的协议不变。
+3. **触发 Chat**：`queueChatTaskNotice` 在同一事务内记录任务最后观察到的状态，有可直接交付的结果时，将其作为所属会话的回复，并为绑定渠道创建投递记录。Chat 正在处理其他消息时，待该轮结束后交付。其他进入通知状态的任务向 Chat 的 `queuedMessages` 追加一条 `follow_up` 消息。Chat 空闲（`completed`）时 `schedule` 立即起一轮；运行中则在当前轮次结束时由既有排队机制消费。Chat 处于失败、取消或等待回答时，消息保留在队列，下一轮开始前一并处理；取消会话会清空队列。
+4. **Chat 如何知道详情**：通知只含精简字段。需要详情时 Chat 调用 `read_background_progress`（传任务 ID 才返回最近报告、最终回复、待回答问题，且各项有长度上限），回答任务提问用 `answer_background_question`。已答复一轮后，下一轮重放历史时将较长的完成报告缩为结论和任务 ID，保留原始报告供再次查询。
 5. **展示**：Chat 的回复走统一消息通道，Web 和微信按既有方式渲染。CLI 不再渲染卡片，也没有 `/reply`；任务提问由 Chat 转述，用户的答案由 Chat 提交。
 
 ### 载荷
 
-固定文本，字段为：任务 ID、Agent 名称（≤60 字符）、状态（已完成、已失败、已取消、等待用户输入）、摘要（单行，≤200 字符，超出以 `…` 结尾）。等待输入时以问题 ID、问题（≤200 字符）、最多 5 个选项（每项 ≤60 字符）替代摘要。摘要取任务最近一次 `result` 报告，没有则取当前轮最终回复；失败取错误文本。不包含工具调用、执行过程、完整输出或日志。
+直接交付优先使用 Agent 在 `result.payload.summary` 中撰写的结论。带附件的结果保留正文及附件链接，未提供摘要时交付结果正文或当前轮最终回复。
+
+需要 Chat 处理时，通知字段为：任务 ID、Agent 名称（≤60 字符）、状态（已完成、已失败、已取消、等待用户输入）、摘要（单行，≤200 字符，超出以 `…` 结尾）。等待输入时以问题 ID、问题（≤200 字符）、最多 5 个选项（每项 ≤60 字符）替代摘要。摘要取任务最近一次 `result` 报告，没有则取当前轮最终回复；失败取错误文本。不包含工具调用、执行过程、完整输出或日志。
 
 ### 触发时机与取舍
 
@@ -67,7 +69,8 @@ Agent 使用唯一的 `ChatMessageInput`：`note / progress / question / result 
 | --- | --- | --- |
 | 启动 | 否 | Chat 刚派发任务并已获得受理回执，再通知只增加噪音。 |
 | 进展更新 | 否 | 进展频繁，已保存在任务上，Chat 需要时用 `read_background_progress` 拉取。 |
-| 完成、失败、取消 | 是 | 用户需要知道结果。 |
+| 成功并有独立结果 | 按派发设置 | 直接交付可跳过 Chat 推理。 |
+| 失败、取消或缺少独立结果 | 是 | Chat 处理异常或说明状态。 |
 | 等待用户输入 | 是 | 任务被阻塞，必须有人处理。同一任务的新问题（新问题 ID）再次触发。 |
 
 ### 幂等

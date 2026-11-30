@@ -531,6 +531,21 @@ describe('WechatService "新对话" command', () => {
     expect(sends).toEqual([WECHAT_NEW_CONVERSATION_REPLY]);
   });
 
+  it('delivers the independent task result and the Chat reply through their own windows', async () => {
+    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
+    const now = new Date().toISOString();
+    const { instance, sends } = service({ transport: true, execution: { status: 'completed', messages: [
+      { id: 'answer', createdAt: now, role: 'assistant', content: 'Chat reply' },
+      { id: 'report', createdAt: now, role: 'assistant', content: 'Task result', agentMessage: { format: 'result', payload: { text: 'Task result' }, agentName: 'Coder', executionId: 'aex_1', backgroundTaskId: 'aex_task', seq: 1, late: false } },
+    ] } });
+    for (const id of ['answer', 'report']) {
+      const row = db.insert(chatSubmissions).values({ id, workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1', message: '', target: { kind: 'conversation' },
+        reference: { kind: 'conversation', executionId: 'aex_1', afterMessageId: null, afterSequence: 0, ...(id === 'report' ? { agentMessageId: id, agentMessageSeq: 1 } : {}) } }).returning().get();
+      await (instance as unknown as { deliver(value: typeof row): Promise<void> }).deliver(row);
+    }
+    expect(sends).toEqual(['Chat reply', '@Coder\nTask result']);
+  });
+
   it('binds a reply to the Chat-owned question', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
     const pendingQuestion = { id: 'worker-question', question: '选择分支', options: ['main'], createdAt: new Date().toISOString() };

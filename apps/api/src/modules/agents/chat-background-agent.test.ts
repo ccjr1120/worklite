@@ -100,6 +100,34 @@ describe('background Agent dispatch from Chat', () => {
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('delivers the conclusion once with zero Chat calls, including when busy=%s', async (busy) => {
+    const { internal, finish } = await setup();
+    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Investigate', mode: 'new', onCompletion: 'deliver' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    const taskId = JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output).executionId;
+    const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
+    const detail = 'Unabridged evidence. '.repeat(100);
+    await channel.send({ workspaceId: 'workspace_personal', executionId: taskId }, { format: 'result', payload: { text: detail, summary: 'Build passed.' } });
+    const chat = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!;
+    if (busy) db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
+    finish('Finished');
+    if (busy) {
+      await vi.waitFor(() => expect(chat().queuedMessages[0]?.directResult?.taskId).toBe(taskId));
+      expect(chat().displayMessages).toEqual([]);
+      db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
+      service.schedule({} as never, 'personal', 'chat');
+    }
+    await vi.waitFor(() => expect(chat().displayMessages.map((message) => message.content)).toEqual(['Build passed.']));
+    await service.publishSnapshotForExecution('workspace_personal', taskId);
+    expect(chat().status).toBe('completed');
+    expect(chat().queuedMessages).toEqual([]);
+    expect(JSON.stringify(chat().modelMessages)).not.toContain(detail.trim());
+    expect(chat().displayMessages).toHaveLength(1);
+    expect(gateway.generateAgentStep).not.toHaveBeenCalled();
+    const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
+    expect((await conversations.backgroundProgress({} as never, 'chat', taskId)).items[0]?.reports?.[0]?.content).toBe(detail.trim());
+  });
+
   it('sends Chat one state message for a question, none for progress, and starts an idle Chat turn once', async () => {
     const { internal } = await setup();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');

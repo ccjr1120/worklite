@@ -112,7 +112,7 @@ describe('Antigravity ACP runtime', () => {
 
   it('adapts root anyOf MCP schemas for agy toolSummary validation without weakening payload validation', async () => {
     const adapted = antigravityToolSchema(REPORT_BACKGROUND_TASK_TOOL.inputSchema);
-    expect(((adapted.properties as Record<string, Record<string, unknown>>).payload).description).toContain('result: {text, attachments?}');
+    expect(((adapted.properties as Record<string, Record<string, unknown>>).payload).description).toContain('result: {text, summary?, attachments?}');
     const agyAugmented = {
       ...adapted,
       properties: { ...(adapted.properties as Record<string, unknown>), toolSummary: { type: 'string' } },

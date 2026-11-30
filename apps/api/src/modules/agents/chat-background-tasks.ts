@@ -140,7 +140,7 @@ function readBackgroundReports(db: Reader, workspaceId: string, taskId: string):
     .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, taskId))).get()!;
   const saved = execution.messages.flatMap(({ agentMessage, content, createdAt }) => {
     const format = agentMessage?.executionId === taskId ? agentMessage.format : undefined;
-    return format === 'note' || format === 'result' || format === 'artifact' ? [{ format, content, createdAt }] : [];
+    return format === 'note' || format === 'result' || format === 'artifact' ? [{ format, content, createdAt, ...(agentMessage?.format === 'result' && agentMessage.payload.summary ? { summary: agentMessage.payload.summary } : {}) }] : [];
   });
   const maxReports = 4;
   const maxLength = 4000;

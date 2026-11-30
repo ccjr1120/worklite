@@ -4,7 +4,7 @@ import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { ChatBackgroundTask, TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
-import { queueChatTaskNotice } from './chat-task-notice';
+import { deliverChatTaskResult, queueChatTaskNotice } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
 import { ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
@@ -707,6 +707,11 @@ export class AgentExecutionsService implements OnModuleInit {
       const next = execution.queuedMessages.find((entry) => entry.mode === 'steering')
         ?? (execution.status === 'completed' ? execution.queuedMessages[0] : undefined);
       if (!next) return false;
+      if (next.directResult) {
+        deliverChatTaskResult(tx, workspaceId, executionId, execution.displayMessages, next.id, next.message, next.directResult);
+        tx.update(agentExecutions).set({ queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id) }).where(eq(agentExecutions.id, executionId)).run();
+        return true;
+      }
       tx.update(agentExecutions).set(executionUpdates(executionId, {
         queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id),
         modelMessages: [...execution.modelMessages, { role: 'user', content: next.message, displayMessageId: next.id, localChatClient: next.localChatClient === true }],
@@ -1502,6 +1507,10 @@ export class AgentExecutionsService implements OnModuleInit {
     if (input?.mode !== 'new' && input?.mode !== 'continue' && input?.mode !== 'message') throw new BadRequestException('Choose mode=new for independent work, mode=continue for the same task, or mode=message to ask the owning Agent to control its children. Read saved records for status/explanation; cancel_agent_execution stops the entire task.');
     if (input.mode === 'continue' && (typeof input.continuationReason !== 'string' || !input.continuationReason.trim())) throw new BadRequestException('continuationReason must explain which existing task is being continued and what changed.');
     if (input.mode === 'new' && input.executionId !== undefined) throw new BadRequestException('New tasks cannot carry executionId. Pass only necessary background or result references.');
+    if (input.onCompletion !== undefined && (input.mode === 'message' || (input.onCompletion !== 'deliver' && input.onCompletion !== 'follow_up'))) throw new BadRequestException('onCompletion must select deliver or follow_up for a new or continued task.');
+    const onCompletion = input.onCompletion === 'deliver' ? 'deliver' : 'follow_up';
+    const taskText = typeof input.task === 'string' ? input.task : JSON.stringify(input.task ?? '');
+    const dispatchText = onCompletion === 'deliver' ? taskText + '\n\nReturn a standalone conclusion for direct delivery to the user. For a detailed result report, put the conclusion in payload.summary and the evidence in payload.text. Include requested deliverables.' : taskText;
     const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
     // Acceptance can commit before the tool result is saved. Recover that receipt on a
     // retry instead of launching again or reopening an already delivered notice.
@@ -1535,7 +1544,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const binding = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
       const root = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${agentId}`)).get();
       const invocationId = typeof asRecord(binding?.metadata)?.invocationId === 'string' ? asRecord(binding!.metadata)!.invocationId as string : root?.id ?? targetExecutionId;
-      const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? ''));
+      const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, dispatchText);
       const background = await this.continue(request, workspaceSlug, agentId, targetExecutionId, { message }, (tx) => {
         assertConversationActive(tx, workspaceId, conversationId);
         tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
@@ -1543,7 +1552,7 @@ export class AgentExecutionsService implements OnModuleInit {
         if (owner?.conversationId && owner.conversationId !== conversationId) throw new ConflictException('An execution belongs to its original conversation.');
         tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, targetExecutionId)).run();
         tx.update(agentToolCalls).set({ input: { ...input, executionId: targetExecutionId, __backgroundExecutionId: targetExecutionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();
-        const metadata = { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId };
+        const metadata = { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId, onCompletion };
         if (binding) tx.update(auditLogs).set({ metadata }).where(eq(auditLogs.id, binding.id)).run();
         else tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: targetExecutionId, metadata }).run();
       });
@@ -1553,14 +1562,14 @@ export class AgentExecutionsService implements OnModuleInit {
       ? mention && decodeURIComponent(mention[1]!) === agentId ? mention[2]! : `air_${randomUUID()}`
       : '';
     if (invocationId && this.db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.id, invocationId)).get()) invocationId = `air_${randomUUID()}`;
-    const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? ''));
+    const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, dispatchText);
     const background = await this.create(request, workspaceSlug, agentId, { message, projectDirectory: typeof input?.projectDirectory === 'string' ? input.projectDirectory : undefined }, (tx, executionId) => {
       assertConversationActive(tx, workspaceId, conversationId);
       tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
       tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, executionId)).run();
       invocationId ||= executionId;
       tx.update(agentToolCalls).set({ input: { ...input, __backgroundExecutionId: executionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();
-      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId } }).run();
+      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId, onCompletion } }).run();
     });
     return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，可以按任务 ID 查询状态、进度和结果；不要等待或轮询，不要将启动成功当作任务完成。' });
   }
@@ -1925,7 +1934,7 @@ export class AgentExecutionsService implements OnModuleInit {
       ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id), !!backgroundQuestion)
       : undefined;
     const transferredAgentFailures = execution.agentId === CHAT_AGENT_ID ? transferredChatAgentFailures(this.db, execution.workspaceId, execution.id) : [];
-    const queuedMessages = execution.queuedMessages.map(({ id, message, mode, createdAt }) => ({ id, message, mode, createdAt }));
+    const queuedMessages = execution.queuedMessages.filter((entry) => !entry.directResult).map(({ id, message, mode, createdAt }) => ({ id, message, mode, createdAt }));
     return { ...(transferredAgentFailures.length ? { transferredAgentFailures } : {}), ...(contextCompaction ? { contextCompaction } : {}), queuedMessages, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}) })), error: execution.error, pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
   }
 

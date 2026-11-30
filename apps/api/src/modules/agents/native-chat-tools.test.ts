@@ -34,6 +34,22 @@ describe('Chat tool schema selection', () => {
     expect(chatToolHistory([user, ...load, user])).toEqual({ history: [user, user], loaded: new Set(['upload_local_images']) });
   });
 
+  it('retains the full task report through the active turn and condenses its replay after an answer', () => {
+    const name = 'read_background_progress';
+    const detail = 'Detailed evidence. '.repeat(120);
+    const payload = { items: [{ taskId: 'task', status: 'completed', reports: [{ format: 'result', content: detail, summary: 'Build passed.' }] }] };
+    const output = { type: 'text' as const, value: 'status=completed\nexitCode=none\n\n' + JSON.stringify(payload) };
+    const report = results({ ...result('r', name), output });
+    const active = [user, assistant(call('r', name, { taskId: 'task' })), report];
+    expect(chatToolHistory(active).history).toEqual(active);
+    const settled = [...active, assistant({ type: 'text', text: 'Done' }), user];
+    const replay = JSON.stringify(chatToolHistory(settled).history);
+    expect(replay).toContain('Build passed.');
+    expect(replay).toContain('task');
+    expect(replay).not.toContain(detail);
+    expect(JSON.stringify(settled)).toContain(detail);
+  });
+
   it('handles parallel loads and leaves actual calls and their result pairs intact', () => {
     const load = assistant(call('yes', 'load_tool', { name: 'query_platform' }), call('no', 'load_tool', { name: 'unknown' }));
     const receipts = results(result('yes', 'load_tool'), result('no', 'load_tool', false));

@@ -30,7 +30,7 @@ describe('split platform read Skills', () => {
   });
 
   it.each(['/agents', '/agents/owner', '/agents/owner/sub-agents/child', '/agent-actions/action'])('reads %s with redaction and pagination', (path) => {
-    const result = run('query_agents', { path, query: { limit: 3 }, cursor: 'next page' }, { name: 'Agent', apiKey: 'private', nested: { access_token: 'secret', tokenCount: 42 } });
+    const result = run('query_agents', { path, fields: ['name', 'apiKey', 'nested'], query: { limit: 3 }, cursor: 'next page' }, { name: 'Agent', apiKey: 'private', nested: { access_token: 'secret', tokenCount: 42 } });
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const output = JSON.parse(result.stdout).data;
     expect(output).toMatchObject({ path, query: { limit: 3, cursor: 'next page' }, truncated: false, body: { name: 'Agent', apiKey: '[redacted]', nested: { access_token: '[redacted]', tokenCount: 42 } } });
@@ -73,6 +73,15 @@ describe('split platform read Skills', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ workliteFailure: { code: 'PLATFORM_SCRIPT_ERROR', requests: [] } });
   });
 
+  it('returns a short update receipt and reads heavy fields only on demand', () => {
+    const agent = { id: 'a', name: 'Coder', model: 'model', systemPrompt: 'full prompt', subAgents: [{ id: 'child' }] };
+    const receipt = run('update_agent', { agentId: 'a', parentAgentId: 'owner', systemPrompt: 'updated' }, agent);
+    expect(JSON.parse(receipt.stdout).data).toEqual({ agentId: 'a', saved: true, savedFields: ['systemPrompt'] });
+    expect(JSON.parse(receipt.stderr)).toMatchObject({ method: 'PATCH', url: 'http://unused.invalid/api/agents/owner/sub-agents/a' });
+    expect(JSON.parse(run('query_agents', { path: '/agents' }, [agent]).stdout).data.body).toEqual([{ id: 'a', name: 'Coder', model: 'model' }]);
+    expect(JSON.parse(run('query_agents', { path: '/agents/owner/sub-agents/a', fields: ['systemPrompt'] }, agent).stdout).data.body).toEqual({ systemPrompt: 'full prompt' });
+  });
+
   it('retains other platform reads', () => {
     const result = run('query_platform', { path: '/artifacts', query: { limit: 2 } }, [{ id: 'artifact' }]);
     expect(result.status, result.stderr || result.stdout).toBe(0);
@@ -85,7 +94,7 @@ describe('split platform read Skills', () => {
   });
 
   it('bounds large Agent responses with an explicit truncation marker', () => {
-    const result = run('query_agents', { path: '/agents' }, { output: 'x'.repeat(60000) });
+    const result = run('query_agents', { path: '/agents', fields: ['output'] }, { output: 'x'.repeat(60000) });
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout.length).toBeLessThan(50000);
     expect(JSON.parse(result.stdout).data).toMatchObject({ truncated: true, bodyCharacters: 60013, maxCharacters: 50000 });

@@ -659,7 +659,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
         const alreadyReported = messages.some(({ agentMessage }) => {
           if (!agentMessage) return false;
           if (!replies.length) return agentMessage.format === 'result' || agentMessage.format === 'question' || agentMessage.dedupeKey?.startsWith('platform:');
-          return agentMessage.format === 'result' && agentMessage.executionId === reference.executionId;
+          return agentMessage.format === 'result' && agentMessage.executionId === reference.executionId && !agentMessage.backgroundTaskId;
         });
         if (executionStatus === 'completed' && alreadyReported) {
           await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false)));
