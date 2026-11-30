@@ -1222,7 +1222,7 @@ describe('native Chat tools', () => {
       gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: toolCalls.map((call) => ({ type: 'tool-call', ...call })) }], toolCalls, finishReason: 'tool-calls', contextDropped: 0 }).mockResolvedValue(done);
       await advance(service);
       await vi.waitFor(() => expect(finishTool).toBeTypeOf('function'));
-      const notices = () => db.select().from(chatSubmissions).all().map((row) => (row.reference as { dispatchNotice?: string } | null)?.dispatchNotice);
+      const notices = () => db.select().from(chatSubmissions).all().map((row) => row.id);
       expect(notices()).toEqual([]);
       await vi.advanceTimersByTimeAsync(20_000);
       expect(notices()).toEqual([]);

@@ -630,15 +630,6 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       if (message.agentMessage.format === 'question') questionId = message.id;
       text = message.progressReport ? chatProgressText(message.progressReport, message.createdAt) : `${message.agentMessage ? `@${message.agentMessage.agentName}\n` : ''}${message.content}`;
       terminal = true;
-    } else if (reference?.kind === 'conversation' && reference.dispatchNotice !== undefined) {
-      // This closed window is committed with the launch, independent of the Chat turn's
-      // state or later replies. It uses the ordinary receipts/retry path below.
-      if (typeof reference.dispatchNotice !== 'string' || !reference.dispatchNotice.trim()) {
-        await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));
-        return;
-      }
-      text = reference.dispatchNotice;
-      terminal = true;
     } else if (reference?.kind === 'conversation' && reference.authorizationNotice) {
       const notice = reference.authorizationNotice;
       const action = this.db.select().from(agentPendingActions).where(and(eq(agentPendingActions.id, notice.actionId), eq(agentPendingActions.workspaceId, submission.workspaceId))).get();
@@ -711,9 +702,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     // Send prose and every media reference in source order; text limits must never discard later media.
-    const parts = reference?.kind === 'conversation' && reference.dispatchNotice !== undefined
-      ? [{ kind: 'text' as const, text }]
-      : formatWechatReply(text);
+    const parts = formatWechatReply(text);
     const fingerprint = digest(JSON.stringify({ kind: reference?.kind ?? 'pending', parts, terminal }));
     if (fingerprint === submission.deliveryFingerprint) {
       if (terminal) await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));

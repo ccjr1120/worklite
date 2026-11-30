@@ -68,8 +68,6 @@ describe('Chat interruption delivery', () => {
   it('retires superseded windows before cleanup, survives stale reads and restart, and delivers the new reply', async () => {
     const { executionId, aborted } = await runningTurn();
     const stale = submission('first');
-    db.insert(chatSubmissions).values({ id: 'notice', workspaceId, chatId: 'wx', executionId, message: '', target: { kind: 'conversation' },
-      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0, completionStatus: 'completed', dispatchNotice: '已派 @coder：正在执行' } }).run();
     db.insert(chatSubmissions).values({ id: 'report', workspaceId, chatId: 'wx', executionId, message: '', target: { kind: 'conversation' }, reference: stale.reference }).run();
     const adapter = wechat();
     const originalGet = executions.get.bind(executions);
@@ -89,12 +87,9 @@ describe('Chat interruption delivery', () => {
       expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, executionId)).get()!.status).toBe('cancelled');
       expect(submission('first')).toMatchObject({ settled: true, reference: { completionStatus: 'cancelled' } });
       expect(submission('report').settled).toBe(true);
-      expect(submission('notice').settled).toBe(false);
       resumeRead(); await inFlightDelivery;
       await adapter.deliver(stale);
       expect(adapter.texts).toEqual([]);
-      await adapter.deliver(submission('notice'));
-      expect(adapter.texts.join('\n')).toContain('已派 @coder');
     } finally { resumeRead(); await inFlightDelivery; release!(); }
     await continuing;
     await vi.waitFor(async () => expect((await executions.get(request, 'personal', CHAT_AGENT_ID, executionId)).status).toBe('completed'));

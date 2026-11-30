@@ -43,7 +43,7 @@ export type ChatTarget =
   | { kind: 'conversation' };
 
 export type ChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string }
+  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string }
   | { kind: 'upgrade'; jobId: string };
 
 /** Canonical input is owned by Chat. Channels translate native events without inferring intent. */

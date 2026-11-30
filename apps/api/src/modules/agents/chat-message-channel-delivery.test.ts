@@ -52,7 +52,7 @@ describe('structured delivery windows', () => {
     db.update(agentExecutions).set({ displayMessages: [{ id: 'web-result', role: 'assistant', content: 'Web only', createdAt: new Date().toISOString() }] }).run();
     expect(db.select().from(chatSubmissions).all()).toEqual([]);
     db.insert(chatSubmissions).values({ id: 'stale-window', workspaceId, chatId: 'wx', executionId, message: '', target: { kind: 'conversation' },
-      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0, dispatchNotice: 'Web only' } }).run();
+      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0 } }).run();
     const { service, texts } = wechat();
     await service.deliver(db.select().from(chatSubmissions).get()!);
     expect(texts).toEqual([]);

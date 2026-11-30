@@ -4,7 +4,6 @@ import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { ChatBackgroundTask, TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
-import { queueAgentDispatch } from '../connections/chat-channel-routing';
 import { queueChatTaskNotice } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
@@ -841,7 +840,7 @@ export class AgentExecutionsService implements OnModuleInit {
         const windows = transaction.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), eq(chatSubmissions.executionId, executionId), eq(chatSubmissions.settled, false))).all();
         for (const window of windows) {
           const reference = window.reference;
-          if (reference?.kind !== 'conversation' || reference.completionStatus || reference.agentMessageId || reference.dispatchNotice !== undefined || reference.authorizationNotice) continue;
+          if (reference?.kind !== 'conversation' || reference.completionStatus || reference.agentMessageId || reference.authorizationNotice) continue;
           transaction.update(chatSubmissions).set({ settled: true, updatedAt: cancelledAt,
             reference: { ...reference, untilMessageId: current.displayMessages.at(-1)?.id ?? null, completionStatus: 'cancelled', completionError: null },
           }).where(eq(chatSubmissions.id, window.id)).run();
@@ -1547,7 +1546,6 @@ export class AgentExecutionsService implements OnModuleInit {
         const metadata = { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId };
         if (binding) tx.update(auditLogs).set({ metadata }).where(eq(auditLogs.id, binding.id)).run();
         else tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: targetExecutionId, metadata }).run();
-        queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
       });
       return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, continued: true, message: '原 Agent 实例已继续执行，可按任务 ID 查询进度和结果。' });
     }
@@ -1563,7 +1561,6 @@ export class AgentExecutionsService implements OnModuleInit {
       invocationId ||= executionId;
       tx.update(agentToolCalls).set({ input: { ...input, __backgroundExecutionId: executionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();
       tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId } }).run();
-      queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
     });
     return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，可以按任务 ID 查询状态、进度和结果；不要等待或轮询，不要将启动成功当作任务完成。' });
   }

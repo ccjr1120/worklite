@@ -35,7 +35,7 @@ export type StoredChatTarget =
   | { kind: 'coder'; coderId: string; projectDirectory: string; role?: string }
   | { kind: 'workflow'; workflowId: string };
 export type StoredChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
+  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
   | { kind: 'upgrade'; jobId: string };
 
 // Channel-neutral external chat bindings. `channel + externalId` identifies
