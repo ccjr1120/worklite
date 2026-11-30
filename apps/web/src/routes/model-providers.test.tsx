@@ -87,22 +87,21 @@ function rowOf(providerName: string): HTMLElement {
   return row;
 }
 
-function openTab(name: string) {
-  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false });
-  return within(screen.getByRole('tabpanel', { name }));
-}
-
 describe('model providers page', () => {
-  it('opens on the provider list and keeps gateway controls in their own tab', () => {
+  it('shows the gateway, account pool, and provider list in order without tabs', async () => {
     renderPage();
-    const list = within(screen.getByRole('tabpanel', { name: '提供商' }));
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      'WorkLite Gateway', '账号池', '提供商列表',
+    ]);
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    const gateway = within(screen.getByRole('region', { name: 'WorkLite Gateway' }));
+    const accounts = within(screen.getByRole('region', { name: '账号池' }));
+    const list = within(screen.getByRole('region', { name: '提供商列表' }));
+    expect(gateway.getByRole('link', { name: '本机 Claude Code 代理' })).toHaveAttribute('href', '/model-providers/claude-code');
+    expect(await within(accounts.getByRole('region', { name: 'Codex' })).findByText('暂无订阅账号。')).toBeVisible();
     expect(list.getByRole('button', { name: '创建提供商' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '模型提供商' })).not.toBeInTheDocument();
     expect(screen.queryByText(/自定义请求头仅可写入/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'WorkLite Gateway' })).not.toBeInTheDocument();
-    expect(subscriptionAccounts).not.toHaveBeenCalled();
-    const gateway = openTab('网关');
-    expect(gateway.getByRole('link', { name: '本机 Claude Code 代理' })).toHaveAttribute('href', '/model-providers/claude-code');
   });
 
   it('applies independent Claude Code model mappings and restores the last configuration', async () => {
@@ -177,22 +176,21 @@ describe('model providers page', () => {
     expect(testProvider).toHaveBeenCalledWith('personal', 'p_openai', { model: 'gpt-4o', modelParameters: {} });
   });
 
-  it('keeps the device sign-in visible after switching tabs and cancels it on request', async () => {
+  it('keeps the device sign-in visible while filtering providers and cancels it on request', async () => {
     subscriptionSignIn.mockResolvedValueOnce({ id: 'test-session', state: 'waiting', url: 'https://auth.openai.com/codex/device', code: 'TEST-CODE' });
     renderPage();
-    const accounts = within(openTab('订阅账号').getByRole('region', { name: 'Codex' }));
+    const accounts = within(screen.getByRole('region', { name: 'Codex' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
     await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex'));
     expect(await accounts.findByText('TEST-CODE')).toBeInTheDocument();
     expect(accounts.getByRole('link', { name: '打开官方授权页面' })).toHaveAttribute('href', 'https://auth.openai.com/codex/device');
-    openTab('提供商');
-    expect(screen.queryByRole('link', { name: '打开官方授权页面' })).not.toBeInTheDocument();
-    const reopened = within(openTab('订阅账号').getByRole('region', { name: 'Codex' }));
-    expect(reopened.getByText('TEST-CODE')).toBeVisible();
-    fireEvent.click(reopened.getByRole('button', { name: '取消' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索提供商' }), { target: { value: 'openai-main' } });
+    expect(screen.queryByRole('button', { name: /查看 antigravity/ })).not.toBeInTheDocument();
+    expect(accounts.getByText('TEST-CODE')).toBeVisible();
+    fireEvent.click(accounts.getByRole('button', { name: '取消' }));
     await waitFor(() => expect(cancelSubscriptionSignIn).toHaveBeenCalledWith('test-session'));
-    expect(reopened.queryByText('TEST-CODE')).not.toBeInTheDocument();
+    expect(accounts.queryByText('TEST-CODE')).not.toBeInTheDocument();
     expect(createProvider).not.toHaveBeenCalled();
   });
 
@@ -203,7 +201,7 @@ describe('model providers page', () => {
       .mockResolvedValueOnce({ id: 'test-session', state: 'done' });
     subscriptionAccounts.mockResolvedValueOnce([]).mockResolvedValueOnce([account]).mockResolvedValueOnce([{ ...account, enabled: false }]);
     renderPage();
-    const accounts = within(openTab('订阅账号').getByRole('region', { name: 'Antigravity' }));
+    const accounts = within(screen.getByRole('region', { name: 'Antigravity' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Antigravity' }));
     const code = await accounts.findByLabelText('终端授权码');
@@ -218,7 +216,7 @@ describe('model providers page', () => {
     expect(subscriptionAccountAction).toHaveBeenCalledWith(account.id, 'disable');
   });
 
-  it('opens the matching group from the named subscription provider', async () => {
+  it('focuses the matching account group on each click from a subscription provider', async () => {
     subscriptionAccounts.mockResolvedValueOnce([
       { id: 'codex-fixture', provider: 'codex', label: 'codex@example.test', enabled: true, quota: [] },
       { id: 'agy-fixture', provider: 'antigravity', label: 'agy@example.test', enabled: true, quota: [] },
@@ -227,12 +225,16 @@ describe('model providers page', () => {
     const provider = within(rowOf('antigravity'));
     expect(provider.getByText('antigravity')).toBeInTheDocument();
     expect(provider.getByText('gemini-fixture')).toBeInTheDocument();
-    fireEvent.click(provider.getByRole('button', { name: '管理账号' }));
+    const manageAccounts = provider.getByRole('button', { name: '管理账号' });
     const region = screen.getByRole('region', { name: 'Antigravity' });
+    fireEvent.click(manageAccounts);
     expect(region).toHaveFocus();
     expect(await within(region).findByText('agy@example.test')).toBeInTheDocument();
     expect(within(screen.getByRole('region', { name: 'Codex' })).getByText('codex@example.test')).toBeInTheDocument();
     expect(within(region).queryByText('codex@example.test')).not.toBeInTheDocument();
+    manageAccounts.focus();
+    fireEvent.click(manageAccounts);
+    expect(region).toHaveFocus();
   });
 
   it('uses the explicitly configured key to discover a chat provider model', async () => {

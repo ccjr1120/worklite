@@ -22,7 +22,7 @@ type AccountError = AccountAction & { message: string };
 
 const signInExpired = (error: unknown) => error instanceof ApiError && error.status === 404;
 
-export function SubscriptionAccounts({ visible, focusProvider }: { visible: boolean; focusProvider?: string }) {
+export function SubscriptionAccounts() {
   const { t } = useTranslation(['settings', 'common']);
   const cache = useQueryClient();
   const [session, setSession] = useState<SignIn>();
@@ -32,7 +32,7 @@ export function SubscriptionAccounts({ visible, focusProvider }: { visible: bool
   const [removing, setRemoving] = useState<SubscriptionAccount>();
   const [accountAction, setAccountAction] = useState<AccountAction>();
   const [accountError, setAccountError] = useState<AccountError>();
-  const accounts = useQuery({ queryKey: accountKey, queryFn: api.subscriptionAccounts, enabled: visible, refetchOnMount: 'always' });
+  const accounts = useQuery({ queryKey: accountKey, queryFn: api.subscriptionAccounts, refetchOnMount: 'always' });
   const signIn = session?.view;
   const progress = useQuery({
     queryKey: ['subscription-sign-in', signIn?.id],
@@ -50,10 +50,6 @@ export function SubscriptionAccounts({ visible, focusProvider }: { visible: bool
     void cache.invalidateQueries({ queryKey: accountKey });
     void cache.invalidateQueries({ queryKey: ['model-providers'] });
   }, [cache, current?.id, current?.state]);
-
-  useEffect(() => {
-    if (visible && focusProvider) document.getElementById(`subscription-${focusProvider}`)?.focus();
-  }, [visible, focusProvider]);
 
   async function runSignIn(action: () => Promise<void>) {
     if (signInBusy) return;
@@ -152,7 +148,8 @@ export function SubscriptionAccounts({ visible, focusProvider }: { visible: bool
   ) : null;
 
   return (
-    <div className="space-y-4">
+    <section aria-labelledby="subscription-accounts-title" className="space-y-3">
+      <h2 id="subscription-accounts-title" className="text-sm font-semibold">{t('providers.subscriptions.title')}</h2>
       {accounts.isPending ? (
         <p className="text-sm text-muted-foreground" role="status">{t('providers.subscriptions.loading')}</p>
       ) : accounts.isError ? (
@@ -168,7 +165,7 @@ export function SubscriptionAccounts({ visible, focusProvider }: { visible: bool
           <section key={provider} id={`subscription-${provider}`} aria-labelledby={`subscription-${provider}-title`} tabIndex={-1}
             className="space-y-3 rounded-xl border border-border bg-surface p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id={`subscription-${provider}-title`} className="text-sm font-semibold">{label}</h2>
+              <h3 id={`subscription-${provider}-title`} className="text-sm font-semibold">{label}</h3>
               <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider)}>
                 <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: label })}
               </Button>
@@ -223,6 +220,6 @@ export function SubscriptionAccounts({ visible, focusProvider }: { visible: bool
         confirmLabel={t('providers.subscriptions.remove')} cancelLabel={t('common:actions.cancel')}
         busy={accountAction?.action === 'remove'} error={accountError?.action === 'remove' ? accountError.message : undefined}
         onConfirm={() => { if (removing) void changeAccount(removing, 'remove'); }} />
-    </div>
+    </section>
   );
 }

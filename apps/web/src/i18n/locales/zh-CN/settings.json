@@ -8,6 +8,7 @@
   },
   "providers": {
     "title": "模型提供商",
+    "listTitle": "提供商列表",
     "create": "创建提供商",
     "columns": {
       "provider": "提供商",
@@ -78,10 +79,6 @@
     "deleteDescription": "此提供商的模型和凭据将从 WorkLite 移除。",
     "deleteAction": "删除提供商",
     "deleted": "提供商已删除",
-    "views": {
-      "providers": "提供商",
-      "gateway": "网关"
-    },
     "gateway": {
       "title": "WorkLite Gateway",
       "port": "Gateway 端口",
@@ -121,7 +118,7 @@
       "restored": "已恢复，请重启 Claude Code。"
     },
     "subscriptions": {
-      "title": "订阅账号",
+      "title": "账号池",
       "manage": "管理账号",
       "services": { "codex": "Codex", "antigravity": "Antigravity" },
       "add": "连接 {{provider}}",

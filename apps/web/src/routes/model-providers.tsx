@@ -71,8 +71,6 @@ function ModelProvidersPage() {
   const { provider: requestedProvider } = Route.useSearch();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
-  const [view, setView] = useState('providers');
-  const [accountProvider, setAccountProvider] = useState<string>();
   const [testDialog, setTestDialog] = useState<ProviderTestDialog | null>(null);
   const [testParameters, setTestParameters] = useState<ModelParameters>({});
   const [testParametersValid, setTestParametersValid] = useState(true);
@@ -184,13 +182,11 @@ function ModelProvidersPage() {
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-6 md:py-8">
       <WorkspaceChrome crumbs={[{ label: t('providers.title') }]} />
-      <Tabs value={view} onValueChange={(nextView) => { setView(nextView); setAccountProvider(undefined); }}>
-        <TabsList aria-label={t('providers.title')}>
-          <TabsTrigger value="providers">{t('providers.views.providers')}</TabsTrigger>
-          <TabsTrigger value="subscriptions">{t('providers.subscriptions.title')}</TabsTrigger>
-          <TabsTrigger value="gateway">{t('providers.views.gateway')}</TabsTrigger>
-        </TabsList>
-        <TabsContent value="providers" className="space-y-3">
+      <div className="space-y-6">
+        <GatewayPanel providers={modelProviders} />
+        <SubscriptionAccounts />
+        <section aria-labelledby="provider-list-title" className="space-y-3">
+          <h2 id="provider-list-title" className="text-sm font-semibold">{t('providers.listTitle')}</h2>
           <CollectionToolbar
             search={search}
             onSearchChange={setSearch}
@@ -232,10 +228,7 @@ function ModelProvidersPage() {
                         {t('providers.test')}
                       </Button>
                       {subscription ? (
-                        <Button type="button" variant="secondary" size="compact" onClick={() => {
-                          setAccountProvider(provider.name);
-                          setView('subscriptions');
-                        }}>{t('providers.subscriptions.manage')}</Button>
+                        <Button type="button" variant="secondary" size="compact" onClick={() => document.getElementById(`subscription-${provider.name}`)?.focus()}>{t('providers.subscriptions.manage')}</Button>
                       ) : (
                         <Button type="button" variant="secondary" size="compact" onClick={() => openEdit(provider)}>{t('providers.edit')}</Button>
                       )}
@@ -245,14 +238,8 @@ function ModelProvidersPage() {
               })}
             </CollectionTable>
           )}
-        </TabsContent>
-        <TabsContent value="subscriptions" forceMount hidden={view !== 'subscriptions'}>
-          <SubscriptionAccounts visible={view === 'subscriptions'} focusProvider={accountProvider} />
-        </TabsContent>
-        <TabsContent value="gateway">
-          <GatewayPanel providers={modelProviders} />
-        </TabsContent>
-      </Tabs>
+        </section>
+      </div>
 
       <Dialog open={Boolean(providerActivity)} onOpenChange={(open) => !open && setProviderActivity(null)}>
         <DialogContent className="max-h-[90vh] max-w-6xl overflow-y-auto">
@@ -393,10 +380,10 @@ function GatewayPanel({ providers }: { providers: ModelProviderView[] }) {
   const exampleModel = namespacedModels[0] ?? '<providerName>/<modelId>';
   const configExample = JSON.stringify({ base_url: publicBaseUrl, api_key: 'not-required', model: exampleModel }, null, 2);
   async function copyValue(value: string) { if (!navigator.clipboard) return; await navigator.clipboard.writeText(value); toast.success(t('providers.gateway.copied')); }
-  return <section className="w-full rounded-xl border border-border bg-surface p-4 shadow-xs">
+  return <section aria-labelledby="gateway-title" className="w-full rounded-xl border border-border bg-surface p-4 shadow-xs">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-semibold">{t('providers.gateway.title')}</h2>
+        <h2 id="gateway-title" className="text-sm font-semibold">{t('providers.gateway.title')}</h2>
         <StatusBadge status={running ? 'gateway_running' : status} />
       </div>
       <Button asChild variant="secondary" size="compact">
