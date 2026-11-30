@@ -29,9 +29,7 @@ export function agyEnvironment(profile: string): NodeJS.ProcessEnv {
   return {
     ...cliEnvironment(),
     GEMINI_HOME: profile,
-    AGY_ACP_FORCE_FILE_STORAGE: '1',
-    // SSH mode gives each profile its own Google credentials.
-    SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
   };
 }
 

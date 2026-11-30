@@ -101,6 +101,15 @@ it('connects the two official CLIs through isolated native sign-ins and lists th
   expect(await reserved.json()).toMatchObject({ message: 'The subscription provider is managed by WorkLite.' });
 }, 12_000);
 
+it('reports an Antigravity sign-in that exits without saving credentials', async () => {
+  const attempt = await (await post(`${prefix}/sign-in`, { provider: 'antigravity' })).json() as SubscriptionSignIn;
+  await vi.waitFor(async () => expect(await signInState(attempt.id)).toMatchObject({ state: 'waiting', paste: 'code' }));
+  expect((await post(`${prefix}/sign-in/${attempt.id}/complete`, { value: 'terminal-fixture-no-credentials' })).status).toBe(204);
+  await vi.waitFor(async () => expect(await signInState(attempt.id)).toMatchObject({
+    state: 'failed', error: 'Antigravity sign-in finished without saving credentials in WorkLite.',
+  }));
+});
+
 it.each([['codex', 'gpt-fixture'], ['antigravity', 'gemini-fixture']])('streams the %s CLI tool call and result through the WorkLite model client', async (provider, model) => {
   const fetch = globalThis.fetch;
   const mock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {

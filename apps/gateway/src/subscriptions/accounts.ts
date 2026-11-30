@@ -131,7 +131,13 @@ async function antigravityLogin(signIn: SignIn, executable: string, profile: str
 }
 
 async function antigravityAccount(appData: string) {
-  const state = jsonObject(JSON.parse(await readFile(join(appData, 'antigravity-oauth-token'), 'utf8')));
+  const credentials = await readFile(join(appData, 'antigravity-oauth-token'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') {
+      throw new SubscriptionCliError('Antigravity sign-in finished without saving credentials in WorkLite.');
+    }
+    throw error;
+  });
+  const state = jsonObject(JSON.parse(credentials));
   if (typeof state.id_token_email !== 'string' || !state.id_token_email || !state.token) {
     throw new SubscriptionCliError('Antigravity did not create an isolated Google sign-in.');
   }

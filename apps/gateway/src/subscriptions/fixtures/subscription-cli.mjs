@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 
 const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
-const isolatedAgy = process.env.AGY_ACP_FORCE_FILE_STORAGE === '1' && Boolean(process.env.SSH_CONNECTION);
+const isolatedAgy = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === '1';
 
 if (provider === 'codex' && !args.includes('cli_auth_credentials_store="file"')) process.exit(10);
 
@@ -25,16 +25,18 @@ if (provider === 'agy' && args.includes('--version')) {
 }
 
 if (provider === 'agy' && args.includes('--login')) {
-  if (!isolatedAgy) process.exit(9);
   const redirect = 'https://antigravity.google/oauth-callback';
   const authorization = new URL('https://accounts.google.com/o/oauth2/auth');
   authorization.search = new URLSearchParams({ redirect_uri: redirect, response_type: 'code', state: 'agy-state' }).toString();
   console.log(authorization.href);
   const [code] = await new Promise((resolve) => lines.once('line', (value) => resolve([value])));
+  if (code === 'terminal-fixture-no-credentials') process.exit(0);
   if (code !== 'terminal-fixture-code' && code !== redirect + '?state=agy-state&code=terminal-fixture-code') process.exit(8);
-  const profile = join(process.env.GEMINI_HOME, 'antigravity-acp');
-  mkdirSync(profile, { recursive: true });
-  writeFileSync(join(profile, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'agy@example.invalid', token: { issued: true } }));
+  if (isolatedAgy) {
+    const profile = join(process.env.GEMINI_HOME, 'antigravity-acp');
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'agy@example.invalid', token: { issued: true } }));
+  }
   process.exit(0);
 }
 
