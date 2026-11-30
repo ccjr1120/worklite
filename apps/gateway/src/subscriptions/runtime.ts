@@ -8,7 +8,7 @@ import {
 import { subscriptionMcp } from './mcp.ts';
 import { cliTextHistory, extractTurn, messageParts, type SubscriptionInput, type SubscriptionUsage } from './request.ts';
 import { deferred, jsonObject, openSubscriptionCli, type JsonObject, SubscriptionCliError } from './rpc.ts';
-import { subscriptionDirectory, subscriptionQuota, type SubscriptionProfile } from './store.ts';
+import { subscriptionDirectory, updateSubscriptionUsage, type SubscriptionProfile } from './store.ts';
 
 export type SubscriptionEvents = {
   text: (delta: string) => void;
@@ -55,7 +55,7 @@ async function codexTurn(account: SubscriptionProfile, input: SubscriptionInput,
   ], cwd, codexEnvironment(profile), (method, params) => {
     if (method === 'account/rateLimits/updated') {
       const quota = codexQuotas(params.rateLimits);
-      if (quota.length) subscriptionQuota(account.id, quota);
+      if (quota.length) updateSubscriptionUsage(account.id, { quota });
     }
     if (params.threadId !== threadId) return;
     if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') events.text(params.delta);

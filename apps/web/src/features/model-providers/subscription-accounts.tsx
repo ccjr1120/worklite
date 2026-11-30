@@ -8,10 +8,12 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '@/api/client';
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { useLocale } from '@/components/locale-provider';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { formatDateTime, formatNumber } from '@/i18n/format';
 
 const accountKey = ['subscription-accounts'] as const;
 
@@ -20,6 +22,72 @@ type AccountAction = { id: string; action: SubscriptionAction };
 type AccountError = AccountAction & { message: string };
 
 const signInExpired = (error: unknown) => error instanceof ApiError && error.status === 404;
+
+function SubscriptionQuotaBars({ quota }: { quota: SubscriptionAccount['quota'] }) {
+  const { t } = useTranslation('settings');
+  const { locale } = useLocale();
+  if (!quota.length) return <p className="text-xs text-muted-foreground">{t('providers.subscriptions.quotaUnavailable')}</p>;
+
+  return (
+    <ul className="space-y-3">
+      {quota.map(({ name, remaining }) => {
+        const percentage = t('providers.subscriptions.remaining', { remaining: formatNumber(remaining, locale) });
+        const separator = name.lastIndexOf(' · ');
+        const prefix = separator < 0 ? '' : name.slice(0, separator + 3);
+        const window = name.slice(prefix.length);
+        const hours = /^(\d+(?:\.\d+)?)[ _-]*(?:h|hours?)$/i.exec(window);
+        const period = /^week(?:ly)?$/i.test(window) ? t('providers.subscriptions.weeklyQuota')
+          : hours ? t('providers.subscriptions.hourlyQuota', { hours: hours[1] }) : window;
+        const label = `${prefix}${period}`;
+        return (
+          <li key={name} className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-3 text-xs">
+              <span className="font-medium">{label}</span>
+              <span className="shrink-0 text-muted-foreground tabular-nums">{percentage}</span>
+            </div>
+            <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining} aria-valuetext={percentage}
+              className="h-1.5 overflow-hidden rounded-full bg-surface-subtle">
+              <div className="h-full rounded-full bg-primary motion-safe:transition-[width]" style={{ width: `${remaining}%` }} />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function SubscriptionResetCredits({ credits }: { credits: SubscriptionAccount['resetCredits'] }) {
+  const { t } = useTranslation('settings');
+  const { locale } = useLocale();
+  const expirations = new Map<string | null, number>();
+  for (const date of credits?.expirations ?? []) expirations.set(date, (expirations.get(date) ?? 0) + 1);
+  const dates = [...expirations].sort(([left], [right]) => (left ?? 'no-expiry').localeCompare(right ?? 'no-expiry'));
+  const unavailable = credits ? credits.availableCount - credits.expirations.length : 0;
+
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 rounded-lg bg-surface-subtle/55 px-3 py-2.5 text-xs">
+      <dt className="font-medium">{t('providers.subscriptions.resetCredits')}</dt>
+      <dd className="text-right font-medium tabular-nums">
+        {credits ? t('providers.subscriptions.resetCreditCount', { count: credits.availableCount }) : t('providers.subscriptions.resetCreditsUnavailable')}
+      </dd>
+      {credits && credits.availableCount > 0 ? (
+        <>
+          <dt className="text-muted-foreground">{t('providers.subscriptions.resetExpiry')}</dt>
+          <dd className="space-y-1 text-right text-muted-foreground tabular-nums">
+            {dates.map(([date, count]) => (
+              <div key={date ?? 'no-expiry'} className="flex flex-wrap justify-end gap-x-2">
+                {date ? <time dateTime={date}>{formatDateTime(date, locale)}</time> : <span>{t('providers.subscriptions.noResetExpiry')}</span>}
+                {dates.length > 1 || unavailable > 0 ? <span>{t('providers.subscriptions.resetExpiryCount', { count })}</span> : null}
+              </div>
+            ))}
+            {unavailable > 0 ? <div>{dates.length ? t('providers.subscriptions.partialResetExpiry', { count: unavailable })
+              : t('providers.subscriptions.resetExpiryUnavailable')}</div> : null}
+          </dd>
+        </>
+      ) : null}
+    </dl>
+  );
+}
 
 export function SubscriptionAccounts() {
   const { t } = useTranslation(['settings', 'common']);
@@ -145,9 +213,9 @@ export function SubscriptionAccounts() {
         const label = t(`providers.subscriptions.services.${provider}`);
         return (
           <section key={provider} id={`subscription-${provider}`} aria-labelledby={`subscription-${provider}-title`} tabIndex={-1}
-            className="space-y-3 rounded-xl border border-border bg-surface p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 id={`subscription-${provider}-title`} className="text-sm font-semibold">{label}</h3>
+            className="space-y-4 rounded-xl border border-border bg-surface-subtle/40 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <h3 id={`subscription-${provider}-title`} className="text-[15px] font-semibold tracking-tight">{label}</h3>
               <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider)}>
                 <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: label })}
               </Button>
@@ -165,37 +233,34 @@ export function SubscriptionAccounts() {
             ) : null}
             {accounts.isSuccess ? (
               group.length ? (
-                <ul className="divide-y divide-border border-t border-border">
+                <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
                   {group.map((account) => {
                     const busy = accountAction?.id === account.id;
                     return (
-                      <li key={account.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 last:pb-0" aria-busy={busy}>
-                        <div className="min-w-0 flex-1">
-                          <p className="break-all text-sm font-medium">{account.label}</p>
-                          {account.quota.length ? <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                            {account.quota.map(({ name, remaining }) => (
-                              <span key={name} className="tabular-nums">{t('providers.subscriptions.remaining', { name, remaining })}</span>
-                            ))}
-                          </div> : null}
+                      <li key={account.id} className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs" aria-busy={busy}>
+                        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                          <p className="min-w-0 break-all text-sm font-semibold">{account.label}</p>
+                          <div className="flex items-center gap-2.5">
+                            {busy ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" aria-hidden="true" /> : null}
+                            <span className="whitespace-nowrap text-xs text-muted-foreground">{t(account.enabled ? 'providers.subscriptions.enabled' : 'providers.subscriptions.disabled')}</span>
+                            <Switch checked={account.enabled} disabled={Boolean(accountAction)} aria-label={t('providers.subscriptions.enableAccount', { account: account.label })}
+                              onCheckedChange={(enabled) => void changeAccount(account, enabled ? 'enable' : 'disable')} />
+                            <Button type="button" size="icon-compact" variant="ghost" aria-label={t('providers.subscriptions.removeAccount', { account: account.label })} disabled={Boolean(accountAction)} onClick={() => {
+                              setAccountError(undefined);
+                              setRemoving(account);
+                            }}><Trash2 aria-hidden="true" /></Button>
+                          </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-3">
-                          {busy ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" aria-hidden="true" /> : null}
-                          <span className="text-xs text-muted-foreground">{t(account.enabled ? 'providers.subscriptions.enabled' : 'providers.subscriptions.disabled')}</span>
-                          <Switch checked={account.enabled} disabled={Boolean(accountAction)} aria-label={t('providers.subscriptions.enableAccount', { account: account.label })}
-                            onCheckedChange={(enabled) => void changeAccount(account, enabled ? 'enable' : 'disable')} />
-                          <Button type="button" size="icon-compact" variant="ghost" aria-label={t('providers.subscriptions.removeAccount', { account: account.label })} disabled={Boolean(accountAction)} onClick={() => {
-                            setAccountError(undefined);
-                            setRemoving(account);
-                          }}><Trash2 aria-hidden="true" /></Button>
-                        </div>
+                        <div className="border-t border-border pt-3"><SubscriptionQuotaBars quota={account.quota} /></div>
+                        {account.provider === 'codex' ? <SubscriptionResetCredits credits={account.resetCredits} /> : null}
                         {accountError?.id === account.id && accountError.action !== 'remove' ? (
-                          <p role="alert" className="basis-full text-[13px] text-danger">{accountError.message}</p>
+                          <p role="alert" className="text-[13px] text-danger">{accountError.message}</p>
                         ) : null}
                       </li>
                     );
                   })}
                 </ul>
-              ) : <p className="text-sm text-muted-foreground">{t('providers.subscriptions.empty')}</p>
+              ) : <p className="rounded-lg border border-dashed border-border bg-surface/60 px-3 py-4 text-sm text-muted-foreground">{t('providers.subscriptions.empty')}</p>
             ) : null}
           </section>
         );

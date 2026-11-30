@@ -289,6 +289,7 @@ export type SubscriptionAccount = {
   label: string;
   enabled: boolean;
   quota: Array<{ name: string; remaining: number; resetsAt?: string }>;
+  resetCredits?: { availableCount: number; expirations: Array<string | null> };
 };
 
 export type SubscriptionSignIn = {

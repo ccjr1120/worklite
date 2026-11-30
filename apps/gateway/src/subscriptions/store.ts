@@ -14,7 +14,8 @@ export type SubscriptionProfile = SubscriptionAccount & {
 
 const leased = new Set<string>();
 const writing = new Set<string>();
-const quotas = new Map<string, SubscriptionAccount['quota']>();
+type SubscriptionUsage = Partial<Pick<SubscriptionAccount, 'quota' | 'resetCredits'>> & { checkedAt?: number };
+const usageByAccount = new Map<string, SubscriptionUsage>();
 const profileId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export function subscriptionDirectory(id?: string): string {
@@ -38,7 +39,8 @@ export async function readSubscriptionProfile(id: string): Promise<SubscriptionP
       throw new SubscriptionCliError('The subscription account profile is invalid.', 503);
     }
     if (profile.provider === 'codex' && !await hasCodexCredentials(join(directory, 'auth'))) return undefined;
-    return { ...profile, quota: quotas.get(id) ?? profile.quota };
+    const quota = profile.provider === 'codex' ? usageByAccount.get(id)?.quota : undefined;
+    return { ...profile, quota: quota ?? profile.quota };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
@@ -67,8 +69,12 @@ export async function subscriptionProfiles(): Promise<SubscriptionProfile[]> {
   return profiles.filter((profile): profile is SubscriptionProfile => profile !== undefined).sort((a, b) => a.createdAt - b.createdAt);
 }
 
-export function subscriptionQuota(id: string, quota: SubscriptionAccount['quota']): void {
-  quotas.set(id, quota);
+export function subscriptionUsage(id: string): SubscriptionUsage | undefined {
+  return usageByAccount.get(id);
+}
+
+export function updateSubscriptionUsage(id: string, usage: SubscriptionUsage): void {
+  usageByAccount.set(id, { ...usageByAccount.get(id), ...usage });
 }
 
 export function claimSubscription(id: string): (() => void) | undefined {
@@ -89,7 +95,7 @@ export async function changeSubscription(id: unknown, action: unknown): Promise<
     if (!profile) throw new SubscriptionCliError('Subscription account not found.', 404);
     if (action === 'remove') {
       await rm(subscriptionDirectory(id), { recursive: true });
-      quotas.delete(id);
+      usageByAccount.delete(id);
     } else {
       await writeSubscriptionProfile({ ...profile, enabled: action === 'enable' });
     }
