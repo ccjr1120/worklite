@@ -1,27 +1,20 @@
 import { ModelParametersFields } from '@/components/model-parameters-fields';
 import { type ModelParameters } from '@worklite/contracts';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
-import { BarChart3, Bot, ChevronDown, Copy, GripVertical, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, ScrollText, Trash2, X } from 'lucide-react';
+import { BarChart3, Bot, ChevronDown, Copy, KeyRound, LoaderCircle, Plus, ScrollText } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import type { DiscoverModelProviderRequest, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayStatus, SystemOneTestInput } from '@worklite/contracts';
+import type { ModelProviderTestResult, ModelProviderView, SystemOneTestInput } from '@worklite/contracts';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { CollectionTable, CollectionHeader, CollectionRow } from '@/components/collection-table';
 import { CollectionToolbar } from '@/components/collection-toolbar';
 import { CollectionLoading } from '@/components/collection-loading';
-import { EmptyState } from '@/components/empty-state';
-import { ErrorState } from '@/components/error-state';
-import { PageHeading } from '@/components/page-heading';
 import { Field } from '@/components/ui/field';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { PasswordInput } from '@/components/password-input';
 import { StatusBadge } from '@/components/status-badge';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
 import { useModelProvidersQuery, useGatewayQuery } from '@/api/queries';
@@ -31,8 +24,11 @@ import { formatList } from '@/i18n/format';
 import { useLocale } from '@/components/locale-provider';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SubscriptionAccounts } from '@/features/model-providers/subscription-accounts';
+import { ProviderEditor } from '@/features/model-providers/provider-editor';
 import { GatewayStatistics } from '@/features/logs/gateway-statistics';
 import { GatewayRequestLogs, type RequestLogFilters } from '@/features/logs/request-logs';
+
+const providerColumns = 'md:grid-cols-[minmax(0,1.3fr)_minmax(0,6rem)_minmax(0,1fr)_13rem]';
 
 type ProviderActivity = { provider: ModelProviderView; from: string; to: string; model?: string; statusClass?: RequestLogFilters['statusClass'] };
 
@@ -68,124 +64,6 @@ function formatTestValue(value: unknown): string {
   return JSON.stringify(value, null, 2) ?? '';
 }
 
-function parseHeaders(value: string): Record<string, string> | undefined {
-  if (!value.trim()) return undefined;
-  const parsed: unknown = JSON.parse(value);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.values(parsed).some((item) => typeof item !== 'string')) throw new Error('invalid');
-  const headers = Object.fromEntries(Object.entries(parsed).map(([headerName, headerValue]) => [headerName.trim(), headerValue])) as Record<string, string>;
-  if (Object.keys(headers).some((headerName) => !headerName)) throw new Error('invalid');
-  return headers;
-}
-
-type ModelListProps = {
-  id: string;
-  value: string[];
-  onChange: (value: string[]) => void;
-  removeLabel: (model: string) => string;
-  editLabel: (model: string) => string;
-  addPlaceholder: string;
-  emptyLabel: string;
-  disabled?: boolean;
-};
-
-function ModelList({ id, value, onChange, removeLabel, editLabel, addPlaceholder, emptyLabel, disabled = false }: ModelListProps) {
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
-  const [draft, setDraft] = useState('');
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
-  const [editDraft, setEditDraft] = useState('');
-  function moveModel(targetIndex: number) {
-    if (draggedIndex === null || draggedIndex === targetIndex) return;
-    const next = [...value];
-    const [moved] = next.splice(draggedIndex, 1);
-    if (moved) next.splice(targetIndex, 0, moved);
-    onChange(next);
-    setDraggedIndex(null);
-  }
-  function addModel() {
-    const model = draft.trim();
-    // An empty or duplicate entry is dropped so the list stays de-duplicated and
-    // the field is ready for the next id without reporting a failure.
-    if (model && !value.includes(model)) onChange([...value, model]);
-    setDraft('');
-  }
-  function startEditing(index: number) {
-    if (disabled) return;
-    setEditingIndex(index);
-    setEditDraft(value[index] ?? '');
-  }
-  function commitEditing(index: number) {
-    const model = editDraft.trim();
-    const current = value[index];
-    // Clearing the text or reusing another id cancels the edit: removal has its own
-    // control, and a silent merge would drop a row the user did not ask to remove.
-    if (model && model !== current && !value.includes(model)) onChange(value.map((item, itemIndex) => itemIndex === index ? model : item));
-    setEditingIndex(null);
-    setEditDraft('');
-  }
-  function cancelEditing() {
-    setEditingIndex(null);
-    setEditDraft('');
-  }
-  return (
-    <div id={id} className="grid gap-2 rounded-xl border border-border bg-surface p-2 shadow-xs" aria-label="模型列表">
-      <Input
-        autoComplete="off"
-        className="font-mono text-[13px]"
-        placeholder={addPlaceholder}
-        value={draft}
-        disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={addModel}
-        onKeyDown={(event) => {
-          if (event.key !== 'Enter') return;
-          // The dialog's default submit would save the provider instead of
-          // committing the id being typed.
-          event.preventDefault();
-          addModel();
-        }}
-      />
-      {value.length === 0 ? <p className="px-2 py-3 text-sm text-muted-foreground">{emptyLabel}</p> : value.map((model, index) => (
-        <div key={model} draggable={!disabled && editingIndex !== index} onDragStart={() => setDraggedIndex(index)} onDragOver={(event) => event.preventDefault()} onDrop={() => moveModel(index)} onDragEnd={() => setDraggedIndex(null)} className={`flex items-center gap-2 rounded-md border px-2.5 py-2 ${draggedIndex === index ? 'border-brand bg-brand-subtle' : 'border-border bg-surface-subtle'}`}>
-          <GripVertical className="size-4 shrink-0 cursor-grab text-muted-foreground" aria-hidden="true" />
-          {editingIndex === index ? (
-            <Input
-              autoComplete="off"
-              // Focus follows the activation that opened this field, so the row the user just chose to
-              // edit is the one receiving input. This is not a page-load focus steal.
-              // eslint-disable-next-line jsx-a11y/no-autofocus
-              autoFocus
-              aria-label={editLabel(model)}
-              className="h-7 min-w-0 flex-1 font-mono text-sm"
-              value={editDraft}
-              onChange={(event) => setEditDraft(event.target.value)}
-              onBlur={() => commitEditing(index)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  commitEditing(index);
-                } else if (event.key === 'Escape') {
-                  event.preventDefault();
-                  cancelEditing();
-                }
-              }}
-            />
-          ) : (
-            // A real button rather than a clickable span so the edit affordance is
-            // reachable by keyboard and announced to assistive technology.
-            <button type="button" aria-label={editLabel(model)} className="min-w-0 flex-1 truncate rounded-sm text-left font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40" onClick={() => startEditing(index)} disabled={disabled}>
-              {model}
-            </button>
-          )}
-          <button type="button" className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40" aria-label={removeLabel(model)} onClick={() => onChange(value.filter((_, itemIndex) => itemIndex !== index))} disabled={disabled}>
-            <X className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-
 function ModelProvidersPage() {
   const { t } = useTranslation(['settings', 'common']);
   const { locale } = useLocale();
@@ -193,32 +71,20 @@ function ModelProvidersPage() {
   const { provider: requestedProvider } = Route.useSearch();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
-  const [subscriptionsOpen, setSubscriptionsOpen] = useState(false);
+  const [view, setView] = useState('providers');
   const [testDialog, setTestDialog] = useState<ProviderTestDialog | null>(null);
+  const [testParameters, setTestParameters] = useState<ModelParameters>({});
+  const [testParametersValid, setTestParametersValid] = useState(true);
   const [providerActivity, setProviderActivity] = useState<ProviderActivity | null>(null);
   const [providerActivityTab, setProviderActivityTab] = useState<'statistics' | 'requests'>('statistics');
   const [dialog, setDialog] = useState<ProviderDialog | null>(null);
   const [deleteProvider, setDeleteProvider] = useState<ModelProviderView | null>(null);
-  const [name, setName] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [protocol, setProtocol] = useState<ModelProviderProtocol | ''>('');
-  const [baseURL, setBaseURL] = useState('');
-  const [testParameters, setTestParameters] = useState<ModelParameters>({});
-  const [testParametersValid, setTestParametersValid] = useState(true);
-  const [modelIds, setModelIds] = useState<string[]>([]);
-  const [modelsBusy, setModelsBusy] = useState(false);
-  const [modelsError, setModelsError] = useState('');
-  const [headersText, setHeadersText] = useState('');
-  const [headersError, setHeadersError] = useState('');
-  const [providerBusy, setProviderBusy] = useState(false);
-  const [providerError, setProviderError] = useState('');
-  const [protocolError, setProtocolError] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const { data: modelProviders = [], isLoading, isError, refetch } = useModelProvidersQuery(workspaceSlug);
-  const gatewayQuery = useGatewayQuery();
+  const columns = (['provider', 'status', 'models', 'actions'] as const).map((column) => t(`providers.columns.${column}`));
   const items = useMemo(
-    () => modelProviders.filter((provider) => `${provider.name} ${provider.models.join(' ')}`.toLowerCase().includes(search.toLowerCase())),
+    () => modelProviders.filter((provider) => `${provider.name} ${provider.models.join(' ')}`.toLowerCase().includes(search.trim().toLowerCase())),
     [modelProviders, search],
   );
 
@@ -244,112 +110,20 @@ function ModelProvidersPage() {
   }, [testDialog?.status, testDialog?.provider.id]);
 
   function openCreate() {
-    setName('');
-    setApiKey('');
-    setProtocol('');
-    setBaseURL('');
-    setModelIds([]);
-    setModelsError('');
-    setHeadersText('');
-    setHeadersError('');
-    setProviderError('');
-    setProtocolError('');
     setDialog({ mode: 'create' });
   }
 
   function openEdit(provider: ModelProviderView) {
-    setName(provider.name);
-    setApiKey(provider.apiKey);
-    setProtocol(provider.protocol);
-    setBaseURL(provider.baseURL ?? '');
-    setModelIds(provider.models);
-    setModelsError('');
-    setHeadersText('');
-    setHeadersError('');
-    setProviderError('');
-    setProtocolError('');
     setDialog({ mode: 'edit', provider });
   }
 
   function closeProviderDialog() {
     setDialog(null);
-    setApiKey('');
-    setModelsError('');
-    setHeadersError('');
-    setProviderError('');
-    setProtocolError('');
   }
 
-  async function saveProvider() {
-    if (!dialog || (dialog.mode === 'create' && !name.trim())) return;
-    const selectedProtocol = protocol;
-    if (!selectedProtocol) {
-      setProtocolError(t('providers.protocolRequired'));
-      return;
-    }
-    if (!baseURL.trim()) {
-      setProviderError(t('providers.baseURLRequired'));
-      return;
-    }
-    let headers: Record<string, string> | undefined;
-    try {
-      headers = parseHeaders(headersText);
-    } catch {
-      setHeadersError(t('providers.headersError'));
-      return;
-    }
-    const mode = dialog.mode;
-    setProviderBusy(true);
-    setProviderError('');
-    try {
-      if (dialog.mode === 'create') {
-        await api.saveModelProvider(workspaceSlug, { name: name.trim(), protocol: selectedProtocol, apiKey: apiKey.trim() || undefined, baseURL: baseURL.trim() || undefined, models: modelIds, ...(headers !== undefined ? { headers } : {}) });
-      } else {
-        await api.updateModelProvider(workspaceSlug, dialog.provider.id, { name: name.trim(), protocol: selectedProtocol, apiKey: apiKey.trim() || undefined, baseURL: baseURL.trim() || undefined, models: modelIds, ...(headers !== undefined ? { headers } : {}) });
-      }
-      closeProviderDialog();
-      toast.success(t(mode === 'create' ? 'providers.created' : 'providers.saved'));
-      void queryClient.invalidateQueries({ queryKey: ['model-providers'] }).catch(() => undefined);
-    } catch (error: unknown) {
-      setProviderError(error instanceof Error ? error.message : t('providers.testFailed'));
-    } finally {
-      setProviderBusy(false);
-    }
-  }
-
-  async function discoverModels() {
-    const selectedProtocol = protocol;
-    if (!selectedProtocol) {
-      setProtocolError(t('providers.protocolRequired'));
-      return;
-    }
-    if (!apiKey.trim()) {
-      setModelsError(t('providers.modelsApiKeyRequired'));
-      return;
-    }
-    if (!baseURL.trim()) {
-      setProviderError(t('providers.baseURLRequired'));
-      return;
-    }
-    let headers: Record<string, string> | undefined;
-    try {
-      headers = parseHeaders(headersText);
-    } catch {
-      setHeadersError(t('providers.headersError'));
-      return;
-    }
-    setModelsBusy(true);
-    setModelsError('');
-    try {
-      const input: DiscoverModelProviderRequest = { protocol: selectedProtocol, apiKey: apiKey.trim(), baseURL: baseURL.trim() || undefined, ...(headers !== undefined ? { headers } : {}) };
-      const result = await api.discoverModelProviderModels(input);
-      setModelIds((current) => [...new Set([...current, ...result.models])]);
-      toast.success(t('providers.modelsFetched', { count: result.models.length }));
-    } catch (error: unknown) {
-      setModelsError(error instanceof Error ? error.message : t('providers.modelsFetchFailed'));
-    } finally {
-      setModelsBusy(false);
-    }
+  function providerSaved() {
+    closeProviderDialog();
+    void queryClient.invalidateQueries({ queryKey: ['model-providers'] });
   }
 
   async function removeProvider() {
@@ -358,6 +132,7 @@ function ModelProvidersPage() {
     setDeleteError('');
     try {
       await api.deleteModelProvider(workspaceSlug, deleteProvider.id);
+      closeProviderDialog();
       setDeleteProvider(null);
       toast.success(t('providers.deleted'));
       void Promise.all([
@@ -408,87 +183,83 @@ function ModelProvidersPage() {
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-6 md:py-8">
       <WorkspaceChrome crumbs={[{ label: t('providers.title') }]} />
-      <PageHeading title={t('providers.title')} description={t('providers.description')} />
-      <GatewayPanel
-        gateway={gatewayQuery.data}
-        providers={modelProviders}
-        t={(key) => t(key as never)}
-      />
-      <div className="my-4 flex flex-wrap gap-2">
-        <Button variant="secondary" onClick={() => setSubscriptionsOpen(true)}>{t('providers.subscriptions.title')}</Button>
-        <Button asChild variant="secondary">
-          <Link to="/model-providers/claude-code">{t('providers.localClaudeProxy.title')}</Link>
-        </Button>
-      </div>
-      {subscriptionsOpen ? <SubscriptionAccounts onClose={() => setSubscriptionsOpen(false)} /> : null}
-      <section aria-labelledby="model-providers-section-title">
-        <div className="flex items-center justify-between gap-4">
-          <h2 id="model-providers-section-title" className="text-base font-semibold">{t('providers.views.providers')}</h2>
-        </div>
-        <CollectionToolbar
-          className="mt-4"
-          search={search}
-          onSearchChange={setSearch}
-          placeholder={t('providers.search')}
-          actions={
-            <Button onClick={openCreate}>
-              <Plus className="size-4" />
-              {t('providers.create')}
-            </Button>
-          }
-        />
-        <div className="mt-4">
-          {isLoading ? <CollectionLoading label={t('providers.loading')} rows={4} columns={[t('providers.columns.provider'), t('providers.columns.status'), t('providers.columns.models'), t('providers.columns.credential'), t('providers.columns.actions')]} headerClassName="min-w-[900px] [&>span]:whitespace-nowrap" rowClassName="min-w-[900px] [&>span]:whitespace-nowrap" /> : isError ? <ErrorState title={t('providers.title')} description={t('providers.loadFailed')} onAction={() => void refetch()} /> : modelProviders.length === 0 ? (
-            <EmptyState title={t('providers.empty.title')} description={t('providers.empty.description')} actionLabel={t('providers.create')} onAction={openCreate} />
+      <Tabs value={view} onValueChange={setView}>
+        <TabsList aria-label={t('providers.title')}>
+          <TabsTrigger value="providers">{t('providers.views.providers')}</TabsTrigger>
+          <TabsTrigger value="subscriptions">{t('providers.subscriptions.title')}</TabsTrigger>
+          <TabsTrigger value="gateway">{t('providers.views.gateway')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="providers" className="space-y-3">
+          <CollectionToolbar
+            search={search}
+            onSearchChange={setSearch}
+            placeholder={t('providers.search')}
+            actions={<Button onClick={openCreate}><Plus aria-hidden="true" />{t('providers.create')}</Button>}
+          />
+          {isLoading ? (
+            <CollectionLoading label={t('providers.loading')} rows={4} columns={columns} headerClassName={providerColumns} rowClassName={providerColumns} />
+          ) : isError ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-4">
+              <p className="text-sm text-danger" role="alert">{t('providers.loadFailed')}</p>
+              <Button type="button" size="compact" variant="secondary" onClick={() => void refetch()}>{t('common:actions.retry')}</Button>
+            </div>
           ) : items.length === 0 ? (
-            <EmptyState title={t('providers.noMatches.title')} description={t('providers.noMatches.description')} actionLabel={t('common:actions.clearFilters')} onAction={() => setSearch('')} />
+            <p className="rounded-xl border border-border bg-surface px-4 py-8 text-center text-sm text-muted-foreground">
+              {t(modelProviders.length ? 'providers.noMatches' : 'providers.empty')}
+            </p>
           ) : (
             <CollectionTable>
-              <CollectionHeader className="min-w-[900px] [&>span]:whitespace-nowrap" columns={[t('providers.columns.provider'), t('providers.columns.status'), t('providers.columns.models'), t('providers.columns.credential'), t('providers.columns.actions')]} />
-              {items.map((provider) => (
-                <CollectionRow key={provider.id} className="min-w-[900px] [&>span]:whitespace-nowrap">
-                  <button type="button" onClick={() => openProviderActivity(provider)} aria-label={t('providers.openActivity', { provider: provider.name })} className="flex min-w-0 items-center gap-2 rounded-sm text-left font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
-                    <KeyRound className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 truncate"><span className="block truncate">{provider.name}</span><span className="block text-xs font-normal text-muted-foreground">{provider.protocol}</span></span>
-                  </button>
-                  {provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={provider.status} />}
-                  <span className="truncate text-[13px] text-muted-foreground">{formatList(provider.models, locale) || t('common:empty.dash')}</span>
-                  <span className="min-w-0 text-[13px] text-muted-foreground"><span className="block font-mono">{provider.maskedKey || t('common:empty.dash')}</span>{provider.headerNames.length ? <span className="block truncate">{t('providers.headerNames', { names: provider.headerNames.join(', ') })}</span> : null}</span>
-                  <div className="flex items-center justify-end gap-1">
-                    <Button variant="secondary" size="compact" onClick={() => openProviderTest(provider)} disabled={testDialog?.status === 'loading' && testDialog.provider.id === provider.id}>
-                      {testDialog?.status === 'loading' && testDialog.provider.id === provider.id ? t('providers.testing') : t('providers.test')}
-                    </Button>
-                    {provider.protocol !== 'cli/responses' ? <>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button variant="ghost" size="icon-compact" aria-label={t('providers.edit')} onClick={() => openEdit(provider)}><Pencil /></Button>
-                      </TooltipTrigger>
-                      <TooltipContent>{t('providers.edit')}</TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button variant="ghost" size="icon-compact" aria-label={t('providers.delete')} onClick={() => { setDeleteError(''); setDeleteProvider(provider); }}><Trash2 /></Button>
-                      </TooltipTrigger>
-                      <TooltipContent>{t('providers.delete')}</TooltipContent>
-                    </Tooltip>
-                    </> : null}
-                  </div>
-                </CollectionRow>
-              ))}
+              <CollectionHeader className={`${providerColumns} [&>span:last-child]:text-right`} columns={columns} />
+              {items.map((provider) => {
+                const subscription = provider.protocol === 'cli/responses';
+                const label = subscription ? t('providers.subscriptions.models') : provider.name;
+                const models = formatList(provider.models, locale);
+                return (
+                  <CollectionRow key={provider.id} className={`grid-cols-[minmax(0,1fr)_auto] ${providerColumns}`}>
+                    <button type="button" onClick={() => openProviderActivity(provider)} aria-label={t('providers.openActivity', { provider: label })} className="flex min-w-0 items-center gap-2 rounded-sm text-left font-medium hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
+                      <KeyRound className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="min-w-0 truncate">
+                        <span className="block truncate">{label}</span>
+                        <span className="block truncate text-xs font-normal text-muted-foreground">{provider.protocol}</span>
+                      </span>
+                    </button>
+                    <div className="justify-self-end md:justify-self-start">
+                      {provider.status === 'connected' ? <span className="whitespace-nowrap text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={provider.status} />}
+                    </div>
+                    <span className="min-w-0 truncate text-[13px] text-muted-foreground" title={models || undefined}>{models || t('providers.emptyModels')}</span>
+                    <div className="flex items-center justify-end gap-1">
+                      <Button type="button" variant="ghost" size="compact" onClick={() => openProviderTest(provider)} disabled={!provider.models.length}>
+                        {t('providers.test')}
+                      </Button>
+                      {subscription ? (
+                        <Button type="button" variant="secondary" size="compact" onClick={() => setView('subscriptions')}>{t('providers.subscriptions.manage')}</Button>
+                      ) : (
+                        <Button type="button" variant="secondary" size="compact" onClick={() => openEdit(provider)}>{t('providers.edit')}</Button>
+                      )}
+                    </div>
+                  </CollectionRow>
+                );
+              })}
             </CollectionTable>
           )}
-        </div>
-      </section>
+        </TabsContent>
+        <TabsContent value="subscriptions" forceMount hidden={view !== 'subscriptions'}>
+          <SubscriptionAccounts visible={view === 'subscriptions'} />
+        </TabsContent>
+        <TabsContent value="gateway">
+          <GatewayPanel providers={modelProviders} />
+        </TabsContent>
+      </Tabs>
 
       <Dialog open={Boolean(providerActivity)} onOpenChange={(open) => !open && setProviderActivity(null)}>
         <DialogContent className="max-h-[90vh] max-w-6xl overflow-y-auto">
           <DialogHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <DialogTitle>{providerActivity?.provider.name}</DialogTitle>
+                <DialogTitle>{providerActivity?.provider.protocol === 'cli/responses' ? t('providers.subscriptions.models') : providerActivity?.provider.name}</DialogTitle>
                 <DialogDescription>{providerActivity?.provider.protocol} · {t('providers.activity.last24h')}</DialogDescription>
               </div>
-              {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}{providerActivity.provider.protocol !== 'cli/responses' ? <Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); openEdit(provider); }}><Pencil className="size-4" aria-hidden="true" />{t('providers.edit')}</Button> : null}</div> : null}
+              {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}{providerActivity.provider.protocol !== 'cli/responses' ? <Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); openEdit(provider); }}>{t('providers.edit')}</Button> : null}</div> : null}
             </div>
           </DialogHeader>
           {providerActivity ? <>
@@ -530,60 +301,21 @@ function ModelProvidersPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={Boolean(dialog)} onOpenChange={(open) => !open && closeProviderDialog()}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{t(dialog?.mode === 'edit' ? 'providers.editTitle' : 'providers.createTitle')}</DialogTitle>
-            <DialogDescription>{t(dialog?.mode === 'edit' ? 'providers.editDescription' : 'providers.createDescription')}</DialogDescription>
-          </DialogHeader>
-          {providerError ? <p className="text-[13px] text-danger" role="alert">{providerError}</p> : null}
-          <Field label={t('providers.name')} htmlFor="provider-name"><Input id="provider-name" autoComplete="off" placeholder={t('providers.namePlaceholder')} value={name} onChange={(event) => setName(event.target.value)} disabled={providerBusy} /></Field>
-          <Field label={t('providers.baseURL')} htmlFor="provider-base-url" hint={t('providers.baseURLHint')}><Input id="provider-base-url" autoComplete="off" placeholder={t('providers.baseURLPlaceholder')} value={baseURL} onChange={(event) => setBaseURL(event.target.value)} /></Field>
-          <Field label={t('providers.protocol')} htmlFor="provider-protocol" error={protocolError}>
-            <Select value={protocol} onValueChange={(value) => { setProtocol(value as ModelProviderProtocol); setProtocolError(''); }}>
-              <SelectTrigger id="provider-protocol" aria-invalid={Boolean(protocolError)}><SelectValue placeholder={t('providers.protocolPlaceholder')} /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="openai/chat">openai/chat</SelectItem>
-                <SelectItem value="openai/responses">openai/responses</SelectItem>
-                <SelectItem value="anthropic/messages">anthropic/messages</SelectItem>
-                <SelectItem value="typesafe/systemone">typesafe/systemone</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field label={t('providers.apiKey')} htmlFor="provider-api-key">
-            <PasswordInput id="provider-api-key" autoComplete="off" placeholder={t('providers.secretPlaceholder')} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
-          </Field>
-          <Field label={t('providers.models')} htmlFor="provider-models" hint={t('providers.modelsHint')} error={modelsError}>
-            <div className="flex flex-col gap-2">
-              <ModelList id="provider-models" value={modelIds} onChange={(value) => { setModelIds(value); setModelsError(''); }} removeLabel={(model) => t('providers.removeModel', { model })} editLabel={(model) => t('providers.editModel', { model })} addPlaceholder={t('providers.addModelPlaceholder')} emptyLabel={t('providers.emptyModels')} disabled={providerBusy || modelsBusy} />
-              <div className="flex items-center justify-between gap-3">
-                <Button variant="secondary" size="compact" onClick={() => void discoverModels()} disabled={providerBusy || modelsBusy || protocol === 'typesafe/systemone'}>
-                  {modelsBusy ? <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
-                  {modelsBusy ? t('providers.fetchingModels') : t('providers.fetchModels')}
-                </Button>
-                <span className="text-xs tabular-nums text-muted-foreground">{t('providers.modelCount', { count: modelIds.length })}</span>
-              </div>
-            </div>
-          </Field>
-          <Field label={t('providers.headers')} htmlFor="provider-headers" hint={t('providers.headersHint')} error={headersError}><Textarea id="provider-headers" autoComplete="off" className="min-h-28 font-mono text-[13px]" placeholder={t('providers.headersPlaceholder')} value={headersText} aria-invalid={Boolean(headersError)} onChange={(event) => { setHeadersText(event.target.value); setHeadersError(''); }} /></Field>
-          <DialogFooter>
-            <Button variant="secondary" onClick={closeProviderDialog} disabled={providerBusy}>{t('common:actions.cancel')}</Button>
-            <Button onClick={() => void saveProvider()} disabled={providerBusy || !name.trim()}>{providerBusy ? <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : null}{t(dialog?.mode === 'edit' ? 'providers.editAction' : 'providers.createAction')}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {dialog ? (
+        <ProviderEditor
+          provider={dialog.mode === 'edit' ? dialog.provider : undefined}
+          workspaceSlug={workspaceSlug}
+          open={!deleteProvider}
+          onClose={closeProviderDialog}
+          onSaved={providerSaved}
+          onDelete={dialog.mode === 'edit' ? () => { setDeleteError(''); setDeleteProvider(dialog.provider); } : undefined}
+        />
+      ) : null}
 
       <Dialog open={Boolean(testDialog)} onOpenChange={(open) => !open && setTestDialog(null)}>
-        <DialogContent className="max-w-xl">
+        <DialogContent className="max-w-xl" aria-describedby={undefined}>
           <DialogHeader>
-            <DialogTitle>{t('providers.testTitle', { provider: testDialog?.provider.name })}</DialogTitle>
-            <DialogDescription>
-              {testDialog?.provider.protocol === 'typesafe/systemone'
-                ? t('providers.testDescriptionSystemOne')
-                : testDialog?.status === 'success' && testDialog.result.protocol !== 'typesafe/systemone'
-                  ? t('providers.testDescriptionWithModel', { model: testDialog.result.model })
-                  : t('providers.testDescription')}
-            </DialogDescription>
+            <DialogTitle>{t('providers.testTitle', { provider: testDialog?.provider.protocol === 'cli/responses' ? t('providers.subscriptions.models') : testDialog?.provider.name })}</DialogTitle>
           </DialogHeader>
           <Field label={t('providers.testModel')} htmlFor="provider-test-model">
             <Select value={testDialog?.model ?? ''} onValueChange={selectTestModel} disabled={testDialog?.status === 'loading'}>
@@ -648,7 +380,9 @@ function ModelProvidersPage() {
   );
 }
 
-function GatewayPanel({ gateway, providers, t }: { gateway?: { port: number; host: string; status: GatewayStatus; error: string | null }; providers: ModelProviderView[]; t: (key: string, options?: Record<string, unknown>) => string }) {
+function GatewayPanel({ providers }: { providers: ModelProviderView[] }) {
+  const { t } = useTranslation('settings');
+  const { data: gateway } = useGatewayQuery();
   const status = gateway?.status ?? 'starting';
   const running = status === 'running';
   const publicBaseUrl = `${typeof window === 'undefined' ? '' : window.location.origin}/api/gateway/v1`;
@@ -656,11 +390,31 @@ function GatewayPanel({ gateway, providers, t }: { gateway?: { port: number; hos
   const exampleModel = namespacedModels[0] ?? '<providerName>/<modelId>';
   const configExample = JSON.stringify({ base_url: publicBaseUrl, api_key: 'not-required', model: exampleModel }, null, 2);
   async function copyValue(value: string) { if (!navigator.clipboard) return; await navigator.clipboard.writeText(value); toast.success(t('providers.gateway.copied')); }
-  return <section className="mt-6 w-full rounded-xl border border-border bg-surface p-4 shadow-xs">
-    <div className="flex flex-wrap items-start justify-between gap-4"><div><h2 className="text-base font-semibold">{t('providers.gateway.title')}</h2><p className="mt-1 text-[13px] text-muted-foreground">{t('providers.gateway.description')}</p></div><div className="shrink-0"><p className="text-xs font-medium text-muted-foreground">{t('providers.gateway.status')}</p><div className="mt-1"><StatusBadge status={running ? 'gateway_running' : status} /></div></div></div>
-    <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground"><span><span className="font-medium">{t('providers.gateway.port')}:</span> <code className="font-mono text-foreground">{gateway?.port ?? 23392}</code></span><span className="font-mono">{gateway ? `http://${gateway.host}:${gateway.port}` : t('providers.gateway.loading')}</span></div>
+  return <section className="w-full rounded-xl border border-border bg-surface p-4 shadow-xs">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-sm font-semibold">{t('providers.gateway.title')}</h2>
+        <StatusBadge status={running ? 'gateway_running' : status} />
+      </div>
+      <Button asChild variant="secondary" size="compact">
+        <Link to="/model-providers/claude-code">{t('providers.localClaudeProxy.title')}</Link>
+      </Button>
+    </div>
+    <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+      <span>{t('providers.gateway.port')} <code className="font-mono text-foreground">{gateway?.port ?? 23392}</code></span>
+      <span className="font-mono">{gateway ? `http://${gateway.host}:${gateway.port}` : t('providers.gateway.loading')}</span>
+    </div>
     {gateway?.error ? <p className="text-[13px] text-danger" role="alert">{gateway.error}</p> : null}
-    <details className="group mt-4 border-t border-border pt-3"><summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">{t('providers.gateway.integrationTitle')}<ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" /></summary><p className="mt-2 text-[13px] text-muted-foreground">{t('providers.gateway.integrationDescription')}</p><div className="mt-3 grid gap-3 lg:grid-cols-2"><GatewayCodeBlock label={t('providers.gateway.baseURL')} value={publicBaseUrl} copyLabel={t('providers.gateway.copyBaseURL')} onCopy={copyValue} /><GatewayCodeBlock label={t('providers.gateway.example')} value={configExample} copyLabel={t('providers.gateway.copyExample')} onCopy={copyValue} /></div></details>
+    <details className="group mt-4 border-t border-border pt-3">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">
+        {t('providers.gateway.integrationTitle')}
+        <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <GatewayCodeBlock label={t('providers.gateway.baseURL')} value={publicBaseUrl} copyLabel={t('providers.gateway.copyBaseURL')} onCopy={copyValue} />
+        <GatewayCodeBlock label={t('providers.gateway.example')} value={configExample} copyLabel={t('providers.gateway.copyExample')} onCopy={copyValue} />
+      </div>
+    </details>
   </section>;
 }
 function GatewayCodeBlock({ label, value, copyLabel, onCopy }: { label: string; value: string; copyLabel: string; onCopy: (value: string) => void }) {

@@ -3,38 +3,46 @@ import {
   type SubscriptionAction, type SubscriptionProvider,
 } from '@worklite/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Copy, ExternalLink, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '@/api/client';
+import { toast } from 'sonner';
+import { ApiError, api } from '@/api/client';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 
 const accountKey = ['subscription-accounts'] as const;
-const pending = (session?: SubscriptionSignIn) => session?.state === 'waiting';
 
-export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
+type SignIn = { provider: SubscriptionProvider; view: SubscriptionSignIn };
+type AccountAction = { id: string; action: SubscriptionAction };
+type AccountError = AccountAction & { message: string };
+
+const signInExpired = (error: unknown) => error instanceof ApiError && error.status === 404;
+
+export function SubscriptionAccounts({ visible }: { visible: boolean }) {
   const { t } = useTranslation(['settings', 'common']);
   const cache = useQueryClient();
-  const [provider, setProvider] = useState<SubscriptionProvider>('codex');
-  const [session, setSession] = useState<SubscriptionSignIn>();
-  const [callback, setCallback] = useState('');
+  const [session, setSession] = useState<SignIn>();
+  const [authorizationCode, setAuthorizationCode] = useState('');
+  const [signInBusy, setSignInBusy] = useState(false);
+  const [signInError, setSignInError] = useState('');
   const [removing, setRemoving] = useState<SubscriptionAccount>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const accounts = useQuery({ queryKey: accountKey, queryFn: api.subscriptionAccounts, refetchOnMount: 'always' });
+  const [accountAction, setAccountAction] = useState<AccountAction>();
+  const [accountError, setAccountError] = useState<AccountError>();
+  const accounts = useQuery({ queryKey: accountKey, queryFn: api.subscriptionAccounts, enabled: visible, refetchOnMount: 'always' });
   const progress = useQuery({
-    queryKey: ['subscription-sign-in', session?.id],
-    queryFn: () => api.subscriptionSignIn(session!.id),
-    initialData: session,
+    queryKey: ['subscription-sign-in', session?.view.id],
+    queryFn: () => api.subscriptionSignIn(session!.view.id),
+    initialData: session?.view,
     enabled: Boolean(session),
-    refetchInterval: (query) => pending(query.state.data) ? 1_000 : false,
+    refetchInterval: (query) => query.state.data?.state === 'waiting' && !signInExpired(query.state.error) ? 1_000 : false,
     retry: false,
   });
-  const current = progress.data ?? session;
+  const current = progress.data ?? session?.view;
+  const waiting = current?.state === 'waiting' && !signInExpired(progress.error);
 
   useEffect(() => {
     if (current?.state !== 'done') return;
@@ -42,103 +50,163 @@ export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
     void cache.invalidateQueries({ queryKey: ['model-providers'] });
   }, [cache, current?.id, current?.state]);
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
-    setError('');
+  async function runSignIn(action: () => Promise<void>) {
+    if (signInBusy) return;
+    setSignInBusy(true);
+    setSignInError('');
     try { await action(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : t('providers.subscriptions.actionError')); }
-    finally { setBusy(false); }
+    catch (error) { setSignInError(error instanceof Error ? error.message : t('providers.subscriptions.actionError')); }
+    finally { setSignInBusy(false); }
   }
 
-  function change(account: SubscriptionAccount, action: SubscriptionAction) {
-    void run(async () => {
+  function connect(provider: SubscriptionProvider) {
+    setSession(undefined);
+    setAuthorizationCode('');
+    void runSignIn(async () => { setSession({ provider, view: await api.startSubscriptionSignIn(provider) }); });
+  }
+
+  async function changeAccount(account: SubscriptionAccount, action: SubscriptionAction) {
+    if (accountAction) return;
+    setAccountAction({ id: account.id, action });
+    setAccountError(undefined);
+    try {
       await api.subscriptionAccountAction(account.id, action);
-      setRemoving(undefined);
       await Promise.all([
         cache.invalidateQueries({ queryKey: accountKey }),
         cache.invalidateQueries({ queryKey: ['model-providers'] }),
       ]);
-    });
+      setRemoving(undefined);
+    } catch (error) {
+      setAccountError({ id: account.id, action, message: error instanceof Error ? error.message : t('providers.subscriptions.actionError') });
+    } finally {
+      setAccountAction(undefined);
+    }
   }
 
-  function close() {
-    if (busy) return;
-    if (current && pending(current)) void api.cancelSubscriptionSignIn(current.id).catch(() => undefined);
-    onClose();
+  async function copyCode(code: string | undefined) {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success(t('common:copy.copied'));
+    } catch {
+      toast.error(t('providers.subscriptions.copyFailed'));
+    }
   }
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
-      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{t('providers.subscriptions.title')}</DialogTitle>
-          <DialogDescription>{t('providers.subscriptions.description')}</DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label={t('providers.subscriptions.service')} htmlFor="subscription-sign-in-provider" className="min-w-40 flex-1">
-            <Select value={provider} onValueChange={(value) => setProvider(value as SubscriptionProvider)} disabled={busy || pending(current)}>
-              <SelectTrigger id="subscription-sign-in-provider"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {SUBSCRIPTION_PROVIDERS.map((item) => <SelectItem key={item} value={item}>{t(`providers.subscriptions.services.${item}`)}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Button disabled={busy || pending(current)} onClick={() => void run(async () => {
-            setCallback('');
-            setSession(await api.startSubscriptionSignIn(provider));
-          })}>{t('providers.subscriptions.add')}</Button>
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2" aria-busy={signInBusy}>
+        {SUBSCRIPTION_PROVIDERS.map((provider) => (
+          <Button type="button" key={provider} variant="secondary" disabled={signInBusy || waiting} onClick={() => connect(provider)}>
+            <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: t(`providers.subscriptions.services.${provider}`) })}
+          </Button>
+        ))}
+      </div>
+      {signInBusy && !session ? <p role="status" className="text-sm text-muted-foreground">{t('providers.subscriptions.starting')}</p> : null}
+      {session && current ? (
+        <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">{t(`providers.subscriptions.services.${session.provider}`)}</span>
+              <span role="status" className={current.state === 'failed' || signInExpired(progress.error) ? 'text-danger' : 'text-muted-foreground'}>
+                {signInExpired(progress.error) ? t('providers.subscriptions.expired') : current.error || t(`providers.subscriptions.signIn.${current.state}`)}
+              </span>
+            </div>
+            {waiting ? (
+              <Button type="button" size="compact" variant="ghost" disabled={signInBusy} onClick={() => void runSignIn(async () => {
+                await api.cancelSubscriptionSignIn(current.id);
+                setSession(undefined);
+                setAuthorizationCode('');
+              })}>{t('common:actions.cancel')}</Button>
+            ) : (
+              <Button type="button" size="compact" variant="ghost" onClick={() => { setSession(undefined); setSignInError(''); }}>{t('common:actions.close')}</Button>
+            )}
+          </div>
+          {waiting && (current.url || current.code) ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {current.url ? (
+                <Button asChild size="compact" variant="secondary">
+                  <a href={current.url} target="_blank" rel="noopener noreferrer">{t('providers.subscriptions.authorize')}<ExternalLink aria-hidden="true" /></a>
+                </Button>
+              ) : null}
+              {current.code ? (
+                <div className="inline-flex items-center gap-1 rounded-md bg-surface-subtle pl-2 text-sm">
+                  <span className="text-xs text-muted-foreground">{t('providers.subscriptions.deviceCode')}</span>
+                  <code className="select-all font-mono">{current.code}</code>
+                  <Button type="button" size="icon-compact" variant="ghost" aria-label={t('providers.subscriptions.copyCode')} onClick={() => void copyCode(current.code)}><Copy aria-hidden="true" /></Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {waiting && current.paste === 'code' ? (
+            <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              const code = authorizationCode.trim();
+              if (!code) return;
+              void runSignIn(async () => {
+                await api.completeSubscriptionSignIn(current.id, code);
+                setAuthorizationCode('');
+                await progress.refetch();
+              });
+            }}>
+              <Field label={t('providers.subscriptions.authorizationCode')} htmlFor="subscription-code" className="min-w-40 flex-1">
+                <Input id="subscription-code" autoComplete="off" value={authorizationCode} onChange={(event) => setAuthorizationCode(event.target.value)} disabled={signInBusy} />
+              </Field>
+              <Button type="submit" disabled={signInBusy || !authorizationCode.trim()}>{t('providers.subscriptions.submit')}</Button>
+            </form>
+          ) : null}
+          {progress.isError && !signInExpired(progress.error) ? <p className="text-sm text-danger" role="alert">{progress.error.message}</p> : null}
         </div>
-        {current ? <div className="space-y-2 rounded-md border border-border p-3">
-          <p className="text-sm" role="status">{current.error || t(`providers.subscriptions.signIn.${current.state}`)}</p>
-          {pending(current) && current.url ? <Button asChild variant="secondary" size="compact">
-            <a href={current.url} target="_blank" rel="noopener noreferrer">{t('providers.subscriptions.authorize')}</a>
-          </Button> : null}
-          {pending(current) && current.code ? <p className="text-sm">{t('providers.subscriptions.deviceCode')} <code className="select-all">{current.code}</code></p> : null}
-          {pending(current) && current.paste ? <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
-            event.preventDefault();
-            void run(async () => {
-              await api.completeSubscriptionSignIn(current.id, callback);
-              setCallback('');
-              await progress.refetch();
-            });
-          }}>
-            <Field label={t(`providers.subscriptions.paste.${current.paste}`)} htmlFor="subscription-code" className="min-w-40 flex-1">
-              <Input id="subscription-code" autoComplete="off" value={callback} onChange={(event) => setCallback(event.target.value)} />
-            </Field>
-            <Button type="submit" size="compact" disabled={busy || !callback.trim()}>{t('providers.subscriptions.submit')}</Button>
-          </form> : null}
-          {pending(current) ? <Button size="compact" variant="ghost" disabled={busy} onClick={() => void run(async () => {
-            try { await api.cancelSubscriptionSignIn(current.id); }
-            finally { setSession(undefined); }
-          })}>{t('common:actions.cancel')}</Button> : null}
-          {progress.isError ? <p className="text-sm text-danger" role="alert">{progress.error.message}</p> : null}
-        </div> : null}
-        {accounts.isPending ? <p className="text-sm text-muted-foreground">{t('providers.subscriptions.loading')}</p> :
-          accounts.isError ? <p className="text-sm text-danger" role="alert">{accounts.error.message}</p> :
-          !accounts.data.length ? <p className="text-sm text-muted-foreground">{t('providers.subscriptions.empty')}</p> :
-          <ul className="divide-y divide-border">
-            {accounts.data.map((account) => (
-              <li key={account.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                <div className="min-w-0">
+      ) : null}
+      {signInError ? <p className="text-sm text-danger" role="alert">{signInError}</p> : null}
+      {accounts.isPending ? (
+        <p className="px-4 py-6 text-sm text-muted-foreground" role="status">{t('providers.subscriptions.loading')}</p>
+      ) : accounts.isError ? (
+        <div className="flex flex-wrap items-center gap-2 p-3">
+          <p className="text-sm text-danger" role="alert">{accounts.error.message}</p>
+          <Button type="button" size="compact" variant="secondary" onClick={() => void accounts.refetch()} disabled={accounts.isFetching}>{t('common:actions.retry')}</Button>
+        </div>
+      ) : !accounts.data.length ? (
+        <p className="rounded-xl border border-border bg-surface px-4 py-8 text-center text-sm text-muted-foreground">{t('providers.subscriptions.empty')}</p>
+      ) : (
+        <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
+          {accounts.data.map((account) => {
+            const busy = accountAction?.id === account.id;
+            return (
+              <li key={account.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3" aria-busy={busy}>
+                <div className="min-w-0 flex-1">
                   <p className="break-all text-sm font-medium">{account.label}</p>
-                  <p className="text-xs text-muted-foreground">{t(`providers.subscriptions.services.${account.provider}`)} · {t(account.enabled ? 'providers.subscriptions.enabled' : 'providers.subscriptions.disabled')}</p>
-                  {account.quota.length ? <p className="text-xs text-muted-foreground">{account.quota.map(({ name, remaining }) =>
-                    t('providers.subscriptions.remaining', { name, remaining })).join(' · ')}</p> : null}
+                  <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                    <span>{t(`providers.subscriptions.services.${account.provider}`)}</span>
+                    {account.quota.map(({ name, remaining }) => (
+                      <span key={name} className="tabular-nums">{t('providers.subscriptions.remaining', { name, remaining })}</span>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex gap-2">
-                  <Button size="compact" variant="secondary" disabled={busy} onClick={() => change(account, account.enabled ? 'disable' : 'enable')}>{t(account.enabled ? 'providers.subscriptions.disable' : 'providers.subscriptions.enable')}</Button>
-                  <Button size="compact" variant="ghost" disabled={busy} onClick={() => setRemoving(account)}>{t('providers.subscriptions.remove')}</Button>
+                <div className="flex shrink-0 items-center gap-3">
+                  {busy ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" aria-hidden="true" /> : null}
+                  <span className="text-xs text-muted-foreground">{t(account.enabled ? 'providers.subscriptions.enabled' : 'providers.subscriptions.disabled')}</span>
+                  <Switch checked={account.enabled} disabled={Boolean(accountAction)} aria-label={t('providers.subscriptions.enableAccount', { account: account.label })}
+                    onCheckedChange={(enabled) => void changeAccount(account, enabled ? 'enable' : 'disable')} />
+                  <Button type="button" size="icon-compact" variant="ghost" aria-label={t('providers.subscriptions.removeAccount', { account: account.label })} disabled={Boolean(accountAction)} onClick={() => {
+                    setAccountError(undefined);
+                    setRemoving(account);
+                  }}><Trash2 aria-hidden="true" /></Button>
                 </div>
+                {accountError?.id === account.id && accountError.action !== 'remove' ? (
+                  <p role="alert" className="basis-full text-[13px] text-danger">{accountError.message}</p>
+                ) : null}
               </li>
-            ))}
-          </ul>}
-        {!removing && error ? <p className="text-sm text-danger" role="alert">{error}</p> : null}
-        <ConfirmDialog open={Boolean(removing)} onOpenChange={(open) => { if (!open) setRemoving(undefined); }}
-          title={t('providers.subscriptions.removeTitle')}
-          description={t('providers.subscriptions.removeDescription', { account: removing?.label })}
-          confirmLabel={t('providers.subscriptions.remove')} cancelLabel={t('common:actions.cancel')}
-          busy={busy} error={error} onConfirm={() => { if (removing) change(removing, 'remove'); }} />
-      </DialogContent>
-    </Dialog>
+            );
+          })}
+        </ul>
+      )}
+      <ConfirmDialog open={Boolean(removing)} onOpenChange={(open) => { if (!open) setRemoving(undefined); }}
+        title={t('providers.subscriptions.removeTitle', { account: removing?.label })}
+        description={t('providers.subscriptions.removeDescription')}
+        confirmLabel={t('providers.subscriptions.remove')} cancelLabel={t('common:actions.cancel')}
+        busy={accountAction?.action === 'remove'} error={accountError?.action === 'remove' ? accountError.message : undefined}
+        onConfirm={() => { if (removing) void changeAccount(removing, 'remove'); }} />
+    </div>
   );
 }

@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
-import type { LocalClaudeProxyRequest, ModelProviderView } from '@worklite/contracts';
+import type { LocalClaudeProxyRequest, ModelProviderView, SubscriptionAccount, SubscriptionSignIn } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Route } from './model-providers';
 import { Route as LocalClaudeRoute } from './model-providers_.claude-code';
@@ -19,10 +19,17 @@ vi.mock('@/api/queries', () => ({
 }));
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
+const updateProvider = vi.hoisted(() => vi.fn(async () => ({})));
+const deleteProvider = vi.hoisted(() => vi.fn(async () => ({})));
+const testProvider = vi.hoisted(() => vi.fn(async () => ({ connection: 'connected', model: 'gpt-4o', protocol: 'openai/chat', prompt: '你好', response: '测试回复' })));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
-const subscriptionAccounts = vi.hoisted(() => vi.fn(async () => []));
-const startSubscriptionSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'waiting' })));
-const subscriptionSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'done' })));
+const discoverSavedModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gpt-4o', 'gpt-fixture'] })));
+const subscriptionAccounts = vi.hoisted(() => vi.fn(async (): Promise<SubscriptionAccount[]> => []));
+const subscriptionAccountAction = vi.hoisted(() => vi.fn(async () => undefined));
+const startSubscriptionSignIn = vi.hoisted(() => vi.fn(async (): Promise<SubscriptionSignIn> => ({ id: 'test-session', state: 'waiting' })));
+const subscriptionSignIn = vi.hoisted(() => vi.fn(async (): Promise<SubscriptionSignIn> => ({ id: 'test-session', state: 'waiting' })));
+const completeSubscriptionSignIn = vi.hoisted(() => vi.fn(async () => undefined));
+const cancelSubscriptionSignIn = vi.hoisted(() => vi.fn(async () => undefined));
 const updateLocalClaudeProxy = vi.hoisted(() => vi.fn(async ({ models }: LocalClaudeProxyRequest) => (
   { enabled: models !== null, models }
 )));
@@ -30,10 +37,17 @@ vi.mock('@/api/client', () => ({
   ApiError: class extends Error {},
   api: {
     saveModelProvider: createProvider,
+    updateModelProvider: updateProvider,
+    deleteModelProvider: deleteProvider,
+    testModelProvider: testProvider,
     discoverModelProviderModels: discoverModels,
+    discoverSavedProviderModels: discoverSavedModels,
     subscriptionAccounts,
+    subscriptionAccountAction,
     startSubscriptionSignIn,
     subscriptionSignIn,
+    completeSubscriptionSignIn,
+    cancelSubscriptionSignIn,
     localClaudeProxy: async () => ({ enabled: false, models: null }),
     updateLocalClaudeProxy,
   },
@@ -51,7 +65,10 @@ vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (options: { component: unknown; validateSearch: unknown }) => ({ options, useSearch: () => ({}) }),
 }));
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+});
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 function page(route: unknown) {
   return (route as { options: { component: () => React.ReactElement } }).options.component;
@@ -69,15 +86,22 @@ function rowOf(providerName: string): HTMLElement {
   return row;
 }
 
+function openTab(name: string) {
+  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false });
+  return within(screen.getByRole('tabpanel', { name }));
+}
+
 describe('model providers page', () => {
-  it('links to the local Claude Code proxy below WorkLite Gateway', () => {
+  it('opens on the provider list and keeps gateway controls in their own tab', () => {
     renderPage();
-    const gateway = screen.getByRole('heading', { name: 'WorkLite Gateway' }).closest('section');
-    const accountLinks = gateway?.nextElementSibling;
-    expect(accountLinks).toBeInstanceOf(HTMLElement);
-    expect(within(accountLinks as HTMLElement).getByRole('link', { name: '本机 Claude Code 代理' })).toHaveAttribute('href', '/model-providers/claude-code');
-    fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
-    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '登录 Google' })).not.toBeInTheDocument();
+    const list = within(screen.getByRole('tabpanel', { name: '提供商' }));
+    expect(list.getByRole('button', { name: '创建提供商' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '模型提供商' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/自定义请求头仅可写入/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'WorkLite Gateway' })).not.toBeInTheDocument();
+    expect(subscriptionAccounts).not.toHaveBeenCalled();
+    const gateway = openTab('网关');
+    expect(gateway.getByRole('link', { name: '本机 Claude Code 代理' })).toHaveAttribute('href', '/model-providers/claude-code');
   });
 
   it('applies independent Claude Code model mappings and restores the last configuration', async () => {
@@ -111,22 +135,86 @@ describe('model providers page', () => {
     expect(updateLocalClaudeProxy).toHaveBeenCalledWith({ models: null });
   });
 
-  it('edits providers in the standard form', () => {
+  it('discovers models from the saved connection and preserves credentials on edit', async () => {
     renderPage();
-    fireEvent.click(within(rowOf('openai-main')).getByRole('button', { name: '编辑提供商' }));
-    const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByLabelText('API 密钥')).toBeInTheDocument();
-  });
-  it('starts subscription sign-in in WorkLite without creating a provider', async () => {
-    renderPage();
-    fireEvent.click(screen.getByRole('button', { name: '订阅账号' }));
+    fireEvent.click(within(rowOf('openai-main')).getByRole('button', { name: '编辑' }));
     const dialog = within(screen.getByRole('dialog'));
-    await dialog.findByText('暂无订阅账号。');
-    fireEvent.click(dialog.getByRole('button', { name: '添加账号' }));
+    expect(dialog.getByLabelText('API 密钥')).toHaveValue('');
+    expect(dialog.queryByRole('textbox', { name: '自定义请求头' })).not.toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: '获取模型' }));
+    await dialog.findByText('gpt-fixture');
+    expect(discoverSavedModels).toHaveBeenCalledWith('p_openai');
+    expect(discoverModels).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: '高级设置' }));
+    expect(dialog.getByRole('textbox', { name: '自定义请求头' })).toBeVisible();
+    fireEvent.click(dialog.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(updateProvider).toHaveBeenCalledWith('personal', 'p_openai', {
+      apiKey: undefined, name: 'openai-main', protocol: 'openai/chat', baseURL: 'https://api.openai.com/v1',
+      models: ['gpt-4o', 'gpt-fixture'], headers: undefined,
+    }));
+  });
 
+  it('retains the edited draft when provider deletion is canceled', () => {
+    renderPage();
+    fireEvent.click(within(rowOf('openai-main')).getByRole('button', { name: '编辑' }));
+    const editor = within(screen.getByRole('dialog', { name: '编辑模型提供商' }));
+    fireEvent.change(editor.getByLabelText('提供商名称'), { target: { value: 'openai-renamed' } });
+    fireEvent.click(editor.getByRole('button', { name: '删除提供商' }));
+    const confirmation = within(screen.getByRole('dialog', { name: '删除 openai-main？' }));
+    fireEvent.click(confirmation.getByRole('button', { name: '取消' }));
+    expect(screen.getByLabelText('提供商名称')).toHaveValue('openai-renamed');
+    expect(deleteProvider).not.toHaveBeenCalled();
+  });
+
+  it('tests the selected model only after the explicit run action', async () => {
+    renderPage();
+    fireEvent.click(within(rowOf('openai-main')).getByRole('button', { name: '测试连接' }));
+    const dialog = within(screen.getByRole('dialog', { name: '测试 openai-main' }));
+    expect(testProvider).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: '运行测试' }));
+    expect(await dialog.findByText('测试回复')).toBeInTheDocument();
+    expect(testProvider).toHaveBeenCalledWith('personal', 'p_openai', { model: 'gpt-4o', modelParameters: {} });
+  });
+
+  it('keeps the device sign-in visible after switching tabs and cancels it on request', async () => {
+    subscriptionSignIn.mockResolvedValueOnce({ id: 'test-session', state: 'waiting', url: 'https://auth.openai.com/codex/device', code: 'TEST-CODE' });
+    renderPage();
+    const accounts = openTab('订阅账号');
+    await accounts.findByText('暂无订阅账号。');
+    fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
     await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex'));
-    expect(await dialog.findByText('账号已连接')).toBeInTheDocument();
+    expect(await accounts.findByText('TEST-CODE')).toBeInTheDocument();
+    expect(accounts.getByRole('link', { name: '打开官方授权页面' })).toHaveAttribute('href', 'https://auth.openai.com/codex/device');
+    openTab('提供商');
+    expect(screen.queryByRole('link', { name: '打开官方授权页面' })).not.toBeInTheDocument();
+    const reopened = openTab('订阅账号');
+    expect(reopened.getByText('TEST-CODE')).toBeVisible();
+    fireEvent.click(reopened.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(cancelSubscriptionSignIn).toHaveBeenCalledWith('test-session'));
+    expect(reopened.queryByText('TEST-CODE')).not.toBeInTheDocument();
     expect(createProvider).not.toHaveBeenCalled();
+  });
+
+  it('submits an Antigravity code and updates the account switch from the server', async () => {
+    const account = { id: 'id-google', provider: 'antigravity' as const, label: 'account@example.test', enabled: true, quota: [] };
+    subscriptionSignIn
+      .mockResolvedValueOnce({ id: 'test-session', state: 'waiting', url: 'https://accounts.google.com/', paste: 'code' })
+      .mockResolvedValueOnce({ id: 'test-session', state: 'done' });
+    subscriptionAccounts.mockResolvedValueOnce([]).mockResolvedValueOnce([account]).mockResolvedValueOnce([{ ...account, enabled: false }]);
+    renderPage();
+    const accounts = openTab('订阅账号');
+    await accounts.findByText('暂无订阅账号。');
+    fireEvent.click(accounts.getByRole('button', { name: '连接 Antigravity' }));
+    const code = await accounts.findByLabelText('终端授权码');
+    fireEvent.change(code, { target: { value: ' test-code ' } });
+    fireEvent.click(accounts.getByRole('button', { name: '提交' }));
+    await waitFor(() => expect(completeSubscriptionSignIn).toHaveBeenCalledWith('test-session', 'test-code'));
+    expect(startSubscriptionSignIn).toHaveBeenCalledWith('antigravity');
+    const enabled = await accounts.findByRole('switch', { name: '启用 account@example.test' });
+    expect(enabled).toBeChecked();
+    fireEvent.click(enabled);
+    await waitFor(() => expect(enabled).not.toBeChecked());
+    expect(subscriptionAccountAction).toHaveBeenCalledWith(account.id, 'disable');
   });
 
   it('uses the explicitly configured key to discover a chat provider model', async () => {

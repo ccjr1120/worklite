@@ -205,6 +205,7 @@ export const api = {
   saveModelProvider: (_workspace: string | undefined, input: CreateModelProviderRequest) => apiPost<ModelProviderView>('/api/gateway/providers', input),
   updateModelProvider: (_workspace: string | undefined, providerId: string, input: UpdateModelProviderRequest) => apiPatch<ModelProviderView>(`/api/gateway/providers/${encodeURIComponent(providerId)}`, input),
   discoverModelProviderModels: (input: DiscoverModelProviderRequest) => apiPost<DiscoverModelProviderResult>('/api/gateway/model-providers/discover-models', input),
+  discoverSavedProviderModels: (providerId: string) => apiPost<DiscoverModelProviderResult>(`/api/gateway/providers/${encodeURIComponent(providerId)}/discover-models`),
   testModelProvider: (_workspace: string | undefined, providerId: string, input: TestModelProviderRequest) => apiPost<ModelProviderTestResult>(`/api/gateway/providers/${encodeURIComponent(providerId)}/test`, input),
   deleteModelProvider: (_workspace: string | undefined, providerId: string) => apiDelete(`/api/gateway/providers/${encodeURIComponent(providerId)}`),
   artifacts: (_workspace: string | undefined, query: ArtifactListQuery = {}) => {
