@@ -624,14 +624,17 @@ describe('native Chat context and truncated calls', () => {
   const done = { text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 };
   const history = (size: number) => [{ role: 'user', content: 'Original requirement' }, { role: 'assistant', content: [{ type: 'text', text: 'Evidence '.repeat(size) }] }, { role: 'user', content: 'Latest exact requirement' }];
 
-  it('passes large history unchanged without invoking automatic compression', async () => {
+  it('shortens an oversized past turn in the actual request and preserves its stored history', async () => {
     const { db, service } = await setup(0);
     const original = history(24000);
     db.update(agentExecutions).set(executionUpdates('aex_budget', { modelMessages: original as never })).run();
     gateway.generateAgentStep.mockResolvedValue(done);
     await advance(service);
     expect(db.select(agentExecutionColumns).from(agentExecutions).get()).toMatchObject({ status: 'completed', modelMessages: original });
-    expect(gateway.generateAgentStep.mock.calls[0][0]).toMatchObject({ messages: original });
+    expect(gateway.generateAgentStep).toHaveBeenCalledOnce();
+    expect(gateway.generateAgentStep.mock.calls[0][0].messages).toEqual([
+      original[0], { role: 'assistant', content: [{ type: 'text', text: 'Evidence '.repeat(24000).slice(0, 1999) + '…' }] }, original[2],
+    ]);
     expect(gateway.generateAgentStep.mock.calls[0][0].onContextCheckpoint).toBeUndefined();
     expect(db.select().from(agentCapabilityResults).all()).toEqual([]);
   });

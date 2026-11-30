@@ -1,3 +1,4 @@
+import { recentChatHistory } from './chat-history-window';
 import type { ChatBackgroundProgressResponse } from '@worklite/contracts';
 import type { StoredAgentModelMessage } from '@worklite/db';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
@@ -121,15 +122,18 @@ function compactPastReport(part: ToolResult): ToolResult {
 }
 
 /** Project persisted evidence into a request while keeping active-turn tool results intact. */
-export function chatToolHistory(messages: readonly StoredAgentModelMessage[]) {
+export function chatToolHistory(messages: readonly StoredAgentModelMessage[], turnUserMessageId?: string | null) {
   const latestResult = messages.at(-1);
   const keep = new Set(latestResult?.role === 'tool' ? latestResult.content.map((part) => part.toolCallId) : []);
   const loadCalls = new Map<string, string | undefined>();
   const loaded = new Set<string>();
-  let settledBoundary = 0;
+  let latestUser = 0;
+  let activeStart: number | undefined;
   for (const [index, message] of messages.entries()) {
-    const previous = messages[index - 1];
-    if (message.role === 'user' && previous?.role === 'assistant' && previous.content.some((part) => part.type === 'text') && !previous.content.some(isToolCall)) settledBoundary = index;
+    if (message.role === 'user') {
+      if (!message.steering) latestUser = index;
+      if (turnUserMessageId && message.displayMessageId === turnUserMessageId) activeStart = index;
+    }
     if (message.role === 'assistant') {
       for (const part of message.content) {
         if (isToolCall(part) && part.toolName === LOAD_CHAT_TOOL.name) loadCalls.set(part.toolCallId, chatToolLoadName(part.input));
@@ -142,11 +146,11 @@ export function chatToolHistory(messages: readonly StoredAgentModelMessage[]) {
     }
   }
   const remove = new Set([...loadCalls.keys()].filter((id) => !keep.has(id)));
-  const history = messages.flatMap((message, index): StoredAgentModelMessage[] => {
+  const history = recentChatHistory(messages, activeStart ?? latestUser, (message, historical): StoredAgentModelMessage[] => {
     if (message.role === 'user') return [message];
     if (message.role === 'tool') {
       const content = message.content.filter((part) => !remove.has(part.toolCallId));
-      return content.length ? [{ ...message, content: index < settledBoundary ? content.map(compactPastReport) : content }] : [];
+      return content.length ? [{ ...message, content: historical ? content.map(compactPastReport) : content }] : [];
     }
     const content = message.content.filter((part) => !isToolCall(part) || !remove.has(part.toolCallId));
     if (content.length === message.content.length) return [message];

@@ -71,3 +71,33 @@ describe('Chat tool schema selection', () => {
     });
   });
 });
+
+describe('recent Chat history', () => {
+  const prompt = (content: string): StoredAgentModelMessage => ({ role: 'user', content, displayMessageId: content.slice(0, 12) });
+  const reply = (text: string) => assistant({ type: 'text', text });
+
+  it('bounds prior turns and messages independently and keeps the most recent complete batches', () => {
+    const users = Array.from({ length: 40 }, (_, i) => prompt(String(i)));
+    expect(chatToolHistory([...users, user]).history).toEqual([...users.slice(-30), user]);
+    const turns = users.map((msg, i) => [msg, assistant(call(String(i), 'inspect_agents', {})), results(result(String(i), 'inspect_agents'))]);
+    expect(chatToolHistory([...turns.flat(), user]).history).toEqual([...turns.slice(-20).flat(), user]);
+  });
+
+  it('counts serialized UTF-8 bytes and keeps the active turn with its steering and evidence intact', () => {
+    const turns = Array.from({ length: 16 }, (_, i) => [prompt(String(i) + '界'.repeat(8000)), reply('ok')]);
+    const current = prompt('active');
+    const active = [current, assistant(call('q', 'read_skill', {})), results({ ...result('q', 'read_skill'), output: { type: 'text' as const, value: '界'.repeat(100_000) } }),
+      { role: 'user' as const, content: 'one more detail', displayMessageId: 'steer', steering: true as const }];
+    expect(chatToolHistory([...turns.flat(), ...active], 'active').history).toEqual([...turns.slice(-10).flat(), ...active]);
+  });
+
+  it('compacts a tool-heavy historic turn in pairs and preserves steering in that turn', () => {
+    const batches = Array.from({ length: 12 }, (_, i) => [
+      assistant(call('a' + i, 'query_agents', {}), call('b' + i, 'query_agents', {})),
+      results(result('a' + i, 'query_agents'), result('b' + i, 'query_agents')),
+    ]);
+    const steer = { role: 'user' as const, content: 'keep this instruction', steering: true as const };
+    const past = [user, ...batches.slice(0, 4).flat(), steer, ...batches.slice(4).flat(), reply('finished')];
+    expect(chatToolHistory([...past, user]).history).toEqual([user, steer, ...batches.slice(-7).flat(), reply('finished'), user]);
+  });
+});

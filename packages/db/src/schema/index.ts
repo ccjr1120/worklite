@@ -377,7 +377,7 @@ export const skillFiles = sqliteTable('skill_files', {
 // resolves those immutable references after their Skills move into local roots.
 
 export type StoredAgentModelMessage =
-  | { role: 'user'; content: string; displayMessageId?: string; localChatClient?: boolean }
+  | { role: 'user'; content: string; displayMessageId?: string; steering?: true; localChatClient?: boolean }
   | { role: 'assistant'; content: Array<{ type: 'text'; text: string } | { type: 'reasoning'; text: string; providerOptions?: Record<string, Record<string, unknown>> } | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }> }
   | { role: 'tool'; content: Array<{ type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'text' | 'error-text'; value: string } }> };
 

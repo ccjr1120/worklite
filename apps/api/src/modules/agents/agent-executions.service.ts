@@ -714,7 +714,7 @@ export class AgentExecutionsService implements OnModuleInit {
       }
       tx.update(agentExecutions).set(executionUpdates(executionId, {
         queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id),
-        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message, displayMessageId: next.id, localChatClient: next.localChatClient === true }],
+        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message, displayMessageId: next.id, ...(next.mode === 'steering' && execution.status === 'running' ? { steering: true as const } : {}), localChatClient: next.localChatClient === true }],
         displayMessages: [...execution.displayMessages, { id: next.id, role: 'user', content: agentTaskDisplayText(next.message), createdAt: new Date().toISOString() }],
         // Steering joins the running turn; a follow-up after completion starts a new one.
         ...(execution.status === 'running' ? {} : { turnUserMessageId: next.id }),
@@ -1032,7 +1032,7 @@ export class AgentExecutionsService implements OnModuleInit {
         });
       }
       let persistedModelState = encodeMessageState(modelMessagesBeforeInference);
-      const toolHistory = agent.id === CHAT_AGENT_ID ? chatToolHistory(modelMessagesBeforeInference) : undefined;
+      const toolHistory = agent.id === CHAT_AGENT_ID ? chatToolHistory(modelMessagesBeforeInference, execution.turnUserMessageId) : undefined;
       const loadedTools = toolHistory?.loaded;
       const modelScripts = loadedTools ? availableSkillScripts.filter((script) => script.tool && loadedTools.has(script.tool.name)) : availableSkillScripts;
       const modelBuiltins = loadedTools ? builtinToolDefinitions.filter((tool) => loadedTools.has(tool.name)) : builtinToolDefinitions;
