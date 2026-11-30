@@ -241,7 +241,7 @@ describe('Chat tool execution', () => {
     db.insert(agentToolCalls).values({
       id: 'acall_dispatch', executionId: 'aex_budget', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, toolCallId: 'dispatch',
       toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '/api', status: 'completed',
-      input: { agentId: 'agent', mode: 'new', __agentName: 'coder', __backgroundExecutionId: 'aex_child', projectDirectory: '/repo', task: 'private-task-canary' },
+      input: { agentId: 'agent', mode: 'new', projectDirectory: '/repo', task: 'private-task-canary' }, dispatchReceipt: { agentId: 'agent', agentName: 'coder', executionId: 'aex_child', runId: 'air_child', backgroundTaskId: 'aex_child', background: true, status: 'running' },
     }).run();
     db.insert(auditLogs).values([
       { id: 'air_failed', workspaceId: WORKSPACE_ID, action: 'agent.invocation', resource: 'aex_child',
@@ -1161,7 +1161,7 @@ describe('native Chat tools', () => {
     const internal = service as unknown as { dispatchBackgroundAgent(...args: unknown[]): Promise<string> };
     const dispatch = vi.spyOn(internal, 'dispatchBackgroundAgent').mockImplementation(async (...args) => {
       const call = args[4] as typeof agentToolCalls.$inferSelect;
-      db.update(agentToolCalls).set({ input: { ...call.input as object, __backgroundExecutionId: 'background' } }).where(eq(agentToolCalls.id, call.id)).run();
+      db.update(agentToolCalls).set({ dispatchReceipt: { agentId: 'agent', agentName: 'Agent', executionId: 'background', runId: 'background', backgroundTaskId: 'background', background: true, status: 'running' } }).where(eq(agentToolCalls.id, call.id)).run();
       return JSON.stringify({ executionId: 'background', background: true });
     });
     gateway.generateAgentStep.mockResolvedValueOnce(step('load_dispatch', 'load_tool', { name: 'run_agent' }))

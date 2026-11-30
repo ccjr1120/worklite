@@ -76,7 +76,7 @@ export class Transcript {
     const invocation = call.agentInvocation;
     if (old?.status === call.status && old.mcpToolName === call.mcpToolName && old.skillName === call.skillName
       && before?.status === invocation?.status && before?.agentId === invocation?.agentId
-      && before?.agentName === invocation?.agentName && before?.task === invocation?.task) return;
+      && before?.agentName === invocation?.agentName && before?.task === invocation?.task && before?.progress === invocation?.progress) return;
     this.toolCalls.set(call.id, call);
     this.onTool(call);
   }

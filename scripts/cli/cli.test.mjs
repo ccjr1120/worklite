@@ -487,6 +487,7 @@ test('interactive launches start empty each time despite a saved session', async
       ui.line('fresh message'); await waitFor(() => ui.text().includes('previous conversation'));
       assert.equal(f.calls.slice(callOffset).find((call) => call.path.endsWith('/dispatch')).body.executionId, null);
       assert.equal(store.load(), 'chat-1');
+      await waitFor(() => f.calls.slice(callOffset).some((call) => call.path.includes('/events?')));
       ui.line('/exit'); assert.equal(await ui.result, 0);
     }
   });

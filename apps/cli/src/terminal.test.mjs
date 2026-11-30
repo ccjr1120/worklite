@@ -121,6 +121,12 @@ test('Agent dispatches update by call ID in narrow Chat with global Coders enabl
   expect(ui.sidebar.visible).toBe(false);
   expect(captureCharFrame()).toContain('@Worker: Review · Running');
   const row = ui.dispatchRows.get('first');
+  const update = invocation('first', 'running');
+  update.agentInvocation.progress = 'Testing redirects';
+  transcript.snapshot({ id: 'chat', toolCalls: [update] });
+  await flush();
+  expect(captureCharFrame()).toContain('Running · Testing redirects');
+  expect(ui.dispatchRows.get('first')).toBe(row);
 
   transcript.snapshot({ id: 'chat', toolCalls: [invocation('first', 'completed'), invocation('second', 'failed')] });
   ui.updateMessage({ id: 'result', content: 'Done [report.md](/api/artifacts/report/content)' });
@@ -300,7 +306,7 @@ test('banner scrolls with the conversation while model information stays pinned 
 test('agents keep task and progress on separate clipped lines and hide empty lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
   const view = agentView(3);
   view.toolCalls[0].agentInvocation.task = '很长的任务描述'.repeat(12);
-  view.messages = [{ agentMessage: { format: 'progress', payload: { items: [{ runId: 'run-0', progress: '进度内容'.repeat(30) + '\n不应另起一行' }] } } }];
+  view.toolCalls[0].agentInvocation.progress = '进度内容'.repeat(30) + '\n不应另起一行';
   view.toolCalls[0].agentInvocation.phase = 'model';
   view.toolCalls[1].agentInvocation.phase = 'tool';
   view.toolCalls[2].agentInvocation.status = 'waiting_for_input';
@@ -733,7 +739,7 @@ test('compact sidebar uses reported progress without disturbing the draft, menus
   ui.chunk(Array.from({ length: 60 }, (_, i) => `消息 ${i}`).join('\n')); ui.finish(); await flush(); ui.scroll.scrollTo(0);
   await mockInput.typeText('中文草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
   const view = agentView(2); view.toolCalls[1].agentInvocation.status = 'waiting_for_input';
-  view.messages = [{ agentMessage: { format: 'progress', payload: { items: [{ id: 'progress', runId: 'run-0', stage: '验证', progress: '测试通过\n  正在复核' }] } } }];
+  view.toolCalls[0].agentInvocation.progress = '测试通过\n  正在复核';
   ui.setExecution(view); await flush();
   let frame = captureCharFrame();
   expect(frame).toContain('Running Task'); expect(frame).toContain('● 开发 Agent 0');

@@ -28,8 +28,9 @@ function clip(value: string | undefined | null, max: number): string {
 }
 
 /** Read only the settled turn: a continued task may have an older saved result. */
-function completion(messages: ReturnType<typeof taskRow>['displayMessages'], taskId: string) {
-  const turn = messages.slice(messages.map((message) => message.role).lastIndexOf('user') + 1).reverse();
+function completion(execution: ReturnType<typeof taskRow>) {
+  const { displayMessages: messages, id: taskId, turnUserMessageId } = execution;
+  const turn = messages.slice(messages.findIndex((message) => message.id === turnUserMessageId) + 1).reverse();
   const reported = turn.find((message) => message.agentMessage?.executionId === taskId && message.agentMessage.format === 'result');
   if (reported?.agentMessage?.format === 'result') {
     const { summary, attachments } = reported.agentMessage.payload;
@@ -51,7 +52,9 @@ export function chatTaskNoticeText(input: { taskId: string; agentName: string; s
     const options = input.question.options.slice(0, OPTIONS_MAX).map((option, index) => `${index + 1}. ${clip(option, OPTION_MAX)}`);
     if (options.length) lines.push(`选项: ${options.join('  ')}${input.question.options.length > OPTIONS_MAX ? ' …' : ''}`);
   } else if (input.summary) lines.push(`摘要: ${input.summary}`);
-  lines.push('请用一两句话告知用户。需要详情时用 read_background_progress 并传入任务 ID；只有用户给出答案后才能用 answer_background_question 回答。');
+  if (input.status === 'completed') lines.push('对照用户原始要求，继续完成仍需 Chat 执行或汇总的步骤，再交付结果。需要完整报告时用 read_background_progress 查询此任务。');
+  else if (input.question) lines.push('向用户转述待回答的问题。只有用户给出答案后才能用 answer_background_question 回答。');
+  else lines.push('根据实际状态向用户说明结果和阻塞原因。需要详情时用 read_background_progress 查询此任务。');
   return lines.join('\n');
 }
 
@@ -82,25 +85,31 @@ export function queueChatTaskNotice(db: Database, workspaceId: string, task: Cha
     if (!chat || conversationState(tx, workspaceId, chat.id) !== 'active') return undefined;
     const execution = taskRow(tx, workspaceId, task.executionId);
     const question = execution.status === 'waiting_for_input' ? execution.pendingQuestion : null;
-    const state = `${execution.status}:${question?.id ?? ''}`;
+    const state = JSON.stringify([execution.turnUserMessageId, execution.status, question?.id]);
     const last = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, execution.id), eq(auditLogs.action, 'chat_task_notice.state')))
       .orderBy(desc(sql`${auditLogs}.rowid`)).get();
     if (last?.metadata.state === state) return undefined;
     tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_task_notice.state', resource: execution.id, metadata: { state } }).run();
-    if (!NOTIFIED_STATUSES.includes(execution.status)) return undefined;
+    // An answered or superseded question must not start a later Chat turn.
+    const queued = chat.queuedMessages.filter((entry) => !(entry.taskNotice?.taskId === execution.id && entry.taskNotice.questionId));
+    if (!NOTIFIED_STATUSES.includes(execution.status)) {
+      if (queued.length !== chat.queuedMessages.length) tx.update(agentExecutions).set({ queuedMessages: queued }).where(eq(agentExecutions.id, chat.id)).run();
+      return undefined;
+    }
     const agentName = tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
-    const result = execution.status === 'completed' ? completion(execution.displayMessages, execution.id) : undefined;
+    const result = execution.status === 'completed' ? completion(execution) : undefined;
     const binding = result?.text ? tx.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, execution.id))).get() : undefined;
     const directResult = binding?.metadata.onCompletion === 'deliver' && result ? { taskId: execution.id, agentName, summary: result.summary } : undefined;
     const summary = result?.summary ?? (execution.status === 'failed' ? clip(execution.error, TASK_NOTICE_SUMMARY_MAX) : '');
     const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary,
       ...(question ? { question: { id: question.id, question: question.question, options: question.options } } : {}) });
     const id = `queued_task_notice_${createHash('sha256').update(`${execution.id}:${state}:${last?.id ?? ''}`).digest('hex').slice(0, 24)}`;
-    if (directResult && chat.status === 'completed' && !chat.queuedMessages.length) {
+    if (directResult && chat.status === 'completed' && !queued.length) {
+      if (queued.length !== chat.queuedMessages.length) tx.update(agentExecutions).set({ queuedMessages: queued }).where(eq(agentExecutions.id, chat.id)).run();
       deliverChatTaskResult(tx, workspaceId, chat.id, chat.displayMessages, id, message, directResult);
       return undefined;
     }
-    tx.update(agentExecutions).set({ queuedMessages: [...chat.queuedMessages, { id, message, directResult, mode: 'follow_up', createdAt: new Date().toISOString() }], updatedAt: new Date() })
+    tx.update(agentExecutions).set({ queuedMessages: [...queued, { id, message, directResult, taskNotice: { taskId: execution.id, ...(question ? { questionId: question.id } : {}) }, mode: 'follow_up', createdAt: new Date().toISOString() }], updatedAt: new Date() })
       .where(eq(agentExecutions.id, chat.id)).run();
     return { chatStatus: chat.status };
   }, { behavior: 'immediate' });

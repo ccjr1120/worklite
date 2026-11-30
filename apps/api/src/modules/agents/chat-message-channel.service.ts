@@ -1,11 +1,11 @@
-import { saveChatTaskProgress } from './chat-background-tasks';
+import { findChatBackgroundTask, saveChatTaskProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
 import { ConflictException, Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, REPORT_BACKGROUND_TASK_TOOL, chatProgressText, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
+import { CHAT_AGENT_ID, CHAT_MESSAGE_MAX_BYTES, REPORT_BACKGROUND_TASK_TOOL, chatProgressText, taskProgressLine, type AgentExecutionEvent, type AgentExecutionEventData, type ChatAgentMessage, type ChatMessageInput } from '@worklite/contracts';
 import { agentExecutionColumns, agentExecutionEvents, agentExecutions, agents, artifacts, auditLogs, executionUpdates, appendExecutionMessages, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
-import { openConversationReportWindow } from '../connections/chat-channel-routing';
+import { closeTaskProgressWindows, openConversationReportWindow, queueTaskProgressWindow } from '../connections/chat-channel-routing';
 import { DATABASE } from '../../infrastructure/database.module';
 import { LocalFileArtifactsService } from '../artifacts/local-file-artifacts.service';
 import { platformInputIssues } from './platform-failure';
@@ -54,9 +54,10 @@ export class ChatMessageChannelService {
     const key = input.dedupeKey ?? contentHash({ format: input.format, payload: input.payload });
     // A question in a new turn must require a new answer, even if the tool reused its wording or key.
     const receiptKey = input.format === 'question' && options ? `${options.questionScope}:${key}` : key;
-    const receiptId = `${options?.chatQuestion ? 'chat_message' : 'task_report'}:${createHash('sha256').update(`${source.workspaceId}:${source.executionId}:${receiptKey}`).digest('hex')}`;
-    const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
+    const owner = this.db.select({ agentId: agentExecutions.agentId, turnId: agentExecutions.turnUserMessageId }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
     if (!owner) return rejected('execution_unavailable');
+    const identity = JSON.stringify([source.workspaceId, source.executionId, owner.turnId, receiptKey]);
+    const receiptId = `${options?.chatQuestion ? 'chat_message' : 'task_report'}:${createHash('sha256').update(identity).digest('hex')}`;
     if (owner.agentId === CHAT_AGENT_ID ? !options?.chatQuestion || input.format !== 'question' : options?.chatQuestion) {
       return rejected('invalid_execution_scope');
     }
@@ -82,19 +83,24 @@ export class ChatMessageChannelService {
       if (previous) return previous.metadata.receipt as Receipt;
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, source.workspaceId), eq(agentExecutions.id, source.executionId))).get();
       if (!execution) return rejected('execution_unavailable');
+      if (execution.turnUserMessageId !== owner.turnId) return rejected('turn_changed');
       const isChat = execution.agentId === CHAT_AGENT_ID;
       const conversationId = execution.conversationId ?? (isChat ? execution.id : null);
       if (conversationId && conversationState(tx, source.workspaceId, conversationId) !== 'active') return rejected('conversation_closed');
       const late = ['completed', 'failed', 'cancelled'].includes(execution.status);
       if (late && (input.format === 'result' || input.format === 'question')) return rejected('execution_terminal');
       if (input.format === 'question' && execution.pendingQuestion) return rejected('question_already_pending');
-      const last = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, auditAction))).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).all();
-      const lastSeq = Math.max(0, ...last.map((row) => Number(row.metadata.seq) || 0));
+      const scope = and(eq(auditLogs.workspaceId, source.workspaceId), eq(auditLogs.resource, source.executionId), eq(auditLogs.action, auditAction));
+      const latestSeq = sql<number>`json_extract(${auditLogs.metadata}, '$.seq')`;
+      const lastSeq = tx.select({ seq: latestSeq }).from(auditLogs).where(scope).orderBy(desc(latestSeq)).limit(1).get()?.seq ?? 0;
       if (source.seq !== undefined && source.seq <= lastSeq) return rejected('out_of_order', source.seq);
       const seq = source.seq ?? lastSeq + 1;
       const progressUpdate = input.format === 'progress' ? input.payload : undefined;
       const progressTaskId = progressUpdate && !isChat ? execution.id : undefined;
-      const lastProgress = last.find((row) => row.metadata.format === 'progress');
+      const lastProgress = progressUpdate ? tx.select().from(auditLogs).where(and(scope,
+        sql`json_extract(${auditLogs.metadata}, '$.format') = 'progress'`,
+        sql`json_extract(${auditLogs.metadata}, '$.turnId') is ${owner.turnId}`,
+      )).orderBy(desc(latestSeq)).limit(1).get() : undefined;
       const merged = input.format === 'progress' && !!lastProgress && Date.now() - Number(lastProgress.metadata.publishedAt ?? lastProgress.createdAt.getTime()) < 60_000;
       if (merged && input.format === 'progress') {
         const previous = execution.displayMessages.find((message) => message.id === lastProgress!.metadata.messageId)?.progressReport;
@@ -128,6 +134,11 @@ export class ChatMessageChannelService {
       const existing = execution.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
       if (progressTaskId && progressUpdate) saveChatTaskProgress(tx, source.workspaceId, execution.id, progressUpdate, now);
+      if (progressUpdate && conversationId && execution.status === 'running' && findChatBackgroundTask(tx, source.workspaceId, execution.id)) {
+        const text = `@${agentName}\n${taskProgressLine(progressUpdate.items.at(-1)!)}`;
+        queueTaskProgressWindow(tx, source.workspaceId, conversationId, { taskId: execution.id, turnId: owner.turnId, text }, seq, now);
+      }
+      if (!isChat && conversationId && input.format === 'question') closeTaskProgressWindows(tx, source.workspaceId, conversationId, execution.id);
       const pending = input.format === 'question'
         ? { id: messageId, chatMessageExecutionId: execution.id, question: input.payload.question, options: input.payload.options ?? [], recovery: input.payload.recovery, createdAt: message.createdAt }
         : undefined;
@@ -139,7 +150,7 @@ export class ChatMessageChannelService {
       emitted = this.recordMessageEvent(tx, execution.id, { kind: 'agent_message', messageId, content: message.content, replyDurationMs, ...envelope });
       if (isChat) openConversationReportWindow(tx, source.workspaceId, execution.id, execution.displayMessages, messageId, undefined, seq);
       const result: Receipt = { status: 'accepted', seq, messageId, ...(merged ? { merged: true } : {}) };
-      tx.insert(auditLogs).values({ id: receiptId, createdAt: new Date(), workspaceId: source.workspaceId, action: auditAction, resource: execution.id, metadata: { seq, format: input.format, dedupeKey: key, messageId, ...(isChat ? { conversationId } : {}), receipt: result, late, publishedAt: merged ? lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime() : Date.now() } }).run();
+      tx.insert(auditLogs).values({ id: receiptId, createdAt: new Date(), workspaceId: source.workspaceId, action: auditAction, resource: execution.id, metadata: { seq, turnId: owner.turnId, format: input.format, dedupeKey: key, messageId, ...(isChat ? { conversationId } : {}), receipt: result, late, publishedAt: merged ? lastProgress!.metadata.publishedAt ?? lastProgress!.createdAt.getTime() : Date.now() } }).run();
       return result;
     }, { behavior: 'immediate' });
     if (emitted) {

@@ -158,7 +158,7 @@ export function groupToolCalls<T extends TranscriptEntry>(activities: T[]): Tran
 }
 
 export function chatToolActivity(call: AgentToolCallView): ToolEntry {
-  return { id: call.id, kind: 'tool', toolName: call.mcpToolName || call.skillName || 'unknown', status: call.status, summary: call.scriptPath ?? undefined };
+  return { id: call.id, kind: 'tool', toolName: call.mcpToolName || call.skillName || 'unknown', status: call.agentInvocation && call.status === 'completed' ? 'Accepted' : call.status, summary: call.scriptPath ?? undefined };
 }
 
 /** A coder run detail as an ordered step transcript. */

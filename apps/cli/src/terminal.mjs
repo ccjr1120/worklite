@@ -618,7 +618,7 @@ class ChatPane {
   }
   renderAgentDispatch(call, parent) {
     const invocation = call.agentInvocation;
-    const status = agentStatusText(invocation.status || call.status);
+    const status = agentStatusText(invocation.status);
     const title = taskTitle({ id: invocation.agentId, name: invocation.agentName, task: invocation.task });
     let row = this.dispatchRows.get(call.id);
     if (!row) {
@@ -626,7 +626,8 @@ class ChatPane {
       parent.add(row);
       this.dispatchRows.set(call.id, row);
     }
-    const content = `@${title} · ${status}`;
+    const detail = invocation.status === 'running' && invocation.progress;
+    const content = [`@${title}`, status, detail].filter(Boolean).join(' · ');
     if (row.content !== content) row.content = content;
   }
   createGroupedToolRow() {

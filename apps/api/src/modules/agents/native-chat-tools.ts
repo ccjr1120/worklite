@@ -8,7 +8,7 @@ const TOOL_SUMMARIES: Record<string, string> = {
   investigate_chat: 'Investigate execution records, failures, token usage and Gateway logs.',
   query_agents: 'Read Agent settings, private children and authorization status.',
   inspect_agents: 'List top-level Agents and responsibilities.',
-  run_agent: 'Delegate the original request. Use mode=new for a new deliverable, even on the same project. Continue or message the original execution only when requested.',
+  run_agent: 'Delegate the original request to a selected Agent. Returns a background task receipt.',
   cancel_agent_execution: 'Stop an entire Agent execution. For child controls use run_agent mode=message.',
   create_agent: 'Create an Agent with its settings.',
   update_agent: 'Change Agent settings and preserve omitted fields.',

@@ -176,7 +176,7 @@ describe('Agent history', () => {
 
   it('does not duplicate a background launch as a legacy Chat invocation', async () => {
     db.insert(agentExecutions).values({ id: 'chat', workspaceId, agentId: 'agt_system_helper_chat', status: 'completed' }).run();
-    db.insert(agentToolCalls).values({ id: 'launch', executionId: 'chat', workspaceId, agentId: 'agt_system_helper_chat', toolCallId: 'launch', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'lead', __backgroundExecutionId: 'execution' }, status: 'completed' }).run();
+    db.insert(agentToolCalls).values({ id: 'launch', executionId: 'chat', workspaceId, agentId: 'agt_system_helper_chat', toolCallId: 'launch', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'lead' }, dispatchReceipt: { agentId: 'lead', agentName: 'Lead', executionId: 'execution', runId: 'execution', backgroundTaskId: 'execution', background: true, status: 'running' }, status: 'completed' }).run();
     record('background-root', 'lead');
     expect((await service.list(request, 'lead')).items.map((item) => item.id)).toEqual(['background-root']);
   });

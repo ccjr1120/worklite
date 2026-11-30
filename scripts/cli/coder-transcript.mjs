@@ -106,7 +106,7 @@ export function chatToolActivity(call) {
     id: call.id,
     kind: 'tool',
     toolName: call.mcpToolName || call.skillName || (call.shell ? 'shell' : 'unknown'),
-    status: call.status,
+    status: call.agentInvocation && call.status === 'completed' ? 'Accepted' : call.status,
     summary: call.shell?.command || call.scriptPath,
   };
 }

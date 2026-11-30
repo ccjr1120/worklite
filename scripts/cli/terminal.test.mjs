@@ -104,3 +104,20 @@ test('queue renderers remove consumed receipts and retain delivered messages wit
   assert.equal(f.rendered(), rendered);
   assert.doesNotMatch(f.rendered(), /Consumed/);
 });
+
+test('plain dispatch updates print each observed change once and drop progress after completion', (t) => {
+  const output = new PassThrough();
+  let rendered = '';
+  output.on('data', (chunk) => { rendered += chunk; });
+  const ui = new ChatTerminal({ input: new PassThrough(), output, plain: true });
+  t.after(() => ui.close());
+  const run = { agentName: 'Coder', task: '检查接口', status: 'running' };
+  const call = { id: 'call', status: 'completed', mcpToolName: 'run_agent', agentInvocation: run };
+  ui.showToolCall(call);
+  ui.showToolCall(call);
+  ui.showToolCall({ ...call, agentInvocation: { ...run, progress: '验证中' } });
+  ui.showToolCall({ ...call, agentInvocation: { ...run, status: 'completed', progress: '验证中' } });
+  assert.deepEqual(rendered.split('\n').filter((line) => line.startsWith('@')), [
+    '@Coder: 检查接口 · Running', '@Coder: 检查接口 · Running · 验证中', '@Coder: 检查接口 · Completed',
+  ]);
+});

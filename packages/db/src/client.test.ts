@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDb, initializeDatabase, platformSkillPackageFiles } from './client';
 import { CHAT_ROLE_PROMPT, CHAT_RULES } from './chat-rules';
 import * as schema from './schema';
+import { agentExecutionColumns } from './stored-arrays';
 import type { Database } from './client';
 
 let db: Database | undefined;
@@ -240,6 +241,29 @@ describe('initializeDatabase restart recovery', () => {
         }],
       },
     ]);
+  });
+
+  it('recovers every unappended result in a mixed parallel batch without replaying calls', async () => {
+    db = createDb(':memory:');
+    await initializeDatabase(db);
+    const id = 'chat_batch';
+    const tools = ['succeeded', 'rejected', 'interrupted'];
+    const packed = 'saved output '.repeat(300);
+    db.insert(schema.agentExecutions).values({ id, workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat',
+      modelMessages: [{ role: 'assistant', content: tools.map((toolCallId) => ({ type: 'tool-call', toolCallId, toolName: toolCallId, input: {} })) }] }).run();
+    tools.forEach((tool, i) => db!.insert(schema.agentToolCalls).values({ id: tool, workspaceId: 'workspace_personal', executionId: id,
+      agentId: 'agt_system_helper_chat', toolName: 'builtin', mcpToolName: tool, workingDirectory: '/', toolCallId: tool,
+      status: (['completed', 'failed', 'running'] as const)[i], output: [packed, 'Invalid input', ''][i] }).run());
+    await initializeDatabase(db);
+    await initializeDatabase(db);
+    const result = db.select(agentExecutionColumns).from(schema.agentExecutions).where(eq(schema.agentExecutions.id, id)).get()!;
+    expect(result.modelMessages).toHaveLength(2);
+    expect(result.modelMessages[1]).toMatchObject({ role: 'tool', content: [
+      { toolCallId: tools[0], output: { type: 'text', value: packed } },
+      { toolCallId: tools[1], output: { type: 'error-text', value: 'Invalid input' } },
+      { toolCallId: tools[2], output: { type: 'error-text', value: expect.stringContaining('Outcome unknown') } },
+    ] });
+    expect(db.select().from(schema.agentToolCalls).all().every((call) => call.resultAppended)).toBe(true);
   });
 
   it('registers Agent configuration tools and public model fallback configuration', () => {

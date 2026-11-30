@@ -1,37 +1,17 @@
 const terminalStatuses = new Set(['completed', 'succeeded', 'failed', 'cancelled']);
 const activeStatuses = new Set(['running', 'waiting_for_input', 'waiting_for_recovery', 'paused']);
 
-/** Execution state owns membership/status; delivered progress only enriches an existing run. */
+/** Group accepted dispatches by the background execution they refer to. */
 export function executionAgents(view) {
   if (!view) return [];
-  const progress = new Map();
-  const taskProgress = new Map();
-  for (const message of view.messages || []) {
-    const report = message.agentMessage?.format === 'progress' ? message.agentMessage.payload : message.progressReport;
-    const delivery = message.agentMessage;
-    const taskId = delivery?.format === 'progress' ? delivery.backgroundTaskId : undefined;
-    if (taskId) {
-      const updates = taskProgress.get(taskId) ?? [];
-      updates.push(delivery);
-      taskProgress.set(taskId, updates);
-    } else {
-      for (const item of report?.items || []) progress.set(item.runId || item.id, item);
-    }
-  }
   const agents = new Map();
   for (const call of view.toolCalls || []) {
     const run = call.agentInvocation;
-    // A dispatch without executionId is not bound to a background execution yet; its toolu_ runId is replaced later.
     if (run?.executionId) {
-      const status = run.status || call.status;
+      const status = run.status;
       if (!activeStatuses.has(status) && !terminalStatuses.has(status)) continue;
-      const updates = (taskProgress.get(run.executionId) || []).toSorted((a, b) => b.seq - a.seq);
-      const identifiers = new Set([run.runId, run.executionId].filter(Boolean));
-      const update = updates.map(({ payload: { items } }) => items.find((item) =>
-        identifiers.has(item.runId) || identifiers.has(item.id)) ?? items.findLast((item) => item.progress || item.stage))
-        .find(Boolean) ?? progress.get(run.runId);
       agents.set(run.executionId, { id: run.executionId, executionId: run.executionId, name: run.agentName, status,
-        stage: update?.stage || run.phase, progress: update?.progress, task: run.task, error: run.error,
+        stage: run.phase, progress: run.progress, task: run.task, error: run.error,
         model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity,
         createdAt: run.createdAt ?? call.createdAt, finishedAt: run.finishedAt });
     }

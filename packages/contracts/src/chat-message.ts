@@ -49,6 +49,12 @@ export const ASK_QUESTION_TOOL = {
   inputSchema: object({ question: text, options: { type: 'array', maxItems: 20, items: text } }, ['question']),
 };
 const status: Record<string, string> = { running: '执行中', waiting_for_input: '等待输入', completed: '已完成', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
+/** Short, user-facing step for a dispatch row or a coalesced notification. */
+export function taskProgressLine(item: ChatProgressReport['items'][number]): string {
+  const detail = [item.stage, item.progress].filter(Boolean).join(' · ') || [item.title, status[item.status] || item.status].join(' · ');
+  const chars = Array.from(detail.replace(/\s+/gu, ' ').trim());
+  return chars.length > 320 ? chars.slice(0, 319).join('') + '…' : chars.join('');
+}
 /** Full text projection of structured progress; transport budgets belong to adapters. */
 export function chatProgressText(report: ChatProgressReport, createdAt: string): string {
   const header = `进展 · ${new Date(createdAt).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' })}`;

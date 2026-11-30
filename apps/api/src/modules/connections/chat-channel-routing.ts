@@ -1,8 +1,8 @@
 import { chatChannelManager } from './chat-channel-manager';
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type ChatChannelBinding } from '@worklite/contracts';
-import { agentExecutions, chatSubmissions, type Database, type StoredAgentDisplayMessage } from '@worklite/db';
+import { agentExecutions, chatSubmissions, type Database, type StoredChatTaskReference, type StoredAgentDisplayMessage } from '@worklite/db';
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Reader = Pick<Database, 'select'>;
@@ -30,6 +30,37 @@ export function openConversationReportWindow(tx: Transaction, workspaceId: strin
       reference: { kind: 'conversation', executionId, afterMessageId: beforeMessages.at(-1)?.id ?? null, afterSequence: 0, ...(agentMessageId ? { agentMessageId, deliverAfter, agentMessageSeq } : {}) },
     }).onConflictDoNothing().run();
   }
+}
+
+type TaskProgressNotice = NonNullable<Extract<StoredChatTaskReference, { kind: 'conversation' }>['taskProgress']>;
+
+/** A text-only recipient gets the latest reported step after a short burst has settled.
+ * Keep the first pending deadline so frequent updates cannot postpone delivery indefinitely. */
+export function queueTaskProgressWindow(tx: Transaction, workspaceId: string, executionId: string, progress: TaskProgressNotice, seq: number, now: Date) {
+  for (const route of conversationChannelBindings(tx, workspaceId, executionId)) {
+    if (route.channel !== 'wechat') continue;
+    const scope = and(eq(chatSubmissions.chatId, route.id), eq(chatSubmissions.executionId, executionId),
+      sql`json_extract(${chatSubmissions.reference}, '$.taskProgress.taskId') = ${progress.taskId}`,
+      sql`json_extract(${chatSubmissions.reference}, '$.taskProgress.turnId') is ${progress.turnId}`);
+    const pending = tx.select().from(chatSubmissions).where(and(scope, eq(chatSubmissions.settled, false))).get();
+    const sent = tx.select().from(chatSubmissions).where(and(scope, sql`${chatSubmissions.outputMessageId} is not null`)).orderBy(desc(chatSubmissions.updatedAt)).get();
+    const pendingRef = pending?.reference?.kind === 'conversation' ? pending.reference : undefined;
+    if (pendingRef?.taskProgress?.text === progress.text) continue;
+    if (pending) tx.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, pending.id)).run();
+    if (sent?.reference?.kind === 'conversation' && sent.reference.taskProgress?.text === progress.text) continue;
+    const earliest = Math.max(now.getTime() + 10_000, (sent?.updatedAt.getTime() ?? 0) + 60_000);
+    const deliverAfter = pendingRef?.deliverAfter ?? new Date(earliest).toISOString();
+    const id = createHash('sha256').update(JSON.stringify([route.id, executionId, progress.taskId, seq])).digest('hex');
+    tx.insert(chatSubmissions).values({ id: `progress_${id}`, workspaceId, chatId: route.id, executionId, message: '', target: { kind: 'conversation' },
+      reference: { kind: 'conversation', executionId, afterMessageId: null, afterSequence: 0, taskProgress: progress, deliverAfter },
+    }).run();
+  }
+}
+
+export function closeTaskProgressWindows(tx: Transaction, workspaceId: string, executionId: string, taskId: string) {
+  tx.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.workspaceId, workspaceId),
+    eq(chatSubmissions.executionId, executionId), eq(chatSubmissions.settled, false),
+    sql`json_extract(${chatSubmissions.reference}, '$.taskProgress.taskId') = ${taskId}`)).run();
 }
 
 /** Authorization is canonical content; adapters decide whether to queue native media delivery. */

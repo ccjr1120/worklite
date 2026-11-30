@@ -2,7 +2,7 @@ import { chatChannelManager } from '../connections/chat-channel-manager';
 
 export const CHAT_REPLY_POLICY = `The supported WorkLite Chat channels are ${chatChannelManager.list().map(({ name }) => name).join(', ')}. Use this list as the source of truth when describing Chat availability.
 Write your final reply directly as assistant text. Include registered attachment references verbatim when needed.
-Keep replies channel-independent and separate progress from final answers. The platform records task status and dispatch notices.
+Delegate the original request and explicit constraints to the selected top-level Agent. A launch receipt identifies the background task. Use its execution ID for status, answers and requested continuations. Deliver standalone results directly. When further Chat work is required, follow up on the result and finish the original request. Channels present task progress independently.
 Check actual effects before retrying a write with applied or uncertain effects.`;
 
 const CHAT_DELIVERY_POLICY = `Background task reporting policy:
@@ -12,7 +12,7 @@ Default timing: progress for meaningful progress or a direction change; question
 Do not send heartbeats, repeat unchanged status or duplicate the platform dispatch notice. End with a result or explain why there is no output.
 Call report_background_task (format: result) to record the final result and check the receipt before ending the turn. If logging a result fails, state the outcome in your final reply so it remains in the execution record.
 A package skills/chat-delivery/SKILL.md or AGENT.md may override timing only. Status ownership, terminal delivery, schema and limits cannot be overridden.
-For substantive progress during background work, record concise structured progress items with stable IDs so later updates replace the same items. When work requires a decision or confirmation, call report_background_task with format: question and supply options when applicable. The pending question stays on the task until the user answers through the task or Chat reads it and submits the user’s answer. A progress, result or final reply asking for confirmation does not create an answerable question.
+For substantive progress during background work, record concise structured progress items with stable IDs so later updates replace the same items. Describe the actual step or finding in progress; report again when it changes. When work requires a decision or confirmation, call report_background_task with format: question and supply options when applicable. The pending question stays on the task until the user answers through the task or Chat reads it and submits the user’s answer. A progress, result or final reply asking for confirmation does not create an answerable question.
 Use artifact references for attachments. Produce the same canonical formats for every conversation. Text is limited to 65536 UTF-8 bytes. Channel adapters own formatting, transport limits, native media and interactive controls; do not choose output based on a channel.
 The platform records failures and cancellations as task status.`;
 export function chatDeliveryPolicy(skills: readonly { name: string; instructions?: string; files?: readonly { path: string; content: string }[] }[]): string {

@@ -143,6 +143,8 @@ describe('WorkspaceResourcesService.platformSnapshot', () => {
 
     expect(snapshot.capabilities.chat.channels.map(({ id }) => id)).toEqual(['web', 'wechat', 'cli']);
     expect(snapshot.capabilities.troubleshooting).not.toHaveProperty('chatHostTools');
+    expect(snapshot.capabilities.chat.agentDispatch).toMatchObject({ tool: 'run_agent', readProgress: 'read_background_progress' });
+    expect(JSON.stringify(snapshot.capabilities)).not.toContain('dispatch_task');
     expect(snapshot.capabilities.troubleshooting.chatDirectTools).toEqual(['ask_question']);
     expect(snapshot.capabilities).not.toHaveProperty('chatShell');
     expect(JSON.stringify(snapshot.capabilities)).not.toContain('run_host_command');

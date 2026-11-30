@@ -74,7 +74,7 @@ describe('structured delivery windows', () => {
     expect(db.select().from(chatSubmissions).all()).toEqual([]);
   });
 
-  it('keeps task reports out of a bound WeChat conversation and its outbox', async () => {
+  it('keeps reports on the task and skips a pending progress notification once input is needed', async () => {
     db.insert(agents).values({ id: 'agent', workspaceId, name: 'Coder', responsibility: '', model: '' }).run();
     db.insert(agentExecutions).values({ id: 'worker', workspaceId, agentId: 'agent', conversationId: executionId }).run();
     db.insert(auditLogs).values({ id: 'dispatch', workspaceId, action: 'chat_agent.dispatched', resource: 'worker', metadata: { conversationId: executionId } }).run();
@@ -87,11 +87,55 @@ describe('structured delivery windows', () => {
     ]) expect(await channel.send(source, input)).toMatchObject({ status: 'accepted' });
 
     expect((await get()).messages).toEqual([]);
-    expect(db.select().from(chatSubmissions).all()).toEqual([]);
+    const [window] = db.select().from(chatSubmissions).all();
+    expect(window.reference).toMatchObject({ taskProgress: { taskId: 'worker' } });
+    expect(window.settled).toBe(true);
+    const adapter = wechat();
+    await adapter.service.deliver({ ...window, reference: { ...window.reference!, deliverAfter: new Date(0).toISOString() } as typeof window.reference });
+    expect(adapter.texts).toEqual([]);
+    expect(db.select().from(chatSubmissions).get()?.settled).toBe(true);
     const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get } as never, {} as never);
     expect(await views.backgroundProgress({} as never, executionId, 'worker')).toMatchObject({ items: [{
       status: 'waiting_for_input', items: [{ title: 'Task progress' }], reports: [{ content: 'Task result' }], pendingQuestion: { question: 'Task question' },
     }] });
+  });
+
+  it('coalesces a burst, survives adapter restart, and suppresses repeated or obsolete steps', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      db.insert(agents).values({ id: 'coder', workspaceId, name: 'Coder', responsibility: '', model: 'model' }).run();
+      db.insert(agentExecutions).values({ id: 'work', workspaceId, agentId: 'coder', conversationId: executionId, turnUserMessageId: 'first' }).run();
+      db.insert(auditLogs).values({ id: 'binding', workspaceId, action: 'chat_agent.dispatched', resource: 'work', metadata: { conversationId: executionId } }).run();
+      const reporting = new ChatMessageChannelService(db);
+      const step = (progress: string) => reporting.send({ workspaceId, executionId: 'work' }, { format: 'progress',
+        payload: { items: [{ id: 'step', kind: 'task', title: 'Review', status: 'running', progress, updatedAt: new Date().toISOString() }] } });
+      const pending = () => db.select().from(chatSubmissions).where(eq(chatSubmissions.settled, false)).all();
+      const clock = (ms: number) => vi.setSystemTime(Date.now() + ms);
+      await step('Reading'); const [old] = pending();
+      clock(5000); await step('Testing');
+      const [latest] = pending(); expect(pending()).toHaveLength(1);
+      const adapter = wechat();
+      await adapter.service.deliver(old); await adapter.service.deliver(latest);
+      expect(adapter.texts).toEqual([]);
+      clock(5000); await adapter.service.deliver(latest);
+      expect(adapter.texts).toEqual(['@Coder\nTesting']);
+      expect(pending()).toEqual([]);
+      const restarted = wechat();
+      await restarted.service.deliver(latest);
+      clock(1000); await step('Testing');
+      expect(pending()).toEqual([]);
+      await step('Packaging'); const [next] = pending();
+      clock(58_000); await restarted.service.deliver(next);
+      expect(restarted.texts).toEqual([]);
+      clock(1000); await restarted.service.deliver(next);
+      expect(restarted.texts).toEqual(['@Coder\nPackaging']);
+      await step('Publishing');
+      const [stale] = pending(); clock(60_000);
+      db.update(agentExecutions).set({ turnUserMessageId: 'second' }).where(eq(agentExecutions.id, 'work')).run();
+      await restarted.service.deliver(stale);
+      expect(restarted.texts).toHaveLength(1);
+      expect(pending()).toEqual([]);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each([['completed', null, '完成（无结果输出）'], ['failed', 'provider', '失败：provider'], ['cancelled', null, '已取消']] as const)('never settles a %s empty turn silently', async (status, errorCode, expected) => {

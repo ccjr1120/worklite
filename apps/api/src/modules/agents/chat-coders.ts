@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type AgentExecutionMessage, type AgentRunActivityView, type ChatCoder, type TransferChatCoderRequest } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type AgentRunActivityView, type ChatCoder, type TransferChatCoderRequest } from '@worklite/contracts';
 import { agentExecutions, agents, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agentToolCalls, auditLogs, chatConversationSessions, chatTaskProgress, displayMessagesColumn, type Database } from '@worklite/db';
 import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { conversationState } from './chat-conversation-lifecycle';
@@ -22,10 +22,9 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     .from(agentExecutions).innerJoin(agents, eq(agents.id, agentExecutions.agentId))
     .where(and(eq(agentExecutions.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID))).orderBy(desc(agentExecutions.updatedAt)).all();
   const conversationRows = db.select({ id: agentExecutions.id,
-    reports: sql<string>`(select coalesce(json_group_array(json(value)), '[]') from json_each(${displayMessagesColumn}) where json_extract(value, '$.progressReport') is not null)`, title: sql<string>`coalesce(json_extract(${displayMessagesColumn}, '$[0].content'), '')` })
+    title: sql<string>`coalesce(json_extract(${displayMessagesColumn}, '$[0].content'), '')` })
     .from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).all();
   const conversations = new Map(conversationRows.map((row) => [row.id, row.title]));
-  const reports = new Map(conversationRows.map((row) => [row.id, JSON.parse(row.reports) as AgentExecutionMessage[]]));
   const executionIds = executions.map((row) => row.id);
   const taskProgress = new Map(db.select({ executionId: chatTaskProgress.executionId, items: chatTaskProgress.items }).from(chatTaskProgress)
     .where(eq(chatTaskProgress.workspaceId, workspaceId)).all().map((block) => [block.executionId, block.items]));
@@ -65,14 +64,7 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     const runtime = activities.get(row.id);
     const tools = calls.filter((call) => call.executionId === row.id);
     const invocation = invocations.find((entry) => entry.executionId === row.id && !entry.metadata.parentRunId);
-    const runId = typeof invocation?.metadata.id === 'string' ? invocation.metadata.id : row.id;
-    const pushed = taskProgress.get(row.id)?.slice().reverse();
-    const matching = (item: NonNullable<AgentExecutionMessage['progressReport']>['items'][number]) =>
-      item.runId === row.id || item.runId === runId || item.id === row.id;
-    const progress = pushed?.find(matching) ?? pushed?.find((item) => item.progress || item.stage) ?? (reports.get(row.conversationId ?? '') ?? []).flatMap((message) => {
-      const items = message.progressReport?.items ?? [];
-      return items.filter((item) => matching(item) || (message.agentMessage?.executionId === row.id && items.length === 1));
-    }).at(-1);
+    const progress = taskProgress.get(row.id)?.at(-1);
     const model = sessions.get(row.id)?.model || (typeof invocation?.metadata.model === 'string' ? invocation.metadata.model : undefined);
     const usage = invocation?.metadata.usage as { totalTokens?: number | null } | undefined;
     const totalTokens = sessions.has(row.id) ? totals.get(row.id) : usage?.totalTokens;

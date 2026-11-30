@@ -21,22 +21,16 @@ test('agent membership follows execution state, including background runs after 
   }
 });
 
-test('progress enriches matching run IDs without inventing agents or overriding authoritative status', () => {
-  const view = { status: 'completed', toolCalls: [invocation('one', 'running'), invocation('one', 'running'), invocation('two', 'completed')], messages: [
-    { progressReport: { items: [{ id: 'old', runId: 'one', stage: '实现', progress: '旧进度' }] } },
-    { agentMessage: { format: 'progress', payload: { items: [
-      { id: 'new', runId: 'one', status: 'completed', stage: '验证', progress: '测试通过' },
-      { id: 'stale', runId: 'two', status: 'running' }, { id: 'unknown', status: 'running' },
-    ] } } },
-  ] };
-  assert.equal(executionAgents(view)[0].progress, '测试通过');
-  assert.deepEqual(executionAgents(view).map((agent) => agent.id), ['one', 'two']);
-  assert.equal(executionAgents(view)[0].status, 'running');
+test('reads reported progress from its own invocation without duplicating accepted tasks', () => {
+  const call = invocation('one', 'running');
+  call.agentInvocation.progress = '测试通过';
+  const view = { toolCalls: [call, call, invocation('two', 'completed')] };
+  assert.deepEqual(executionAgents(view).map(({ id, progress }) => [id, progress]), [['one', '测试通过'], ['two', undefined]]);
 });
 
-test('invocations without their own status fall back to tool state', () => {
+test('an unknown task state stays out of the running list', () => {
   const call = invocation('pending', undefined); call.status = 'running';
-  assert.equal(executionAgents({ toolCalls: [call] })[0].status, 'running');
+  assert.deepEqual(executionAgents({ toolCalls: [call] }), []);
 });
 
 
@@ -68,22 +62,4 @@ test('selected details include only recorded model and valid token totals', () =
   assert.ok(details.includes('Model actual-model')); assert.ok(details.includes('Token 12,345'));
   for (const totalTokens of [undefined, null, NaN, -1, 1.5]) assert.ok(!agentDetails({ status: 'running', totalTokens }).some((line) => line.startsWith('Token ')));
   assert.ok(agentDetails({ status: 'running', totalTokens: 0 }).includes('Token 0'));
-});
-
-
-test('shows the newest task-owned progress even when its item does not repeat the dispatch ID', () => {
-  const view = {
-    toolCalls: [{ agentInvocation: { executionId: 'aex_worker', runId: 'air_worker', status: 'running' } }],
-    messages: [
-      { agentMessage: { format: 'progress', backgroundTaskId: 'aex_worker', seq: 3,
-        payload: { items: [{ id: 'verification', stage: 'Test', progress: 'Newest' }] } } },
-      { agentMessage: { format: 'progress', backgroundTaskId: 'aex_worker', seq: 2,
-        payload: { items: [{ id: 'verification', progress: 'Previous' }] } } },
-      { agentMessage: { format: 'progress', backgroundTaskId: 'aex_other', seq: 9,
-        payload: { items: [{ id: 'air_worker', progress: 'Unrelated' }] } } },
-    ],
-  };
-  assert.equal(executionAgents(view)[0].progress, 'Newest');
-  assert.equal(executionAgents(view)[0].stage, 'Test');
-  assert.equal(executionAgents(view)[0].status, 'running');
 });

@@ -1,3 +1,4 @@
+import { agentStatusText } from './agents.mjs';
 import { renderBanner } from './banner.mjs';
 import { chatToolActivity, groupToolCalls, toolTranscript } from './coder-transcript.mjs';
 import { queueStatus, visibleQueueEntries } from './message-queue.mjs';
@@ -76,7 +77,7 @@ export class ChatTerminal {
     this.tail = ''; this.pending = ''; this.busy = false; this.active = false; this.closed = false;
     this.replyText = new ReplyText();
     this.pendingTools = new Map();
-    this.displayedTools = new Set();
+    this.displayedTools = new Set(); this.dispatchLines = new Map();
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
   }
   paint(text, code) { return this.color ? `\x1b[${code}m${text}\x1b[0m` : text; }
@@ -136,9 +137,18 @@ export class ChatTerminal {
     this.tail = ''; this.redraw();
   }
   showToolCall(call) {
-    if (this.closed || this.displayedTools.has(call.id)) return;
-    if (this.replyText.started || this.replyText.pending) this.finish();
-    this.pendingTools.set(call.id, chatToolActivity(call));
+    if (this.closed) return;
+    if (!this.displayedTools.has(call.id)) {
+      if (this.replyText.started || this.replyText.pending) this.finish();
+      this.pendingTools.set(call.id, chatToolActivity(call));
+    }
+    const run = call.agentInvocation;
+    if (!run) return;
+    const title = [run.agentName, run.task].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim();
+    const line = [`@${title}`, agentStatusText(run.status), run.status === 'running' && run.progress].filter(Boolean).join(' · ');
+    if (line === this.dispatchLines.get(call.id)) return;
+    this.dispatchLines.set(call.id, line);
+    this.print(line);
   }
   flushTools() {
     if (this.closed || !this.pendingTools.size) return;
@@ -156,7 +166,7 @@ export class ChatTerminal {
   }
   resetConversation() {
     this.flushTools();
-    this.displayedTools.clear();
+    this.displayedTools.clear(); this.dispatchLines.clear();
   }
   setReplyDuration(message) {
     this.finish();

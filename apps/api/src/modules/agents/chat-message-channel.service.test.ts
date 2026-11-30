@@ -107,7 +107,7 @@ describe('task-scoped Agent reporting', () => {
     expect(await service.send(source, { ...note, payload: { text: '中'.repeat(Math.floor(CHAT_MESSAGE_MAX_BYTES / 3) + 1) } })).toMatchObject({ reason: 'message_too_large' });
     expect(await service.send(source, { ...note, payload: { text: '中'.repeat(Math.floor(CHAT_MESSAGE_MAX_BYTES / 3)) } })).toMatchObject({ status: 'accepted' });
   });
-  it('coalesces task progress without opening a Chat delivery window', async () => {
+  it('coalesces task progress and leaves only the latest change pending for WeChat', async () => {
     db.insert(externalChats).values({ id: 'wx', workspaceId: source.workspaceId, channel: 'wechat', externalId: 'u', userId: 'u', contextToken: 'valid', executionId: 'chat' }).run();
     db.update(chatConversationSessions).set({ instanceId: 'wechat' }).where(eq(chatConversationSessions.id, 'chat')).run();
     const first = await service.send(source, progress);
@@ -115,7 +115,7 @@ describe('task-scoped Agent reporting', () => {
     expect(second).toMatchObject({ status: 'accepted', seq: 2, messageId: first.messageId, merged: true });
     expect(row('worker').displayMessages).toHaveLength(1);
     const windows = db.select().from(chatSubmissions).all();
-    expect(windows).toEqual([]);
+    expect(windows.filter((row) => !row.settled)).toMatchObject([{ reference: { taskProgress: { taskId: 'worker', text: expect.stringContaining('新的进展') } } }]);
     expect(row().displayMessages).toEqual([]);
     expect(row('worker').displayMessages[0].content).toContain('新的进展');
     expect(row('worker').displayMessages[0].content).not.toContain('模型自述');

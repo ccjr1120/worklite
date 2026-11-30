@@ -58,7 +58,10 @@ describe('Chat task state notice', () => {
     expect(queued()[0]).toContain('1. main  2. dev');
     setTask({ status: 'waiting_for_input', pendingQuestion: pending('q2', 'Merge now?') });
     notify();
-    expect(queued()).toHaveLength(2);
+    expect(queued()).toEqual([expect.stringContaining('问题 ID: q2')]);
+    setTask({ status: 'running', pendingQuestion: null });
+    notify();
+    expect(queued()).toEqual([]);
   });
 
   it('keeps the payload compact: no process, tool output or long text', () => {

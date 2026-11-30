@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { and, desc, eq, inArray, isNotNull, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type ChatBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatBackgroundTaskProgress, type ChatProgressReport } from '@worklite/contracts';
-import { displayMessagesColumn, agentExecutions, agents, auditLogs, chatTaskProgress, type Database } from '@worklite/db';
+import { displayMessagesColumn, agentExecutions, agentToolCalls, agents, auditLogs, chatTaskProgress, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
 type AgentTaskReader = Pick<Database, 'selectDistinct'>;
@@ -112,7 +112,10 @@ export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspa
   const limit = 6;
   const activeFirst = (status: SQLWrapper) => sql`case when ${status} in ('running', 'waiting_for_input') then 0 else 1 end`;
   const tasks = db.selectDistinct({ taskId: agentExecutions.id, rowid: agentRowId, agentId: agentExecutions.agentId,
-    status: agentExecutions.status, updatedAt: agentExecutions.updatedAt }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
+    status: agentExecutions.status, error: agentExecutions.error, updatedAt: agentExecutions.updatedAt,
+    task: sql<string | null>`substr(json_extract(${agentToolCalls.input}, '$.task'), 1, 240)`,
+  }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
+    .leftJoin(agentToolCalls, and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.id, sql`json_extract(${auditLogs.metadata}, '$.toolCallId')`)))
     .where(and(eq(auditLogs.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentConversationId, conversationId),
       taskId ? sql`(${agentExecutions.id} = ${taskId} or json_extract(${auditLogs.metadata}, '$.invocationId') = ${taskId})` : undefined))
     .orderBy(activeFirst(agentExecutions.status), desc(agentExecutions.updatedAt), desc(agentRowId)).limit(limit + 1).all();
@@ -127,6 +130,7 @@ export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspa
     items: page.map((task) => {
       const block = blocks.get(task.taskId);
       return { taskId: task.taskId, kind: 'agent' as const, agentId: task.agentId, agentName: names.get(task.agentId), status: task.status,
+        ...(task.task ? { task: task.task } : {}), ...(task.status === 'failed' && task.error ? { error: task.error.slice(0, 600) } : {}),
         updatedAt: block?.updatedAt.toISOString() ?? null, items: block?.items ?? [],
         ...(focused && task.taskId === focused.taskId ? details : undefined) };
     }),
@@ -136,9 +140,11 @@ export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspa
 
 /** Context payloads are bounded independently of the complete report used by clients. */
 function readBackgroundReports(db: Reader, workspaceId: string, taskId: string): Pick<ChatBackgroundTaskProgress, 'reports' | 'finalReply' | 'pendingQuestion' | 'truncated'> {
-  const execution = db.select({ messages: displayMessagesColumn, status: agentExecutions.status, pending: agentExecutions.pendingQuestion }).from(agentExecutions)
+  const execution = db.select({ messages: displayMessagesColumn, turnId: agentExecutions.turnUserMessageId, status: agentExecutions.status, pending: agentExecutions.pendingQuestion }).from(agentExecutions)
     .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, taskId))).get()!;
-  const saved = execution.messages.flatMap(({ agentMessage, content, createdAt }) => {
+  const lastInput = execution.messages.findIndex((message) => message.id === execution.turnId);
+  const currentTurn = execution.messages.slice(lastInput + 1);
+  const saved = currentTurn.flatMap(({ agentMessage, content, createdAt }) => {
     const format = agentMessage?.executionId === taskId ? agentMessage.format : undefined;
     return format === 'note' || format === 'result' || format === 'artifact' ? [{ format, content, createdAt, ...(agentMessage?.format === 'result' && agentMessage.payload.summary ? { summary: agentMessage.payload.summary } : {}) }] : [];
   });
@@ -146,8 +152,6 @@ function readBackgroundReports(db: Reader, workspaceId: string, taskId: string):
   const maxLength = 4000;
   const recent = saved.slice(-maxReports);
   const clip = (content: string) => content.length > maxLength ? `${content.slice(0, maxLength - 1)}…` : content;
-  const lastInput = execution.messages.map((message) => message.role).lastIndexOf('user');
-  const currentTurn = execution.messages.slice(lastInput + 1);
   const resultReported = currentTurn.some((message) => message.agentMessage?.format === 'result');
   const finalReply = execution.status === 'completed' && !resultReported
     ? currentTurn.filter((message) => message.role === 'assistant' && !message.agentMessage && message.content.trim()).at(-1)?.content

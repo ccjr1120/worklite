@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import type { WechatLoginView } from '@worklite/contracts';
-import { agentPendingActions, artifacts, chatSubmissions, externalChats, wechatEvents, type Database } from '@worklite/db';
+import { agentExecutions, agentPendingActions, artifacts, chatSubmissions, externalChats, wechatEvents, type Database } from '@worklite/db';
 import { DATABASE } from '../../../infrastructure/database.module';
 import { assertRuntimeAdmission, runtimeAdmissionClosed, runtimeWritesFrozen, upgradePhase } from '../../../infrastructure/runtime-upgrade-state';
 import { AgentExecutionsService } from '../../agents/agent-executions.service';
@@ -618,6 +618,15 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       const statuses: Record<string, string> = { proposed: '等待重新部署指令', authorized: '部署已启动', preflighting: '正在预检', draining: '正在交接任务', frozen: '即将切换', switching: '正在切换', succeeded: '部署完成', failed: '部署未完成' };
       text = `【WorkLite 部署】${statuses[job.phase] ?? job.phase}\n版本：${job.releaseHash.slice(0, 12)}${job.error ? `\n${job.error}` : ''}`;
       terminal = ['proposed', 'succeeded', 'failed'].includes(job.phase);
+    } else if (reference?.kind === 'conversation' && reference.taskProgress) {
+      const task = this.db.select({ status: agentExecutions.status, turnId: agentExecutions.turnUserMessageId }).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, submission.workspaceId), eq(agentExecutions.id, reference.taskProgress.taskId), eq(agentExecutions.conversationId, reference.executionId))).get();
+      if (task?.status !== 'running' || task.turnId !== reference.taskProgress.turnId) {
+        this.db.update(chatSubmissions).set({ settled: true }).where(eq(chatSubmissions.id, submission.id)).run();
+        return;
+      }
+      text = reference.taskProgress.text;
+      terminal = true;
     } else if (reference?.kind === 'conversation' && reference.agentMessageId) {
       const execution = await this.executions.get(request, 'personal', CHAT_AGENT_ID, reference.executionId);
       const message = execution.messages.find((item) => item.id === reference.agentMessageId);
@@ -702,7 +711,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     // Send prose and every media reference in source order; text limits must never discard later media.
-    const parts = formatWechatReply(text);
+    const parts = reference?.kind === 'conversation' && reference.taskProgress ? [{ kind: 'text' as const, text }] : formatWechatReply(text);
     const fingerprint = digest(JSON.stringify({ kind: reference?.kind ?? 'pending', parts, terminal }));
     if (fingerprint === submission.deliveryFingerprint) {
       if (terminal) await this.db.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.id, submission.id), eq(chatSubmissions.settled, false), deliveredAgentSeq === undefined ? undefined : sql`json_extract(${chatSubmissions.reference}, '$.agentMessageSeq') = ${deliveredAgentSeq}`));

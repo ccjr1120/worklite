@@ -126,7 +126,8 @@ function ToolCalls({ calls }: { calls: AgentToolCallView[] }) {
     <ToolGroupRow entry={entry}>
       {calls.flatMap((call) => call.agentInvocation ? [(
         <p key={call.id} className="break-words text-[var(--term-muted)]">
-          @{taskTitle({ id: call.agentInvocation.agentId, name: call.agentInvocation.agentName, task: call.agentInvocation.task })} · {agentStatusText(call.agentInvocation.status || call.status)}
+          @{taskTitle({ id: call.agentInvocation.agentId, name: call.agentInvocation.agentName, task: call.agentInvocation.task })} · {agentStatusText(call.agentInvocation.status)}
+          {call.agentInvocation.status === 'running' && call.agentInvocation.progress ? ` · ${call.agentInvocation.progress}` : ''}
         </p>
       )] : [])}
     </ToolGroupRow>

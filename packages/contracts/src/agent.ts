@@ -172,7 +172,7 @@ export function splitChatAttachmentImages(markdown: string): { text: string; ima
 }
 
 export type AgentToolCallView = {
-  agentInvocation?: { agentId: string; agentName: string; runId: string; executionId?: string; task: string; status?: AgentExecutionStatus | 'paused'; phase?: AgentExecutionPhase; error?: string | null; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
+  agentInvocation?: { agentId: string; agentName: string; runId: string; executionId?: string; task: string; status?: AgentExecutionStatus | 'paused'; progress?: string; phase?: AgentExecutionPhase; error?: string | null; currentActivity?: AgentRunView['currentActivity']; finishedAt?: string | null };
   id: string;
   workingDirectory: string;
   skillId: string | null;
@@ -226,6 +226,8 @@ export type ChatBackgroundTask = {
 /** Latest reported progress, with status supplied by the task owner. */
 export type ChatBackgroundTaskProgress = {
   taskId: string;
+  task?: string;
+  error?: string;
   kind: ChatBackgroundTask['kind'];
   agentId: string;
   agentName?: string;

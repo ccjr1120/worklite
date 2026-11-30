@@ -98,7 +98,7 @@ export class ChatDispatchService {
           if (current) {
             const previousSubmissions = transaction.select().from(chatSubmissions).where(eq(chatSubmissions.executionId, current.id)).all();
             for (const row of previousSubmissions) {
-              if (row.reference?.kind !== 'conversation' || row.reference.completionStatus) continue;
+              if (row.reference?.kind !== 'conversation' || row.reference.completionStatus || row.reference.agentMessageId || row.reference.taskProgress || row.reference.authorizationNotice) continue;
               transaction.update(chatSubmissions).set({ reference: { ...row.reference, untilMessageId: previous?.messages.at(-1)?.id ?? null, completionStatus: previous?.status === 'waiting_for_input' ? 'completed' : previous?.status ?? current.status, completionError: previous?.error ?? null }, settled: false, deliveryFingerprint: null }).where(eq(chatSubmissions.id, row.id)).run();
             }
           }

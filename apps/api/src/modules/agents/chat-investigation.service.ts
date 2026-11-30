@@ -16,7 +16,7 @@ const modelTool = (name: string, description: string, properties: Record<string,
 });
 
 export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
-  'Read saved progress and status of background tasks, which are tasks dispatched to other Agents; Chat\'s own turns are not included. Specify an exact Agent taskId to also read its recent reports, artifacts, final reply and pending question. This is a read-only query. Defaults to this conversation.',
+  'Identify delegated tasks by Agent, request and execution status. Pass the exact taskId for current-turn progress, recent reports, artifacts, final reply or a pending question. This is a read-only query. Defaults to this conversation.',
   { conversationId: identifier, taskId: identifier });
 
 export const ANSWER_BACKGROUND_QUESTION = modelTool('answer_background_question',
@@ -246,13 +246,13 @@ export class ChatInvestigationService {
       const sourceConversationId = isChat ? execution.id : execution.conversationId;
       const dispatches = sourceConversationId ? this.db.select({ id: agentToolCalls.id, status: agentToolCalls.status, createdAt: agentToolCalls.createdAt,
         agentId: sql<string | null>`json_extract(${agentToolCalls.input}, '$.agentId')`,
-        agentName: sql<string | null>`json_extract(${agentToolCalls.input}, '$.__agentName')`,
+        agentName: sql<string | null>`json_extract(${agentToolCalls.dispatchReceipt}, '$.agentName')`,
         mode: sql<string | null>`json_extract(${agentToolCalls.input}, '$.mode')`,
-        executionId: sql<string | null>`json_extract(${agentToolCalls.input}, '$.__backgroundExecutionId')`,
+        executionId: sql<string | null>`json_extract(${agentToolCalls.dispatchReceipt}, '$.executionId')`,
         requestedProjectDirectory: sql<string | null>`case when json_type(${agentToolCalls.input}, '$.projectDirectory') = 'text' then json_extract(${agentToolCalls.input}, '$.projectDirectory') end`,
       }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, scope.workspaceId), eq(agentToolCalls.agentId, CHAT_AGENT_ID),
         eq(agentToolCalls.mcpToolName, 'run_agent'), eq(agentToolCalls.executionId, sourceConversationId),
-        isChat ? undefined : sql`json_extract(${agentToolCalls.input}, '$.__backgroundExecutionId') = ${execution.id}`))
+        isChat ? undefined : sql`json_extract(${agentToolCalls.dispatchReceipt}, '$.executionId') = ${execution.id}`))
         .orderBy(desc(agentToolCalls.createdAt), desc(agentToolCalls.id)).limit(8).all() : [];
       return { execution, invocations, calls, dispatches };
     }
