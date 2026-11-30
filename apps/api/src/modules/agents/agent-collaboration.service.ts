@@ -500,13 +500,32 @@ export class AgentCollaborationService {
                 output = completed.output;
               } finally { signal.removeEventListener('abort', cancel); }
             } else if (call.toolName === 'pause_sub_agent' || call.toolName === 'resume_sub_agent' || call.toolName === 'cancel_sub_agent') {
-              output = await this.controlInstance(workspaceId, executionId, required(input.runId, 'runId'), call.toolName === 'pause_sub_agent' ? 'pause' : call.toolName === 'resume_sub_agent' ? 'resume' : 'cancel', runId);
+              const controlledRunId = required(input.runId, 'runId');
+              // After the lead is resumed its local work map is empty and its root runId may differ; the execution-scoped checks still bind the child to this execution.
+              output = await this.controlInstance(workspaceId, executionId, controlledRunId, call.toolName === 'pause_sub_agent' ? 'pause' : call.toolName === 'resume_sub_agent' ? 'resume' : 'cancel', backgroundWork.has(controlledRunId) ? runId : undefined);
             } else if (call.toolName === 'wait_sub_agent') {
               const childRunId = required(input.runId, 'runId');
               const child = backgroundWork.get(childRunId);
-              if (!child || child.parentRunId !== runId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
-              const settled = ancestors.length === 0 ? await waitForWork(child.work) : { interrupted: false as const, result: await child.work };
-              output = settled.interrupted ? { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' } : { runId: childRunId, agentId: child.agentId, status: 'completed', result: settled.result };
+              if (child && child.parentRunId !== runId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
+              if (!child) {
+                // The lead was resumed after an interruption, so its in-memory work map is gone. Recover from the persisted invocation.
+                const recorded = () => this.db.select().from(auditLogs).where(and(eq(auditLogs.id, childRunId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'))).get()?.metadata as AgentRunView | undefined;
+                const first = recorded();
+                if (!first?.parentRunId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
+                const live = this.activeInvocations.get(childRunId);
+                const settled = live ? await waitForWork(live.done) : { interrupted: false as const };
+                if (settled.interrupted) {
+                  output = { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' };
+                } else {
+                  const saved = recorded() ?? first;
+                  output = saved.status === 'completed' ? { runId: childRunId, agentId: saved.agentId, status: 'completed', result: saved.output }
+                    : saved.status === 'failed' || saved.status === 'cancelled' ? { runId: childRunId, agentId: saved.agentId, status: saved.status, error: saved.error ?? 'Sub-Agent did not complete.', ...(saved.output ? { rawOutput: saved.output } : {}) }
+                    : { runId: childRunId, agentId: saved.agentId, status: saved.status, recovered: true, message: 'The sub-Agent is not live in this process. Call run_sub_agent with this runId to continue its saved session.' };
+                }
+              } else {
+                const settled = ancestors.length === 0 ? await waitForWork(child.work) : { interrupted: false as const, result: await child.work };
+                output = settled.interrupted ? { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' } : { runId: childRunId, agentId: child.agentId, status: 'completed', result: settled.result };
+              }
             } else if (call.toolName === 'run_sub_agent' || call.toolName === 'run_sub_agents') {
               const tasks = call.toolName === 'run_sub_agent' ? [input] : input.tasks;
               if (!Array.isArray(tasks) || !tasks.length || tasks.length > 4) throw new BadRequestException('Provide one to four sub-Agent tasks.');
@@ -606,7 +625,7 @@ export class AgentCollaborationService {
         const direction = resumeId && ancestors.length === 0
           ? `Continue the saved session. Treat prior exchanges as context only, follow the latest direction, and inspect saved effects before repeating any action.\n${input}`
           : input;
-        const acceptsDeliveredResult = ancestors.length === 0 && config.outputFormat !== 'json';
+        const acceptsDeliveredResult = config.outputFormat !== 'json';
         const result = await this.executors.execute({ owner: 'agent', workspaceId, hasDeliveredResult: acceptsDeliveredResult ? delivery.hasDeliveredResult : undefined,
           onQuestion: ancestors.length === 0 && deliverEngineQuestions ? delivery.ask : undefined, model, modelParameters: selection.modelParametersByModel?.[model ?? ''] ?? selection.modelParameters, launch,
           runtimeSession: { resumeId, onSession: async (sessionId: string) => {

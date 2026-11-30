@@ -64,6 +64,39 @@ describe('Agent-selected collaboration', () => {
     expect(db.select().from(auditLogs).where(eq(auditLogs.id, childRunId)).get()?.metadata).toMatchObject({ output: '检查完成', currentActivity: null, activities: [expect.anything(), expect.objectContaining({ summary: 'pnpm test', status: 'completed' })] });
   });
 
+  it('lets an engine sub-Agent finish with empty text once it has delivered through report_background_task', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    executeEngine.mockImplementationOnce(async (request) => {
+      expect(request.hasDeliveredResult).toBeTypeOf('function');
+      return '';
+    });
+    let receipt: { result: { status: string } } | undefined;
+    execute.mockImplementationOnce(async (request) => {
+      receipt = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: 'Deliver' })) as string);
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', 'Deliver', new AbortController().signal);
+    expect(receipt!.result.status).toBe('completed');
+  });
+
+  it('answers wait_sub_agent from the saved invocation after the lead was resumed', async () => {
+    const { service, newService, execute } = await setup();
+    const saved = { id: 'air_done', agentId: 'researcher', parentRunId: 'air_old_lead', status: 'completed', output: 'Saved result', error: null };
+    db.insert(auditLogs).values({ id: saved.id, workspaceId: 'workspace_personal', action: 'agent.invocation', resource: 'execution', metadata: saved }).run();
+    db.insert(auditLogs).values({ id: 'air_cut', workspaceId: 'workspace_personal', action: 'agent.invocation', resource: 'execution', metadata: { ...saved, id: 'air_cut', status: 'running' } }).run();
+    db.insert(auditLogs).values({ id: 'air_other', workspaceId: 'workspace_personal', action: 'agent.invocation', resource: 'another-execution', metadata: { ...saved, id: 'air_other' } }).run();
+    execute.mockImplementationOnce(async (request) => {
+      const wait = async (runId: string) => JSON.parse(await request.executeManagedTool!(tool('wait_sub_agent', { runId })) as string);
+      expect(await wait('air_done')).toMatchObject({ result: { status: 'completed', result: 'Saved result' } });
+      expect(await wait('air_cut')).toMatchObject({ result: { status: 'running', recovered: true } });
+      expect(await wait('air_other')).toMatchObject({ status: 'failed', error: 'Directly owned sub-Agent invocation not found.' });
+      expect(await wait('air_missing')).toMatchObject({ status: 'failed', error: 'Directly owned sub-Agent invocation not found.' });
+      return 'Done';
+    });
+    await (newService() ?? service).run('workspace_personal', 'execution', 'lead', 'Resume', new AbortController().signal);
+  });
+
   it('binds specialist tool schemas to owned stable ids and recovers from a display-name request', async () => {
     const { service, execute } = await setup();
     db.update(agents).set({ name: 'im-codex' }).where(eq(agents.id, 'writer')).run();
