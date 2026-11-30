@@ -673,7 +673,7 @@ describe('native Chat tools', () => {
     return skills;
   }
 
-  it('keeps the built-in web search schema on demand and saves only the search call and result', async () => {
+  it('reuses the loaded web search schema in a later user turn', async () => {
     const { db, service } = await setup(0);
     captureModules(db);
     const results = [{ title: 'Node.js docs', url: 'https://nodejs.org/api/globals.html', excerpt: 'AbortSignal' }];
@@ -691,14 +691,27 @@ describe('native Chat tools', () => {
     expect(names(initial)).toEqual(['load_tool']);
     expect(skillChoices(initial, 'load_tool')).toContain('web_search: Search the public web');
     expect(skillChoices(initial, 'load_tool')).not.toMatch(/read_skill|tavily|"query"/);
-    expect(names(selected)).toEqual(['web_search']);
+    expect(names(selected)).toEqual(['web_search', 'load_tool']);
+    expect(names(after)).toEqual(['web_search', 'load_tool']);
     expect(selected.builtinTools[0].inputSchema.required).toEqual(['query']);
     expect(search).toHaveBeenCalledExactlyOnceWith(query, expect.any(AbortSignal));
     const history = JSON.stringify(after.messages);
     expect(history).not.toContain('load_search');
     expect(history).toContain('search_web');
     expect(history).toContain(results[0]!.url);
-    expect(JSON.stringify(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages)).not.toContain('load_search');
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('search_again', 'web_search', { query: 'AbortController' }))
+      .mockResolvedValueOnce(done);
+    await service.queueMessage({} as never, 'personal', CHAT_AGENT_ID, 'aex_budget', { mode: 'follow_up', message: 'Search for AbortController too.' });
+    await vi.waitFor(() => {
+      expect(gateway.generateAgentStep).toHaveBeenCalledTimes(5);
+      expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed');
+    });
+    const followUp = gateway.generateAgentStep.mock.calls[3][0];
+    expect(names(followUp)).toEqual(['web_search', 'load_tool']);
+    expect(search).toHaveBeenLastCalledWith('AbortController', expect.any(AbortSignal));
+    expect(JSON.stringify(followUp.messages)).not.toContain('load_search');
+    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.mcpToolName, 'load_tool')).all()).toHaveLength(1);
   });
 
   it('automatically captures every protected module and excludes a user-root namesake', async () => {
@@ -748,8 +761,8 @@ describe('native Chat tools', () => {
     expect(saved.packageFiles.some((file) => file.path === 'scripts/create-provider.mjs')).toBe(false);
     const first = gateway.generateAgentStep.mock.calls[0][0];
     expect(names(first)).toEqual(['load_tool']);
-    expect(names(gateway.generateAgentStep.mock.calls[1][0])).toEqual(['run_host_command']);
-    expect(names(gateway.generateAgentStep.mock.calls[3][0])).toEqual(['delete_agent']);
+    expect(names(gateway.generateAgentStep.mock.calls[1][0])).toEqual(['run_host_command', 'load_tool']);
+    expect(names(gateway.generateAgentStep.mock.calls[3][0])).toEqual(['run_host_command', 'load_tool', 'delete_agent']);
     expect(skillChoices(first, 'load_tool')).toContain('providers: Configure model providers');
     expect(skillChoices(first, 'load_tool')).toContain('memory: Search and manage durable workspace memories');
     expect(skillChoices(first, 'load_tool')).not.toMatch(/create_provider|search_memories|list_memories|save_memory|delete_memory/);
@@ -760,7 +773,7 @@ describe('native Chat tools', () => {
 
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
 
-  it('expands just the selected module before exposing one operation and drops both lookups after execution', async () => {
+  it('adds opened module operations to the directory and retains the loaded tool', async () => {
     const { db, service } = await setup(0);
     const modules = captureModules(db);
     const workspace = modules.find((module) => module.name === 'worklite-workspace')!;
@@ -786,9 +799,13 @@ describe('native Chat tools', () => {
     expect(directory).not.toMatch(/query_platform|create_provider|create_mcp_server/);
     expect(names(expanded)).toEqual(['load_tool']);
     const options = skillChoices(expanded, 'load_tool')!;
-    expect(options.split('\n').map((line) => line.split(':')[0]).sort()).toEqual(['create_mcp_server', 'create_skill', 'delete_mcp_server', 'query_platform']);
+    expect(options).toContain('providers: Configure model providers');
+    expect(options.split('\n').slice(-4).map((line) => line.split(':')[0]).sort()).toEqual(['create_mcp_server', 'create_skill', 'delete_mcp_server', 'query_platform']);
+    expect(options).not.toContain('create_provider');
     expect(JSON.stringify(expanded.messages)).toContain('open_workspace');
-    expect(names(selected)).toEqual(['query_platform']);
+    expect(names(selected)).toEqual(['load_tool', 'query_platform']);
+    expect(names(after)).toEqual(['load_tool', 'query_platform']);
+    expect(skillChoices(after, 'load_tool')).toContain('query_platform');
     expect(selected.skillScripts[0].tool).toEqual(manifest['scripts/query-platform.mjs']);
     expect(JSON.stringify(selected.messages)).not.toContain('open_workspace');
     expect(JSON.stringify(selected.messages)).toContain('load_query');
@@ -858,7 +875,7 @@ describe('native Chat tools', () => {
     expect(names(initial)).toEqual(['load_tool']);
     expect(skillChoices(initial, 'load_tool')).toContain('Use for selected user tasks.');
     expect(skillChoices(initial, 'load_tool')).not.toContain('selected_user_skill');
-    expect(names(selected)).toEqual(['read_skill']);
+    expect(names(selected)).toEqual(['read_skill', 'load_tool']);
     expect(skillChoices(selected, 'read_skill', 'skillId')).toContain('selected_user_skill');
     expect(skillChoices(selected, 'read_skill', 'skillId')).not.toContain('Keep my selected Skill.');
     const read = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'read_selected_skill')).get()!;
@@ -883,7 +900,6 @@ describe('native Chat tools', () => {
     gateway.generateAgentStep
       .mockResolvedValueOnce(step('read_contract', 'load_tool', { name: 'upload_local_images' }))
       .mockResolvedValueOnce(step('send_image', 'upload_local_images', image))
-      .mockResolvedValueOnce(step('load_again', 'load_tool', { name: 'upload_local_images' }))
       .mockResolvedValueOnce(step('invalid_image', 'upload_local_images', {}))
       .mockResolvedValueOnce(step('unavailable_skill', 'load_tool', { name: 'not_available' }))
       .mockResolvedValue(done);
@@ -903,7 +919,7 @@ describe('native Chat tools', () => {
     expect(read).toMatchObject({ status: 'completed', scriptPath: null, commandExecutionId: null });
     expect(read.output).not.toContain('inputSchema');
     const selected = gateway.generateAgentStep.mock.calls[1][0];
-    expect(names(selected)).toEqual(['upload_local_images']);
+    expect(names(selected)).toEqual(['load_tool', 'upload_local_images']);
     expect(selected.skillScripts[0].tool).toEqual(manifest['scripts/upload-local-images.mjs']);
     expect(JSON.stringify(selected.messages)).toContain('load_tool');
     const saved = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'send_image')).get()!;
@@ -920,7 +936,7 @@ describe('native Chat tools', () => {
     const results = next.messages.flatMap((message: { role: string; content: unknown[] }) => message.role === 'tool' ? message.content : []);
     expect(results).toEqual([expect.objectContaining({ toolCallId: 'send_image', toolName: 'upload_local_images' })]);
     const finalHistory = db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages;
-    expect(JSON.stringify(finalHistory)).not.toContain('load_tool');
+    expect(JSON.stringify(finalHistory)).toContain('read_contract');
     expect(JSON.stringify(finalHistory)).toContain('send_image');
   });
 
@@ -958,23 +974,24 @@ describe('native Chat tools', () => {
     }
     const [initial, selected, after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
     expect(names(initial)).toEqual(['load_tool']);
-    expect(names(selected)).toEqual([name]);
-    expect(names(after)).toEqual(['load_tool']);
+    const selectedTools = definition ? ['load_tool', name] : [name, 'load_tool'];
+    expect(names(selected)).toEqual(selectedTools);
+    expect(names(after)).toEqual(selectedTools);
     const response = after.messages.find((message: { role: string }) => message.role === 'tool');
     expect(response.content.map((part: { toolName: string }) => part.toolName)).toEqual([name]);
   });
 
-  it('exposes only the captured builtin schema after a load and drops an unused receipt on a final reply', async () => {
+  it('exposes the loaded builtin with the directory and keeps its receipt on a final reply', async () => {
     const { db, service } = await setup(0);
     capturePlatform(db);
     gateway.generateAgentStep.mockResolvedValueOnce(step('read', 'load_tool', { name: 'run_agent' })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     const selected = gateway.generateAgentStep.mock.calls[1][0];
-    expect(names(selected)).toEqual(['run_agent']);
+    expect(names(selected)).toEqual(['run_agent', 'load_tool']);
     expect(selected.builtinTools[0].inputSchema.required).toEqual(['agentId', 'task', 'mode']);
     const history = db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages;
-    expect(JSON.stringify(history)).not.toContain('load_tool');
+    expect(JSON.stringify(history)).toContain('load_tool');
   });
 
   it.each([
@@ -1052,7 +1069,7 @@ describe('native Chat tools', () => {
     expect(dispatch).toHaveBeenCalledOnce();
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2);
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'dispatch')).get()).toMatchObject({ mcpToolName: 'run_agent', toolName: 'builtin', status: 'completed', resultAppended: true });
-    expect(JSON.stringify(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages)).not.toContain('load_tool');
+    expect(JSON.stringify(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages)).toContain('load_dispatch');
   });
 
   it('keeps full rules out of system after compaction and in a new turn', async () => {

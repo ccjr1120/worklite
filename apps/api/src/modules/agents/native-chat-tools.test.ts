@@ -23,16 +23,15 @@ describe('Chat tool schema selection', () => {
     expect(choices(chatWorkspaceSkillTool(skills), 'skillId')).toContain('skill-id');
   });
 
-  it('exposes a loaded schema for one step and removes its exchange when the real result arrives', () => {
+  it('keeps a loaded schema across steps and turns while omitting its older exchange', () => {
     const load = [
       assistant({ type: 'reasoning', text: 'Select the image tool.' }, call('load', 'load_tool', { name: 'upload_local_images' })),
       results(result('load', 'load_tool')),
     ];
     expect(chatToolHistory([user, ...load])).toEqual({ history: [user, ...load], loaded: new Set(['upload_local_images']) });
     const actual = [assistant(call('send', 'upload_local_images', { files: ['/tmp/image.png'] })), results(result('send', 'upload_local_images'))];
-    expect(chatToolHistory([user, ...load, ...actual])).toEqual({ history: [user, ...actual], loaded: new Set() });
-    expect(chatToolHistory([user, ...load, user])).toEqual({ history: [user, user], loaded: new Set() });
-    expect(chatToolHistory([user, ...load], true)).toEqual({ history: [user], loaded: new Set() });
+    expect(chatToolHistory([user, ...load, ...actual])).toEqual({ history: [user, ...actual], loaded: new Set(['upload_local_images']) });
+    expect(chatToolHistory([user, ...load, user])).toEqual({ history: [user, user], loaded: new Set(['upload_local_images']) });
   });
 
   it('handles parallel loads and leaves actual calls and their result pairs intact', () => {
@@ -40,7 +39,10 @@ describe('Chat tool schema selection', () => {
     const receipts = results(result('yes', 'load_tool'), result('no', 'load_tool', false));
     expect([...chatToolHistory([user, load, receipts]).loaded]).toEqual(['query_platform']);
     const execution = [assistant(call('inspect', 'query_platform', { path: '/skills' }), call('read', 'read_background_progress', {})), results(result('inspect', 'query_platform'), result('read', 'read_background_progress'))];
-    expect(chatToolHistory([user, load, receipts, ...execution]).history).toEqual([user, ...execution]);
+    expect(chatToolHistory([user, load, receipts, ...execution])).toEqual({
+      history: [user, ...execution],
+      loaded: new Set(['query_platform']),
+    });
   });
 
   it('keeps the latest module lookup when a batch also returns a real tool result', () => {
@@ -49,7 +51,7 @@ describe('Chat tool schema selection', () => {
     const mixedResults = results(result('progress', 'read_background_progress'), result('module', 'load_tool'));
     expect(chatToolHistory([user, ...old, mixedCall, mixedResults])).toEqual({
       history: [user, mixedCall, mixedResults],
-      loaded: new Set(['workspace']),
+      loaded: new Set(['read_background_progress', 'workspace']),
     });
   });
 });

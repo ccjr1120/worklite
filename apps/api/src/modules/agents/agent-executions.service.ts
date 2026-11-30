@@ -1024,13 +1024,9 @@ export class AgentExecutionsService implements OnModuleInit {
       const modelScripts = loadedTools ? availableSkillScripts.filter((script) => script.tool && loadedTools.has(script.tool.name)) : availableSkillScripts;
       const modelBuiltins = loadedTools ? builtinToolDefinitions.filter((tool) => loadedTools.has(tool.name)) : builtinToolDefinitions;
       if (loadedTools) {
-        const moduleTools = platformModules.filter((module) => loadedTools.has(module.name)).flatMap((module) => module.tools);
-        if (moduleTools.length) {
-          modelBuiltins.push(chatToolLoader(moduleTools, []));
-        } else if (!modelScripts.length && !modelBuiltins.length) {
-          const ungrouped = platformScripts.filter((script) => !groupedToolNames.has(script.tool.name)).map((script) => script.tool);
-          modelBuiltins.push(chatToolLoader([...builtinToolDefinitions, ...ungrouped], userSkills, platformModules));
-        }
+        const ungrouped = platformScripts.filter((script) => !groupedToolNames.has(script.tool.name)).map((script) => script.tool);
+        const openedTools = platformModules.filter((module) => loadedTools.has(module.name)).flatMap((module) => module.tools);
+        modelBuiltins.push(chatToolLoader([...builtinToolDefinitions, ...ungrouped, ...openedTools], userSkills, platformModules));
       }
       const requestMessages = (toolHistory?.history ?? modelMessagesBeforeInference).map((message) => message.role === 'user' && message.displayMessageId
         ? { role: 'user' as const, content: message.content } : message);
@@ -1103,8 +1099,7 @@ export class AgentExecutionsService implements OnModuleInit {
       }
       if (!responseText && !deliveredResult && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       const responseHistory = [...modelMessagesBeforeInference, ...result.responseMessages];
-      const finalMessages = patchExecutionMessages(persistedModelState, agent.id === CHAT_AGENT_ID && !result.toolCalls.length
-        ? chatToolHistory(responseHistory as StoredAgentModelMessage[], true).history : responseHistory);
+      const finalMessages = patchExecutionMessages(persistedModelState, responseHistory);
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
       const nextUsage = agent.id === CHAT_AGENT_ID ? accumulateExecutionUsage(currentExecution.usage ?? {}, stepUsage, runtime.model) : currentExecution.usage;
       const reasoningText = result.reasoningText?.trim();
@@ -1336,7 +1331,7 @@ export class AgentExecutionsService implements OnModuleInit {
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === LOAD_CHAT_TOOL.name) {
         const output = isChatPlatformToolModule(chatToolLoadName(call.input))
           ? 'Module opened. Use load_tool to select one of its listed operations.'
-          : 'Parameters loaded. Call the selected tool now.';
+          : 'Tool loaded and available for this conversation.';
         result = { status: 'completed', output, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === WEB_SEARCH_TOOL.name) {
         const { query } = call.input as { query: string };
@@ -1637,8 +1632,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const calls = transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).all();
       if (!calls.length || calls.some((call) => call.status === 'running')) return;
     const toolResults = calls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call, execution.modelMessages), output: toolCallOutput(call, workspaceId) }));
-    const withResults = insertAgentToolResults(execution.modelMessages, toolResults);
-    const modelMessages = agentId === CHAT_AGENT_ID ? chatToolHistory(withResults).history : withResults;
+    const modelMessages = insertAgentToolResults(execution.modelMessages, toolResults);
     // A successful dispatch is already presented by its task card. Settle this Chat
     // turn without asking the model to write a second launch acknowledgement.
     // Failed dispatches and batches with other work still need the normal model step.

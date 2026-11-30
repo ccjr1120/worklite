@@ -41,7 +41,7 @@ export function isChatPlatformToolModule(name: string | undefined): boolean {
 
 export const LOAD_CHAT_TOOL: GatewayToolDefinition = {
   name: 'load_tool',
-  description: 'Open a listed module to see its operations, or load a tool by exact name to get its parameters for the next step. Load independent tools in parallel.',
+  description: 'Open a listed module to see its operations, or load a tool by exact name to use it for the rest of this conversation. Load independent tools in parallel.',
   executionMode: 'parallel',
   inputSchema: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string', minLength: 1 } } },
 };
@@ -100,27 +100,25 @@ export function chatToolLoadName(input: unknown): string | undefined {
   return Object.keys(input).length === 1 && typeof name === 'string' && name.length ? name : undefined;
 }
 
-/** The selected schemas and their receipts last for one model step. */
-export function chatToolHistory(messages: readonly StoredAgentModelMessage[], settled = false) {
+/** Keep load receipts in stored history and omit older exchanges from model requests. */
+export function chatToolHistory(messages: readonly StoredAgentModelMessage[]) {
   const latestResult = messages.at(-1);
-  const latestAssistant = messages.at(-2);
-  const latestCalls = !settled && latestResult?.role === 'tool' && latestAssistant?.role === 'assistant'
-    ? latestAssistant.content.filter(isToolCall) : [];
-  const latestLoads = latestCalls.filter((call) => call.toolName === LOAD_CHAT_TOOL.name);
-  const keep = new Set(latestLoads.map((call) => call.toolCallId));
-  const succeeded = new Set(latestResult?.role === 'tool'
-    ? latestResult.content.filter((part) => part.output.type === 'text').map((part) => part.toolCallId) : []);
-  const loaded = new Set(latestLoads.flatMap((call) => {
-    const name = succeeded.has(call.toolCallId) ? chatToolLoadName(call.input) : undefined;
-    return name ? [name] : [];
-  }));
-  const remove = new Set<string>();
+  const keep = new Set(latestResult?.role === 'tool' ? latestResult.content.map((part) => part.toolCallId) : []);
+  const loadCalls = new Map<string, string | undefined>();
+  const loaded = new Set<string>();
   for (const message of messages) {
-    if (message.role !== 'assistant') continue;
-    for (const part of message.content) {
-      if (isToolCall(part) && part.toolName === LOAD_CHAT_TOOL.name && !keep.has(part.toolCallId)) remove.add(part.toolCallId);
+    if (message.role === 'assistant') {
+      for (const part of message.content) {
+        if (isToolCall(part) && part.toolName === LOAD_CHAT_TOOL.name) loadCalls.set(part.toolCallId, chatToolLoadName(part.input));
+      }
+    } else if (message.role === 'tool') {
+      for (const part of message.content) {
+        const name = loadCalls.get(part.toolCallId);
+        if (name && part.toolName === LOAD_CHAT_TOOL.name && part.output.type === 'text') loaded.add(name);
+      }
     }
   }
+  const remove = new Set([...loadCalls.keys()].filter((id) => !keep.has(id)));
   const history = messages.flatMap((message): StoredAgentModelMessage[] => {
     if (message.role === 'user') return [message];
     if (message.role === 'tool') {
