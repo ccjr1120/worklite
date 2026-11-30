@@ -54,17 +54,35 @@ CLI 实现（`scripts/cli/background-task-card.mjs`）：
 - 终端的可选能力 `showBackgroundTask(task)`。终端不实现该方法时不显示卡片，其余行为不变；没有其它渠道被要求实现。
 - `BackgroundTaskWatcher` 对每次观察到的执行状态调用 `executionAgents(view)`，仅在任务首次出现或状态变化时触发一次。进入会话（包括恢复会话）时的第一次状态只作为基线，不回放历史卡片；切换或新建会话时重置。
 - 卡片内容由渠道自选：任务名、任务描述、状态、进展摘要、失败原因、待回答问题及其选项。除问题（上限 2000 字符，保证可读）外，每项压成单行并限制 240 字符。进展更新本身不产生新卡片。
-- 出卡规则：任务首次出现或状态变化时出一张；待回答问题首次出现、或问题文本/选项变化时再出一张。问题按内容（去除空白差异后的文本加选项）去重，同一问题重复轮询不重复出卡，问题被回答后任务状态变化按上述规则正常出卡。打开或恢复会话时，已经处于等待状态的问题会出一次卡（它需要用户处理），其余历史状态不回放。
+- 出卡规则：任务首次出现或状态变化时出一张；待回答问题首次出现、或问题文本/选项变化时再出一张。问题按问题 ID、文本和选项去重（文本去除空白差异），同一问题重复轮询不重复出卡；相同文本但新 ID 的问题视为新问题，问题被回答后任务状态变化按上述规则正常出卡。打开或恢复会话时，已经处于等待状态的问题会出一次卡（它需要用户处理），其余历史状态不回放。
 - 任务进入 `waiting_for_input` 时，卡片会等到读取一次 coder 列表后再出，使状态和问题合成一张卡；读取后仍没有问题则只出状态卡。
 - 行式终端（`ChatTerminal`）输出左侧竖线卡片；OpenTUI 终端渲染带圆角边框、按状态着色的块，通过现有的打印路径插入，不影响输入草稿和正在进行的回复。
 
 ### 待回答问题的旁路数据
 
-问题来自既有只读接口 `GET /api/chat/coders`（CLI 已每两秒轮询）。`ChatCoder` 新增可选字段 `pendingQuestion?: { question: string; options: string[] }`，仅在执行状态为 `waiting_for_input` 且存在待回答问题时返回。它是该执行 `pendingQuestion` 的只读投影，不含问题 ID、恢复操作键和时间戳，不新增事件、表或写路径。
+问题来自既有只读接口 `GET /api/chat/coders`（CLI 已每两秒轮询）。`ChatCoder` 新增可选字段 `pendingQuestion?: { id: string; question: string; options: string[]; recovery?: true }`，仅在执行状态为 `waiting_for_input` 且存在待回答问题时返回。它是该执行 `pendingQuestion` 的只读投影：`id` 供客户端回答时携带，`recovery` 表示该问题需要恢复决策；恢复操作键和时间戳不返回。不新增事件、表或写路径。
 
 边界：
 
 - `listChatCoders` 只读取数据，不写 Chat 消息、模型上下文或审计记录；Chat 的 `displayMessages` 与 `modelMessages` 不包含该问题。
 - `ChatMessageInput` 协议、`report_background_task`、`read_background_progress` 的输入、输出和语义不变（`chat-background-tasks.ts` 未改动，回归测试断言调用前后该接口输出一致）。
-- 回答问题仍走既有 question/answer 流程；卡片只展示。
+- 回答问题走既有 question/answer 流程（见下），不新增写路径。
 - 其它渠道不读取该字段，行为不变。
+
+### 在 CLI 回答待回答问题
+
+入口是 `/reply [#n] <选项序号|文本>`，两种终端共用（命令在 `worklite-chat.mjs` 处理，OpenTUI 的命令菜单也会列出）。每张问题卡片带一个进程内不复用的序号 `#n` 和一行提示（如 `/reply #2 <1-2 | text>`）。
+
+- 只有一个待回答问题时可省略 `#n`；有多个时必须写 `#n`，否则命令只列出候选并拒绝执行，不猜目标。
+- 有选项时输入数字选择对应选项，数字越界则报错；其它输入作为自由文本原样提交。
+- 需要恢复决策的问题（`recovery`）在 CLI 里拒绝，卡片提示到 Web 处理。
+- `/reply` 不占用聊天的命令互斥，不进入消息队列，也不经过 `/chat/dispatch`；输入框草稿和排队消息不受影响，之后输入的普通消息仍是正常的 Chat 轮次。
+
+提交复用既有 `POST /api/agents/{chatAgentId}/executions/{conversationId}/answers`，请求体 `{ questionId, answer }`，与 Web 相同，没有新增服务端写路径。服务端已有的校验：
+
+- 会话必须处于 active；问题必须属于该会话下、状态为 `waiting_for_input` 的任务，并且问题 ID 与当前待回答问题一致，否则返回 409 `This question is no longer pending for this conversation.`；
+- 任务所属会话在提交事务内再次核对；
+- 回答在事务内把任务从等待恢复为运行并清除问题，重复提交同一问题 ID 因此得到 409；
+- 回答写入的是任务自己的执行记录，Chat 的消息历史、提交记录和 `read_background_progress` 的输入输出不变（回归测试覆盖）。
+
+CLI 侧的防护与反馈：同一问题提交中不重复发送；成功后该问题立即从可回答列表移除，再次 `/reply` 会提示没有待回答问题；成功输出 `Answer submitted to #n …`，随后立即刷新 coder 列表和会话状态，卡片按原规则更新。409/404 提示该问题已不再等待（已回答、已过期或任务已变化）；网络或服务端错误提示“未确认”，失败的尝试不消耗问题，可以重试，如果其实已送达，重试会得到 409。

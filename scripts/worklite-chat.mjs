@@ -3,7 +3,7 @@ import { formatCoders, pollCoderDetail, pollCoders } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
-import { BackgroundTaskWatcher } from './cli/background-task-card.mjs';
+import { BackgroundTaskWatcher, resolveBackgroundReply } from './cli/background-task-card.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, SPLIT_COMMANDS, terminalText } from './cli/terminal.mjs';
@@ -163,6 +163,26 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   const showExecution = (view) => {
     taskCards.update(view);
     terminal.setExecution?.(view); terminal.setChatUsage?.(view?.usage); queue.reconcile(view); showQueue();
+  };
+  // Answers to background task questions bypass the Chat turn: they never use the queue, dispatch or transcript.
+  const replying = new Set();
+  const reply = async (arg) => {
+    const { target, answer } = resolveBackgroundReply(arg, taskCards.pendingQuestions());
+    const { label, name, question } = target, id = conversation.id;
+    if (replying.has(question.id)) throw new CliError(`An answer for #${label} is already being submitted.`);
+    replying.add(question.id);
+    try {
+      await conversation.answerBackgroundQuestion(question.id, answer, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      const failure = readableError(error);
+      if (failure.status === 409 || failure.status === 404) throw new CliError(`Question #${label} was not answered: ${failure.message} Check the task card for its current state.`);
+      throw new CliError(`Answer for #${label} was not confirmed: ${failure.message} If it was delivered, the task card will update; otherwise retry /reply #${label}.`);
+    } finally { replying.delete(question.id); }
+    taskCards.markAnswered(question.id);
+    terminal.print(`Answer submitted to #${label} ${terminalText(name)}.`);
+    // Pull the new state now instead of waiting for the next poll; the card follows the normal status rules.
+    void Promise.allSettled([coderPoll.refresh({ fresh: true }), conversation.refresh(signal).then((view) => { if (conversation.id === id && !signal.aborted) showExecution(view); })]);
   };
   const makeTranscript = () => new Transcript({
     onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text),
@@ -368,6 +388,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     }
     try { if (handleSplitCommand(command, arg)) return; }
     catch (error) { warn(error); return; }
+    if (command === '/reply') { try { await reply(arg); } catch (error) { if (!signal.aborted) warn(error); } return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     // A message entered during cancellation starts a new turn once the stop is acknowledged.
     // The cancelled turn clears its queue, so wait before sending the new message.

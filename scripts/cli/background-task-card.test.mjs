@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PassThrough } from 'node:stream';
-import { BackgroundTaskWatcher, backgroundTaskCard, backgroundTaskCardText } from './background-task-card.mjs';
+import { BackgroundTaskWatcher, backgroundTaskCard, backgroundTaskCardText, resolveBackgroundReply } from './background-task-card.mjs';
 import { ChatTerminal } from './terminal.mjs';
 
 const call = (status, extra = {}) => ({ id: `call-${extra.runId ?? 'r1'}`, status: 'completed',
@@ -149,4 +149,53 @@ test('both terminals render the question fields', () => {
   terminal.showBackgroundTask({ id: 'r1', name: 'Coder', status: 'waiting_for_input', question: ask('Continue?', ['Yes', 'No']) });
   terminal.close();
   assert.ok(rendered.includes(text));
+});
+
+const asked = (id, text = 'Continue?', options = [], extra = {}) => ({ id, question: text, options, ...extra });
+const pendingFixture = (...questions) => {
+  const { watcher, shown } = watching();
+  const calls = questions.map((_, index) => call('running', { runId: `r${index + 1}`, executionId: `task-${index + 1}` }));
+  watcher.update(view('chat-1', ...calls));
+  watcher.update(view('chat-1', ...questions.map((_, index) => call('waiting_for_input', { runId: `r${index + 1}`, executionId: `task-${index + 1}` }))));
+  watcher.setCoders(questions.map((question, index) => ({ id: `task-${index + 1}`, status: 'waiting_for_input', pendingQuestion: question })));
+  return { watcher, shown };
+};
+
+test('questions get stable labels shown on the card with a reply hint', () => {
+  assert.equal(backgroundTaskCard({ id: 'r', name: 'A', status: 'waiting_for_input', label: 3, question: asked('q', 'x', ['a', 'b']) }).rows.at(-1)[1], '/reply #3 <1-2 | text>');
+  assert.equal(backgroundTaskCard({ id: 'r', name: 'A', status: 'waiting_for_input', label: 4, question: asked('q') }).rows.at(-1)[1], '/reply #4 <text>');
+  assert.match(backgroundTaskCard({ id: 'r', name: 'A', status: 'waiting_for_input', label: 5, question: asked('q', 'x', [], { recovery: true }) }).rows.at(-1)[1], /Web/);
+  const { watcher, shown } = pendingFixture(asked('qa'), asked('qb', 'Other?'));
+  assert.equal(shown.length, 2);
+  assert.deepEqual(watcher.pendingQuestions().map(({ label, taskId }) => [label, taskId]), [[1, 'r1'], [2, 'r2']]);
+  watcher.markAnswered('qa');
+  assert.deepEqual(watcher.pendingQuestions().map(({ label }) => label), [2]);
+  // Labels are never reused: a later question gets a fresh number.
+  watcher.setCoders([{ id: 'task-2', status: 'waiting_for_input', pendingQuestion: asked('qc', 'Newer?') }]);
+  assert.deepEqual(watcher.pendingQuestions().map(({ label }) => label), [3]);
+});
+
+test('an identical question under a new id is a new question and gets a card', () => {
+  const { watcher, shown } = pendingFixture(asked('q1'));
+  watcher.setCoders([{ id: 'task-1', status: 'waiting_for_input', pendingQuestion: asked('q1') }]);
+  assert.equal(shown.length, 1);
+  watcher.setCoders([{ id: 'task-1', status: 'waiting_for_input', pendingQuestion: asked('q2') }]);
+  assert.equal(shown.length, 2);
+});
+
+test('reply resolution picks options, free text and explicit targets, and rejects ambiguity', () => {
+  const one = pendingFixture(asked('q1', 'Branch?', ['main', 'dev'])).watcher.pendingQuestions();
+  assert.equal(resolveBackgroundReply('2', one).answer, 'dev');
+  assert.equal(resolveBackgroundReply(' my own ', one).answer, 'my own');
+  assert.equal(resolveBackgroundReply('#1 1', one).answer, 'main');
+  assert.throws(() => resolveBackgroundReply('9', one), /Option 9 does not exist/);
+  assert.throws(() => resolveBackgroundReply('', one), /Usage/);
+  assert.throws(() => resolveBackgroundReply('#1', one), /Usage/);
+  assert.throws(() => resolveBackgroundReply('#2 x', one), /not pending/);
+  assert.throws(() => resolveBackgroundReply('x', []), /No background question/);
+  const two = pendingFixture(asked('qa', 'A?'), asked('qb', 'B?')).watcher.pendingQuestions();
+  assert.throws(() => resolveBackgroundReply('x', two), /Choose one with \/reply #n/);
+  assert.equal(resolveBackgroundReply('#2 x', two).target.question.id, 'qb');
+  const recovery = pendingFixture(asked('qr', 'Adopt?', [], { recovery: true })).watcher.pendingQuestions();
+  assert.throws(() => resolveBackgroundReply('yes', recovery), /recovery decision/);
 });

@@ -21,7 +21,7 @@ const event = (sequence, data) => ({ sequence, executionId: 'chat-1', createdAt:
 const frame = (event) => `id: ${event.sequence}\r\ndata:${JSON.stringify(event)}\r\n\r\n`;
 const json = (response, body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, cancelExecution, queueMessage, removeQueuedMessage, agent, providers = [], updateAgent, coders = [], transferCoder, coderDetail, attachmentError, sessionPage } = {}) {
+async function fixture(t, { events, final, initial = view(), dispatchError, disconnect = false, getError, dispatchDelay = 0, cancelExecution, queueMessage, removeQueuedMessage, agent, providers = [], updateAgent, coders = [], transferCoder, answerQuestion, coderDetail, attachmentError, sessionPage } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-'));
   const calls = [], eventRequests = [], eventStreams = new Set(), replayedEvents = [];
   let dispatched = false, streamed = false;
@@ -35,6 +35,7 @@ async function fixture(t, { events, final, initial = view(), dispatchError, disc
       ? json(response, { message: attachmentError }, 413)
       : json(response, { id: 'att_clipboard', markdown: '![clipboard.png](/api/chat/attachments/att_clipboard)' });
     if (request.url === '/api/chat/coders') return json(response, { items: coders });
+    if (request.url.endsWith('/answers') && answerQuestion) return answerQuestion(JSON.parse(body), response);
     if (coderDetail && (request.url.includes('/history/'))) return json(response, coderDetail(request.url));
     if (request.url.match(/^\/api\/chat\/coders\/[^/]+\/transfer$/) && transferCoder) return json(response, transferCoder(JSON.parse(body)));
     if (request.url === '/api/health') return json(response, { status: 'ok' });
@@ -468,6 +469,98 @@ test('a background question reaches the terminal as one card through the coder l
   assert.equal(cards[2], 'running:');
   assert.equal(f.calls.filter((entry) => entry.path.endsWith('/dispatch')).length, 1);
   ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
+async function questionFixture(t, questions, answerQuestion) {
+  const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
+  const coders = questions.map((question, index) => ({ id: `task-${index + 1}`, kind: 'execution', name: `Coder ${index + 1}`, conversationId: 'chat-1', conversationTitle: 'T', status: 'running', updatedAt: '2026-11-17T00:00:00Z', question }));
+  const f = await fixture(t, { initial: current, disconnect: true, coders, answerQuestion });
+  const ui = await interactiveFixture(t, f, [], (instance) => { instance.setCoders = () => {}; });
+  ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);
+  const call = (index, status) => ({ id: `call-${index}`, status: 'completed', agentInvocation: { runId: `run-${index}`, executionId: `task-${index}`, agentName: `Coder ${index}`, status, task: `t${index}` } });
+  let sequence = 100;
+  const states = (...statuses) => {
+    statuses.forEach((status, index) => {
+      const coder = coders[index];
+      if (status === 'waiting_for_input') Object.assign(coder, { status, pendingQuestion: coder.question }); else Object.assign(coder, { status, pendingQuestion: undefined });
+    });
+    Object.assign(current, { status: 'completed', toolCalls: statuses.map((status, index) => call(index + 1, status)) });
+    f.emit(event(++sequence, { kind: 'snapshot', execution: current }));
+  };
+  const answers = () => f.calls.filter((entry) => entry.path.endsWith('/answers')).map((entry) => entry.body);
+  const dispatches = () => f.calls.filter((entry) => entry.path.endsWith('/dispatch'));
+  return { f, ui, states, answers, dispatches, current };
+}
+const question = (id, text = 'Which branch?', options = ['main', 'dev']) => ({ id, question: text, options });
+const accepted = (body, response) => json(response, { id: 'chat-1', status: 'completed', messages: [] });
+
+test('/reply answers the only pending question by option number, then by free text, without touching Chat', async (t) => {
+  const q = question('q1');
+  const x = await questionFixture(t, [q], accepted);
+  x.states('running'); x.states('waiting_for_input');
+  await waitFor(() => x.ui.text().includes('/reply #1 <1-2 | text>'));
+  x.ui.line('/reply 2');
+  await waitFor(() => x.ui.text().includes('Answer submitted to #1 Coder 1.'));
+  assert.deepEqual(x.answers(), [{ questionId: 'q1', answer: 'dev' }]);
+  assert.ok(x.f.calls.find((entry) => entry.path.endsWith('/answers')).path.startsWith('/api/agents/agt_system_helper_chat/executions/chat-1/'));
+  x.ui.line('/reply 1'); await waitFor(() => x.ui.text().includes('No background question is waiting'));
+  // A new question with free text and no options.
+  x.states('running');
+  Object.assign(q, { id: 'q2', question: 'Why?', options: [] }); x.states('waiting_for_input');
+  await waitFor(() => x.ui.text().includes('/reply #2 <text>'));
+  x.ui.line('/reply because it is safe'); await waitFor(() => x.answers().length === 2);
+  assert.deepEqual(x.answers()[1], { questionId: 'q2', answer: 'because it is safe' });
+  // Neither answer used the dispatch path, and a normal message afterwards is still an ordinary Chat turn.
+  assert.equal(x.dispatches().length, 1);
+  x.ui.line('hello'); await waitFor(() => x.dispatches().length === 2);
+  assert.equal(x.dispatches()[1].body.questionId, undefined); assert.equal(x.dispatches()[1].body.message, 'hello');
+});
+
+test('/reply with several pending questions requires an explicit target', async (t) => {
+  const x = await questionFixture(t, [question('qa', 'First?', ['yes', 'no']), question('qb', 'Second?', [])], accepted);
+  x.states('running', 'running'); x.states('waiting_for_input', 'waiting_for_input');
+  await waitFor(() => x.ui.text().includes('/reply #2 <text>'));
+  x.ui.line('/reply yes'); await waitFor(() => x.ui.text().includes('Several background questions are waiting'));
+  assert.match(x.ui.text(), /#1 Coder 1: First\?/); assert.match(x.ui.text(), /#2 Coder 2: Second\?/);
+  assert.deepEqual(x.answers(), []);
+  x.ui.line('/reply #3 yes'); await waitFor(() => x.ui.text().includes('Question #3 is not pending'));
+  x.ui.line('/reply #1 7'); await waitFor(() => x.ui.text().includes('Option 7 does not exist'));
+  x.ui.line('/reply #2 free answer'); await waitFor(() => x.answers().length === 1);
+  assert.deepEqual(x.answers(), [{ questionId: 'qb', answer: 'free answer' }]);
+  x.ui.line('/reply #2 again'); await waitFor(() => x.ui.text().includes('Question #2 is not pending'));
+  x.ui.line('/reply #1 2'); await waitFor(() => x.answers().length === 2);
+  assert.deepEqual(x.answers()[1], { questionId: 'qa', answer: 'no' });
+});
+
+test('/reply reports stale, in-flight and network failures and never double-submits', async (t) => {
+  let mode = 'stale', release;
+  const x = await questionFixture(t, [question('q1')], async (body, response) => {
+    if (mode === 'stale') return json(response, { message: 'This question is no longer pending for this conversation.' }, 409);
+    if (mode === 'network') return json(response, { message: 'boom' }, 500);
+    await new Promise((resolve) => { release = resolve; });
+    return json(response, { id: 'chat-1' });
+  });
+  x.states('running'); x.states('waiting_for_input');
+  await waitFor(() => x.ui.text().includes('/reply #1'));
+  x.ui.line('/reply 1'); await waitFor(() => x.ui.text().includes('Question #1 was not answered: This question is no longer pending'));
+  mode = 'network'; x.ui.line('/reply 1');
+  await waitFor(() => /Answer for #1 was not confirmed: boom/.test(x.ui.text()));
+  // A failed attempt does not consume the question: it can be retried.
+  mode = 'slow'; x.ui.line('/reply 1'); await waitFor(() => release);
+  x.ui.line('/reply 2'); await waitFor(() => x.ui.text().includes('already being submitted'));
+  assert.equal(x.answers().length, 3);
+  release(); await waitFor(() => x.ui.text().includes('Answer submitted to #1'));
+  assert.equal(x.answers().length, 3);
+  assert.equal(x.dispatches().length, 1);
+});
+
+test('after an answer the task card follows the normal status rules', async (t) => {
+  const x = await questionFixture(t, [question('q1')], accepted);
+  x.states('running'); x.states('waiting_for_input');
+  await waitFor(() => x.ui.text().includes('/reply #1'));
+  x.ui.line('/reply 1'); await waitFor(() => x.ui.text().includes('Answer submitted'));
+  x.states('running');
+  await waitFor(() => /Background task · Coder 1\n│ Task {5}t1\n│ Status {3}Running/.test(x.ui.text().slice(x.ui.text().indexOf('Answer submitted'))));
 });
 
 test('background dispatch leaves the turn idle without body progress and delivers later SSE results', async (t) => {

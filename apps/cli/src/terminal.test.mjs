@@ -1465,3 +1465,12 @@ test('background task cards show the pending question and options', () => screen
   expect(frame).toContain('Question Which branch?');
   expect(frame).toContain('Options  1. main  2. dev');
 }));
+
+test('OpenTUI background question cards show the reply hint and /reply is offered in the command menu', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  ui.showBackgroundTask({ id: 'r1', name: 'Coder', status: 'waiting_for_input', label: 2, question: { id: 'q1', question: 'Which branch?', options: ['main', 'dev'] } });
+  await flush();
+  expect(captureCharFrame()).toContain('Reply    /reply #2 <1-2 | text>');
+  ui.setText('/rep');
+  await flush();
+  expect(captureCharFrame()).toContain('/reply');
+}));

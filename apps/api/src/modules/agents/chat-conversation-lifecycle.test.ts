@@ -5,6 +5,8 @@ import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { createDb, initializeDatabase, agentExecutionColumns, agentExecutions, agents, auditLogs, chatConversationSessions, chatSubmissions, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatMessageChannelService } from './chat-message-channel.service';
+import { listChatCoders } from './chat-coders';
+import { readChatBackgroundProgress } from './chat-background-tasks';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
 
 const workspaceId = 'workspace_personal';
@@ -76,6 +78,26 @@ describe('persistent Chat session lifecycle', () => {
     expect((await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).pendingQuestion).toBeNull();
     await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: secondId, answer: 'index.ts' });
     expect(JSON.parse(await secondAnswer)).toMatchObject({ answer: 'index.ts' });
+  });
+
+  it('answers with the id read from the coder list through the existing endpoint, without touching Chat context or submissions', async () => {
+    const { answer } = await ask();
+    const [listed] = listChatCoders(db, workspaceId).filter((coder) => coder.id === 'worker');
+    expect(listed!.pendingQuestion).toEqual({ id: read('worker').pendingQuestion!.id, question: 'Which path?', options: ['One', 'Two'] });
+    const chatBefore = JSON.stringify(read('chat'));
+    const submissionsBefore = db.select().from(chatSubmissions).all().length;
+    const reports = () => JSON.stringify(readChatBackgroundProgress(db, workspaceId, 'chat', 'worker').items.map(({ items, reports }) => ({ items, reports })));
+    const reportsBefore = reports();
+    await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: listed!.pendingQuestion!.id, answer: 'Two' });
+    expect(JSON.parse(await answer)).toMatchObject({ answer: 'Two' });
+    expect(read('worker')).toMatchObject({ status: 'running', pendingQuestion: null });
+    // Chat's own record is byte-identical: no user message, turn or submission was added for the answer.
+    expect(JSON.stringify(read('chat'))).toBe(chatBefore);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(submissionsBefore);
+    expect(reports()).toBe(reportsBefore);
+    // The same id cannot be answered twice, and the coder list no longer offers it.
+    await expect(service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: listed!.pendingQuestion!.id, answer: 'One' })).rejects.toThrow('no longer pending');
+    expect(listChatCoders(db, workspaceId).find((coder) => coder.id === 'worker')).not.toHaveProperty('pendingQuestion');
   });
 
   it('single execution cancellation retires only its question and leaves siblings running', async () => {

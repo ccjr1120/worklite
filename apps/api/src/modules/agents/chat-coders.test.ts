@@ -80,9 +80,9 @@ describe('workspace coders and transfer', () => {
     });
     const before = snapshot();
     const [coder] = listChatCoders(db, workspaceId);
-    // Only the text and choices cross the boundary: no question id, recovery operation or timestamps.
-    expect(coder.pendingQuestion).toEqual({ question: 'Which branch?', options: ['main', 'dev'] });
-    expect(JSON.stringify(coder)).not.toMatch(/secret-op|q1/);
+    // The id is exposed so clients can answer; recovery operation keys and timestamps never cross the boundary.
+    expect(coder.pendingQuestion).toEqual({ id: 'q1', question: 'Which branch?', options: ['main', 'dev'], recovery: true });
+    expect(JSON.stringify(coder.pendingQuestion)).not.toMatch(/secret-op|createdAt|chatMessageExecutionId/);
     expect(snapshot()).toBe(before);
     // Chat's own record and model context never contain the question, and the existing read path still returns it unchanged.
     expect(JSON.stringify(read('source'))).not.toContain('Which branch?');

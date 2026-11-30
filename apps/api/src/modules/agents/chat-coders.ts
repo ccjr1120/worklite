@@ -77,8 +77,9 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     const usage = invocation?.metadata.usage as { totalTokens?: number | null } | undefined;
     const totalTokens = sessions.has(row.id) ? totals.get(row.id) : usage?.totalTokens;
     const activity = invocation?.metadata.currentActivity as ChatCoder['currentActivity'];
-    // Only the text and choices are exposed; ids, recovery operations and timestamps stay server-side.
-    const waiting = row.status === 'waiting_for_input' && pendingQuestion?.question ? { question: pendingQuestion.question, options: pendingQuestion.options ?? [] } : undefined;
+    // The id lets a client answer through the existing answer endpoint, which re-checks it. Recovery operation keys and timestamps stay server-side.
+    const waiting = row.status === 'waiting_for_input' && pendingQuestion?.question
+      ? { id: pendingQuestion.id, question: pendingQuestion.question, options: pendingQuestion.options ?? [], ...(pendingQuestion.recovery ? { recovery: true as const } : {}) } : undefined;
     return { ...row, kind: 'execution', ...(waiting ? { pendingQuestion: waiting } : {}), ...(progress ? { progress: progress.progress, stage: progress.stage || row.stage } : {}), ...(model ? { model } : {}),
       ...(typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0 ? { totalTokens } : {}), conversationTitle: conversations.get(row.conversationId ?? '') ?? '',
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),

@@ -172,6 +172,15 @@ export class Conversation {
     return this.client.request(`${executionPath(this.id)}/messages`, { method: 'POST', signal,
       body: JSON.stringify({ message: entry.text, mode: 'follow_up', messageId: entry.id.slice('queued_'.length) }) });
   }
+  /**
+   * Answer a background task's question through the existing answer endpoint. It is not a Chat turn:
+   * no submission is created, no message is added to the conversation, and the local view is untouched.
+   * The server checks that the question belongs to this conversation and is still pending.
+   */
+  async answerBackgroundQuestion(questionId, answer, signal) {
+    if (!this.id) throw new CliError('No session.');
+    await this.client.request(`${executionPath(this.id)}/answers`, { method: 'POST', signal, body: JSON.stringify({ questionId, answer }) });
+  }
   async removeQueuedMessage(id, signal) {
     return this.client.request(`${executionPath(this.id)}/queued-messages/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
   }
