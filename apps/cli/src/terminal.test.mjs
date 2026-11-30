@@ -1457,3 +1457,11 @@ test('background task cards render as bordered blocks and keep the draft', () =>
   expect(frame).toContain('Progress needs a decision');
   expect(ui.rl.line).toBe('');
 }));
+
+test('background task cards show the pending question and options', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  ui.showBackgroundTask({ id: 'r1', name: 'Coder', status: 'waiting_for_input', question: { question: 'Which branch?', options: ['main', 'dev'] } });
+  await flush();
+  const frame = captureCharFrame();
+  expect(frame).toContain('Question Which branch?');
+  expect(frame).toContain('Options  1. main  2. dev');
+}));

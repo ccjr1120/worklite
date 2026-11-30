@@ -83,7 +83,8 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     (id, detail) => terminal.setCoderDetail(id, detail),
     { signal: paneSignal, onError: (id) => terminal.setCoderDetailError?.(id) }) : null;
   terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
-  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal: paneSignal });
+  const coderListeners = new Set();
+  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); for (const listener of coderListeners) listener(items); }, { signal: paneSignal });
 
   const exit = (code = 0) => {
     if (lifecycle.signal.aborted) return;
@@ -110,7 +111,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   };
   const attachPane = (pane, session) => {
     const stop = startInteractivePane(session, pane, {
-      signal: paneSignal, exit, coderPoll, getCoders: () => coders, setModelInfo, canSplit, handleSplitCommand,
+      signal: paneSignal, exit, coderPoll, getCoders: () => coders, onCoders: (listener) => { coderListeners.add(listener); return () => coderListeners.delete(listener); }, setModelInfo, canSplit, handleSplitCommand,
       sessionInOtherPane: (id) => [...panes.values()].some(({ session: other }) => other !== session && other.id === id),
     });
     panes.set(pane, { session, stop });
@@ -137,7 +138,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   return exitCode;
 }
 
-function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, getCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
+function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, getCoders, onCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, questionSignature = '', lastInterrupt = 0, sending, stopping;
   let coderSelection = [];
   const reportedFailures = new Set();
@@ -155,7 +156,10 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
   // Optional channel capability: cards are derived from observed state and never sent to the Agent.
-  const taskCards = new BackgroundTaskWatcher((task) => terminal.showBackgroundTask?.(task));
+  const taskCards = new BackgroundTaskWatcher((task) => terminal.showBackgroundTask?.(task),
+    { wantQuestions: () => { void coderPoll.refresh({ fresh: true }).finally(() => taskCards.settle()); } });
+  const unsubscribeCoders = onCoders((items) => taskCards.setCoders(items));
+  taskCards.setCoders(getCoders());
   const showExecution = (view) => {
     taskCards.update(view);
     terminal.setExecution?.(view); terminal.setChatUsage?.(view?.usage); queue.reconcile(view); showQueue();
@@ -490,7 +494,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   terminal.setChatUsage?.(conversation.view?.usage);
   if (queue.latest) showQueue();
   if (conversation.id) watch();
-  return () => { stopWatch(); return watching; };
+  return () => { unsubscribeCoders(); stopWatch(); return watching; };
 }
 
 export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env, terminalFactory = (settings) => new ChatTerminal(settings) } = {}) {

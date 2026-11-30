@@ -56,3 +56,97 @@ test('terminals without the capability are unaffected', () => {
   watcher.update(view('chat-1')); watcher.update(view('chat-1', call('running')));
   assert.deepEqual(shown, []);
 });
+
+const waiting = (extra = {}) => call('waiting_for_input', { executionId: 'task-1', ...extra });
+const coder = (question, status = 'waiting_for_input') => ({ id: 'task-1', status, ...(question ? { pendingQuestion: question } : {}) });
+const ask = (question, options = []) => ({ question, options });
+const watching = () => {
+  const shown = [], wanted = [];
+  const watcher = new BackgroundTaskWatcher((task) => shown.push(`${task.id}:${task.status}:${task.question?.question ?? ''}`), { wantQuestions: () => wanted.push(true) });
+  return { watcher, shown, wanted };
+};
+
+test('card shows the pending question and numbered options, flattened to one line', () => {
+  const card = backgroundTaskCard({ id: 'r1', name: 'Coder', status: 'waiting_for_input', question: ask('Which\nbranch?', ['main', 'dev']) });
+  assert.equal(card.icon, '?');
+  assert.deepEqual(card.rows, [['Status', 'Waiting for input'], ['Question', 'Which branch?'], ['Options', '1. main  2. dev']]);
+  assert.equal(backgroundTaskCard({ id: 'r', name: 'A', status: 'waiting_for_input', question: ask('q'.repeat(3000)) }).rows[1][1].length, 2000);
+});
+
+test('a waiting task holds its card until the question is read, then shows one card with it', () => {
+  const { watcher, shown, wanted } = watching();
+  watcher.update(view('chat-1', call('running')));
+  watcher.update(view('chat-1', waiting()));
+  assert.deepEqual(shown, []); assert.equal(wanted.length, 1);
+  watcher.update(view('chat-1', waiting())); // Replayed state while holding does not ask again or emit.
+  assert.deepEqual(shown, []); assert.equal(wanted.length, 1);
+  watcher.setCoders([coder(ask('Continue?'))]);
+  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']);
+});
+
+test('the question may arrive before the status change and still yields a single card', () => {
+  const { watcher, shown, wanted } = watching();
+  watcher.update(view('chat-1', call('running')));
+  watcher.setCoders([coder(ask('Continue?'))]);
+  assert.deepEqual(shown, []);
+  watcher.update(view('chat-1', waiting()));
+  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']); assert.equal(wanted.length, 0);
+});
+
+test('settle releases a held status card when no question exists', () => {
+  const { watcher, shown } = watching();
+  watcher.update(view('chat-1', call('running'))); watcher.update(view('chat-1', waiting()));
+  watcher.setCoders([coder()]); assert.deepEqual(shown, []);
+  watcher.settle(); assert.deepEqual(shown, ['r1:waiting_for_input:']);
+  watcher.settle(); assert.equal(shown.length, 1);
+});
+
+test('the same question is shown once and a changed question or options show again', () => {
+  const { watcher, shown } = watching();
+  watcher.update(view('chat-1', call('running'))); watcher.update(view('chat-1', waiting()));
+  for (const question of [ask('Continue?', ['Yes', 'No']), ask('Continue?', ['Yes', 'No']), ask('  Continue?\n', ['Yes', 'No'])]) watcher.setCoders([coder(question)]);
+  watcher.update(view('chat-1', waiting()));
+  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']);
+  watcher.setCoders([coder(ask('Which file?'))]);
+  watcher.setCoders([coder(ask('Which file?', ['a']))]);
+  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?', 'r1:waiting_for_input:Which file?', 'r1:waiting_for_input:Which file?']);
+});
+
+test('answering updates the task through the normal status rule', () => {
+  const { watcher, shown } = watching();
+  watcher.update(view('chat-1', call('running'))); watcher.update(view('chat-1', waiting()));
+  watcher.setCoders([coder(ask('Continue?'))]);
+  watcher.setCoders([coder(undefined, 'running')]);
+  assert.equal(shown.length, 1);
+  watcher.update(view('chat-1', call('running', { executionId: 'task-1' })));
+  watcher.update(view('chat-1', call('completed', { executionId: 'task-1' })));
+  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?', 'r1:running:', 'r1:completed:']);
+});
+
+test('a question already pending when a session is opened is shown once without replaying statuses', () => {
+  const { watcher, shown } = watching();
+  watcher.update(view('chat-1', waiting(), call('completed', { runId: 'done' })));
+  assert.deepEqual(shown, []);
+  watcher.setCoders([coder(ask('Continue?'))]); watcher.setCoders([coder(ask('Continue?'))]);
+  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']);
+});
+
+test('questions of other executions never attach to a task and progress never emits', () => {
+  const { watcher, shown } = watching();
+  watcher.update(view('chat-1', call('running'))); watcher.setCoders([{ id: 'other', status: 'waiting_for_input', pendingQuestion: ask('Not mine') }]);
+  watcher.update(view('chat-1', call('running', { executionId: 'task-1' })));
+  assert.deepEqual(shown, []);
+});
+
+test('both terminals render the question fields', () => {
+  const text = backgroundTaskCardText({ id: 'r1', name: 'Coder', status: 'waiting_for_input', question: ask('Continue?', ['Yes', 'No']) });
+  assert.equal(text, '╭─ ? Background task · Coder\n│ Status   Waiting for input\n│ Question Continue?\n│ Options  1. Yes  2. No\n╰─');
+  const input = new PassThrough(), output = new PassThrough();
+  input.isTTY = true; input.setRawMode = () => {}; output.isTTY = true; output.columns = 60;
+  let rendered = ''; output.on('data', (chunk) => { rendered += chunk; });
+  const terminal = new ChatTerminal({ input, output, env: { TERM: 'xterm', NO_COLOR: '1' } });
+  terminal.start();
+  terminal.showBackgroundTask({ id: 'r1', name: 'Coder', status: 'waiting_for_input', question: ask('Continue?', ['Yes', 'No']) });
+  terminal.close();
+  assert.ok(rendered.includes(text));
+});

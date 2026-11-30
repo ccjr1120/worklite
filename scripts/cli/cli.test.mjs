@@ -440,6 +440,36 @@ test('background task status changes reach the terminal as cards without any new
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
+test('a background question reaches the terminal as one card through the coder list, deduped, with no Agent request', async (t) => {
+  const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
+  const coders = [{ id: 'task-1', kind: 'execution', name: 'Coder A', conversationId: 'chat-1', conversationTitle: 'T', status: 'running', updatedAt: '2026-11-17T00:00:00Z' }];
+  const f = await fixture(t, { initial: current, disconnect: true, coders });
+  const cards = [];
+  const ui = await interactiveFixture(t, f, [], (instance) => {
+    instance.setCoders = () => {};
+    instance.showBackgroundTask = (task) => cards.push(`${task.status}:${task.question?.question ?? ''}`);
+  });
+  ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);
+  const call = (status) => ({ id: 'call', status: 'completed', agentInvocation: { runId: 'run', executionId: 'task-1', agentName: 'Coder A', status, task: '修复输入' } });
+  Object.assign(current, { status: 'completed', toolCalls: [call('running')] });
+  f.emit(event(12, { kind: 'snapshot', execution: current }));
+  await waitFor(() => cards.length === 1);
+  Object.assign(coders[0], { status: 'waiting_for_input', pendingQuestion: { question: 'Which branch?', options: ['main'] } });
+  Object.assign(current, { toolCalls: [call('waiting_for_input')] });
+  f.emit(event(13, { kind: 'snapshot', execution: current }));
+  await waitFor(() => cards.length === 2);
+  f.emit(event(14, { kind: 'snapshot', execution: current }));
+  await delay(2300); // Another coder-list poll sees the same question.
+  assert.deepEqual(cards, ['running:', 'waiting_for_input:Which branch?']);
+  Object.assign(coders[0], { status: 'running', pendingQuestion: undefined });
+  Object.assign(current, { toolCalls: [call('running')] });
+  f.emit(event(15, { kind: 'snapshot', execution: current }));
+  await waitFor(() => cards.length === 3);
+  assert.equal(cards[2], 'running:');
+  assert.equal(f.calls.filter((entry) => entry.path.endsWith('/dispatch')).length, 1);
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
 test('background dispatch leaves the turn idle without body progress and delivers later SSE results', async (t) => {
   const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
   const f = await fixture(t, { initial: current, disconnect: true });

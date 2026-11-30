@@ -4,7 +4,7 @@ import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { agentExecutions, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agents, auditLogs, chatConversationSessions, createDb, initializeDatabase, workspaces, type Database, agentExecutionColumns } from '@worklite/db';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import { ChatMessageChannelService } from './chat-message-channel.service';
-import { listChatBackgroundTasks } from './chat-background-tasks';
+import { backgroundChatQuestions, listChatBackgroundTasks, readChatBackgroundProgress } from './chat-background-tasks';
 import { activeChatBackgroundExecutionIds } from './chat-conversation-status';
 
 let db: Database;
@@ -67,6 +67,29 @@ describe('workspace coders and transfer', () => {
     expect(await new ChatMessageChannelService(db).send({ workspaceId, executionId: 'coder' }, { format: 'note', payload: { text: 'Adopted' } })).toMatchObject({ status: 'accepted' });
     expect(read('coder').displayMessages.at(-1)?.content).toBe('Adopted');
     expect(read('target').displayMessages.map((message) => message.id)).toEqual(['target-user']);
+  });
+
+  it('exposes a waiting task question to clients as a read-only side channel without touching Chat or read_background_progress', () => {
+    const pendingQuestion = { id: 'q1', chatMessageExecutionId: 'coder', question: 'Which branch?', options: ['main', 'dev'], recovery: { operationKey: 'secret-op' }, createdAt: new Date().toISOString() };
+    expect(listChatCoders(db, workspaceId)[0]).not.toHaveProperty('pendingQuestion');
+    db.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion }).where(eq(agentExecutions.id, 'coder')).run();
+    const snapshot = () => JSON.stringify({
+      executions: db.select(agentExecutionColumns).from(agentExecutions).all(), audits: db.select().from(auditLogs).all(),
+      progress: readChatBackgroundProgress(db, workspaceId, 'source'), focused: readChatBackgroundProgress(db, workspaceId, 'source', 'coder'),
+      questions: backgroundChatQuestions(db, workspaceId, ['source']),
+    });
+    const before = snapshot();
+    const [coder] = listChatCoders(db, workspaceId);
+    // Only the text and choices cross the boundary: no question id, recovery operation or timestamps.
+    expect(coder.pendingQuestion).toEqual({ question: 'Which branch?', options: ['main', 'dev'] });
+    expect(JSON.stringify(coder)).not.toMatch(/secret-op|q1/);
+    expect(snapshot()).toBe(before);
+    // Chat's own record and model context never contain the question, and the existing read path still returns it unchanged.
+    expect(JSON.stringify(read('source'))).not.toContain('Which branch?');
+    expect(readChatBackgroundProgress(db, workspaceId, 'source', 'coder').items[0]).toMatchObject({ taskId: 'coder', status: 'waiting_for_input',
+      pendingQuestion: { id: 'q1', question: 'Which branch?', options: ['main', 'dev'], recovery: { operationKey: 'secret-op' } } });
+    db.update(agentExecutions).set({ status: 'running', pendingQuestion: null }).where(eq(agentExecutions.id, 'coder')).run();
+    expect(listChatCoders(db, workspaceId)[0]).not.toHaveProperty('pendingQuestion');
   });
 
   it('replaces live tool activity with the persisted failure reason when execution settles', () => {

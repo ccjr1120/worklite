@@ -17,7 +17,7 @@ function accumulateTokens(previous: number | undefined, phase: string, total: un
 /** Workspace discovery over the existing execution/task owners; no separate coder registry. */
 export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
   const executions = db.select({ id: agentExecutions.id, agentId: agentExecutions.agentId, conversationId: agentExecutions.conversationId,
-    name: agents.name, status: agentExecutions.status, error: agentExecutions.error, stage: agentExecutions.phase, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
+    name: agents.name, status: agentExecutions.status, error: agentExecutions.error, pendingQuestion: agentExecutions.pendingQuestion, stage: agentExecutions.phase, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
     task: sql<string>`coalesce(json_extract(${displayMessagesColumn}, '$[0].content'), '')` })
     .from(agentExecutions).innerJoin(agents, eq(agents.id, agentExecutions.agentId))
     .where(and(eq(agentExecutions.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID))).orderBy(desc(agentExecutions.updatedAt)).all();
@@ -61,7 +61,7 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     .from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), inArray(agentToolCalls.executionId, activeIds), eq(agentToolCalls.status, 'running'))).all() : [];
   const invocations = executionIds.length ? db.select({ executionId: auditLogs.resource, metadata: auditLogs.metadata }).from(auditLogs)
     .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'agent.invocation'), inArray(auditLogs.resource, executionIds), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`)).orderBy(desc(auditLogs.createdAt)).all() : [];
-  const result: ChatCoder[] = executions.map((row) => {
+  const result: ChatCoder[] = executions.map(({ pendingQuestion, ...row }) => {
     const runtime = activities.get(row.id);
     const tools = calls.filter((call) => call.executionId === row.id);
     const invocation = invocations.find((entry) => entry.executionId === row.id && !entry.metadata.parentRunId);
@@ -77,7 +77,9 @@ export function listChatCoders(db: Database, workspaceId: string): ChatCoder[] {
     const usage = invocation?.metadata.usage as { totalTokens?: number | null } | undefined;
     const totalTokens = sessions.has(row.id) ? totals.get(row.id) : usage?.totalTokens;
     const activity = invocation?.metadata.currentActivity as ChatCoder['currentActivity'];
-    return { ...row, kind: 'execution', ...(progress ? { progress: progress.progress, stage: progress.stage || row.stage } : {}), ...(model ? { model } : {}),
+    // Only the text and choices are exposed; ids, recovery operations and timestamps stay server-side.
+    const waiting = row.status === 'waiting_for_input' && pendingQuestion?.question ? { question: pendingQuestion.question, options: pendingQuestion.options ?? [] } : undefined;
+    return { ...row, kind: 'execution', ...(waiting ? { pendingQuestion: waiting } : {}), ...(progress ? { progress: progress.progress, stage: progress.stage || row.stage } : {}), ...(model ? { model } : {}),
       ...(typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0 ? { totalTokens } : {}), conversationTitle: conversations.get(row.conversationId ?? '') ?? '',
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
       ...(row.status === 'running' ? { currentActivity: runtime ? runtimeCurrentActivity(runtime) ?? undefined : tools.length ? { phase: 'tool', toolName: tools.map((call) => call.tool || call.name).join(', ') } : activity } : {}) };

@@ -201,6 +201,8 @@ export interface ChatCoder {
   model?: string;
   totalTokens?: number;
   currentActivity?: { phase: 'model' | 'tool'; toolName?: string };
+  /** Read-only side channel for client presentation while the execution waits for input. Never part of Agent context. */
+  pendingQuestion?: { question: string; options: string[] };
   conversationId: string | null;
   conversationTitle: string;
   /** Creation time of the execution or project task. Older servers may omit it. */
