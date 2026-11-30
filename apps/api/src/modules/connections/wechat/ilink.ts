@@ -1,4 +1,4 @@
-import { createCipheriv, createHash, randomBytes, randomInt } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from 'node:crypto';
 
 // iLink bot protocol client for the WeChat conversation channel. The protocol shape follows
 // Tencent's MIT-licensed @tencent-weixin/openclaw-weixin plugin (v2.4.10), reimplemented here
@@ -21,7 +21,7 @@ const CDN_UPLOAD_TIMEOUT_MS = 60_000;
 const QR_POLL_TIMEOUT_MS = 40_000;
 const CDN_UPLOAD_RETRIES = 3;
 
-export type FetchLike = (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; headers?: { get: (name: string) => string | null } }>;
+export type FetchLike = (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get: (name: string) => string | null } }>;
 
 export class ILinkApiError extends Error {
   constructor(message: string, readonly ret: number | null = null, readonly errcode: number | null = null, readonly httpStatus: number | null = null) {
@@ -42,6 +42,9 @@ type ILinkQrStatus =
   | { status: 'verify_code_blocked' }
   | { status: 'binded_redirect' };
 
+/** CDN reference of one inbound image. `aesKey` is the base64 form of the AES-128 key; empty means unencrypted. */
+export type ILinkInboundImage = { encryptQueryParam: string; fullUrl: string; aesKey: string };
+
 export type ILinkRawMessage = Record<string, unknown>;
 
 export type ILinkInboundMessage = {
@@ -50,6 +53,8 @@ export type ILinkInboundMessage = {
   toUserId: string;
   text: string;
   mediaKind: 'image' | 'voice' | 'file' | 'video' | null;
+  /** Image items that carry a CDN reference, in message order. */
+  images: ILinkInboundImage[];
   contextToken: string;
   groupId: string;
   createTimeMs: number;
@@ -369,8 +374,18 @@ export function parseInboundMessage(raw: ILinkRawMessage): ILinkInboundMessage |
   if (!messageId || !fromUserId) return null;
   let text = '';
   let mediaKind: ILinkInboundMessage['mediaKind'] = null;
+  const images: ILinkInboundImage[] = [];
   for (const item of items) {
     const type = asNumber(item.type);
+    if (type === MESSAGE_ITEM_IMAGE) {
+      const image = asRecord(item.image_item);
+      const media = asRecord(image.media);
+      const encryptQueryParam = asString(media.encrypt_query_param);
+      const fullUrl = asString(media.full_url);
+      // image_item.aeskey is the raw key in hex and takes priority over media.aes_key, as in the reference plugin.
+      const hexKey = asString(image.aeskey);
+      if (encryptQueryParam || fullUrl) images.push({ encryptQueryParam, fullUrl, aesKey: hexKey ? Buffer.from(hexKey, 'hex').toString('base64') : asString(media.aes_key) });
+    }
     if (type === 1) { text = asString(asRecord(item.text_item).text).trim(); continue; }
     if (type === 3) {
       // Voice items may carry a platform transcription; treat it as text when present.
@@ -380,7 +395,7 @@ export function parseInboundMessage(raw: ILinkRawMessage): ILinkInboundMessage |
     if (MEDIA_LABELS[type]) mediaKind ??= MEDIA_LABELS[type].kind;
   }
   return {
-    messageId, fromUserId, toUserId: asString(raw.to_user_id), text, mediaKind,
+    messageId, fromUserId, toUserId: asString(raw.to_user_id), text, mediaKind, images,
     contextToken: asString(raw.context_token), groupId: asString(raw.group_id),
     createTimeMs: asNumber(raw.create_time_ms),
   };
@@ -388,4 +403,52 @@ export function parseInboundMessage(raw: ILinkRawMessage): ILinkInboundMessage |
 
 export function mediaLabel(kind: ILinkInboundMessage['mediaKind']): string {
   return kind ? Object.values(MEDIA_LABELS).find((entry) => entry.kind === kind)?.label ?? '[消息]' : '';
+}
+
+const CDN_DOWNLOAD_TIMEOUT_MS = 30_000;
+/** Ciphertext ceiling for one inbound image; the attachment store allows 10 MB of plaintext. */
+const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024 + 16;
+
+function parseAesKey(aesKey: string): Buffer {
+  const decoded = Buffer.from(aesKey, 'base64');
+  if (decoded.length === 16) return decoded;
+  if (decoded.length === 32 && /^[0-9a-fA-F]{32}$/.test(decoded.toString('ascii'))) return Buffer.from(decoded.toString('ascii'), 'hex');
+  throw new ILinkApiError('iLink image key must be 16 raw bytes or a 32-character hex string.');
+}
+
+// The server may return a ready download URL. It is followed only on an https Tencent host, so a
+// crafted message cannot make the bot fetch an arbitrary address.
+function trustedCdnUrl(fullUrl: string): string {
+  try {
+    const url = new URL(fullUrl);
+    return url.protocol === 'https:' && (url.hostname === 'qq.com' || url.hostname.endsWith('.qq.com')) ? url.toString() : '';
+  } catch { return ''; }
+}
+
+/** Downloads one inbound image from the iLink CDN and decrypts it (AES-128-ECB) into the original bytes. */
+export async function downloadInboundImage(fetchImpl: FetchLike, image: ILinkInboundImage, cdnBaseUrl: string = ILINK_CDN_BASE_URL): Promise<Buffer> {
+  const url = trustedCdnUrl(image.fullUrl)
+    || (image.encryptQueryParam ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(image.encryptQueryParam)}` : '');
+  if (!url) throw new ILinkApiError('iLink image has no usable download reference.');
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(CDN_DOWNLOAD_TIMEOUT_MS) });
+  if (!response.ok) throw new ILinkApiError(`iLink CDN image download failed (HTTP ${response.status}).`, null, null, response.status);
+  if (!response.arrayBuffer) throw new ILinkApiError('iLink CDN response cannot be read as binary.');
+  const body = Buffer.from(await response.arrayBuffer());
+  if (body.length === 0 || body.length > MAX_INBOUND_IMAGE_BYTES) throw new ILinkApiError('iLink CDN image is empty or too large.');
+  if (!image.aesKey) return body;
+  try {
+    const decipher = createDecipheriv('aes-128-ecb', parseAesKey(image.aesKey), null);
+    return Buffer.concat([decipher.update(body), decipher.final()]);
+  } catch (error) {
+    throw error instanceof ILinkApiError ? error : new ILinkApiError('iLink image could not be decrypted.');
+  }
+}
+
+/** Identifies a supported image from its leading bytes; the CDN does not label the type. */
+export function sniffImageMimeType(body: Buffer): 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | null {
+  if (body.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
+  if (body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff) return 'image/jpeg';
+  if (body.subarray(0, 4).toString('ascii') === 'GIF8') return 'image/gif';
+  if (body.subarray(0, 4).toString('ascii') === 'RIFF' && body.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  return null;
 }

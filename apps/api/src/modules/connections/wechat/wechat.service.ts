@@ -20,7 +20,7 @@ import { inspectWechatFile, inspectWechatImage, wechatFileFailureText, wechatIma
 import { UpgradesService } from '../../upgrades/upgrades.service';
 import { encryptSecret } from '../connection-secrets';
 import { ChatChannelConfigurationService } from '../chat-channel-configuration.service';
-import { fetchBotQrCode, fetchTypingTicket, getUpdates, ILINK_DEFAULT_BASE_URL, ILINK_STALE_TOKEN_ERRCODE, ILinkApiError, mediaLabel, parseInboundMessage, pollQrCodeStatus, sendFileMessage, sendImageMessage, sendTextMessage, sendTyping, uploadFileToCdn, uploadImageToCdn, MESSAGE_TYPE_USER, type FetchLike, type ILinkInboundMessage, type ILinkRawMessage } from './ilink';
+import { fetchBotQrCode, fetchTypingTicket, getUpdates, ILINK_DEFAULT_BASE_URL, ILINK_STALE_TOKEN_ERRCODE, ILinkApiError, downloadInboundImage, mediaLabel, parseInboundMessage, sniffImageMimeType, pollQrCodeStatus, sendFileMessage, sendImageMessage, sendTextMessage, sendTyping, uploadFileToCdn, uploadImageToCdn, MESSAGE_TYPE_USER, type FetchLike, type ILinkInboundMessage, type ILinkRawMessage } from './ilink';
 import { formatWechatReply } from './wechat-reply-format';
 
 type Json = Record<string, unknown>;
@@ -375,22 +375,45 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       };
     }
     const eventId = `message:${message.messageId}`;
+    // A redelivered message must not store its images a second time; its first receipt stands.
+    const redelivered = Boolean(this.db.select({ id: wechatEvents.id }).from(wechatEvents).where(eq(wechatEvents.id, eventId)).get());
+    const text = [message.text, ...redelivered ? [] : await this.saveInboundImages(chat.workspaceId, message)].filter(Boolean).join('\n\n');
     this.db.transaction((transaction) => {
       const receipt = transaction.insert(wechatEvents).values({
         id: eventId, chatId,
         payload: {
-          text: message.text,
+          text,
           context: {
             messageId: message.messageId, createTimeMs: message.createTimeMs,
             ...(message.mediaKind ? { mediaKind: message.mediaKind } : {}),
             ...(message.contextToken ? { contextToken: message.contextToken } : {}),
           },
-          ...(boundAction ? { action: boundAction, form: { answer: message.text } } : {}),
+          ...(boundAction ? { action: boundAction, form: { answer: text } } : {}),
         },
       }).onConflictDoNothing().run();
-      if (receipt.changes > 0 && message.text && !boundAction) transaction.insert(chatSubmissions).values({ id: eventId, workspaceId: chat.workspaceId, chatId, executionId: chat.executionId, message: message.text, target: { kind: 'conversation' } }).run();
+      if (receipt.changes > 0 && text && !boundAction) transaction.insert(chatSubmissions).values({ id: eventId, workspaceId: chat.workspaceId, chatId, executionId: chat.executionId, message: text, target: { kind: 'conversation' } }).run();
     });
     void this.work();
+  }
+
+  /**
+   * Downloads the message's images from the iLink CDN into the Chat attachment store and returns their
+   * Markdown references, the same form the Web composer produces. An image that cannot be fetched,
+   * decrypted or recognized is skipped, so a message with only such images is still refused as before.
+   */
+  private async saveInboundImages(workspaceId: string, message: ILinkInboundMessage): Promise<string[]> {
+    const references: string[] = [];
+    for (const image of message.images.slice(0, 8)) {
+      try {
+        const body = await downloadInboundImage(this.fetchImpl, image);
+        const mimeType = sniffImageMimeType(body);
+        if (!mimeType) throw new Error('unsupported image type');
+        references.push((await this.attachments.create(workspaceId, { mimeType, body, fileName: '微信图片' })).markdown);
+      } catch (error) {
+        this.logger.warn(`WeChat image skipped, messageId=${message.messageId}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return references;
   }
 
   // WeChat has one session slot: stop the entire old session before releasing its route.

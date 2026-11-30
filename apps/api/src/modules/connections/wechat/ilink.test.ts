@@ -25,7 +25,20 @@ describe('parseInboundMessage', () => {
       create_time_ms: 1700000000000,
       item_list: [{ type: 1, text_item: { text: '  你好  ' } }],
     });
-    expect(message).toEqual({ messageId: '12345678901234567890', fromUserId: 'user-a', toUserId: 'bot-b', text: '你好', mediaKind: null, contextToken: 'ctx-1', groupId: '', createTimeMs: 1700000000000 });
+    expect(message).toEqual({ messageId: '12345678901234567890', fromUserId: 'user-a', toUserId: 'bot-b', text: '你好', mediaKind: null, images: [], contextToken: 'ctx-1', groupId: '', createTimeMs: 1700000000000 });
+  });
+
+  it('collects image CDN references, preferring image_item.aeskey over media.aes_key', () => {
+    const message = parseInboundMessage({ message_id: '1', from_user_id: 'user-a', item_list: [
+      { type: 2, image_item: { aeskey: '00112233445566778899aabbccddeeff', media: { encrypt_query_param: 'p1', aes_key: 'ignored', full_url: 'https://x.qq.com/a' } } },
+      { type: 2, image_item: { media: { encrypt_query_param: 'p2', aes_key: 'k2' } } },
+      { type: 2, image_item: {} },
+    ] });
+    expect(message?.mediaKind).toBe('image');
+    expect(message?.images).toEqual([
+      { encryptQueryParam: 'p1', fullUrl: 'https://x.qq.com/a', aesKey: Buffer.from('00112233445566778899aabbccddeeff', 'hex').toString('base64') },
+      { encryptQueryParam: 'p2', fullUrl: '', aesKey: 'k2' },
+    ]);
   });
 
   it('treats a voice transcription as text', () => {

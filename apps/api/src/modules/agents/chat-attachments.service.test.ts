@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { NotFoundException, PayloadTooLargeException, UnsupportedMediaTypeException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, type Database } from '@worklite/db';
-import { ChatAttachmentsService, MAX_ATTACHMENT_BYTES, attachmentImagesAsText, detachAttachmentImages } from './chat-attachments.service';
+import { ChatAttachmentsService, MAX_ATTACHMENT_BYTES, MAX_MATERIALIZED_IMAGES, attachmentImagesAsText, detachAttachmentImages } from './chat-attachments.service';
 
 const WORKSPACE_ID = 'workspace_personal';
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -122,6 +122,63 @@ describe('detachAttachmentImages', () => {
     expect(detachAttachmentImages(markdown)).toEqual({
       text: '',
       references: [{ alt: 'a', id: 'att_1' }, { alt: 'b', id: 'att_2' }],
+    });
+  });
+
+  describe('materialize', () => {
+    const filesRoot = () => join(dataDirectory, 'chat-attachment-files');
+
+    it('copies images to per-conversation files outside the attachment store, once per content', async () => {
+      const attachments = service();
+      const first = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG, fileName: '../evil/../name.png' });
+      const same = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG });
+      const other = await attachments.create(WORKSPACE_ID, { mimeType: 'image/jpeg', body: Buffer.from('jpeg-bytes') });
+      const images = await attachments.materialize(WORKSPACE_ID, 'chat_1', [first.id, same.id, first.id, other.id]);
+      expect(images.map((image) => image.mimeType)).toEqual(['image/png', 'image/jpeg']);
+      for (const image of images) expect(image.path.startsWith(join(filesRoot(), 'chat_1') + '/')).toBe(true);
+      expect(images[0]!.path).toMatch(/\/[0-9a-f]{32}\.png$/);
+      expect(readFileSync(images[0]!.path)).toEqual(PNG);
+      expect(readFileSync(images[1]!.path).toString()).toBe('jpeg-bytes');
+      expect(readdirSync(join(filesRoot(), 'chat_1'))).toHaveLength(2);
+      // The same call again reuses the same files.
+      expect(await attachments.materialize(WORKSPACE_ID, 'chat_1', [first.id])).toEqual([images[0]]);
+    });
+
+    it('skips unknown, expired and non-image attachments', async () => {
+      const attachments = service();
+      const live = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG });
+      const expired = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: Buffer.from('old') });
+      db.$client.prepare('UPDATE chat_attachments SET expires_at = 1 WHERE id = ?').run(expired.id);
+      const svg = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: Buffer.from('<svg/>') });
+      db.$client.prepare("UPDATE chat_attachments SET mime_type = 'image/svg+xml' WHERE id = ?").run(svg.id);
+      const images = await attachments.materialize(WORKSPACE_ID, 'chat_1', ['att_unknown', expired.id, svg.id, live.id]);
+      expect(images).toHaveLength(1);
+      expect(readFileSync(images[0]!.path)).toEqual(PNG);
+    });
+
+    it.each(['../escape', 'a/b', '..', '', 'x'.repeat(200)])('rejects conversation id %j that could leave the directory', async (conversationId) => {
+      const attachments = service();
+      const view = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG });
+      await expect(attachments.materialize(WORKSPACE_ID, conversationId, [view.id])).rejects.toThrow('Invalid conversation id');
+      expect(existsSync(filesRoot())).toBe(false);
+    });
+
+    it('limits one dispatch to a fixed number of images', async () => {
+      const attachments = service();
+      const ids: string[] = [];
+      for (let index = 0; index < MAX_MATERIALIZED_IMAGES + 3; index += 1) ids.push((await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: Buffer.from(`image-${index}`) })).id);
+      expect(await attachments.materialize(WORKSPACE_ID, 'chat_1', ids)).toHaveLength(MAX_MATERIALIZED_IMAGES);
+    });
+
+    it('prunes local copies older than the retention and the emptied conversation directory', async () => {
+      const attachments = service();
+      const view = await attachments.create(WORKSPACE_ID, { mimeType: 'image/png', body: PNG });
+      const [image] = await attachments.materialize(WORKSPACE_ID, 'chat_1', [view.id]);
+      expect(await attachments.pruneMaterialized(new Date())).toBe(0);
+      const old = new Date(Date.now() - 24 * 3_600_000);
+      utimesSync(image!.path, old, old);
+      expect(await attachments.pruneMaterialized(new Date())).toBe(1);
+      expect(existsSync(join(filesRoot(), 'chat_1'))).toBe(false);
     });
   });
 });

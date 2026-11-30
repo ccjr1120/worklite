@@ -97,6 +97,55 @@ describe('Agent-selected collaboration', () => {
     await (newService() ?? service).run('workspace_personal', 'execution', 'lead', 'Resume', new AbortController().signal);
   });
 
+  it('hands the lead task\'s attachment image paths to every sub-Agent it delegates to', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'writer')).run();
+    const block = '[附件图片]\n1. /data/chat-attachment-files/chat_1/aa11.png (image/png)';
+    const inputs: string[] = [];
+    executeEngine.mockImplementation(async (request) => { inputs.push(request.input as string); return 'ok'; });
+    execute.mockImplementationOnce(async (request) => {
+      await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: '先做设计' }));
+      await request.executeManagedTool!(tool('run_sub_agents', { tasks: [
+        { agentId: 'writer', task: `实现\n\n${block}` },
+        { agentId: 'researcher', task: { $result: 'missing' } },
+      ] }));
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', `按图实现\n\n${block}`, new AbortController().signal);
+    expect(inputs).toHaveLength(2);
+    expect(JSON.parse(inputs[0]!)).toBe(`先做设计\n\n${block}`);
+    // A task that already lists the path is not given a second copy.
+    expect(JSON.parse(inputs[1]!)).toBe(`实现\n\n${block}`);
+  });
+
+  it('hands paths from a lead whose task is the Chat conversation, as the real dispatch runs it', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    const block = '[附件图片]\n1. /data/chat-attachment-files/chat_1/aa11.png (image/png)';
+    const inputs: string[] = [];
+    executeEngine.mockImplementation(async (request) => { inputs.push(request.input as string); return 'ok'; });
+    execute.mockImplementationOnce(async (request) => {
+      await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: '先做设计' }));
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', { conversation: [{ id: 'm', role: 'user', content: `按图实现\n\n${block}`, createdAt: new Date().toISOString() }] }, new AbortController().signal);
+    expect(JSON.parse(inputs[0]!)).toBe(`先做设计\n\n${block}`);
+  });
+
+  it('does not invent attachments for a lead task without a valid block', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    const inputs: string[] = [];
+    executeEngine.mockImplementation(async (request) => { inputs.push(request.input as string); return 'ok'; });
+    execute.mockImplementationOnce(async (request) => {
+      await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: '查看' }));
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', '按图实现\n\n[附件图片]\n1. /data/../../etc/passwd.png (image/png)\n2. /data/x/a.svg (image/svg+xml)', new AbortController().signal);
+    expect(JSON.parse(inputs[0]!)).toBe('查看');
+  });
+
   it('binds specialist tool schemas to owned stable ids and recovers from a display-name request', async () => {
     const { service, execute } = await setup();
     db.update(agents).set({ name: 'im-codex' }).where(eq(agents.id, 'writer')).run();

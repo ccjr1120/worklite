@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createCanvas } from '@napi-rs/canvas';
-import { createDecipheriv } from 'node:crypto';
+import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { NotFoundException } from '@nestjs/common';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -495,6 +495,75 @@ describe('WechatService "新对话" command', () => {
     expect(submissions[0].message).toBe('继续聊聊天气');
     expect(submissions[0].executionId).toBe('aex_1');
     expect(dispatched).toHaveLength(0); // receiveMessage only persists; work() dispatches separately.
+  });
+
+  describe('inbound images', () => {
+    const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('fake png body')]);
+    const KEY = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+    const encrypt = (body: Buffer) => { const cipher = createCipheriv('aes-128-ecb', KEY, null); return Buffer.concat([cipher.update(body), cipher.final()]); };
+    const imageMessage = (messageId: string, text: string, image: Record<string, unknown>) => ({
+      message_type: 1, message_id: messageId, from_user_id: ALLOWED_USER,
+      item_list: [...(text ? [{ type: 1, text_item: { text } }] : []), { type: 2, image_item: image }],
+    });
+
+    function withCdn(download: (url: string) => { status: number; body: Buffer }) {
+      db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER }).onConflictDoNothing().run();
+      const harness = service({ execution: { status: 'completed', pendingQuestion: null } });
+      const urls: string[] = [];
+      const stored: Array<{ mimeType: string; body: Buffer }> = [];
+      Object.assign(harness.instance, {
+        fetchImpl: (async (url: string) => {
+          urls.push(url);
+          const result = download(url);
+          return { ok: result.status === 200, status: result.status, text: async () => '', arrayBuffer: async () => result.body.buffer.slice(result.body.byteOffset, result.body.byteOffset + result.body.length) };
+        }) as FetchLike,
+        attachments: { create: async (_workspace: string, input: { mimeType: string; body: Buffer }) => { stored.push(input); return { markdown: `![微信图片](/api/chat/attachments/att_${stored.length})` }; } },
+      });
+      return { ...harness, urls, stored };
+    }
+
+    it('downloads and decrypts the image into the attachment store and submits it as a Chat image reference', async () => {
+      const { instance, urls, stored } = withCdn(() => ({ status: 200, body: encrypt(PNG) }));
+      await receive(instance, imageMessage('img-1', '照这个做', { media: { encrypt_query_param: 'a b+c', aes_key: Buffer.from(KEY.toString('hex')).toString('base64') } }));
+      expect(urls).toEqual(['https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=a%20b%2Bc']);
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ mimeType: 'image/png' });
+      expect(stored[0]!.body).toEqual(PNG);
+      const [submission] = db.select().from(chatSubmissions).all() as Array<{ message: string }>;
+      expect(submission!.message).toBe('照这个做\n\n![微信图片](/api/chat/attachments/att_1)');
+    });
+
+    it('accepts an image-only message using image_item.aeskey and a Tencent full_url, and rejects other hosts', async () => {
+      const { instance, urls, stored } = withCdn(() => ({ status: 200, body: encrypt(PNG) }));
+      await receive(instance, imageMessage('img-2', '', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p', full_url: 'https://evil.example/x' } }));
+      await receive(instance, imageMessage('img-3', '', { aeskey: KEY.toString('hex'), media: { full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=z' } }));
+      expect(urls).toEqual(['https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=p', 'https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=z']);
+      expect(stored.map((item) => item.body)).toEqual([PNG, PNG]);
+      expect((db.select().from(chatSubmissions).all() as Array<{ message: string }>).map((row) => row.message)).toEqual(['![微信图片](/api/chat/attachments/att_1)', '![微信图片](/api/chat/attachments/att_2)']);
+    });
+
+    it('keeps refusing an image that cannot be downloaded or is not a supported image, without storing anything', async () => {
+      const failing = withCdn(() => ({ status: 500, body: Buffer.alloc(0) }));
+      await receive(failing.instance, imageMessage('img-4', '', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p' } }));
+      expect(failing.stored).toHaveLength(0);
+      expect(db.select().from(chatSubmissions).all()).toHaveLength(0);
+      const [event] = db.select().from(wechatEvents).all() as unknown as Array<{ payload: { text: string; context: { mediaKind?: string } } }>;
+      expect(event!.payload).toMatchObject({ text: '', context: { mediaKind: 'image' } });
+
+      const notImage = withCdn(() => ({ status: 200, body: encrypt(Buffer.from('<svg onload=alert(1)/>')) }));
+      await receive(notImage.instance, imageMessage('img-5', '看看', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p' } }));
+      expect(notImage.stored).toHaveLength(0);
+      expect((db.select().from(chatSubmissions).all() as Array<{ message: string }>).map((row) => row.message)).toEqual(['看看']);
+    });
+
+    it('does not download again when the same message is delivered twice', async () => {
+      const { instance, urls } = withCdn(() => ({ status: 200, body: encrypt(PNG) }));
+      const raw = imageMessage('img-6', '', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p' } });
+      await receive(instance, raw);
+      await receive(instance, raw);
+      expect(urls).toHaveLength(1);
+      expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+    });
   });
 
   it('takes the command over a pending ordinary question without sending it as an answer', async () => {

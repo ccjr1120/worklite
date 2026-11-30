@@ -7,7 +7,7 @@ import { assertConversationActive, conversationState } from './chat-conversation
 import { queueAgentDispatch } from '../connections/chat-channel-routing';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
-import { ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL } from '@worklite/contracts';
+import { ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
 import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatPlatformToolModules, chatToolHistory, chatToolLoader, chatToolLoadName, chatWorkspaceSkillTool, isChatPlatformToolModule } from './native-chat-tools';
@@ -48,6 +48,7 @@ import { BuiltinAgentToolsService } from './builtin-agent-tools.service';
 import { IsolatedAgentInvocationService } from './isolated-agent-invocation.service';
 import { decryptSecret } from '../connections/connection-secrets';
 import { ChatAttachmentsService } from './chat-attachments.service';
+import { appendAttachmentBlock } from './chat-attachment-paths';
 import { inlineUserAttachmentImages } from './chat-model-images';
 import { AgentRuntimeService } from './agent-runtime.service';
 import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
@@ -1534,7 +1535,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const binding = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
       const root = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${agentId}`)).get();
       const invocationId = typeof asRecord(binding?.metadata)?.invocationId === 'string' ? asRecord(binding!.metadata)!.invocationId as string : root?.id ?? targetExecutionId;
-      const message = typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? '');
+      const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? ''));
       const background = await this.continue(request, workspaceSlug, agentId, targetExecutionId, { message }, (tx) => {
         assertConversationActive(tx, workspaceId, conversationId);
         tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
@@ -1553,7 +1554,7 @@ export class AgentExecutionsService implements OnModuleInit {
       ? mention && decodeURIComponent(mention[1]!) === agentId ? mention[2]! : `air_${randomUUID()}`
       : '';
     if (invocationId && this.db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.id, invocationId)).get()) invocationId = `air_${randomUUID()}`;
-    const message = typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? '');
+    const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? ''));
     const background = await this.create(request, workspaceSlug, agentId, { message, projectDirectory: typeof input?.projectDirectory === 'string' ? input.projectDirectory : undefined }, (tx, executionId) => {
       assertConversationActive(tx, workspaceId, conversationId);
       tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
@@ -1564,6 +1565,22 @@ export class AgentExecutionsService implements OnModuleInit {
       queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
     });
     return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，可以按任务 ID 查询状态、进度和结果；不要等待或轮询，不要将启动成功当作任务完成。' });
+  }
+
+  /**
+   * Delegated Agents read files, not WorkLite attachment URLs. The images the user attached to the
+   * message being answered are copied to local files and listed at the end of the task, where a
+   * coder passes them on to its sub-Agents. A copy that cannot be written leaves the task as written.
+   */
+  private async withAttachmentPaths(workspaceId: string, conversationId: string, userMessage: string, task: string): Promise<string> {
+    const ids = Array.from(userMessage.matchAll(chatAttachmentImagePattern()), (match) => match[2]!);
+    if (ids.length === 0) return task;
+    try {
+      return appendAttachmentBlock(task, await this.attachments.materialize(workspaceId, conversationId, ids));
+    } catch (error) {
+      this.logger.warn(`Chat conversation ${conversationId} could not save user image(s) for delegation: ${error instanceof Error ? error.message : String(error)}`);
+      return task;
+    }
   }
 
   private async resumeAfterToolCalls(request: Request, workspaceSlug: string, workspaceId: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
