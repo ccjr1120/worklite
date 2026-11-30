@@ -14,7 +14,7 @@ export type SubscriptionProfile = SubscriptionAccount & {
 
 const leased = new Set<string>();
 const writing = new Set<string>();
-type SubscriptionUsage = Partial<Pick<SubscriptionAccount, 'quota' | 'resetCredits'>> & { checkedAt?: number };
+type SubscriptionUsage = Partial<Pick<SubscriptionAccount, 'quota' | 'resetCredits'>> & { refreshAfter?: number };
 const usageByAccount = new Map<string, SubscriptionUsage>();
 const profileId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
