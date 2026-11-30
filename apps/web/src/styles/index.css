@@ -107,40 +107,40 @@
 }
 
 .dark {
-  --background: #101725;
-  --surface: #172135;
-  --surface-raised: #20304a;
-  --surface-subtle: #25324a;
-  --foreground: #eef0f5;
-  --muted-foreground: #a9b9d0;
-  --border: rgb(255 255 255 / 0.08);
-  --input: rgb(255 255 255 / 0.12);
-  --ring: #a9beff;
+  --background: #0e0e0f;
+  --surface: #151516;
+  --surface-raised: #1d1c1c;
+  --surface-subtle: #252322;
+  --foreground: #c9c6bf;
+  --muted-foreground: #a39e96;
+  --border: rgb(224 213 201 / 0.10);
+  --input: rgb(224 213 201 / 0.20);
+  --ring: #a28265;
 
-  --brand: #a9beff;
-  --brand-hover: #bdceff;
-  --brand-active: #94aefa;
-  --brand-subtle: rgb(131 164 255 / 0.14);
-  --brand-text: #bdceff;
-  --brand-foreground: #111c35;
-  --brand-gradient: linear-gradient(180deg, #c2d2ff 0%, #a9beff 100%);
+  --brand: #816349;
+  --brand-hover: #85654d;
+  --brand-active: #6a503d;
+  --brand-subtle: #2d241e;
+  --brand-text: #bf9e7d;
+  --brand-foreground: #f4ece2;
+  --brand-gradient: none;
 
-  --success: #4ade80;
-  --success-subtle: rgb(74 222 128 / 0.12);
-  --warning: #fbbf24;
-  --warning-subtle: rgb(251 191 36 / 0.12);
-  --danger: #f87171;
-  --danger-foreground: #1f0d0d;
-  --danger-subtle: rgb(248 113 113 / 0.13);
-  --info: #60a5fa;
-  --info-subtle: rgb(96 165 250 / 0.13);
+  --success: #83ad94;
+  --success-subtle: rgb(131 173 148 / 0.11);
+  --warning: #c5a374;
+  --warning-subtle: rgb(197 163 116 / 0.11);
+  --danger: #c38e89;
+  --danger-foreground: #1f1717;
+  --danger-subtle: rgb(195 142 137 / 0.12);
+  --info: #87a8c1;
+  --info-subtle: rgb(135 168 193 / 0.11);
 
-  --elevation-xs: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.3);
-  --elevation-sm: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 4px 12px -2px rgb(0 0 0 / 0.4);
-  --elevation-md: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 12px 28px -6px rgb(0 0 0 / 0.55);
-  --elevation-lg: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 24px 56px -12px rgb(0 0 0 / 0.65);
-  --glass: rgb(23 33 53 / 0.72);
-  --overlay: rgb(0 0 0 / 0.5);
+  --elevation-xs: 0 1px 2px rgb(0 0 0 / 0.3);
+  --elevation-sm: 0 4px 12px -2px rgb(0 0 0 / 0.4);
+  --elevation-md: 0 12px 28px -6px rgb(0 0 0 / 0.55);
+  --elevation-lg: 0 24px 56px -12px rgb(0 0 0 / 0.65);
+  --glass: rgb(21 21 22 / 0.72);
+  --overlay: rgb(0 0 0 / 0.62);
 
   color-scheme: dark;
 }
@@ -405,9 +405,11 @@
 .wl-workspace { height: 100dvh; overflow: hidden; isolation: isolate; }
 .wl-context-bar { background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(18px); }
 .wl-workspace-panel { overflow: hidden; }
-.wl-page { overscroll-behavior: contain; scrollbar-gutter: stable; }
+.wl-page { overscroll-behavior: contain; }
 .wl-primary { background-image: var(--brand-gradient); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 2px 5px color-mix(in srgb, var(--brand) 18%, transparent); }
 .wl-primary:hover { background-image: none; box-shadow: var(--elevation-sm); }
+.dark .wl-primary { box-shadow: var(--elevation-xs); }
+.dark .wl-primary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .wl-skip-link { position: fixed; top: 12px; left: 50%; z-index: 100; transform: translate(-50%, -160%); padding: 10px 18px; border-radius: 10px; background: var(--surface-raised); color: var(--foreground); box-shadow: var(--elevation-md); }
 .wl-skip-link:focus { transform: translate(-50%, 0); }
 @media (max-width: 767px) {
@@ -427,6 +429,8 @@
 .wl-workspace-panel {
   background: radial-gradient(ellipse at 88% 0%, var(--brand-subtle), transparent 45%), var(--background);
 }
+.dark .wl-navigation { background: var(--surface); }
+.dark .wl-workspace-panel { background: var(--background); }
 .wl-tool-shelf {
   flex-direction: row;
   align-items: center;
@@ -439,6 +443,10 @@
   width: min(30%, 9rem);
   aspect-ratio: 2 / 1;
   background: url('/illustrations/tool-shelf.webp') center / contain no-repeat;
+}
+.dark .wl-illustration,
+.dark .wl-tool-shelf::after {
+  filter: brightness(0.8) saturate(0.85);
 }
 .wl-terminal {
   --term-border: var(--border);
@@ -457,9 +465,6 @@
   container-type: inline-size;
   padding: clamp(.75rem, 2vw, 1.75rem);
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--elevation-xs);
 }
 .wl-conversation-desk {
   display: flex;

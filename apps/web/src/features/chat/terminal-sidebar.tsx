@@ -33,7 +33,7 @@ export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
   const now = useNow(running.length > 0);
 
   return (
-    <aside aria-label="Running Task" className={cn('wl-task-panel flex min-h-0 shrink-0 flex-col rounded-xl border bg-surface p-4', showDetails ? 'w-2/5' : 'w-[24%]')}>
+    <aside aria-label="Running Task" className={cn('wl-task-panel flex min-h-0 shrink-0 flex-col border-r bg-surface p-4', showDetails ? 'w-2/5' : 'w-[24%]')}>
       {!showDetails && metrics.length ? <p className="shrink-0 whitespace-pre px-0 text-[var(--term-muted)]">{metrics.join('\n')}</p> : null}
       <div className="flex min-h-0 flex-1">
         <div className={cn('flex min-h-0 min-w-0 flex-col', showDetails ? 'w-[32ch] shrink-0 border-r border-[var(--term-border)]' : 'flex-1')}>
@@ -59,7 +59,7 @@ export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
             </ul>
           ) : (
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-              <img src="/illustrations/empty-tray.webp" alt="" className="max-h-full w-full max-w-28 object-contain" />
+              <img src="/illustrations/empty-tray.webp" alt="" className="wl-illustration max-h-full w-full max-w-28 object-contain" />
             </div>
           )}
         </div>

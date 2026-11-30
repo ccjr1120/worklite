@@ -14,6 +14,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMediaQuery } from '@/hooks/use-media-query';
+import { cn } from '@/lib/utils';
 
 function WorkspaceShell() {
   const { t } = useTranslation('workspace');
@@ -81,7 +82,14 @@ function WorkspaceShell() {
               onOpenCommand={() => setCommandOpen(true)}
             />
           )}
-          <main id="workspace-main" tabIndex={-1} className="wl-page relative min-h-0 min-w-0 flex-1 overflow-auto outline-none">
+          <main
+            id="workspace-main"
+            tabIndex={-1}
+            className={cn(
+              'wl-page relative min-h-0 min-w-0 flex-1 outline-none',
+              isChat ? 'overflow-hidden' : 'overflow-auto [scrollbar-gutter:stable]',
+            )}
+          >
             <Outlet />
           </main>
         </div>
