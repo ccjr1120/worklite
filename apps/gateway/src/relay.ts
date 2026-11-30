@@ -1,4 +1,6 @@
-import { forwardToMagpie, magpieModelId, magpieModels } from './magpie.ts';
+import { subscriptionModels } from './subscriptions/store.ts';
+import { relaySubscription } from './subscriptions/responses.ts';
+import { SubscriptionCliError } from './subscriptions/rpc.ts';
 import { readAttribution } from './worklite/attribution.ts';
 import { providerBaseURL, recordRequestLog, recordRequestStat, type GatewayProvider } from './worklite/provider-registry.ts';
 import { requestBodyCaptureEnabled, requestLogBodyLimit } from './worklite/request-log-capture.ts';
@@ -11,13 +13,16 @@ async function recordModelRequest(upstream: Response, input: ModelRequest, start
   const eventStream = upstream.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream';
   const enabled = requestBodyCaptureEnabled();
   const captured = await captureResponse(upstream, eventStream, enabled);
+  const reported = normalizeTokenUsage(captured.usage, endpoint);
+  // Responses requires numeric usage on completion, including segments that end at a tool call.
+  const usage = input.provider.protocol === 'cli/responses' && reported.totalTokens === 0 ? normalizeTokenUsage(undefined, endpoint) : reported;
   const stat = {
     provider: input.provider.name,
     model: input.model,
     endpoint,
     status: upstream.status,
     durationMs: headersAt - startedAt,
-    ...normalizeTokenUsage(captured.usage, endpoint),
+    ...usage,
     attribution: readAttribution((name) => input.headers.get(name)),
   };
   recordRequestStat(stat);
@@ -41,50 +46,48 @@ type ModelRequest = {
   search?: string;
 };
 
-function replaceModelField(json: string, internalId: string, publicId: string): string {
-  if (!json.includes(internalId)) return json;
-  try {
-    const value = JSON.parse(json) as Record<string, unknown> | null;
-    if (!value || typeof value !== 'object') return json;
-    let changed = false;
-    for (const object of [value, value.response, value.message]) {
-      if (object && typeof object === 'object' && 'model' in object && object.model === internalId) {
-        object.model = publicId;
-        changed = true;
-      }
-    }
-    return changed ? JSON.stringify(value) : json;
-  } catch {
-    return json;
-  }
-}
+const UPSTREAM_HEADERS = [
+  'openai-beta', 'session-id', 'thread-id', 'x-client-request-id', 'x-codex-turn-state',
+  'x-codex-turn-metadata', 'x-codex-window-id', 'x-codex-parent-thread-id',
+  'x-codex-beta-features', 'x-codex-routing-hint', 'x-openai-subagent', 'x-openai-memgen-request',
+  'x-openai-internal-codex-responses-lite', 'x-oai-attestation', 'anthropic-beta', 'anthropic-version', 'user-agent',
+];
 
-function restoreStreamingModel(body: ReadableStream<Uint8Array>, internalId: string, publicId: string) {
-  let pending = '';
-  const rewriteLine = (line: string) => {
-    const match = /^(data: *)(.*?)(\r?)$/.exec(line);
-    return match ? match[1] + replaceModelField(match[2], internalId, publicId) + match[3] : line;
-  };
-  return body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, string>({
-    transform(chunk, controller) {
-      const lines = (pending + chunk).split('\n');
-      pending = lines.pop() ?? '';
-      if (lines.length) controller.enqueue(lines.map(rewriteLine).join('\n') + '\n');
-    },
-    flush(controller) {
-      if (pending) controller.enqueue(rewriteLine(pending));
-    },
-  })).pipeThrough(new TextEncoderStream());
+async function forwardToProvider(input: ModelRequest): Promise<Response> {
+  const { provider } = input;
+  const headers = new Headers();
+  for (const name of UPSTREAM_HEADERS) {
+    const value = input.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  for (const [name, value] of Object.entries(provider.headers ?? {})) headers.set(name, value);
+  headers.set('content-type', 'application/json');
+  if (provider.protocol === 'anthropic/messages') {
+    if (!headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01');
+    if (!headers.has('x-api-key') && !headers.has('authorization') && provider.apiKey) headers.set('x-api-key', provider.apiKey);
+  } else if (!headers.has('authorization') && provider.apiKey) {
+    headers.set('authorization', `Bearer ${provider.apiKey}`);
+  }
+  const endpoint = `${providerBaseURL(provider)}/${input.operation}${input.search ?? ''}`;
+  return fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...input.body, model: input.model }),
+    redirect: 'error', signal: input.signal });
 }
 
 export async function relayModel(input: ModelRequest): Promise<Response> {
   const start = Date.now();
   let upstream: Response;
   try {
-    upstream = await forwardToMagpie(input.provider, input.operation, input.model, input.body, input.headers, input.signal, input.search, input.provider.protocol === 'magpie/responses' ? undefined : providerBaseURL(input.provider));
+    if (input.provider.protocol === 'cli/responses') {
+      if (input.operation !== 'responses') throw new SubscriptionCliError('This operation is not available for CLI subscriptions.', 400);
+      upstream = await relaySubscription(input);
+    } else {
+      upstream = await forwardToProvider(input);
+    }
   } catch (error) {
     if (input.signal.aborted) throw error;
-    upstream = Response.json({ error: { message: error instanceof Error ? error.message : 'Magpie request failed.' } }, { status: 502 });
+    upstream = error instanceof SubscriptionCliError
+      ? Response.json({ error: { message: error.message } }, { status: error.status })
+      : Response.json({ error: { message: 'The upstream provider request failed.' } }, { status: 502 });
   }
   const received = Date.now();
   const headers = new Headers(upstream.headers);
@@ -92,17 +95,7 @@ export async function relayModel(input: ModelRequest): Promise<Response> {
   headers.delete('content-encoding');
   headers.delete('content-length');
   headers.delete('transfer-encoding');
-  const contentType = headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  let body: ConstructorParameters<typeof Response>[0] = upstream.body;
-  if (upstream.ok && input.provider.protocol !== 'magpie/responses') {
-    const internalId = magpieModelId(input.provider.id, input.model);
-    if (upstream.body && contentType === 'text/event-stream') {
-      body = restoreStreamingModel(upstream.body, internalId, input.model);
-    } else if (contentType === 'application/json') {
-      body = replaceModelField(await upstream.text(), internalId, input.model);
-    }
-  }
-  const relayed = new Response(body, { status: upstream.status, headers });
+  const relayed = new Response(upstream.body, { status: upstream.status, headers });
   void recordModelRequest(relayed, input, start, received).catch((error) => console.error('Gateway request recording failed:', error));
   return relayed;
 }
@@ -111,7 +104,7 @@ type DiscoveryProvider = Pick<GatewayProvider, 'protocol' | 'baseURL' | 'apiKey'
 
 export async function discoverModels(provider: DiscoveryProvider, signal: AbortSignal): Promise<string[]> {
   if (provider.protocol === 'typesafe/systemone') throw new Error('This Provider protocol does not support model discovery.');
-  if (provider.protocol === 'magpie/responses') return magpieModels();
+  if (provider.protocol === 'cli/responses') return subscriptionModels();
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let response: Response;
   try {

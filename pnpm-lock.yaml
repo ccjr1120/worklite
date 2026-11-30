@@ -168,6 +168,9 @@ importers:
       '@hono/node-server':
         specifier: ^1.3.3
         version: 1.19.17(hono@4.13.5)
+      '@modelcontextprotocol/sdk':
+        specifier: 1.30.0
+        version: 1.30.0(@cfworker/json-schema@4.1.1)(zod@4.4.3)
       '@worklite/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

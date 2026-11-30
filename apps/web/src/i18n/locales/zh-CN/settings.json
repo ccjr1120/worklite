@@ -94,11 +94,11 @@
     "deleted": "提供商已删除",
     "views": {
       "providers": "模型提供商",
-      "gateway": "Magpie Gateway"
+      "gateway": "WorkLite Gateway"
     },
     "gateway": {
-      "title": "Magpie Gateway",
-      "description": "本地 Magpie Gateway 会持续运行，并为已配置的提供商共享一个统一入口。",
+      "title": "WorkLite Gateway",
+      "description": "本地 WorkLite Gateway 会持续运行，并为已配置的提供商共享一个统一入口。",
       "port": "Gateway 端口",
       "status": "状态",
       "loading": "正在加载 Gateway 状态...",
@@ -141,15 +141,14 @@
       "title": "订阅账号",
       "description": "登录后，订阅模型会自动出现在 WorkLite 的模型列表中。",
       "service": "订阅服务",
-      "services": { "codex": "ChatGPT", "claude": "Claude", "copilot": "GitHub Copilot", "gemini": "Gemini Code Assist" },
+      "services": { "codex": "ChatGPT / Codex", "antigravity": "Google Antigravity" },
       "add": "添加账号",
       "authorize": "打开官方授权页面",
       "deviceCode": "设备验证码",
-      "paste": { "callback": "粘贴授权回调地址", "code": "粘贴授权码" },
+      "paste": { "code": "终端授权码" },
       "submit": "提交",
       "signIn": {
         "waiting": "等待授权",
-        "installing": "正在准备登录",
         "done": "账号已连接",
         "failed": "登录失败",
         "canceled": "登录已取消"

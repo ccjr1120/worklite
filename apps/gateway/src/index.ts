@@ -4,9 +4,10 @@ import { addProviderModels, createProvider, deleteProvider, getProvider, listPro
 import { SYSTEM_ONE_TEST_INPUT, parseSystemOneTestOutput } from './worklite/systemone-test.ts';
 import { canReadRequestLogBodies } from './worklite/request-log-capture.ts';
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyOperation } from './worklite/unified-proxy.ts';
-import { MagpieError, magpieHealthy, removeMagpieProvider } from './magpie.ts';
+import { SubscriptionCliError } from './subscriptions/rpc.ts';
+import { changeSubscription } from './subscriptions/store.ts';
 import { discoverModels, relayModel } from './relay.ts';
-import { cancelMagpieSignIn, changeMagpieSubscription, completeMagpieSignIn, magpieSignIn, magpieSubscriptionAccounts, startMagpieSignIn } from './worklite/magpie-accounts.ts';
+import { cancelSubscriptionSignIn, completeSubscriptionSignIn, subscriptionAccounts, subscriptionSignIn, startSubscriptionSignIn } from './subscriptions/accounts.ts';
 
 const app = new Hono();
 const operations = ['chat/completions', 'responses', 'responses/compact', 'messages', 'images/generations', 'systemone'] as const;
@@ -15,7 +16,7 @@ function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-app.get('/', async (c) => c.json({ name: 'magpie' }, await magpieHealthy() ? 200 : 503));
+app.get('/', (c) => c.json({ name: 'worklite-gateway' }));
 app.get('/worklite/runtime', (c) => c.json({
   releaseHash: process.env.WORKLITE_RELEASE_HASH ?? null,
   version: process.env.WORKLITE_VERSION ?? null,
@@ -23,40 +24,40 @@ app.get('/worklite/runtime', (c) => c.json({
   wrapperPid: process.env.WORKLITE_GATEWAY_PID ? Number(process.env.WORKLITE_GATEWAY_PID) : null,
 }));
 
-async function magpieManagement(c: Context, action: () => Promise<unknown>): Promise<Response> {
+async function subscriptionManagement(c: Context, action: () => Promise<unknown>): Promise<Response> {
   c.header('Cache-Control', 'no-store');
   try {
     const data = await action();
     return data === undefined ? c.body(null, 204) : c.json(data);
   } catch (error) {
-    if (error instanceof MagpieError && (error.status === 400 || error.status === 404 || error.status === 409)) {
-      return c.json({ message: error.message }, error.status);
+    if (error instanceof SubscriptionCliError) {
+      return Response.json({ message: error.message }, { status: error.status, headers: { 'cache-control': 'no-store' } });
     }
-    return c.json({ message: 'Magpie account management is unavailable.' }, 502);
+    return c.json({ message: 'Subscription account management is unavailable.' }, 502);
   }
 }
 
-app.use('/worklite/magpie/*', async (c, next) => {
+app.use('/worklite/subscriptions/*', async (c, next) => {
   if (c.req.header('origin') || c.req.header('sec-fetch-site')) {
     return c.json({ message: 'Use WorkLite to manage subscription accounts.' }, 403);
   }
   await next();
 });
-app.get('/worklite/magpie/accounts', (c) => magpieManagement(c, magpieSubscriptionAccounts));
-app.post('/worklite/magpie/accounts', (c) => magpieManagement(c, async () => {
+app.get('/worklite/subscriptions/accounts', (c) => subscriptionManagement(c, subscriptionAccounts));
+app.post('/worklite/subscriptions/accounts', (c) => subscriptionManagement(c, async () => {
   const body = await c.req.json().catch(() => null);
-  await changeMagpieSubscription(body?.id, body?.action);
+  await changeSubscription(body?.id, body?.action);
 }));
-app.post('/worklite/magpie/sign-in', (c) => magpieManagement(c, async () => {
+app.post('/worklite/subscriptions/sign-in', (c) => subscriptionManagement(c, async () => {
   const body = await c.req.json().catch(() => null);
-  return startMagpieSignIn(body?.provider);
+  return startSubscriptionSignIn(body?.provider);
 }));
-app.get('/worklite/magpie/sign-in/:id', (c) => magpieManagement(c, () => magpieSignIn(c.req.param('id'))));
-app.post('/worklite/magpie/sign-in/:id/callback', (c) => magpieManagement(c, async () => {
+app.get('/worklite/subscriptions/sign-in/:id', (c) => subscriptionManagement(c, () => subscriptionSignIn(c.req.param('id'))));
+app.post('/worklite/subscriptions/sign-in/:id/code', (c) => subscriptionManagement(c, async () => {
   const body = await c.req.json().catch(() => null);
-  await completeMagpieSignIn(c.req.param('id'), body?.value);
+  await completeSubscriptionSignIn(c.req.param('id'), body?.value);
 }));
-app.delete('/worklite/magpie/sign-in/:id', (c) => magpieManagement(c, () => cancelMagpieSignIn(c.req.param('id'))));
+app.delete('/worklite/subscriptions/sign-in/:id', (c) => subscriptionManagement(c, () => cancelSubscriptionSignIn(c.req.param('id'))));
 
 app.get('/worklite/providers', async (c) => c.json(await listProviders()));
 // Attribution filters select one platform surface's traffic. The same names apply to
@@ -200,11 +201,11 @@ app.post('/worklite/providers/:providerId/test', async (c) => {
   const headers = new Headers({ 'content-type': 'application/json', 'x-worklite-surface': 'provider_test', 'x-worklite-log-id': requestLogId });
   const prompt = '你好';
   const isMessages = provider.protocol === 'anthropic/messages';
-  const isResponses = provider.protocol === 'magpie/responses' || provider.protocol === 'openai/responses';
+  const isResponses = provider.protocol === 'cli/responses' || provider.protocol === 'openai/responses';
   const isSystemOne = provider.protocol === 'typesafe/systemone';
   const operation = isSystemOne ? 'systemone' : isMessages ? 'messages' : isResponses ? 'responses' : 'chat/completions';
   const body = isSystemOne ? SYSTEM_ONE_TEST_INPUT
-    : provider.protocol === 'magpie/responses' ? { input: prompt, store: false }
+    : provider.protocol === 'cli/responses' ? { input: prompt, store: false }
     : isMessages ? { max_tokens: 1024, messages: [{ role: 'user', content: prompt }] }
     : isResponses ? { input: prompt, max_output_tokens: 1024 }
     : { messages: [{ role: 'user', content: prompt }], max_tokens: 32 };
@@ -248,7 +249,12 @@ app.patch('/worklite/providers/:providerId/models', async (c) => {
   }
 });
 app.delete('/worklite/providers/:providerId', async (c) => {
-  try { await deleteProvider(c.req.param('providerId')); await removeMagpieProvider(c.req.param('providerId')); return c.body(null, 204); } catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Provider could not be deleted.' }, 404); }
+  try {
+    await deleteProvider(c.req.param('providerId'));
+    return c.body(null, 204);
+  } catch (error) {
+    return c.json({ message: error instanceof Error ? error.message : 'Provider could not be deleted.' }, 404);
+  }
 });
 
 app.post('/worklite/discover-models', async (c) => {

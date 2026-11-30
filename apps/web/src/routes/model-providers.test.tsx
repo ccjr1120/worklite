@@ -20,9 +20,9 @@ vi.mock('@/api/queries', () => ({
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
-const magpieAccounts = vi.hoisted(() => vi.fn(async () => []));
-const startMagpieSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'waiting' })));
-const magpieSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'done' })));
+const subscriptionAccounts = vi.hoisted(() => vi.fn(async () => []));
+const startSubscriptionSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'waiting' })));
+const subscriptionSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'done' })));
 const updateLocalClaudeProxy = vi.hoisted(() => vi.fn(async ({ models }: LocalClaudeProxyRequest) => (
   { enabled: models !== null, models }
 )));
@@ -31,9 +31,9 @@ vi.mock('@/api/client', () => ({
   api: {
     saveModelProvider: createProvider,
     discoverModelProviderModels: discoverModels,
-    magpieAccounts,
-    startMagpieSignIn,
-    magpieSignIn,
+    subscriptionAccounts,
+    startSubscriptionSignIn,
+    subscriptionSignIn,
     localClaudeProxy: async () => ({ enabled: false, models: null }),
     updateLocalClaudeProxy,
   },
@@ -70,9 +70,9 @@ function rowOf(providerName: string): HTMLElement {
 }
 
 describe('model providers page', () => {
-  it('links to the local Claude Code proxy below Magpie Gateway', () => {
+  it('links to the local Claude Code proxy below WorkLite Gateway', () => {
     renderPage();
-    const gateway = screen.getByRole('heading', { name: 'Magpie Gateway' }).closest('section');
+    const gateway = screen.getByRole('heading', { name: 'WorkLite Gateway' }).closest('section');
     const accountLinks = gateway?.nextElementSibling;
     expect(accountLinks).toBeInstanceOf(HTMLElement);
     expect(within(accountLinks as HTMLElement).getByRole('link', { name: '本机 Claude Code 代理' })).toHaveAttribute('href', '/model-providers/claude-code');
@@ -124,7 +124,7 @@ describe('model providers page', () => {
     await dialog.findByText('暂无订阅账号。');
     fireEvent.click(dialog.getByRole('button', { name: '添加账号' }));
 
-    await waitFor(() => expect(startMagpieSignIn).toHaveBeenCalledWith('codex'));
+    await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex'));
     expect(await dialog.findByText('账号已连接')).toBeInTheDocument();
     expect(createProvider).not.toHaveBeenCalled();
   });

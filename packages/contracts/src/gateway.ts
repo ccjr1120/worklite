@@ -279,23 +279,23 @@ export type ApiRequestLogStats = {
   retentionDays: number;
 };
 
-export const MAGPIE_SUBSCRIPTION_PROVIDERS = ['codex', 'claude', 'copilot', 'gemini'] as const;
-export type MagpieSubscriptionProvider = typeof MAGPIE_SUBSCRIPTION_PROVIDERS[number];
-export type MagpieSubscriptionAction = 'enable' | 'disable' | 'remove';
+export const SUBSCRIPTION_PROVIDERS = ['codex', 'antigravity'] as const;
+export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number];
+export type SubscriptionAction = 'enable' | 'disable' | 'remove';
 
-export type MagpieSubscriptionAccount = {
+export type SubscriptionAccount = {
   id: string;
-  provider: MagpieSubscriptionProvider;
+  provider: SubscriptionProvider;
   label: string;
   enabled: boolean;
   quota: Array<{ name: string; remaining: number; resetsAt?: string }>;
 };
 
-export type MagpieSignIn = {
+export type SubscriptionSignIn = {
   id: string;
-  state: 'waiting' | 'installing' | 'done' | 'failed' | 'canceled';
+  state: 'waiting' | 'done' | 'failed' | 'canceled';
   url?: string;
   code?: string;
-  paste?: 'callback' | 'code';
+  paste?: 'code';
   error?: string;
 };

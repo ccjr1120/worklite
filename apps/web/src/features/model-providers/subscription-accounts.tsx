@@ -1,6 +1,6 @@
 import {
-  MAGPIE_SUBSCRIPTION_PROVIDERS, type MagpieSignIn, type MagpieSubscriptionAccount,
-  type MagpieSubscriptionAction, type MagpieSubscriptionProvider,
+  SUBSCRIPTION_PROVIDERS, type SubscriptionSignIn, type SubscriptionAccount,
+  type SubscriptionAction, type SubscriptionProvider,
 } from '@worklite/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -13,22 +13,22 @@ import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-const accountKey = ['magpie-subscriptions'] as const;
-const pending = (session?: MagpieSignIn) => session?.state === 'waiting' || session?.state === 'installing';
+const accountKey = ['subscription-accounts'] as const;
+const pending = (session?: SubscriptionSignIn) => session?.state === 'waiting';
 
 export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation(['settings', 'common']);
   const cache = useQueryClient();
-  const [provider, setProvider] = useState<MagpieSubscriptionProvider>('codex');
-  const [session, setSession] = useState<MagpieSignIn>();
+  const [provider, setProvider] = useState<SubscriptionProvider>('codex');
+  const [session, setSession] = useState<SubscriptionSignIn>();
   const [callback, setCallback] = useState('');
-  const [removing, setRemoving] = useState<MagpieSubscriptionAccount>();
+  const [removing, setRemoving] = useState<SubscriptionAccount>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const accounts = useQuery({ queryKey: accountKey, queryFn: api.magpieAccounts, refetchOnMount: 'always' });
+  const accounts = useQuery({ queryKey: accountKey, queryFn: api.subscriptionAccounts, refetchOnMount: 'always' });
   const progress = useQuery({
-    queryKey: ['magpie-sign-in', session?.id],
-    queryFn: () => api.magpieSignIn(session!.id),
+    queryKey: ['subscription-sign-in', session?.id],
+    queryFn: () => api.subscriptionSignIn(session!.id),
     initialData: session,
     enabled: Boolean(session),
     refetchInterval: (query) => pending(query.state.data) ? 1_000 : false,
@@ -50,9 +50,9 @@ export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
     finally { setBusy(false); }
   }
 
-  function change(account: MagpieSubscriptionAccount, action: MagpieSubscriptionAction) {
+  function change(account: SubscriptionAccount, action: SubscriptionAction) {
     void run(async () => {
-      await api.magpieAccountAction(account.id, action);
+      await api.subscriptionAccountAction(account.id, action);
       setRemoving(undefined);
       await Promise.all([
         cache.invalidateQueries({ queryKey: accountKey }),
@@ -63,7 +63,7 @@ export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
 
   function close() {
     if (busy) return;
-    if (current && pending(current)) void api.cancelMagpieSignIn(current.id).catch(() => undefined);
+    if (current && pending(current)) void api.cancelSubscriptionSignIn(current.id).catch(() => undefined);
     onClose();
   }
 
@@ -75,17 +75,17 @@ export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
           <DialogDescription>{t('providers.subscriptions.description')}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap items-end gap-2">
-          <Field label={t('providers.subscriptions.service')} htmlFor="magpie-sign-in-provider" className="min-w-40 flex-1">
-            <Select value={provider} onValueChange={(value) => setProvider(value as MagpieSubscriptionProvider)} disabled={busy || pending(current)}>
-              <SelectTrigger id="magpie-sign-in-provider"><SelectValue /></SelectTrigger>
+          <Field label={t('providers.subscriptions.service')} htmlFor="subscription-sign-in-provider" className="min-w-40 flex-1">
+            <Select value={provider} onValueChange={(value) => setProvider(value as SubscriptionProvider)} disabled={busy || pending(current)}>
+              <SelectTrigger id="subscription-sign-in-provider"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {MAGPIE_SUBSCRIPTION_PROVIDERS.map((item) => <SelectItem key={item} value={item}>{t(`providers.subscriptions.services.${item}`)}</SelectItem>)}
+                {SUBSCRIPTION_PROVIDERS.map((item) => <SelectItem key={item} value={item}>{t(`providers.subscriptions.services.${item}`)}</SelectItem>)}
               </SelectContent>
             </Select>
           </Field>
           <Button disabled={busy || pending(current)} onClick={() => void run(async () => {
             setCallback('');
-            setSession(await api.startMagpieSignIn(provider));
+            setSession(await api.startSubscriptionSignIn(provider));
           })}>{t('providers.subscriptions.add')}</Button>
         </div>
         {current ? <div className="space-y-2 rounded-md border border-border p-3">
@@ -97,18 +97,18 @@ export function SubscriptionAccounts({ onClose }: { onClose: () => void }) {
           {pending(current) && current.paste ? <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
-              await api.completeMagpieSignIn(current.id, callback);
+              await api.completeSubscriptionSignIn(current.id, callback);
               setCallback('');
               await progress.refetch();
             });
           }}>
-            <Field label={t(`providers.subscriptions.paste.${current.paste}`)} htmlFor="magpie-callback" className="min-w-40 flex-1">
-              <Input id="magpie-callback" autoComplete="off" value={callback} onChange={(event) => setCallback(event.target.value)} />
+            <Field label={t(`providers.subscriptions.paste.${current.paste}`)} htmlFor="subscription-code" className="min-w-40 flex-1">
+              <Input id="subscription-code" autoComplete="off" value={callback} onChange={(event) => setCallback(event.target.value)} />
             </Field>
             <Button type="submit" size="compact" disabled={busy || !callback.trim()}>{t('providers.subscriptions.submit')}</Button>
           </form> : null}
           {pending(current) ? <Button size="compact" variant="ghost" disabled={busy} onClick={() => void run(async () => {
-            try { await api.cancelMagpieSignIn(current.id); }
+            try { await api.cancelSubscriptionSignIn(current.id); }
             finally { setSession(undefined); }
           })}>{t('common:actions.cancel')}</Button> : null}
           {progress.isError ? <p className="text-sm text-danger" role="alert">{progress.error.message}</p> : null}

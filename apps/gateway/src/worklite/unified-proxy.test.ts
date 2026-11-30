@@ -1,7 +1,7 @@
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyProvider } from './unified-proxy';
 
 const providers: UnifiedProxyProvider[] = [
-  { id: 'p_codex', name: 'codex', protocol: 'magpie/responses', models: ['gpt-test', 'gpt-image-2'] },
+  { id: 'p_codex', name: 'codex', protocol: 'cli/responses', models: ['gpt-test', 'gpt-image-2'] },
   { id: 'p_anthropic', name: 'anthropic-main', protocol: 'anthropic/messages', models: ['claude-sonnet-4-5'] },
   { id: 'p_openai', name: 'openai', protocol: 'openai/responses', models: ['gpt-5.1'] },
   { id: 'p_systemone', name: 'typesafe', protocol: 'typesafe/systemone', models: ['system-one-v2'] },
@@ -26,9 +26,9 @@ describe('resolveUnifiedModel', () => {
     expect(() => resolveUnifiedModel('openai/not-configured', 'responses', providers)).toThrow('not configured');
     expect(() => resolveUnifiedModel('anthropic-main/claude-sonnet-4-5', 'responses', providers)).toThrow('does not support');
   });
-  it('routes Codex Responses and image generation alongside the other protocols', () => {
+  it('routes CLI subscription Responses and rejects standalone image generation', () => {
     expect(resolveUnifiedModel('codex/gpt-test', 'responses', providers).providerId).toBe('p_codex');
-    expect(resolveUnifiedModel('codex/gpt-image-2', 'images/generations', providers).providerId).toBe('p_codex');
+    expect(() => resolveUnifiedModel('codex/gpt-image-2', 'images/generations', providers)).toThrow('does not support');
     expect(() => resolveUnifiedModel('codex/gpt-test', 'messages', providers)).toThrow('does not support');
   });
 

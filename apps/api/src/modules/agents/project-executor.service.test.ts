@@ -35,8 +35,8 @@ describe('ProjectExecutorService.requireModel', () => {
     await expect(service.requireModel('ws', 'codex', 'gpt-6-luna')).resolves.toBeUndefined();
   });
 
-  it('accepts Magpie Responses public models for the Codex engine', async () => {
-    const resources = { publicModelRuntime: async () => ({ protocol: 'magpie/responses' }) };
+  it('accepts CLI subscription public models for the Codex engine', async () => {
+    const resources = { publicModelRuntime: async () => ({ protocol: 'cli/responses' }) };
     const service = new ProjectExecutorService({} as never, {} as never, resources as never, {} as never);
     await expect(service.requireModel('ws', 'codex', 'codex/gpt-test')).resolves.toBeUndefined();
     await expect(service.requireModel('ws', 'claude', 'codex/gpt-test')).rejects.toThrow('anthropic/messages');

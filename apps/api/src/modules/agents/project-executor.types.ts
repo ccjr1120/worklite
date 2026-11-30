@@ -107,7 +107,7 @@ export type PreparedProjectExecution = {
 // model keeps the configured command word and is served through the Gateway's Responses endpoint.
 export const PROJECT_EXECUTOR_PROTOCOLS: Partial<Record<StoredProjectExecutor, readonly string[]>> = {
   claude: ['anthropic/messages'],
-  codex: ['openai/responses', 'magpie/responses'],
+  codex: ['openai/responses', 'cli/responses'],
 };
 
 // A Gateway public model id is `<providerName>/<modelId>` (Provider names cannot contain "/"). Any other model

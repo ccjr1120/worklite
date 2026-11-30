@@ -3,9 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "predev": "pnpm --filter @worklite/gateway build",
     "dev": "nest start --watch --builder webpack --webpackPath webpack.config.js",
-    "prestart": "pnpm --filter @worklite/gateway build",
     "start": "nest start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0"

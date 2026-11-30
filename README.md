@@ -163,7 +163,7 @@ Codex App Server 和 Claude Agent SDK 可使用各自的引擎运行时，也可
 
 在 Agent 配置页的「运行时」选择 **Antigravity**，填写主机上的项目绝对路径，也可在派发时传入 `projectDirectory`。使用文件配置时设置 `runtime.kind: antigravity`。模型留空时使用本机 `agy` 的默认模型，也可填写 Antigravity 模型 ID（`AGENT.md` 的 `model`）。认证沿用运行 WorkLite 服务的系统用户的 CLI 登录。
 
-WorkLite 通过 `agy acp` 启动引擎，已验证版本为 `1.5.11`。可用 `WORKLITE_AGY_BIN` 指定可执行文件，默认查找 `~/.local/bin/agy`，之后由 `PATH` 解析 `agy`。继续执行会恢复原 ACP 会话。WorkLite 会传入 Agent 提示词、选中的 Skills，以及按当前工具权限筛选后的 MCP 连接。独立 Agent 可通过 `runtime.approvalPolicy: ask` 将 ACP 工具审批交给 WorkLite。Antigravity Agent 直接使用 CLI 提供的模型。Chat 和 Workflow 的模型调用由 Magpie 网关处理。
+WorkLite 通过 `agy acp` 启动引擎，已验证版本为 `1.5.11`。可用 `WORKLITE_AGY_BIN` 指定可执行文件，默认查找 `~/.local/bin/agy`，之后由 `PATH` 解析 `agy`。继续执行会恢复原 ACP 会话。WorkLite 会传入 Agent 提示词、选中的 Skills，以及按当前工具权限筛选后的 MCP 连接。独立 Agent 可通过 `runtime.approvalPolicy: ask` 将 ACP 工具审批交给 WorkLite。Antigravity Agent 直接使用 CLI 提供的模型。Chat 和 Workflow 可以从 WorkLite Gateway 选择已连接的订阅模型。
 
 设置 `WORKLITE_LIVE_AGY_SMOKE=1` 可运行 `antigravity-live.smoke.test.ts`，验证真实 MCP 调用和续跑。
 
@@ -220,14 +220,12 @@ curl -fsS -G 'http://127.0.0.1:23392/worklite/request-logs/replay' \
 
 需要立即处理积压时，可在仓库根目录运行 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite.db --catch-up`，Gateway 使用 `node scripts/sqlite-maintenance.cjs .data/deployment/worklite-gateway.db --gateway --catch-up`。命令使用独立连接，遵循相同保留期，不启动或重启服务。不要同时对同一数据库运行多个维护命令。
 
-模型网关由 WorkLite 启动并通过本机 HTTP 调用 Magpie。构建时下载并校验固定版本的 Magpie CLI。WorkLite 管理模型供应商、请求记录与用量归因。
+WorkLite Gateway 管理模型供应商、请求记录与用量归因。自定义 API Key 供应商使用各自配置的 HTTP 地址和协议。
 
-### 使用订阅模型
+## CLI 订阅
 
-WorkLite 启动时托管 Magpie，停止或重启网关时会一并处理。Magpie 在本机回环地址运行，订阅和路由配置保存在部署数据目录的 `magpie/` 中。
+1. 安装官方 `codex` 和 `agy` CLI。Codex 订阅使用 App Server，已用 `0.172.0` 检查协议。Antigravity 订阅需要 `agy 1.5.16` 或更新版本的独立文件凭证模式。
+2. 在模型供应商页面打开「订阅账号」。Codex 使用设备授权码，Antigravity 使用 CLI 提供的 Google 授权链接和终端验证码。每次授权存进部署数据目录的 `subscriptions/` 下独立的账号目录。
+3. 授权后，选择 `subscriptions/codex/<model>` 或 `subscriptions/antigravity/<model>`。Gateway 通过官方 CLI 提供 Responses 聊天、流式响应和工具调用。网关可在返回首个文本或工具调用前切换故障账号。CLI 订阅对独立图片生成和 `/v1/responses/compact` 返回暂不支持。
 
-1. 在本机打开 WorkLite 的「模型提供商 → 订阅账号」，选择 ChatGPT、Claude、GitHub Copilot 或 Gemini Code Assist，并点击「添加账号」。
-2. 打开官方授权页面完成登录。需要设备验证码或回调地址的服务会在 WorkLite 中提示。
-3. 授权后，订阅模型自动出现在 WorkLite 模型列表中，例如 `magpie/codex/gpt-5.5`。可以直接在 Chat、Workflow 或 Codex 执行器中选择。账号启停、移除和额度查询也在「订阅账号」中进行，请求由 Magpie 调度。
-
-本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。真实订阅调用需要已登录的 Magpie 实例。
+本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。

@@ -3,11 +3,9 @@ import { dirname } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { vi } from 'vitest';
 import app from '../index';
-import { forwardToMagpie, magpieModelId } from '../magpie.ts';
 import { readAttribution } from './attribution';
 import { createProvider, recordRequestLog, stopGatewayDatabaseMaintenance } from './provider-registry';
 
-vi.mock('../magpie.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../magpie.ts')>(), forwardToMagpie: vi.fn() }));
 
 const databasePath = vi.hoisted(() => {
   const path = `${process.cwd()}/.tmp-replay-${process.pid}-${Date.now()}/gateway.db`;
@@ -31,15 +29,14 @@ const body = {
   tools: [{ type: 'function', function: { name: 'test_tool', parameters: { type: 'object' } } }],
 };
 
-let providerId: string;
 
 async function streamRequest(id: string, scope = conversationId): Promise<string> {
   const events = [
-    { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: magpieModelId(providerId, 'model'), choices: [{ index: 0, delta: { content: '输出' }, finish_reason: null }] },
-    { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: magpieModelId(providerId, 'model'), choices: [], usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 } },
+    { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [{ index: 0, delta: { content: '输出' }, finish_reason: null }] },
+    { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [], usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 } },
   ].map(event => `data: ${JSON.stringify(event)}\r\n\r\n`);
   const upstream = new Response(events.join('') + 'data: [DONE]\r\n\r\n', { headers: { 'content-type': 'text/event-stream' } });
-  const fetchMock = vi.mocked(forwardToMagpie).mockResolvedValueOnce(upstream);
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(upstream);
   try {
     const response = await app.request('/v1/chat/completions', {
       method: 'POST',
@@ -52,6 +49,12 @@ async function streamRequest(id: string, scope = conversationId): Promise<string
       body: JSON.stringify(body),
     });
     expect(response.status).toBe(200);
+    const [url, sent] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(sent?.body).toBe(JSON.stringify({ ...body, model: 'model' }));
+    const forwarded = new Headers(sent?.headers);
+    expect(forwarded.get('authorization')).toBe('Bearer upstream-secret');
+    expect(forwarded.has('x-worklite-conversation-id')).toBe(false);
     const output = await response.text();
     expect(output).toContain('输出');
     expect(output).toContain('"model":"model"');
@@ -62,7 +65,7 @@ async function streamRequest(id: string, scope = conversationId): Promise<string
     });
     return output;
   } finally {
-    fetchMock.mockReset();
+    fetchMock.mockRestore();
   }
 }
 
@@ -76,8 +79,7 @@ function seed(id: string, scope: string, durationMs = 10, request: unknown = { i
 
 describe('Gateway session replay', () => {
   beforeAll(async () => {
-    const provider = await createProvider({ name: 'replay-test', protocol: 'openai/chat', baseURL: 'https://api.openai.com/v1', apiKey: 'upstream-secret', models: ['model'] });
-    providerId = provider.id;
+    await createProvider({ name: 'replay-test', protocol: 'openai/chat', baseURL: 'https://api.openai.com/v1', apiKey: 'upstream-secret', models: ['model'] });
   });
 
   afterEach(() => vi.unstubAllEnvs());

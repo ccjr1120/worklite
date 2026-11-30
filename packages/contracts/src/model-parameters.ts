@@ -30,7 +30,7 @@ export function modelRequestParameters(protocol: string, value?: ModelParameters
   const parameters = validateModelParameters(value);
   const body = { ...parameters.requestBody };
   const anthropic = protocol === 'anthropic/messages';
-  const openai = protocol.startsWith('openai/') || protocol === 'magpie/responses';
+  const openai = protocol.startsWith('openai/') || protocol === 'cli/responses';
   if (parameters.reasoningEffort) {
     if (anthropic) {
       if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(parameters.reasoningEffort)) throw new Error('This reasoning effort is not supported by the Anthropic protocol.');

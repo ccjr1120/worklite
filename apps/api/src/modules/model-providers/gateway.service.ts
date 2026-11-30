@@ -72,7 +72,7 @@ function responseHeaders(headers: IncomingMessage['headers']): Record<string, st
 function protocolOperation(protocol: ModelProviderProtocol): 'chat/completions' | 'responses' | 'messages' | 'systemone' {
   if (protocol === 'typesafe/systemone') return 'systemone';
   if (protocol === 'anthropic/messages') return 'messages';
-  if (protocol === 'magpie/responses' || protocol === 'openai/responses') return 'responses';
+  if (protocol === 'cli/responses' || protocol === 'openai/responses') return 'responses';
   if (protocol === 'openai/chat') return 'chat/completions';
   throw new BadRequestException('Unsupported model provider protocol.');
 }
@@ -93,14 +93,14 @@ function discoveryConfig(input: DiscoverModelProviderRequest) {
 }
 
 function gatewayErrorMessage(body: unknown): string {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'Magpie Gateway request failed.';
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'WorkLite Gateway request failed.';
   const record = body as Record<string, unknown>;
   if (typeof record.message === 'string') return record.message;
   const error = record.error;
   if (error && typeof error === 'object' && !Array.isArray(error) && typeof (error as Record<string, unknown>).message === 'string') {
     return (error as Record<string, unknown>).message as string;
   }
-  return 'Magpie Gateway request failed.';
+  return 'WorkLite Gateway request failed.';
 }
 
 function isSystemOneTestInput(value: unknown): value is SystemOneTestInput {
@@ -188,9 +188,9 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     return this.gatewayJson<GatewayRequestLogDetail>(`/worklite/request-logs/${encodeURIComponent(requestLogId)}`);
   }
 
-  async magpieManagement<T>(path: string, init?: RequestInit): Promise<T> {
+  async subscriptionManagement<T>(path: string, init?: RequestInit): Promise<T> {
     await this.ensureGatewayForDiscovery();
-    return this.gatewayJson<T>(`/worklite/magpie/${path}`, init);
+    return this.gatewayJson<T>(`/worklite/subscriptions/${path}`, init);
   }
 
   async createProvider(input: CreateModelProviderRequest): Promise<ModelProviderView> {
@@ -261,7 +261,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
       await this.startup;
       this.markStatus('running', null);
     } catch (error: unknown) {
-      this.markStatus('failed', error instanceof Error ? error.message : 'Magpie Gateway failed to start.');
+      this.markStatus('failed', error instanceof Error ? error.message : 'WorkLite Gateway failed to start.');
       this.scheduleRestart();
     } finally {
       this.startup = null;
@@ -311,7 +311,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     // protocols, so it is matched exactly instead of through the general rules.
     const operationSupported = configuredProtocol === 'typesafe/systemone' || operation === 'systemone'
       ? configuredProtocol === 'typesafe/systemone' && operation === 'systemone'
-      : operation === 'models' || operation === configuredOperation || (operation === 'responses/compact' && configuredOperation === 'responses') || ((configuredProtocol === 'magpie/responses' || configuredProtocol.startsWith('openai/')) && operation === 'images/generations');
+      : operation === 'models' || operation === configuredOperation || (operation === 'responses/compact' && configuredOperation === 'responses') || (configuredProtocol.startsWith('openai/') && operation === 'images/generations');
     if (!operationSupported) throw new BadRequestException(`Provider protocol ${configuredProtocol} does not support ${operation}.`);
     const bodyValue = selectedModel && request.body && typeof request.body === 'object' && !Array.isArray(request.body)
       ? { ...request.body, model }
@@ -371,7 +371,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     if (!providerName || !modelId) throw new BadRequestException('Image node requires a Provider/model id.');
     const provider = (await this.providers()).find((candidate) => candidate.name === providerName);
     if (!provider) throw new BadRequestException('Model provider not found.');
-    if (!(provider.protocol === 'magpie/responses' || provider.protocol.startsWith('openai/')) || !provider.models.includes(modelId)) throw new BadRequestException('The Provider does not support this image model.');
+    if (!provider.protocol.startsWith('openai/') || !provider.models.includes(modelId)) throw new BadRequestException('The Provider does not support this image model.');
 
     const payload = await this.gatewayJson<{ data?: unknown }>(
       '/worklite/proxy/images/generations',
@@ -456,7 +456,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   private async refreshManagedStatus(): Promise<boolean> {
     try {
       const response = await fetch(`http://127.0.0.1:${this.activeGatewayPort}/`, { signal: AbortSignal.timeout(500) });
-      if (response.ok && (await response.json() as { name?: string }).name === 'magpie') {
+      if (response.ok && (await response.json() as { name?: string }).name === 'worklite-gateway') {
         this.gatewayReady = true;
         this.markStatus('running', null);
         return true;
@@ -465,7 +465,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
       // The independent Gateway supervisor retries a failed child process.
     }
     this.gatewayReady = false;
-    this.markStatus('failed', 'Magpie Gateway is unavailable while it is restarting.');
+    this.markStatus('failed', 'WorkLite Gateway is unavailable while it is restarting.');
     return false;
   }
 
@@ -474,7 +474,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     try {
       response = await fetch(`http://127.0.0.1:${this.activeGatewayPort}${path}`, init);
     } catch {
-      throw new ServiceUnavailableException('Magpie Gateway is unavailable while it is starting or recovering.');
+      throw new ServiceUnavailableException('WorkLite Gateway is unavailable while it is starting or recovering.');
     }
     const text = await response.text();
     let body: unknown = undefined;
@@ -495,7 +495,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     if (this.managedGateway && await this.refreshManagedStatus()) return;
     if (this.gatewayReady && this.gatewayStatus === 'running') return;
     const gateway = await this.start();
-    if (gateway.status !== 'running') throw new ServiceUnavailableException(gateway.error ?? 'Magpie Gateway failed to start for model discovery.');
+    if (gateway.status !== 'running') throw new ServiceUnavailableException(gateway.error ?? 'WorkLite Gateway failed to start for model discovery.');
   }
 
   private async startGateway(): Promise<void> {
@@ -518,16 +518,16 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
       this.gatewayReady = false;
       this.markStatus('failed', error.message);
       if (this.gateway === child) this.gateway = null;
-      this.logger.warn(`Magpie Gateway process failed: ${error.message}`);
+      this.logger.warn(`WorkLite Gateway process failed: ${error.message}`);
     });
     child.once('exit', (code, signal) => {
       this.gatewayReady = false;
       if (!this.stopping) {
-        this.markStatus('failed', `Magpie Gateway exited (${code ?? 'no code'}${signal ? `, ${signal}` : ''}).`);
+        this.markStatus('failed', `WorkLite Gateway exited (${code ?? 'no code'}${signal ? `, ${signal}` : ''}).`);
         this.scheduleRestart();
       }
       if (this.gateway === child) this.gateway = null;
-      if (!this.stopping) this.logger.warn(`Magpie Gateway exited (${code ?? 'no code'}${signal ? `, ${signal}` : ''}).`);
+      if (!this.stopping) this.logger.warn(`WorkLite Gateway exited (${code ?? 'no code'}${signal ? `, ${signal}` : ''}).`);
     });
     try {
       await this.waitUntilReady();
@@ -541,10 +541,10 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   private async waitUntilReady(): Promise<void> {
     const deadline = Date.now() + 15 * 60_000;
     while (Date.now() < deadline) {
-      if (!this.managedGateway && !this.gateway) throw new Error('Magpie Gateway exited before it became ready.');
+      if (!this.managedGateway && !this.gateway) throw new Error('WorkLite Gateway exited before it became ready.');
       try {
         const response = await fetch(`http://127.0.0.1:${this.activeGatewayPort}/`, { signal: AbortSignal.timeout(500) });
-        if (response.ok && (await response.json() as { name?: string }).name === 'magpie') {
+        if (response.ok && (await response.json() as { name?: string }).name === 'worklite-gateway') {
           this.gatewayReady = true;
           return;
         }
@@ -553,7 +553,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
       }
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
     }
-    throw new Error(`Magpie Gateway did not become ready on port ${this.activeGatewayPort}.`);
+    throw new Error(`WorkLite Gateway did not become ready on port ${this.activeGatewayPort}.`);
   }
 
   private markStatus(status: GatewayStatus, error: string | null): void {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 const GATEWAY_ENV_KEYS = [
-  'NODE_ENV', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SECRET_ENCRYPTION_KEY',
+  'NODE_ENV', 'WORKLITE_AGY_BIN', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SECRET_ENCRYPTION_KEY',
   'GATEWAY_REQUEST_LOG_CAPTURE_BODIES', 'GATEWAY_REQUEST_LOG_REPLAY_TOKEN', 'GATEWAY_REQUEST_LOG_MAX_BODY_MIB',
   'GATEWAY_REQUEST_LOG_RETENTION_HOURS',
 ];
@@ -10,7 +10,6 @@ const GATEWAY_FILE = (path) => path.startsWith('apps/gateway/src/')
   || path.startsWith('apps/gateway/drizzle/')
   || path === 'apps/gateway/package.json'
   || path === 'apps/gateway/tsconfig.json'
-  || path === 'scripts/magpie-binary.mjs'
   || path === 'scripts/managed-gateway.mjs'
   || path === 'pnpm-lock.yaml'
   || path === 'pnpm-workspace.yaml';

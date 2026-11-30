@@ -3,7 +3,7 @@ import type { Request } from 'express';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
 import { GatewayService } from './gateway.service';
 import { LocalClaudeProxyService } from './local-claude-proxy.service';
-import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, MagpieSignIn, MagpieSubscriptionAccount, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, SubscriptionSignIn, SubscriptionAccount, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
 // one string before it is validated or forwarded; a repeated filter takes its first
@@ -123,48 +123,48 @@ export class GatewayController {
     return this.localClaude.apply(body?.models);
   }
 
-  @Get('magpie/accounts')
+  @Get('subscriptions/accounts')
   @Header('Cache-Control', 'no-store')
-  magpieAccounts(@Req() request: Request): Promise<MagpieSubscriptionAccount[]> {
-    return this.magpieRequest(request, 'accounts');
+  subscriptionAccounts(@Req() request: Request): Promise<SubscriptionAccount[]> {
+    return this.subscriptionRequest(request, 'accounts');
   }
 
-  @Post('magpie/accounts')
+  @Post('subscriptions/accounts')
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
-  changeMagpieAccount(@Req() request: Request, @Body() body: unknown): Promise<void> {
-    return this.magpieRequest(request, 'accounts', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  changeSubscriptionAccount(@Req() request: Request, @Body() body: unknown): Promise<void> {
+    return this.subscriptionRequest(request, 'accounts', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
   }
 
-  @Post('magpie/sign-in')
+  @Post('subscriptions/sign-in')
   @Header('Cache-Control', 'no-store')
-  startMagpieSignIn(@Req() request: Request, @Body() body: unknown): Promise<MagpieSignIn> {
-    return this.magpieRequest(request, 'sign-in', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  startSubscriptionSignIn(@Req() request: Request, @Body() body: unknown): Promise<SubscriptionSignIn> {
+    return this.subscriptionRequest(request, 'sign-in', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
   }
 
-  @Get('magpie/sign-in/:id')
+  @Get('subscriptions/sign-in/:id')
   @Header('Cache-Control', 'no-store')
-  magpieSignIn(@Req() request: Request, @Param('id') id: string): Promise<MagpieSignIn> {
-    return this.magpieRequest(request, `sign-in/${encodeURIComponent(id)}`);
+  subscriptionSignIn(@Req() request: Request, @Param('id') id: string): Promise<SubscriptionSignIn> {
+    return this.subscriptionRequest(request, `sign-in/${encodeURIComponent(id)}`);
   }
 
-  @Post('magpie/sign-in/:id/callback')
+  @Post('subscriptions/sign-in/:id/code')
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
-  completeMagpieSignIn(@Req() request: Request, @Param('id') id: string, @Body() body: unknown): Promise<void> {
-    return this.magpieRequest(request, `sign-in/${encodeURIComponent(id)}/callback`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  completeSubscriptionSignIn(@Req() request: Request, @Param('id') id: string, @Body() body: unknown): Promise<void> {
+    return this.subscriptionRequest(request, `sign-in/${encodeURIComponent(id)}/code`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
   }
 
-  @Delete('magpie/sign-in/:id')
+  @Delete('subscriptions/sign-in/:id')
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
-  cancelMagpieSignIn(@Req() request: Request, @Param('id') id: string): Promise<void> {
-    return this.magpieRequest(request, `sign-in/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  cancelSubscriptionSignIn(@Req() request: Request, @Param('id') id: string): Promise<void> {
+    return this.subscriptionRequest(request, `sign-in/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
-  private magpieRequest<T>(request: Request, path: string, init?: RequestInit): Promise<T> {
+  private subscriptionRequest<T>(request: Request, path: string, init?: RequestInit): Promise<T> {
     requireLocalGatewayRequest(request, '请在本机打开 WorkLite 来管理订阅账号。');
-    return this.gateway.magpieManagement(path, init);
+    return this.gateway.subscriptionManagement(path, init);
   }
 
   @Post('providers')
