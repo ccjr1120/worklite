@@ -23,7 +23,7 @@ function AgentsPage() {
   const visible = topLevelAgents.filter((agent) => !term || `${agent.name} ${agent.responsibility ?? ''}`.toLocaleLowerCase().includes(term));
   return <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-6">
     <WorkspaceChrome crumbs={[{ label: t('title') }]} actions={<Button asChild size="compact"><Link to="/agents/$agentId" params={{ agentId: 'new' }}><Plus className="size-4" />{t('create')}</Link></Button>} />
-    <PageHeading className="wl-atlas-heading" title={t('title')} />
+    <PageHeading className="wl-tool-shelf" title={t('title')} />
     <CollectionToolbar className="mt-6" search={search} onSearchChange={setSearch} placeholder={t('search')} />
     {query.isError ? <ErrorState title={t('title')} description={t('loadFailed')} onAction={() => void query.refetch()} /> : query.isLoading ? <p className="mt-6 text-sm text-muted-foreground">{t('loading')}</p> : !topLevelAgents.length ? <EmptyState title={t('empty')} description={t('emptyDescription')} /> : !visible.length ? <EmptyState className="mt-6" title={t('noMatches')} description={t('noMatchesDescription')} /> : <ul className="mt-6 divide-y divide-border rounded-xl border border-border bg-surface p-1">{visible.map((agent) => <li key={agent.id}>
       <Link to="/agents/$agentId" params={{ agentId: agent.id }} aria-labelledby={`agent-${agent.id}`} className="block rounded-lg px-4 py-4 transition-colors hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">

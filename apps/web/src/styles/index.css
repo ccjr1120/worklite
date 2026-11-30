@@ -427,16 +427,16 @@
 .wl-workspace-panel {
   background: radial-gradient(ellipse at 88% 0%, var(--brand-subtle), transparent 45%), var(--background);
 }
-.wl-atlas-heading {
+.wl-tool-shelf {
   justify-content: center;
   min-height: clamp(5.5rem, 10vw, 8rem);
   padding: 1.25rem clamp(1.25rem, 3vw, 2.5rem);
   border-radius: var(--radius-xl);
-  background: linear-gradient(90deg, #101b3b 0%, transparent 75%), #101b3b url('/illustrations/star-atlas.webp') center right / cover;
+  background: linear-gradient(90deg, #263dad 15%, transparent 60%), #263dad url('/illustrations/tool-shelf.webp') right center / auto 100% no-repeat;
   color: #fff;
 }
 @media (min-width: 640px) {
-  .wl-atlas-heading { justify-content: flex-start; }
+  .wl-tool-shelf { justify-content: flex-start; }
 }
 .wl-terminal {
   --term-border: var(--border);
@@ -459,21 +459,21 @@
   border-radius: var(--radius-xl);
   box-shadow: var(--elevation-xs);
 }
-.wl-night-flight {
+.wl-conversation-desk {
   display: flex;
   align-items: flex-end;
-  min-height: 8rem;
-  height: clamp(8rem, 36cqi, 19rem);
+  aspect-ratio: 3 / 1;
+  max-height: 19rem;
   flex: none;
   margin-block: auto;
   padding: clamp(1.1rem, 4cqi, 3rem);
   border-radius: var(--radius-xl);
   color: #fff7dc;
-  background: #0a1831 url('/illustrations/night-flight.webp') center / cover;
+  background: #263dad url('/illustrations/conversation-desk.webp') right center / contain no-repeat;
   animation: wl-rise-in 480ms var(--ease-out) both;
 }
-.wl-night-flight span {
-  font-size: clamp(2.5rem, 9cqi, 6.5rem);
+.wl-conversation-desk span {
+  font-size: clamp(1.6rem, 8cqi, 5.5rem);
   font-weight: 650;
   letter-spacing: -.075em;
   line-height: 1;

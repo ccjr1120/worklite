@@ -670,7 +670,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
       <Conversation scrollToBottomKey={scrollKey} scrollToEndLabel="Scroll to end" className="px-0">
         <ConversationContent className="gap-[1lh] py-0">
           {showWelcome ? (
-            <div role="img" aria-label="WorkLite" className="wl-night-flight">
+            <div role="img" aria-label="WorkLite" className="wl-conversation-desk">
               <span aria-hidden="true">WorkLite</span>
             </div>
           ) : null}

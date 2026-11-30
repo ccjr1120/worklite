@@ -18,7 +18,7 @@ function EmptyState({ title, description, actionLabel, onAction, icon: Icon = In
   return (
     <div className={cn('flex flex-col items-center gap-2 rounded-xl border border-border bg-surface px-6 py-10 text-center', className)}>
       <span className="relative mb-2 inline-flex" aria-hidden="true">
-        <img src="/illustrations/stargazer.webp" alt="" loading="lazy" className="h-20 w-32 rounded-xl object-cover" />
+        <img src="/illustrations/empty-tray.webp" alt="" loading="lazy" className="size-24 rounded-xl object-contain" />
         <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-full border border-border bg-surface-raised text-brand-text shadow-xs">
           <Icon className="size-3.5" />
         </span>

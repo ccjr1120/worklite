@@ -59,7 +59,7 @@ export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
             </ul>
           ) : (
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-              <img src="/illustrations/stargazer.webp" alt="" className="aspect-square w-full max-w-36 rounded-full object-cover" />
+              <img src="/illustrations/empty-tray.webp" alt="" className="aspect-square w-full max-w-36 rounded-xl object-contain" />
             </div>
           )}
         </div>

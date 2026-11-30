@@ -179,10 +179,9 @@ function Sidebar({
                 focusRingInset,
               )}
             >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-brand-subtle">
-                <WorkLiteMark className="size-6" />
-              </span>
-              <span className={cn('font-mono text-muted-foreground', collapsed ? 'text-[10px] leading-none' : 'min-w-0 flex-1 truncate text-[11px]')}>
+              <WorkLiteMark className="size-9 shrink-0" />
+              {!collapsed ? <span className="text-base font-semibold tracking-tight">WorkLite</span> : null}
+              <span className={cn('font-mono text-muted-foreground', collapsed ? 'text-[10px] leading-none' : 'ml-auto truncate text-[11px]')}>
                 {APP_VERSION_LABEL}
               </span>
             </button>
