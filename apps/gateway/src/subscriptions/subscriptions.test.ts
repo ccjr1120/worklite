@@ -61,13 +61,23 @@ it('connects the two official CLIs through isolated native sign-ins and lists th
     { id: codex.id, provider: 'codex', label: 'codex@example.invalid', enabled: true, quota: [{ name: '5h', remaining: 86 }] },
     { id: agy.id, provider: 'antigravity', label: 'agy@example.invalid', enabled: true, quota: [] },
   ]));
-  expect(await (await app.request('/v1/models')).json()).toMatchObject({ data: expect.arrayContaining([
-    expect.objectContaining({ id: 'subscriptions/codex/gpt-fixture' }),
-    expect.objectContaining({ id: 'subscriptions/antigravity/gemini-fixture' }),
-  ]) });
+  expect(await (await app.request('/worklite/providers')).json()).toMatchObject([
+    { id: 'subscription-antigravity', name: 'antigravity', protocol: 'cli/responses', models: ['gemini-fixture'] },
+    { id: 'subscription-codex', name: 'codex', protocol: 'cli/responses', models: ['gpt-fixture'] },
+  ]);
+  expect(await (await app.request('/v1/models')).json()).toMatchObject({ data: [
+    { id: 'antigravity/gemini-fixture', owned_by: 'antigravity' },
+    { id: 'codex/gpt-fixture', owned_by: 'codex' },
+  ] });
+  expect(await (await post('/worklite/providers/subscription-antigravity/discover-models', {})).json())
+    .toEqual({ models: ['gemini-fixture'] });
+  const reserved = await post('/worklite/providers', { name: 'antigravity', protocol: 'openai/chat', apiKey: 'test-key',
+    baseURL: 'https://example.invalid/v1', models: ['other-model'] });
+  expect(reserved.status).toBe(400);
+  expect(await reserved.json()).toMatchObject({ message: 'The subscription provider is managed by WorkLite.' });
 }, 12_000);
 
-it.each(['codex/gpt-fixture', 'antigravity/gemini-fixture'])('streams the %s CLI tool call and result through the WorkLite model client', async (model) => {
+it.each([['codex', 'gpt-fixture'], ['antigravity', 'gemini-fixture']])('streams the %s CLI tool call and result through the WorkLite model client', async (provider, model) => {
   const fetch = globalThis.fetch;
   const mock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -76,7 +86,7 @@ it.each(['codex/gpt-fixture', 'antigravity/gemini-fixture'])('streams the %s CLI
   try {
     const client = createModelGateway();
     const request = {
-      candidates: [{ provider: { id: 'subscription-provider', gatewayProviderName: 'subscriptions', apiKey: 'worklite-gateway',
+      candidates: [{ provider: { id: `subscription-${provider}`, gatewayProviderName: provider, apiKey: 'worklite-gateway',
         adapter: 'openai' as const, operation: 'responses' as const }, model }],
       systemPrompt: 'Reply with the result of the caller tool.',
       messages: [{ role: 'user' as const, content: 'Use the echo tool.' }],
@@ -99,7 +109,7 @@ it.each(['codex/gpt-fixture', 'antigravity/gemini-fixture'])('streams the %s CLI
 }, 10_000);
 
 it('passes tool history to a fresh CLI turn when Chat adds a tool', async () => {
-  const model = 'subscriptions/codex/gpt-fixture';
+  const model = 'codex/gpt-fixture';
   const input = [{ role: 'user', content: 'Use the available tools.' }];
   const tool = { type: 'function', name: 'echo', parameters: { type: 'object' } };
   const load = await (await post('/v1/responses', { model, input, tools: [tool] })).json() as { output: Array<{ call_id: string }> };
@@ -116,13 +126,14 @@ it('uses a second account after a pre-response quota error and rejects separate 
   const auth = join(subscriptionDirectory(id), 'auth');
   mkdirSync(auth);
   writeFileSync(join(auth, 'auth.json'), '{"fixtureQuota":true}');
-  const model = 'subscriptions/codex/gpt-fixture';
+  const model = 'codex/gpt-fixture';
   const response = await post('/v1/responses', { model, input: 'hello' });
-  expect(await response.json()).toMatchObject({ output: [{ content: [{ text: 'Codex response' }] }] });
+  expect(await response.json()).toMatchObject({ model, output: [{ content: [{ text: 'Codex response' }] }] });
   expect((await post('/v1/responses/compact', { model, input: 'hello' })).status).toBe(400);
   expect((await post('/v1/images/generations', { model, prompt: 'hello' })).status).toBe(400);
   expect((await post(`${prefix}/accounts`, { id, action: 'remove' })).status).toBe(204);
   expect((await post(`${prefix}/accounts`, { id: agyId, action: 'disable' })).status).toBe(204);
+  expect(await (await app.request('/v1/models')).json()).toMatchObject({ data: [{ id: model, owned_by: 'codex' }] });
   expect((await post(`${prefix}/accounts`, { id: codexId, action: 'disable' })).status).toBe(204);
   expect(await (await app.request('/v1/models')).json()).toEqual({ object: 'list', data: [] });
 });

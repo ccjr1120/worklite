@@ -130,6 +130,7 @@ app.get('/worklite/providers/:providerId', async (c) => {
 app.post('/worklite/providers/:providerId/discover-models', async (c) => {
   const provider = await getProvider(c.req.param('providerId'));
   if (!provider) return c.json({ message: 'Model provider not found.' }, 404);
+  if (provider.protocol === 'cli/responses') return c.json({ models: provider.models });
   try { return c.json({ models: await discoverModels(provider, c.req.raw.signal) }); }
   catch (error) { return c.json({ message: error instanceof Error ? error.message : 'Provider model discovery failed.' }, 502); }
 });

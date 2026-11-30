@@ -122,7 +122,6 @@
     },
     "subscriptions": {
       "title": "订阅账号",
-      "models": "订阅模型",
       "manage": "管理账号",
       "services": { "codex": "Codex", "antigravity": "Antigravity" },
       "add": "连接 {{provider}}",

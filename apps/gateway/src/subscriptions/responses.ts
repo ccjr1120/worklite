@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
+import type { SubscriptionProvider } from '@worklite/contracts';
 import { subscriptionInput, toolOutputs, type SubscriptionInput, type SubscriptionUsage } from './request.ts';
 import { SubscriptionCliError, type JsonObject } from './rpc.ts';
 import { runSubscription } from './runtime.ts';
-import { claimSubscription, readSubscriptionProfile, subscriptionProfiles, subscriptionProvider, type SubscriptionProfile } from './store.ts';
+import { claimSubscription, readSubscriptionProfile, subscriptionProfiles, type SubscriptionProfile } from './store.ts';
 
-type RelayRequest = { model: string; body: JsonObject; headers: Headers; signal: AbortSignal };
+type RelayRequest = { provider: SubscriptionProvider; model: string; body: JsonObject; headers: Headers; signal: AbortSignal };
 type TurnEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool'; id: string; name: string; arguments: string }
@@ -208,12 +209,9 @@ function responseSegment(model: string, turn: Turn, first: TurnEvent, emit?: (na
 }
 
 export async function relaySubscription(request: RelayRequest): Promise<Response> {
-  const { model, body, headers, signal } = request;
-  const separator = model.indexOf('/');
-  const provider = model.slice(0, separator);
-  const name = model.slice(separator + 1);
-  if (separator < 1 || !subscriptionProvider(provider) || !name) throw new SubscriptionCliError('Unknown CLI subscription model.', 400);
-  const input = subscriptionInput(name, body);
+  const { provider, model, body, headers, signal } = request;
+  const publicModel = `${provider}/${model}`;
+  const input = subscriptionInput(model, body);
   const source = scope(headers);
   const outputs = toolOutputs(input);
   const continuations = [...new Set(outputs.flatMap(({ id }) => {
@@ -222,7 +220,7 @@ export async function relaySubscription(request: RelayRequest): Promise<Response
   }))];
   if (continuations.length > 1) throw new SubscriptionCliError('Tool results belong to different subscription turns.', 400);
   const continuation = continuations[0];
-  if (continuation && (continuation.name !== model || continuation.scope !== source)) {
+  if (continuation && (continuation.name !== publicModel || continuation.scope !== source)) {
     throw new SubscriptionCliError('Tool results belong to a different subscription request.', 400);
   }
   if (continuation?.busy) throw new SubscriptionCliError('A response for this subscription turn is already in progress.', 409);
@@ -238,8 +236,8 @@ export async function relaySubscription(request: RelayRequest): Promise<Response
       continuation.cancel();
       await continuation.run;
     }
-    const candidates = (await subscriptionProfiles()).filter((profile) => profile.enabled && profile.provider === provider && profile.models.includes(name));
-    turn = new Turn(model, source, input, candidates);
+    const candidates = (await subscriptionProfiles()).filter((profile) => profile.enabled && profile.provider === provider && profile.models.includes(model));
+    turn = new Turn(publicModel, source, input, candidates);
   }
   turn.busy = true;
   const abort = () => turn.cancel();
@@ -254,7 +252,7 @@ export async function relaySubscription(request: RelayRequest): Promise<Response
     const first = await turn.next();
     if (first.type === 'error') throw first.error;
     if (body.stream !== true) {
-      const result = await responseSegment(model, turn, first);
+      const result = await responseSegment(publicModel, turn, first);
       finish();
       return Response.json(result);
     }
@@ -264,7 +262,7 @@ export async function relaySubscription(request: RelayRequest): Promise<Response
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
-          await responseSegment(model, turn, first, (type, fields) => {
+          await responseSegment(publicModel, turn, first, (type, fields) => {
             if (!closed) controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...fields })}\n\n`));
           });
           if (!closed) controller.close();

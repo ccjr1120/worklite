@@ -1,4 +1,4 @@
-import { subscriptionModels } from './subscriptions/store.ts';
+import { subscriptionProvider } from './subscriptions/store.ts';
 import { relaySubscription } from './subscriptions/responses.ts';
 import { SubscriptionCliError } from './subscriptions/rpc.ts';
 import { readAttribution } from './worklite/attribution.ts';
@@ -79,7 +79,9 @@ export async function relayModel(input: ModelRequest): Promise<Response> {
   try {
     if (input.provider.protocol === 'cli/responses') {
       if (input.operation !== 'responses') throw new SubscriptionCliError('This operation is not available for CLI subscriptions.', 400);
-      upstream = await relaySubscription(input);
+      const name = input.provider.name;
+      if (!subscriptionProvider(name)) throw new SubscriptionCliError('Unknown CLI subscription provider.', 400);
+      upstream = await relaySubscription({ ...input, provider: name });
     } else {
       upstream = await forwardToProvider(input);
     }
@@ -104,7 +106,7 @@ type DiscoveryProvider = Pick<GatewayProvider, 'protocol' | 'baseURL' | 'apiKey'
 
 export async function discoverModels(provider: DiscoveryProvider, signal: AbortSignal): Promise<string[]> {
   if (provider.protocol === 'typesafe/systemone') throw new Error('This Provider protocol does not support model discovery.');
-  if (provider.protocol === 'cli/responses') return subscriptionModels();
+  if (provider.protocol === 'cli/responses') throw new Error('Select a subscription provider to read its models.');
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let response: Response;
   try {

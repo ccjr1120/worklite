@@ -72,6 +72,7 @@ function ModelProvidersPage() {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [view, setView] = useState('providers');
+  const [accountProvider, setAccountProvider] = useState<string>();
   const [testDialog, setTestDialog] = useState<ProviderTestDialog | null>(null);
   const [testParameters, setTestParameters] = useState<ModelParameters>({});
   const [testParametersValid, setTestParametersValid] = useState(true);
@@ -183,7 +184,7 @@ function ModelProvidersPage() {
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-6 md:py-8">
       <WorkspaceChrome crumbs={[{ label: t('providers.title') }]} />
-      <Tabs value={view} onValueChange={setView}>
+      <Tabs value={view} onValueChange={(nextView) => { setView(nextView); setAccountProvider(undefined); }}>
         <TabsList aria-label={t('providers.title')}>
           <TabsTrigger value="providers">{t('providers.views.providers')}</TabsTrigger>
           <TabsTrigger value="subscriptions">{t('providers.subscriptions.title')}</TabsTrigger>
@@ -212,14 +213,13 @@ function ModelProvidersPage() {
               <CollectionHeader className={`${providerColumns} [&>span:last-child]:text-right`} columns={columns} />
               {items.map((provider) => {
                 const subscription = provider.protocol === 'cli/responses';
-                const label = subscription ? t('providers.subscriptions.models') : provider.name;
                 const models = formatList(provider.models, locale);
                 return (
                   <CollectionRow key={provider.id} className={`grid-cols-[minmax(0,1fr)_auto] ${providerColumns}`}>
-                    <button type="button" onClick={() => openProviderActivity(provider)} aria-label={t('providers.openActivity', { provider: label })} className="flex min-w-0 items-center gap-2 rounded-sm text-left font-medium hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
+                    <button type="button" onClick={() => openProviderActivity(provider)} aria-label={t('providers.openActivity', { provider: provider.name })} className="flex min-w-0 items-center gap-2 rounded-sm text-left font-medium hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
                       <KeyRound className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <span className="min-w-0 truncate">
-                        <span className="block truncate">{label}</span>
+                        <span className="block truncate">{provider.name}</span>
                         <span className="block truncate text-xs font-normal text-muted-foreground">{provider.protocol}</span>
                       </span>
                     </button>
@@ -232,7 +232,10 @@ function ModelProvidersPage() {
                         {t('providers.test')}
                       </Button>
                       {subscription ? (
-                        <Button type="button" variant="secondary" size="compact" onClick={() => setView('subscriptions')}>{t('providers.subscriptions.manage')}</Button>
+                        <Button type="button" variant="secondary" size="compact" onClick={() => {
+                          setAccountProvider(provider.name);
+                          setView('subscriptions');
+                        }}>{t('providers.subscriptions.manage')}</Button>
                       ) : (
                         <Button type="button" variant="secondary" size="compact" onClick={() => openEdit(provider)}>{t('providers.edit')}</Button>
                       )}
@@ -244,7 +247,7 @@ function ModelProvidersPage() {
           )}
         </TabsContent>
         <TabsContent value="subscriptions" forceMount hidden={view !== 'subscriptions'}>
-          <SubscriptionAccounts visible={view === 'subscriptions'} />
+          <SubscriptionAccounts visible={view === 'subscriptions'} focusProvider={accountProvider} />
         </TabsContent>
         <TabsContent value="gateway">
           <GatewayPanel providers={modelProviders} />
@@ -256,7 +259,7 @@ function ModelProvidersPage() {
           <DialogHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <DialogTitle>{providerActivity?.provider.protocol === 'cli/responses' ? t('providers.subscriptions.models') : providerActivity?.provider.name}</DialogTitle>
+                <DialogTitle>{providerActivity?.provider.name}</DialogTitle>
                 <DialogDescription>{providerActivity?.provider.protocol} · {t('providers.activity.last24h')}</DialogDescription>
               </div>
               {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}{providerActivity.provider.protocol !== 'cli/responses' ? <Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); openEdit(provider); }}>{t('providers.edit')}</Button> : null}</div> : null}
@@ -315,7 +318,7 @@ function ModelProvidersPage() {
       <Dialog open={Boolean(testDialog)} onOpenChange={(open) => !open && setTestDialog(null)}>
         <DialogContent className="max-w-xl" aria-describedby={undefined}>
           <DialogHeader>
-            <DialogTitle>{t('providers.testTitle', { provider: testDialog?.provider.protocol === 'cli/responses' ? t('providers.subscriptions.models') : testDialog?.provider.name })}</DialogTitle>
+            <DialogTitle>{t('providers.testTitle', { provider: testDialog?.provider.name })}</DialogTitle>
           </DialogHeader>
           <Field label={t('providers.testModel')} htmlFor="provider-test-model">
             <Select value={testDialog?.model ?? ''} onValueChange={selectTestModel} disabled={testDialog?.status === 'loading'}>

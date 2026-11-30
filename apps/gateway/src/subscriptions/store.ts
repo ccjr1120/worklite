@@ -60,11 +60,6 @@ export async function subscriptionProfiles(): Promise<SubscriptionProfile[]> {
   return profiles.filter((profile): profile is SubscriptionProfile => profile !== undefined).sort((a, b) => a.createdAt - b.createdAt);
 }
 
-export async function subscriptionModels(): Promise<string[]> {
-  return [...new Set((await subscriptionProfiles()).filter((profile) => profile.enabled)
-    .flatMap(({ provider, models }) => models.map((model) => `${provider}/${model}`)))];
-}
-
 export function subscriptionQuota(id: string, quota: SubscriptionAccount['quota']): void {
   quotas.set(id, quota);
 }

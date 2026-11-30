@@ -11,6 +11,7 @@ import { Route as LocalClaudeRoute } from './model-providers_.claude-code';
 const providers: ModelProviderView[] = [
   { id: 'p_anthropic', name: 'claude-provider', baseURL: 'https://api.anthropic.com', protocol: 'anthropic/messages', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['sonnet', 'haiku', 'opus'], headerNames: [] },
   { id: 'p_openai', name: 'openai-main', baseURL: 'https://api.openai.com/v1', protocol: 'openai/chat', status: 'connected', apiKey: 'sk-test', maskedKey: 'sk-***', models: ['gpt-4o'], headerNames: [] },
+  { id: 'subscription-antigravity', name: 'antigravity', baseURL: '', protocol: 'cli/responses', status: 'connected', apiKey: '', maskedKey: '', models: ['gemini-fixture'], headerNames: [] },
 ];
 
 vi.mock('@/api/queries', () => ({
@@ -179,7 +180,7 @@ describe('model providers page', () => {
   it('keeps the device sign-in visible after switching tabs and cancels it on request', async () => {
     subscriptionSignIn.mockResolvedValueOnce({ id: 'test-session', state: 'waiting', url: 'https://auth.openai.com/codex/device', code: 'TEST-CODE' });
     renderPage();
-    const accounts = openTab('订阅账号');
+    const accounts = within(openTab('订阅账号').getByRole('region', { name: 'Codex' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
     await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex'));
@@ -187,7 +188,7 @@ describe('model providers page', () => {
     expect(accounts.getByRole('link', { name: '打开官方授权页面' })).toHaveAttribute('href', 'https://auth.openai.com/codex/device');
     openTab('提供商');
     expect(screen.queryByRole('link', { name: '打开官方授权页面' })).not.toBeInTheDocument();
-    const reopened = openTab('订阅账号');
+    const reopened = within(openTab('订阅账号').getByRole('region', { name: 'Codex' }));
     expect(reopened.getByText('TEST-CODE')).toBeVisible();
     fireEvent.click(reopened.getByRole('button', { name: '取消' }));
     await waitFor(() => expect(cancelSubscriptionSignIn).toHaveBeenCalledWith('test-session'));
@@ -202,7 +203,7 @@ describe('model providers page', () => {
       .mockResolvedValueOnce({ id: 'test-session', state: 'done' });
     subscriptionAccounts.mockResolvedValueOnce([]).mockResolvedValueOnce([account]).mockResolvedValueOnce([{ ...account, enabled: false }]);
     renderPage();
-    const accounts = openTab('订阅账号');
+    const accounts = within(openTab('订阅账号').getByRole('region', { name: 'Antigravity' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Antigravity' }));
     const code = await accounts.findByLabelText('终端授权码');
@@ -215,6 +216,23 @@ describe('model providers page', () => {
     fireEvent.click(enabled);
     await waitFor(() => expect(enabled).not.toBeChecked());
     expect(subscriptionAccountAction).toHaveBeenCalledWith(account.id, 'disable');
+  });
+
+  it('opens the matching group from the named subscription provider', async () => {
+    subscriptionAccounts.mockResolvedValueOnce([
+      { id: 'codex-fixture', provider: 'codex', label: 'codex@example.test', enabled: true, quota: [] },
+      { id: 'agy-fixture', provider: 'antigravity', label: 'agy@example.test', enabled: true, quota: [] },
+    ]);
+    renderPage();
+    const provider = within(rowOf('antigravity'));
+    expect(provider.getByText('antigravity')).toBeInTheDocument();
+    expect(provider.getByText('gemini-fixture')).toBeInTheDocument();
+    fireEvent.click(provider.getByRole('button', { name: '管理账号' }));
+    const region = screen.getByRole('region', { name: 'Antigravity' });
+    expect(region).toHaveFocus();
+    expect(await within(region).findByText('agy@example.test')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Codex' })).getByText('codex@example.test')).toBeInTheDocument();
+    expect(within(region).queryByText('codex@example.test')).not.toBeInTheDocument();
   });
 
   it('uses the explicitly configured key to discover a chat provider model', async () => {

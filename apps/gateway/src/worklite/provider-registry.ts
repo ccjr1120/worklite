@@ -5,7 +5,8 @@ import { deflateSync, inflateSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import BetterSqlite3 from 'better-sqlite3';
-import { subscriptionModels } from '../subscriptions/store.ts';
+import { SUBSCRIPTION_PROVIDERS, type SubscriptionProvider } from '@worklite/contracts';
+import { subscriptionProfiles, subscriptionProvider, type SubscriptionProfile } from '../subscriptions/store.ts';
 import { gatewayDatabasePath } from './data-path.ts';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
@@ -146,8 +147,7 @@ type ProviderRow = {
 
 const VALID_PROTOCOLS: GatewayProviderProtocol[] = ['openai/chat', 'openai/responses', 'anthropic/messages', 'cli/responses', 'typesafe/systemone'];
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
-const SUBSCRIPTION_PROVIDER_NAME = 'subscriptions';
-const SUBSCRIPTION_PROVIDER_ID = 'subscription-provider';
+const SUBSCRIPTION_PROVIDER_PREFIX = 'subscription-';
 let database: BetterSqlite3.Database | null = null;
 
 function getDatabase(): BetterSqlite3.Database {
@@ -444,12 +444,19 @@ function validateInput(input: unknown, partial = false): Partial<GatewayProvider
 
 function validateProvider(provider: GatewayProvider): void {
   if (!VALID_PROTOCOLS.includes(provider.protocol)) throw new Error('Unsupported model provider protocol.');
-  if (provider.name === SUBSCRIPTION_PROVIDER_NAME || provider.protocol === 'cli/responses') throw new Error('The subscription provider is managed by WorkLite.');
+  if (subscriptionProvider(provider.name) || provider.protocol === 'cli/responses') throw new Error('The subscription provider is managed by WorkLite.');
 }
 
-async function managedProvider(id = SUBSCRIPTION_PROVIDER_ID): Promise<GatewayProvider> {
-  return { id, name: SUBSCRIPTION_PROVIDER_NAME, protocol: 'cli/responses', baseURL: '', apiKey: '',
-    models: await subscriptionModels(), updatedAt: new Date(0).toISOString() };
+function managedProviderName(id: string): SubscriptionProvider | undefined {
+  if (!id.startsWith(SUBSCRIPTION_PROVIDER_PREFIX)) return undefined;
+  const name = id.slice(SUBSCRIPTION_PROVIDER_PREFIX.length);
+  return subscriptionProvider(name) ? name : undefined;
+}
+
+function managedProvider(name: SubscriptionProvider, profiles: SubscriptionProfile[]): GatewayProvider {
+  const models = [...new Set(profiles.filter(({ enabled, provider }) => enabled && provider === name).flatMap((profile) => profile.models))];
+  return { id: SUBSCRIPTION_PROVIDER_PREFIX + name, name, protocol: 'cli/responses', baseURL: '', apiKey: '',
+    models, updatedAt: new Date(0).toISOString() };
 }
 
 function rows(): GatewayProvider[] {
@@ -458,9 +465,9 @@ function rows(): GatewayProvider[] {
 }
 
 export async function listProviders(): Promise<GatewayProviderView[]> {
-  const providers = rows();
-  const subscriptions = await managedProvider();
-  if (subscriptions.models.length) providers.push(subscriptions);
+  const profiles = await subscriptionProfiles();
+  const subscriptions = SUBSCRIPTION_PROVIDERS.map((name) => managedProvider(name, profiles)).filter(({ models }) => models.length);
+  const providers = [...rows(), ...subscriptions];
   return providers.sort((a, b) => a.name.localeCompare(b.name)).map(view);
 }
 
@@ -497,7 +504,7 @@ export function addProviderModels(id: string, input: unknown): { providerId: str
   const additions = addModels.map((model) => typeof model === 'string' ? model.trim() : '');
   if (additions.some((model) => !model || model.length > 240)) throw new Error('Every added model id must be a non-empty string of at most 240 characters.');
   if (id === GATEWAY_PROVIDER_ID) throw new Error('Model provider not found.');
-  if (id === SUBSCRIPTION_PROVIDER_ID) throw new Error('The subscription provider is managed by WorkLite.');
+  if (managedProviderName(id)) throw new Error('The subscription provider is managed by WorkLite.');
 
   const database = getDatabase();
   const add = database.transaction(() => {
@@ -512,14 +519,15 @@ export function addProviderModels(id: string, input: unknown): { providerId: str
 }
 
 export async function deleteProvider(id: string): Promise<void> {
-  if (id === SUBSCRIPTION_PROVIDER_ID) throw new Error('The subscription provider is managed by WorkLite.');
+  if (managedProviderName(id)) throw new Error('The subscription provider is managed by WorkLite.');
   const result = getDatabase().prepare('DELETE FROM gateway_providers WHERE id = ? AND id <> ?').run(id, GATEWAY_PROVIDER_ID);
   if (result.changes === 0) throw new Error('Model provider not found.');
 }
 
 export async function getProvider(id: string): Promise<GatewayProvider | undefined> {
   if (id === GATEWAY_PROVIDER_ID) return undefined;
-  if (id === SUBSCRIPTION_PROVIDER_ID) return managedProvider(id);
+  const name = managedProviderName(id);
+  if (name) return managedProvider(name, await subscriptionProfiles());
   const row = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id = ?').get(id) as ProviderRow | undefined;
   return row && VALID_PROTOCOLS.includes(row.protocol) && row.protocol !== 'cli/responses' ? providerFromRow(row) : undefined;
 }
