@@ -42,4 +42,14 @@ describe('module platform Skills', () => {
       }
     }
   });
+
+  it('treats an explicit deploy request as authorization without routine questions', () => {
+    const rule = CHAT_RULES.deployment.content;
+    expect(rule).toContain('is the authorization: call redeploy directly');
+    expect(rule).toContain('do not ask the user for confirmation, environment, version, branch, project, merge strategy');
+    expect(rule).toContain('merge to main and deploy');
+    expect(rule).toContain('never use it as a confirmation step before a requested deployment');
+    expect(rule).toContain('force push or data deletion');
+    expect(rule).not.toContain('For upgrades use propose_upgrade, redeploy and inspect_upgrade.');
+  });
 });
