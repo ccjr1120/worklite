@@ -30,7 +30,7 @@ export class SubscriptionCliError extends Error {
 }
 
 export function cliNotSignedIn(executable: string): SubscriptionCliError {
-  return new SubscriptionCliError(`Sign in to the ${executable} CLI as the user running WorkLite, then try again.`, 409, 'cliNotSignedIn');
+  return new SubscriptionCliError(`No file-based ${executable} CLI sign-in is available. Connect the account in WorkLite.`, 409, 'cliNotSignedIn');
 }
 
 export function openSubscriptionCli(

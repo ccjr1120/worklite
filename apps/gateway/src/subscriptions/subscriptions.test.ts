@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -194,12 +194,16 @@ it('asks for a host CLI login when Codex has no cached account', async () => {
   }));
 });
 
-it('runs requests with a cached Codex login and preserves the host credentials on removal', async () => {
+it('uses a separate Codex configuration with the cached CLI login and preserves the login on removal', async () => {
   const codexAuth = join(codexHome, 'auth.json');
+  const codexConfig = join(codexHome, 'config.toml');
+  const config = 'fixture_host_only = true\n';
   const credentials = { email: 'cli@example.invalid', tokens: { account_id: 'cli-workspace' } };
+  writeFileSync(codexConfig, config);
   writeFileSync(codexAuth, JSON.stringify(credentials));
   const attempt = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
   await vi.waitFor(async () => expect(await signInState(attempt.id)).toEqual({ id: attempt.id, state: 'done' }));
+  expect(readlinkSync(join(subscriptionDirectory(attempt.id), 'auth', 'auth.json'))).toBe(codexAuth);
   expect(await (await app.request(`${prefix}/accounts`)).json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: attempt.id, provider: 'codex', label: credentials.email, enabled: true }),
   ]));
@@ -212,7 +216,9 @@ it('runs requests with a cached Codex login and preserves the host credentials o
   const codex = await post('/v1/responses', { model: 'codex/gpt-fixture', input: 'hello' });
   expect(await codex.json()).toMatchObject({ output: [{ content: [{ text: 'Codex response' }] }] });
 
-  writeFileSync(codexAuth, JSON.stringify({ ...credentials, tokens: { account_id: 'other-workspace' } }));
+  const replacement = join(codexHome, 'replacement.json');
+  writeFileSync(replacement, JSON.stringify({ ...credentials, tokens: { account_id: 'other-workspace' } }));
+  renameSync(replacement, codexAuth);
   const changed = await post('/v1/responses', { model: 'codex/gpt-fixture', input: 'hello' });
   expect(changed.status).toBe(503);
   expect(await changed.json()).toMatchObject({
@@ -222,4 +228,5 @@ it('runs requests with a cached Codex login and preserves the host credentials o
   await closeSubscriptionTurns();
   expect((await post(`${prefix}/accounts`, { id: attempt.id, action: 'remove' })).status).toBe(204);
   expect(readFileSync(codexAuth, 'utf8')).toBe(JSON.stringify(credentials));
+  expect(readFileSync(codexConfig, 'utf8')).toBe(config);
 });

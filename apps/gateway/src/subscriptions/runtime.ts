@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable,
-  codexAccount, codexArguments, codexEnvironment, codexQuotas, codexToolOverrides, initializeAgy, initializeCodex,
+  codexAccount, codexArguments, codexEnvironment, codexQuotas, initializeAgy, initializeCodex,
 } from './cli.ts';
 import { subscriptionMcp } from './mcp.ts';
 import { cliTextHistory, extractTurn, messageParts, type SubscriptionInput, type SubscriptionUsage } from './request.ts';
@@ -45,16 +45,14 @@ function codexUsage(value: unknown): SubscriptionUsage | undefined {
 
 async function codexTurn(account: SubscriptionProfile, input: SubscriptionInput, events: SubscriptionEvents, cwd: string, signal: AbortSignal) {
   const profile = join(subscriptionDirectory(account.id), 'auth');
-  if (!account.hostCli) {
-    await access(join(profile, 'auth.json')).catch(() => { throw new SubscriptionCliError('Reconnect this Codex subscription in WorkLite.', 503); });
-  }
+  await access(join(profile, 'auth.json')).catch(() => { throw new SubscriptionCliError('Reconnect this Codex subscription in WorkLite.', 503); });
   const notice = deferred<void>();
   void notice.promise.catch(() => undefined);
   let threadId: string | undefined;
   let turnId: string | undefined;
   const rpc = openSubscriptionCli('codex', [
-    ...codexArguments(account.hostCli), '--disable', 'shell_tool', '-c', 'web_search="disabled"',
-  ], cwd, codexEnvironment(profile, account.hostCli), (method, params) => {
+    ...codexArguments(), '--disable', 'shell_tool', '-c', 'web_search="disabled"',
+  ], cwd, codexEnvironment(profile), (method, params) => {
     if (method === 'account/rateLimits/updated') {
       const quota = codexQuotas(params.rateLimits);
       if (quota.length) subscriptionQuota(account.id, quota);
@@ -88,16 +86,14 @@ async function codexTurn(account: SubscriptionProfile, input: SubscriptionInput,
   try {
     signal.throwIfAborted();
     await initializeCodex(rpc);
-    let config: JsonObject | undefined;
     if (account.hostCli) {
       const current = await codexAccount(rpc, true);
       if (current.identity !== account.identity) {
         throw new SubscriptionCliError('The Codex CLI signed-in account has changed. Reconnect it in WorkLite.', 503);
       }
-      config = await codexToolOverrides(rpc, cwd);
     }
     const thread = jsonObject((await rpc.call('thread/start', {
-      cwd, model: input.model, modelProvider: 'openai', baseInstructions: '', config,
+      cwd, model: input.model, modelProvider: 'openai', baseInstructions: '',
       developerInstructions: input.instructions, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
       environments: [], allowProviderModelFallback: false,
       dynamicTools: input.tools.map((tool) => ({ type: 'function', ...tool, deferLoading: false })),

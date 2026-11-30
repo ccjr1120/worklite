@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { stat, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SubscriptionAccount } from '@worklite/contracts';
@@ -11,25 +12,24 @@ export function cliEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TMPDIR|TEMP|TMP|LANG|LC_.*|.*_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR))$/i.test(name)));
 }
 
-export function codexEnvironment(profile: string, useHostCli = false): NodeJS.ProcessEnv {
-  const home = useHostCli ? resolve(process.env.CODEX_HOME || join(homedir(), '.codex')) : profile;
-  return {
-    ...cliEnvironment(),
-    CODEX_HOME: home,
-    ...(useHostCli ? { CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' } : {}),
-  };
+export function codexEnvironment(profile: string): NodeJS.ProcessEnv {
+  return { ...cliEnvironment(), CODEX_HOME: profile };
 }
 
-export function codexArguments(useHostCli = false): string[] {
-  return [
-    'app-server', '--listen', 'stdio://',
-    ...(useHostCli
-      ? [
-        '--disable', 'hooks', '--disable', 'plugins', '--disable', 'remote_control',
-        '--disable', 'browser_use', '--disable', 'in_app_browser', '--disable', 'multi_agent_v2',
-      ]
-      : ['-c', 'cli_auth_credentials_store="file"']),
-  ];
+export function codexArguments(): string[] {
+  return ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'];
+}
+
+export async function linkCodexCredentials(profile: string): Promise<void> {
+  const credentials = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
+  const file = await stat(credentials).catch(() => undefined);
+  if (!file?.isFile()) throw cliNotSignedIn('Codex');
+
+  try {
+    await symlink(credentials, join(profile, 'auth.json'), 'file');
+  } catch {
+    throw new SubscriptionCliError('Could not link the Codex CLI sign-in. Connect Codex in WorkLite.', 409);
+  }
 }
 
 export function agyEnvironment(profile: string): NodeJS.ProcessEnv {
@@ -85,13 +85,6 @@ export async function codexAccount(rpc: SubscriptionRpc, useHostCli: boolean): P
   }
   const workspace = jsonObject(result.workspaceRouting).chatgptAccountId;
   return { label: account.email, identity: `${account.email.toLowerCase()}/${typeof workspace === 'string' ? workspace : ''}` };
-}
-
-export async function codexToolOverrides(rpc: SubscriptionRpc, cwd: string): Promise<JsonObject> {
-  // The host's credentials are shared with Codex, but the turn only uses WorkLite tools.
-  const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
-  const servers = Object.keys(jsonObject(jsonObject(config).mcp_servers));
-  return { mcp_servers: Object.fromEntries(servers.map((name) => [name, { enabled: false }])) };
 }
 
 export async function codexModels(rpc: SubscriptionRpc): Promise<string[]> {

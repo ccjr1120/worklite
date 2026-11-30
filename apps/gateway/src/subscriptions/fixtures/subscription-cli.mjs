@@ -6,8 +6,14 @@ import { createInterface } from 'node:readline';
 
 const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
-const isolatedCodex = args.includes('cli_auth_credentials_store="file"');
 const isolatedAgy = process.env.AGY_ACP_FORCE_FILE_STORAGE === '1' && Boolean(process.env.SSH_CONNECTION);
+
+if (provider === 'codex') {
+  const config = join(process.env.CODEX_HOME, 'config.toml');
+  if (!args.includes('cli_auth_credentials_store="file"') ||
+    (existsSync(config) && readFileSync(config, 'utf8').includes('fixture_host_only'))) process.exit(10);
+}
+
 const lines = createInterface({ input: process.stdin });
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const reply = (id, result = {}) => send({ id, result });
@@ -93,7 +99,7 @@ lines.on('line', async (line) => {
   switch (method) {
     case 'initialize': reply(id, { protocolVersion: 1 }); break;
     case 'account/login/start': {
-      if (!isolatedCodex || params.type !== 'chatgpt') process.exit(10);
+      if (params.type !== 'chatgpt') process.exit(10);
       await codexBrowserLogin(id);
       break;
     }
@@ -106,14 +112,11 @@ lines.on('line', async (line) => {
       });
       break;
     }
-    case 'config/read': reply(id, { config: { mcp_servers: { personal: { enabled: true } } } }); break;
     case 'account/rateLimits/read': reply(id, { rateLimits: { primary: { usedPercent: 14, windowDurationMins: 300 } } }); break;
     case 'model/list': reply(id, { data: [{ model: 'gpt-fixture', hidden: false }] }); break;
     case 'thread/start':
       if (!params.ephemeral || params.environments.length || params.approvalPolicy !== 'never' || !args.includes('shell_tool') ||
         params.dynamicTools.some(({ type }) => type !== 'function')) process.exit(7);
-      if (!isolatedCodex && (params.config?.mcp_servers?.personal?.enabled !== false ||
-        ['hooks', 'plugins', 'browser_use'].some((feature) => !args.includes(feature)))) process.exit(11);
       dynamicTools = params.dynamicTools;
       reply(id, { thread: { id: 'thread' } });
       break;

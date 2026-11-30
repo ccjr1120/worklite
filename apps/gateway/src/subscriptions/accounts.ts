@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn, SubscriptionSignInMethod } from '@worklite/contracts';
 import {
   AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels,
-  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, initializeAgy, initializeCodex,
+  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, initializeAgy, initializeCodex, linkCodexCredentials,
 } from './cli.ts';
 import { antigravityAuthorization, antigravityLoginResponse, codexAuthorization, forwardCodexCallback } from './oauth.ts';
 import { deferred, jsonObject, openSubscriptionCli, SubscriptionCliError, type JsonObject } from './rpc.ts';
@@ -31,6 +31,7 @@ export async function subscriptionAccounts(): Promise<SubscriptionAccount[]> {
 }
 
 async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHostCli: boolean): Promise<AccountDetails> {
+  if (useHostCli) await linkCodexCredentials(profile);
   const completion = deferred<void>();
   void completion.promise.catch(() => undefined);
   let loginId: string | undefined;
@@ -40,7 +41,7 @@ async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHost
     if (params.success === true) completion.resolve();
     else completion.reject(new SubscriptionCliError('Codex sign-in did not complete.', 409));
   }
-  const rpc = openSubscriptionCli('codex', codexArguments(useHostCli), cwd, codexEnvironment(profile, useHostCli),
+  const rpc = openSubscriptionCli('codex', codexArguments(), cwd, codexEnvironment(profile),
     (method, params) => {
       if (method !== 'account/login/completed') return;
       if (loginId === undefined) earlyCompletion = params;
