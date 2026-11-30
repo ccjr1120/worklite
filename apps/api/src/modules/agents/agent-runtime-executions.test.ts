@@ -467,7 +467,10 @@ describe('Codex empty closing messages through Agent settlement', () => {
     const result = await settled(execution.id);
     expect(result).toMatchObject({ status: 'completed', error: null, errorCode: null });
     expect((await executions.get(request, 'personal', agent.id, execution.id)).messages.at(-1)?.content).toBe('Verified report');
-    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.displayMessages).toEqual([]);
+    // The task's report stays on the task; Chat only receives the compact state notice.
+    const chatMessages = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, conversation.id)).get()!.displayMessages;
+    expect(chatMessages.every((message) => message.role === 'user' && message.content.startsWith('[平台后台任务状态通知'))).toBe(true);
+    expect(chatMessages.some((message) => message.agentMessage)).toBe(false);
     if (assignedTools) {
       expect(db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).get()!.metadata).toMatchObject({ status: 'completed', output: 'Verified report', error: null });
     } else expect(db.select().from(agentRuntimeRuns).all()).toEqual([expect.objectContaining({ status: 'completed', error: null })]);

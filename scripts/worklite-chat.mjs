@@ -3,7 +3,6 @@ import { formatCoders, pollCoderDetail, pollCoders } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
-import { BackgroundTaskWatcher, resolveBackgroundReply } from './cli/background-task-card.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, SPLIT_COMMANDS, terminalText } from './cli/terminal.mjs';
@@ -83,8 +82,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
     (id, detail) => terminal.setCoderDetail(id, detail),
     { signal: paneSignal, onError: (id) => terminal.setCoderDetailError?.(id) }) : null;
   terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
-  const coderListeners = new Set();
-  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); for (const listener of coderListeners) listener(items); }, { signal: paneSignal });
+  const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal: paneSignal });
 
   const exit = (code = 0) => {
     if (lifecycle.signal.aborted) return;
@@ -111,7 +109,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   };
   const attachPane = (pane, session) => {
     const stop = startInteractivePane(session, pane, {
-      signal: paneSignal, exit, coderPoll, getCoders: () => coders, onCoders: (listener) => { coderListeners.add(listener); return () => coderListeners.delete(listener); }, setModelInfo, canSplit, handleSplitCommand,
+      signal: paneSignal, exit, coderPoll, getCoders: () => coders, setModelInfo, canSplit, handleSplitCommand,
       sessionInOtherPane: (id) => [...panes.values()].some(({ session: other }) => other !== session && other.id === id),
     });
     panes.set(pane, { session, stop });
@@ -138,7 +136,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   return exitCode;
 }
 
-function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, getCoders, onCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
+function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, getCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, questionSignature = '', lastInterrupt = 0, sending, stopping;
   let coderSelection = [];
   const reportedFailures = new Set();
@@ -155,34 +153,8 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   conversation.onWarning = (text) => terminal.print(text);
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
-  // Optional channel capability: cards are derived from observed state and never sent to the Agent.
-  const taskCards = new BackgroundTaskWatcher((task) => terminal.showBackgroundTask?.(task),
-    { wantQuestions: () => { void coderPoll.refresh({ fresh: true }).finally(() => taskCards.settle()); } });
-  const unsubscribeCoders = onCoders((items) => taskCards.setCoders(items));
-  taskCards.setCoders(getCoders());
   const showExecution = (view) => {
-    taskCards.update(view);
     terminal.setExecution?.(view); terminal.setChatUsage?.(view?.usage); queue.reconcile(view); showQueue();
-  };
-  // Answers to background task questions bypass the Chat turn: they never use the queue, dispatch or transcript.
-  const replying = new Set();
-  const reply = async (arg) => {
-    const { target, answer } = resolveBackgroundReply(arg, taskCards.pendingQuestions());
-    const { label, name, question } = target, id = conversation.id;
-    if (replying.has(question.id)) throw new CliError(`An answer for #${label} is already being submitted.`);
-    replying.add(question.id);
-    try {
-      await conversation.answerBackgroundQuestion(question.id, answer, signal);
-    } catch (error) {
-      if (signal.aborted) return;
-      const failure = readableError(error);
-      if (failure.status === 409 || failure.status === 404) throw new CliError(`Question #${label} was not answered: ${failure.message} Check the task card for its current state.`);
-      throw new CliError(`Answer for #${label} was not confirmed: ${failure.message} If it was delivered, the task card will update; otherwise retry /reply #${label}.`);
-    } finally { replying.delete(question.id); }
-    taskCards.markAnswered(question.id);
-    terminal.print(`Answer submitted to #${label} ${terminalText(name)}.`);
-    // Pull the new state now instead of waiting for the next poll; the card follows the normal status rules.
-    void Promise.allSettled([coderPoll.refresh({ fresh: true }), conversation.refresh(signal).then((view) => { if (conversation.id === id && !signal.aborted) showExecution(view); })]);
   };
   const makeTranscript = () => new Transcript({
     onText: (text, message, streaming) => terminal.updateMessage ? terminal.updateMessage(message, { streaming }) : terminal.chunk(text),
@@ -388,7 +360,6 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     }
     try { if (handleSplitCommand(command, arg)) return; }
     catch (error) { warn(error); return; }
-    if (command === '/reply') { try { await reply(arg); } catch (error) { if (!signal.aborted) warn(error); } return; }
     if (command === '/status') { terminal.print(`${stateLabel(conversation.view)}${conversation.id ? ` · ${conversation.id}` : ''}`); return; }
     // A message entered during cancellation starts a new turn once the stop is acknowledged.
     // The cancelled turn clears its queue, so wait before sending the new message.
@@ -515,7 +486,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   terminal.setChatUsage?.(conversation.view?.usage);
   if (queue.latest) showQueue();
   if (conversation.id) watch();
-  return () => { unsubscribeCoders(); stopWatch(); return watching; };
+  return () => { stopWatch(); return watching; };
 }
 
 export async function run(options = {}, { input = process.stdin, output = process.stdout, errorOutput = process.stderr, env = process.env, terminalFactory = (settings) => new ChatTerminal(settings) } = {}) {

@@ -45,44 +45,37 @@ Agent 使用唯一的 `ChatMessageInput`：`note / progress / question / result 
 本地回归证明删除会话渠道字段不会破坏新链路中的回复保存、事件推送和独立投递。它不证明真实客户端最终收件，也不承诺网络失败时立即送达。此次没有部署或发送真实微信消息。
 
 
-## 后台任务卡片（渠道旁路展示）
+## 后台任务状态：触发 Chat，由 Chat 展示
 
-渠道可以单独展示后台任务（bg task）的状态变化，Agent 对此没有感知：卡片只由渠道根据已经观察到的执行状态生成，不写入 Agent 消息历史、模型上下文或 prompt，也不新增任何 Agent 工具；`report_background_task` 与 `read_background_progress` 的协议和语义不变。
+渠道（Web、微信、CLI）不直接渲染后台任务（bg task）卡片，也不为后台任务单独推送通知。任务状态变化只作为一条精简的平台消息进入所属 Chat，由 Chat 组织对用户的展示。
 
-CLI 实现（`scripts/cli/background-task-card.mjs`）：
+### 链路
 
-- 终端的可选能力 `showBackgroundTask(task)`。终端不实现该方法时不显示卡片，其余行为不变；没有其它渠道被要求实现。
-- `BackgroundTaskWatcher` 对每次观察到的执行状态调用 `executionAgents(view)`，仅在任务首次出现或状态变化时触发一次。进入会话（包括恢复会话）时的第一次状态只作为基线，不回放历史卡片；切换或新建会话时重置。
-- 卡片内容由渠道自选：任务名、任务描述、状态、进展摘要、失败原因、待回答问题及其选项。除问题（上限 2000 字符，保证可读）外，每项压成单行并限制 240 字符。进展更新本身不产生新卡片。
-- 出卡规则：任务首次出现或状态变化时出一张；待回答问题首次出现、或问题文本/选项变化时再出一张。问题按问题 ID、文本和选项去重（文本去除空白差异），同一问题重复轮询不重复出卡；相同文本但新 ID 的问题视为新问题，问题被回答后任务状态变化按上述规则正常出卡。打开或恢复会话时，已经处于等待状态的问题会出一次卡（它需要用户处理），其余历史状态不回放。
-- 任务进入 `waiting_for_input` 时，卡片会等到读取一次 coder 列表后再出，使状态和问题合成一张卡；读取后仍没有问题则只出状态卡。
-- 行式终端（`ChatTerminal`）输出左侧竖线卡片；OpenTUI 终端渲染带圆角边框、按状态着色的块，通过现有的打印路径插入，不影响输入草稿和正在进行的回复。
+1. **创建**：Chat 的 `run_agent` 工具调用 `AgentExecutionsService.dispatchBackgroundAgent`（`agent-executions.service.ts`），创建独立执行并写入 `chat_agent.dispatched` 审计记录作为任务与会话的绑定。任务状态只存放在该执行（`agent_executions`）上，进展存放在 `chat_task_progress`，报告、问题和结果经 `report_background_task` 写入任务自己的消息。
+2. **状态发布**：任何状态写入都经 `publishSnapshotForExecution`。对非 Chat 执行，它向所属 Chat 写入 `background_task` 事件（供 `GET /chat/conversations/:id/background-tasks` 读取，不是渠道卡片），然后调用 `queueChatTaskNotice`（`chat-task-notice.ts`）。
+3. **触发 Chat**：`queueChatTaskNotice` 在同一事务内记录任务最后观察到的状态，若进入通知状态，则向 Chat 的 `queuedMessages` 追加一条 `follow_up` 消息。Chat 空闲（`completed`）时 `schedule` 立即起一轮；运行中则在当前轮次结束时由既有排队机制消费。Chat 处于失败、取消或等待回答时，消息保留在队列，下一轮开始前一并处理；取消会话会清空队列。
+4. **Chat 如何知道详情**：通知只含精简字段。需要详情时 Chat 调用 `read_background_progress`（传任务 ID 才返回最近报告、最终回复、待回答问题，且各项有长度上限），回答任务提问用 `answer_background_question`。这两个工具和 `report_background_task` 的协议不变。
+5. **展示**：Chat 的回复走统一消息通道，Web 和微信按既有方式渲染。CLI 不再渲染卡片，也没有 `/reply`；任务提问由 Chat 转述，用户的答案由 Chat 提交。
 
-### 待回答问题的旁路数据
+### 载荷
 
-问题来自既有只读接口 `GET /api/chat/coders`（CLI 已每两秒轮询）。`ChatCoder` 新增可选字段 `pendingQuestion?: { id: string; question: string; options: string[]; recovery?: true }`，仅在执行状态为 `waiting_for_input` 且存在待回答问题时返回。它是该执行 `pendingQuestion` 的只读投影：`id` 供客户端回答时携带，`recovery` 表示该问题需要恢复决策；恢复操作键和时间戳不返回。不新增事件、表或写路径。
+固定文本，字段为：任务 ID、Agent 名称（≤60 字符）、状态（已完成、已失败、已取消、等待用户输入）、摘要（单行，≤200 字符，超出以 `…` 结尾）。等待输入时以问题 ID、问题（≤200 字符）、最多 5 个选项（每项 ≤60 字符）替代摘要。摘要取任务最近一次 `result` 报告，没有则取当前轮最终回复；失败取错误文本。不包含工具调用、执行过程、完整输出或日志。
 
-边界：
+### 触发时机与取舍
 
-- `listChatCoders` 只读取数据，不写 Chat 消息、模型上下文或审计记录；Chat 的 `displayMessages` 与 `modelMessages` 不包含该问题。
-- `ChatMessageInput` 协议、`report_background_task`、`read_background_progress` 的输入、输出和语义不变（`chat-background-tasks.ts` 未改动，回归测试断言调用前后该接口输出一致）。
-- 回答问题走既有 question/answer 流程（见下），不新增写路径。
-- 其它渠道不读取该字段，行为不变。
+| 时机 | 是否触发 | 理由 |
+| --- | --- | --- |
+| 启动 | 否 | Chat 刚派发任务并已获得受理回执，再通知只增加噪音。 |
+| 进展更新 | 否 | 进展频繁，已保存在任务上，Chat 需要时用 `read_background_progress` 拉取。 |
+| 完成、失败、取消 | 是 | 用户需要知道结果。 |
+| 等待用户输入 | 是 | 任务被阻塞，必须有人处理。同一任务的新问题（新问题 ID）再次触发。 |
 
-### 在 CLI 回答待回答问题
+### 幂等
 
-入口是 `/reply [#n] <选项序号|文本>`，两种终端共用（命令在 `worklite-chat.mjs` 处理，OpenTUI 的命令菜单也会列出）。每张问题卡片带一个进程内不复用的序号 `#n` 和一行提示（如 `/reply #2 <1-2 | text>`）。
+每个任务的最后观察状态（状态加问题 ID）记录为 `chat_task_notice.state` 审计行。相同状态的重复发布（心跳快照、重启恢复、多次轮询）直接忽略；任务被继续执行、先回到运行再次结束时，状态已变化，会再次通知一次。判断与入队在同一个 `immediate` 事务内完成。会话已关闭时不入队。
 
-- 只有一个待回答问题时可省略 `#n`；有多个时必须写 `#n`，否则命令只列出候选并拒绝执行，不猜目标。
-- 有选项时输入数字选择对应选项，数字越界则报错；其它输入作为自由文本原样提交。
-- 需要恢复决策的问题（`recovery`）在 CLI 里拒绝，卡片提示到 Web 处理。
-- `/reply` 不占用聊天的命令互斥，不进入消息队列，也不经过 `/chat/dispatch`；输入框草稿和排队消息不受影响，之后输入的普通消息仍是正常的 Chat 轮次。
+### 边界
 
-提交复用既有 `POST /api/agents/{chatAgentId}/executions/{conversationId}/answers`，请求体 `{ questionId, answer }`，与 Web 相同，没有新增服务端写路径。服务端已有的校验：
-
-- 会话必须处于 active；问题必须属于该会话下、状态为 `waiting_for_input` 的任务，并且问题 ID 与当前待回答问题一致，否则返回 409 `This question is no longer pending for this conversation.`；
-- 任务所属会话在提交事务内再次核对；
-- 回答在事务内把任务从等待恢复为运行并清除问题，重复提交同一问题 ID 因此得到 409；
-- 回答写入的是任务自己的执行记录，Chat 的消息历史、提交记录和 `read_background_progress` 的输入输出不变（回归测试覆盖）。
-
-CLI 侧的防护与反馈：同一问题提交中不重复发送；成功后该问题立即从可回答列表移除，再次 `/reply` 会提示没有待回答问题；成功输出 `Answer submitted to #n …`，随后立即刷新 coder 列表和会话状态，卡片按原规则更新。409/404 提示该问题已不再等待（已回答、已过期或任务已变化）；网络或服务端错误提示“未确认”，失败的尝试不消耗问题，可以重试，如果其实已送达，重试会得到 409。
+- 通知消息作为 Chat 的一条输入消息被消费，会出现在 Chat 记录中。
+- 通知失败只记录警告，不影响状态快照发布。
+- `GET /api/chat/coders`（`/coders` 列表）是用户主动查看的面板，不再附带待回答问题。

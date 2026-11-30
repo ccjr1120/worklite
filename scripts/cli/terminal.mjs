@@ -1,5 +1,4 @@
 import { renderBanner } from './banner.mjs';
-import { backgroundTaskCardText } from './background-task-card.mjs';
 import { chatToolActivity, groupToolCalls, toolTranscript } from './coder-transcript.mjs';
 import { queueStatus, visibleQueueEntries } from './message-queue.mjs';
 import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
@@ -12,7 +11,6 @@ export const COMMANDS = {
   '/resume': 'Resume session: /resume <id|index>', '/more': 'Next page of sessions', '/history': 'Reload current conversation',
   '/model': 'Switch Chat model: /model [provider/model|index]',
   '/answer': 'Answer recovery prompt: /answer new|adopt|fail',
-  '/reply': 'Answer a background task question: /reply [#n] <option|text>',
   '/cancel': 'Stop active run', '/retry': 'Reconnect or retry pending delivery', '/status': 'Show session status',
   '/clear': 'Start a new session (alias of /new)', '/reload': 'Reload CLI (keeps server tasks)', '/exit': 'Exit CLI (keeps server tasks)',
 };
@@ -153,7 +151,6 @@ export class ChatTerminal {
     const count = `${entry.count} ${entry.count === 1 ? 'tool' : 'tools'}`;
     this.print([`${cleanTitle} · ${count}`, summary && `  ${summary}`].filter(Boolean).join('\n'));
   }
-  showBackgroundTask(task) { this.print(backgroundTaskCardText(task)); }
   setExecution(view) {
     if (view?.status !== 'running') this.flushTools();
   }

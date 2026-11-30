@@ -196,6 +196,7 @@ describe('Chat background task lifecycle', () => {
   });
 
   it('publishes an interrupted Agent task from saved state without restarting it', async () => {
+    vi.spyOn(executions, 'schedule').mockImplementation(() => {});
     const chat = await executions.createConversation(request, 'personal');
     db.insert(agents).values({ id: 'agent', workspaceId, name: 'Agent', responsibility: '', systemPrompt: '', model: 'model' }).run();
     db.insert(agentExecutions).values({ id: 'aex_agent', workspaceId, conversationId: chat.id, agentId: 'agent', status: 'running' }).run();

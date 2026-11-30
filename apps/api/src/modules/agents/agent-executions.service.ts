@@ -1,10 +1,11 @@
 import { ANSWER_BACKGROUND_QUESTION, ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS } from './chat-investigation.service';
 import { backgroundChatQuestions, compactChatBackgroundProgress, readChatBackgroundProgress, findChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
-import type { TransferChatCoderRequest } from '@worklite/contracts';
+import type { ChatBackgroundTask, TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
 import { queueAgentDispatch } from '../connections/chat-channel-routing';
+import { queueChatTaskNotice } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
 import { ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
@@ -1988,8 +1989,19 @@ export class AgentExecutionsService implements OnModuleInit {
         .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
       if (conversation) {
         if (task) await this.persistEvent(conversation.id, { kind: 'background_task', task });
+        const notice = task ? this.queueTaskNotice(workspaceId, task) : undefined;
         await this.publishSnapshotForExecution(workspaceId, conversation.id);
+        // An idle Chat starts a turn for the queued notice; a running Chat consumes it when its turn settles.
+        if (notice?.chatStatus === 'completed') this.schedule({ headers: {} } as Request, 'personal', conversation.id);
       }
+    }
+  }
+
+  /** Task state reaches Chat as a compact queued message; a failure here must not block publishing the snapshot. */
+  private queueTaskNotice(workspaceId: string, task: ChatBackgroundTask): ReturnType<typeof queueChatTaskNotice> {
+    try { return queueChatTaskNotice(this.db, workspaceId, task); } catch (error) {
+      this.logger.warn(`Chat task notice for ${task.executionId} was not queued: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
     }
   }
 

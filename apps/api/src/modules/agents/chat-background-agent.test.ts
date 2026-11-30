@@ -105,6 +105,30 @@ describe('background Agent dispatch from Chat', () => {
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
+  it('sends Chat one state message for a question, none for progress, and starts an idle Chat turn once', async () => {
+    const { internal } = await setup();
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    const schedule = vi.spyOn(service, 'schedule').mockImplementation(() => {});
+    const taskId = JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output).executionId;
+    const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
+    const queued = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.queuedMessages.map((entry) => entry.message);
+    const source = { workspaceId: 'workspace_personal', executionId: taskId };
+    await channel.send(source, { format: 'progress', payload: { items: [{ id: 'step', kind: 'task', title: 'Step', status: 'running', progress: 'working' }] } });
+    await service.publishSnapshotForExecution('workspace_personal', taskId);
+    expect(queued()).toEqual([]);
+    expect(schedule).not.toHaveBeenCalled();
+    const waiting = channel.execute(source, { format: 'question', payload: { question: 'Which branch?', options: ['main', 'release'] } }, new AbortController().signal);
+    await vi.waitFor(async () => expect((await service.get({} as never, 'personal', 'lead', taskId)).pendingQuestion).toMatchObject({ question: 'Which branch?' }));
+    await service.publishSnapshotForExecution('workspace_personal', taskId);
+    await service.publishSnapshotForExecution('workspace_personal', taskId);
+    expect(queued()).toHaveLength(1);
+    expect(queued()[0]).toContain('状态: 等待用户输入');
+    expect(queued()[0]).toContain('问题: Which branch?');
+    expect(queued()[0]).not.toContain('working');
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'personal', 'chat');
+    void waiting.catch(() => undefined);
+  });
+
   it('atomically queues one short WeChat launch notice without adding a Web reply', async () => {
     const { internal } = await setup();
     vi.spyOn(service, 'schedule').mockImplementation(() => {});
@@ -376,6 +400,7 @@ describe('background Agent dispatch from Chat', () => {
   it.each(['completed', 'failed'] as const)('keeps a saved result task-scoped and publishes its subsequent %s state correctly', async (status) => {
     const { internal, finish, fail } = await setup();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
     const worker = db.select(agentExecutionColumns).from(agentExecutions).all().find((row) => row.agentId === 'lead')!;
     const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
     expect(await channel.send({ workspaceId: 'workspace_personal', executionId: worker.id }, { format: 'result', payload: { text: '交付内容' } })).toMatchObject({ status: 'accepted' });
@@ -383,6 +408,11 @@ describe('background Agent dispatch from Chat', () => {
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, worker.id)).get()!.status).toBe(status));
     const messages = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.displayMessages;
     expect(messages).toEqual([]);
+    // Chat receives one compact state message, not the task's execution.
+    const queued = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.queuedMessages;
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.message).toContain(`任务 ID: ${worker.id}`);
+    expect(queued[0]!.message).toContain(status === 'completed' ? '摘要: 交付内容' : '状态: 已失败');
     const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
     expect(await conversations.backgroundProgress({} as never, 'chat', worker.id)).toMatchObject({
       items: [{ taskId: worker.id, status, reports: [{ format: 'result', content: '交付内容' }] }],
@@ -398,7 +428,9 @@ describe('background Agent dispatch from Chat', () => {
     const error = 'unexpected status 403 Forbidden: insufficient quota';
     fail(new Error(error));
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, background.id)).get()?.status).toBe('failed'));
-    expect(schedule).not.toHaveBeenCalled();
+    // The failure reaches the idle Chat as one queued state message and starts its turn.
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'personal', 'chat');
+    expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.queuedMessages.map((entry) => entry.message)).toEqual([expect.stringContaining('状态: 已失败')]);
     expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()?.status).toBe('completed');
     const failure = { kind: 'agent', id: background.id, status: 'failed', errorCode: 'provider_request', error };
     const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);

@@ -201,11 +201,6 @@ export interface ChatCoder {
   model?: string;
   totalTokens?: number;
   currentActivity?: { phase: 'model' | 'tool'; toolName?: string };
-  /**
-   * Read-only side channel for client presentation while the execution waits for input. Never part of Agent context.
-   * `id` is the question's identity for the existing answer endpoint; `recovery` marks questions that need a recovery decision.
-   */
-  pendingQuestion?: { id: string; question: string; options: string[]; recovery?: true };
   conversationId: string | null;
   conversationTitle: string;
   /** Creation time of the execution or project task. Older servers may omit it. */

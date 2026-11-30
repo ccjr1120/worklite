@@ -1446,31 +1446,3 @@ test('empty bracketed paste reads the system image clipboard and keeps markers m
   return { status: 'read', representation: { mimeType: 'image/png', bytes: pngBytes } };
 } } }));
 
-test('background task cards render as bordered blocks and keep the draft', () => screen(async ({ ui, flush, captureCharFrame }) => {
-  ui.print('> hello');
-  ui.showBackgroundTask({ id: 'r1', name: 'Coder', task: '修复输入', status: 'waiting_for_input', progress: 'needs a decision' });
-  await flush();
-  const frame = captureCharFrame();
-  expect(frame).toContain('╭');
-  expect(frame).toContain('? Coder');
-  expect(frame).toContain('Status   Waiting for input');
-  expect(frame).toContain('Progress needs a decision');
-  expect(ui.rl.line).toBe('');
-}));
-
-test('background task cards show the pending question and options', () => screen(async ({ ui, flush, captureCharFrame }) => {
-  ui.showBackgroundTask({ id: 'r1', name: 'Coder', status: 'waiting_for_input', question: { question: 'Which branch?', options: ['main', 'dev'] } });
-  await flush();
-  const frame = captureCharFrame();
-  expect(frame).toContain('Question Which branch?');
-  expect(frame).toContain('Options  1. main  2. dev');
-}));
-
-test('OpenTUI background question cards show the reply hint and /reply is offered in the command menu', () => screen(async ({ ui, flush, captureCharFrame }) => {
-  ui.showBackgroundTask({ id: 'r1', name: 'Coder', status: 'waiting_for_input', label: 2, question: { id: 'q1', question: 'Which branch?', options: ['main', 'dev'] } });
-  await flush();
-  expect(captureCharFrame()).toContain('Reply    /reply #2 <1-2 | text>');
-  ui.setText('/rep');
-  await flush();
-  expect(captureCharFrame()).toContain('/reply');
-}));
