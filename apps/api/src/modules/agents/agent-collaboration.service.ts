@@ -1,5 +1,6 @@
 import { decryptSecret } from '../connections/connection-secrets';
 import { ChatMessageChannelService } from './chat-message-channel.service';
+import { appendAttachmentBlock, attachmentImagesInTask } from './chat-attachment-paths';
 import { chatDeliveryPolicy } from './chat-delivery-policy';
 import { REPORT_BACKGROUND_TASK_TOOL } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
@@ -508,6 +509,8 @@ export class AgentCollaborationService {
               const settled = ancestors.length === 0 ? await waitForWork(child.work) : { interrupted: false as const, result: await child.work };
               output = settled.interrupted ? { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' } : { runId: childRunId, agentId: child.agentId, status: 'completed', result: settled.result };
             } else if (call.toolName === 'run_sub_agent' || call.toolName === 'run_sub_agents') {
+              // The user's images reach every sub-Agent through the paths listed in this Agent's own task.
+              const inheritedImages = attachmentImagesInTask(context);
               const tasks = call.toolName === 'run_sub_agent' ? [input] : input.tasks;
               if (!Array.isArray(tasks) || !tasks.length || tasks.length > 4) throw new BadRequestException('Provide one to four sub-Agent tasks.');
               const values = await Promise.all(tasks.map(async (item: unknown) => {
@@ -522,7 +525,7 @@ export class AgentCollaborationService {
                   childRunId = followUpRunId ?? `air_${randomUUID()}`;
                   const previousInvocation = this.activeInvocations.get(childRunId);
                   const childDirectory = request.projectDirectory === undefined ? undefined : required(request.projectDirectory, 'projectDirectory');
-                  const work = invoke(child, request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId, { requested: childDirectory, inherited: taskDirectory });
+                  const work = invoke(child, typeof request.task === 'string' ? appendAttachmentBlock(request.task, inheritedImages) : request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId, { requested: childDirectory, inherited: taskDirectory });
                   // Rejected continuations must not replace the original live child's work.
                   if (this.activeInvocations.get(childRunId) === previousInvocation) await work;
                   backgroundWork.set(childRunId, { parentRunId: runId, agentId: child, work });

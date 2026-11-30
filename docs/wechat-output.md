@@ -124,3 +124,7 @@ Chat 提示词与平台 Skill 使用统一回复规则，不再注入当前渠�
 - 降级文字本身发送失败（如同样受限流影响）：保留未确认片段，由现有渠道重试机制续传；不反复发送此前已成功的文件。CDN HTTP 4xx 不重试，网络/5xx/缺少下载参数最多尝试三次；没有擅自假定服务端限流配额。
 
 Chat 的 `CHAT_PROMPT` 和 protected platform Skill 源已同步上述触发、限制、降级和未实现的语音/原生视频边界；数据库初始化与 Skill 协调更新按平台既有流程生效，本次未修改运行中配置或部署。验证结果：160 项相关测试通过，全仓 `pnpm typecheck`、改动文件 ESLint、Gateway Rollup / API Webpack / Web Vite 构建通过。测试使用模拟网络、真实加解密与内存数据库，验证请求字段、文件名、顺序、工作区隔离、磁盘读写/回滚、大小预算、失败提示与续传；本次没有向真实微信联系人发送文件。
+
+## 入站图片
+
+微信图片消息（`item_list` 中 `type:2` 的 `image_item`）由 `connections/wechat/wechat.service.ts` 的 `saveInboundImages` 下载：优先用 `image_item.aeskey`（hex），否则用 `media.aes_key`，从 `media.full_url`（仅限 https 的 `*.qq.com`）或 `/download?encrypted_query_param=` 取密文，AES-128-ECB 解密，按文件头识别 PNG/JPEG/GIF/WebP 后写入 Chat 附件，并以 `![微信图片](/api/chat/attachments/att_…)` 追加到消息文本，与 Web 粘贴图片同形。下载、解密或类型识别失败的图片被跳过；只含此类图片的消息仍按“目前支持文字消息”拒收。协议依据 Tencent openclaw-weixin `src/cdn/pic-decrypt.ts` 与 `src/api/types.ts`；尚未用真实微信图片消息做线上验证。

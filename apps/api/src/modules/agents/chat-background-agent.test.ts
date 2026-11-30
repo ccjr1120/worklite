@@ -1,6 +1,12 @@
 import { agentExecutionColumns, agentExecutionEvents, agentExecutions, agents, agentToolCalls, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, auditLogs, chatSubmissions, chatConversationSessions, externalChats, workspaces, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq, and } from 'drizzle-orm';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ConfigService } from '@nestjs/config';
+import { ChatAttachmentsService } from './chat-attachments.service';
+import { parseAttachmentBlock } from './chat-attachment-paths';
 
 import { CHAT_AGENT_ID, type AgentExecutionStatus } from '@worklite/contracts';
 import type { AgentCollaborationService } from './agent-collaboration.service';
@@ -402,6 +408,41 @@ describe('background Agent dispatch from Chat', () => {
     const view = await service.get({} as never, 'personal', CHAT_AGENT_ID, 'chat');
     expect(view.toolCalls[0].agentInvocation).toMatchObject({ status: 'failed', error });
     expect(view.messages.some((message) => message.agentMessage?.format === 'note')).toBe(false);
+  });
+
+  describe('user images in the delegated task', () => {
+    const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    let dataDirectory = '';
+    afterEach(() => rmSync(dataDirectory, { recursive: true, force: true }));
+
+    async function dispatchWithImage(userContent: string, extraInput: Record<string, unknown> = {}) {
+      const harness = await setup();
+      dataDirectory = mkdtempSync(join(tmpdir(), 'worklite-dispatch-'));
+      const attachments = new ChatAttachmentsService(db, { get: (key: string) => key === 'SQLITE_PATH' ? join(dataDirectory, 'worklite.db') : undefined } as unknown as ConfigService);
+      (service as unknown as { attachments: ChatAttachmentsService }).attachments = attachments;
+      const view = await attachments.create('workspace_personal', { mimeType: 'image/png', body: PNG, fileName: 'mock.png' });
+      db.update(agentExecutions).set({ displayMessages: [{ id: 'user-1', role: 'user', content: userContent.replace('ATT', view.markdown), createdAt: new Date().toISOString() }] }).where(eq(agentExecutions.id, 'chat')).run();
+      db.update(agentToolCalls).set({ input: { agentId: 'lead', task: '按设计稿实现', mode: 'new', ...extraInput } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+      vi.spyOn(service, 'schedule').mockImplementation(() => {});
+      await harness.internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+      const task = db.select(agentExecutionColumns).from(agentExecutions).all().find((row) => row.agentId === 'lead')!;
+      return { ...harness, delegated: String(task.displayMessages.find((message) => message.role === 'user')?.content ?? '') };
+    }
+
+    it('saves the message\'s images to local files and lists their paths in the delegated task', async () => {
+      const { delegated } = await dispatchWithImage('照这张图做 ATT');
+      const [image] = parseAttachmentBlock(delegated);
+      expect(delegated).toMatch(/^按设计稿实现\n\n\[附件图片\]\n1\. \/.+\.png \(image\/png\)$/);
+      expect(image?.mimeType).toBe('image/png');
+      expect(image!.path.startsWith(join(dataDirectory, 'chat-attachment-files', 'chat') + '/')).toBe(true);
+      expect(readFileSync(image!.path)).toEqual(PNG);
+      expect(delegated).not.toContain('base64');
+    });
+
+    it('does not add a block when the user message has no image', async () => {
+      const { delegated } = await dispatchWithImage('只是文字');
+      expect(delegated).toBe('按设计稿实现');
+    });
   });
 
   it('releases Chat before the Agent finishes and keeps its final reply in the execution', async () => {
