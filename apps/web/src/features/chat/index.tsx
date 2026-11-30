@@ -80,9 +80,9 @@ function ChatWorkspace() {
   });
 
   return (
-    <div ref={rootRef} className="wl-terminal flex h-full min-h-0 select-text gap-[1ch] px-[1ch] pt-[0.5lh]">
+    <div ref={rootRef} className="wl-terminal flex h-full min-h-0 select-text gap-3 p-2 md:p-4">
       {showSidebar ? <TerminalSidebar coders={coders.data?.items ?? []} selectedId={selectedCoderId} onSelect={setSelectedCoderId} wide={width >= DETAILS_MIN_WIDTH} /> : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', split && 'gap-2')}>
         <div className={cn('flex min-h-0 flex-1 flex-col', !split && active !== 'Upper' && 'hidden')}><ChatPane {...pane('Upper')} primary onSessionChange={onUpperSession} /></div>
         {lowerMounted ? <div className={cn('flex min-h-0 flex-1 flex-col', !split && active !== 'Lower' && 'hidden')}><ChatPane {...pane('Lower')} primary={false} onSessionChange={onLowerSession} /></div> : null}
       </div>

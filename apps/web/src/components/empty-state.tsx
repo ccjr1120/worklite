@@ -16,9 +16,12 @@ type EmptyStateProps = {
 
 function EmptyState({ title, description, actionLabel, onAction, icon: Icon = Inbox, className, children }: EmptyStateProps) {
   return (
-    <div className={cn('flex flex-col items-center gap-2 rounded-xl bg-surface-subtle/40 px-6 py-10 text-center', className)}>
-      <span className="flex size-9 items-center justify-center text-muted-foreground" aria-hidden="true">
-        <Icon className="size-5" />
+    <div className={cn('flex flex-col items-center gap-2 rounded-xl border border-border bg-surface px-6 py-10 text-center', className)}>
+      <span className="relative mb-2 inline-flex" aria-hidden="true">
+        <img src="/illustrations/stargazer.webp" alt="" loading="lazy" className="h-20 w-32 rounded-xl object-cover" />
+        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-full border border-border bg-surface-raised text-brand-text shadow-xs">
+          <Icon className="size-3.5" />
+        </span>
       </span>
       <h2 className="text-sm font-medium">{title}</h2>
       <p className="max-w-md text-[13px] leading-5 text-muted-foreground">{description}</p>

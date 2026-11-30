@@ -96,7 +96,7 @@ const markdownLink = /\[[^\]]*\]\([^)]+\)|https?:\/\//;
 
 function UserLine({ text }: { text: string }) {
   return (
-    <div className="flex min-w-0">
+    <div className="ml-auto flex w-fit min-w-0 max-w-[92%] rounded-xl rounded-br-sm bg-brand-subtle px-3.5 py-2.5">
       <span className="w-[2ch] shrink-0 text-[var(--term-accent)]">&gt;</span>
       {markdownLink.test(text)
         ? <StreamingMarkdown content={text} className="wl-term-md min-w-0 flex-1 text-[inherit]" />

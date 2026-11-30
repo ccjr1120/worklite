@@ -6,8 +6,8 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Radii: sm = small elements, md = controls, lg = menus, xl = cards, 2xl = dialogs. */
   --radius-sm: 8px;
@@ -68,23 +68,23 @@
 }
 
 :root {
-  --background: #f4f5f7;
+  --background: #f3f5fb;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --surface-subtle: #f0f1f4;
-  --foreground: #20232b;
-  --muted-foreground: #6b707d;
-  --border: #e3e5eb;
-  --input: #d8dce5;
-  --ring: #cf4a0c;
+  --surface-subtle: #eaf0fa;
+  --foreground: #192943;
+  --muted-foreground: #54657c;
+  --border: #dbe3ef;
+  --input: #bdcde0;
+  --ring: #3554ba;
 
-  --brand: #cf4a0c;
-  --brand-hover: #b8420b;
-  --brand-active: #9f390a;
-  --brand-subtle: #fff1e8;
-  --brand-text: #b8420b;
+  --brand: #3554ba;
+  --brand-hover: #28439b;
+  --brand-active: #23377e;
+  --brand-subtle: #e9edff;
+  --brand-text: #28439b;
   --brand-foreground: #ffffff;
-  --brand-gradient: linear-gradient(180deg, #e0591a 0%, #cf4a0c 100%);
+  --brand-gradient: linear-gradient(180deg, #506bd0 0%, #3554ba 100%);
 
   --success: #15803d;
   --success-subtle: #e9f6ee;
@@ -96,10 +96,10 @@
   --info: #2563eb;
   --info-subtle: #eaf1fd;
 
-  --elevation-xs: 0 1px 2px rgb(54 38 20 / 0.05);
-  --elevation-sm: 0 1px 2px rgb(54 38 20 / 0.04), 0 4px 12px -2px rgb(54 38 20 / 0.08);
-  --elevation-md: 0 2px 4px rgb(54 38 20 / 0.04), 0 12px 28px -6px rgb(54 38 20 / 0.14);
-  --elevation-lg: 0 4px 8px rgb(54 38 20 / 0.05), 0 24px 56px -12px rgb(54 38 20 / 0.22);
+  --elevation-xs: 0 1px 2px rgb(30 48 87 / 0.05);
+  --elevation-sm: 0 1px 2px rgb(30 48 87 / 0.04), 0 4px 12px -2px rgb(30 48 87 / 0.08);
+  --elevation-md: 0 2px 4px rgb(30 48 87 / 0.04), 0 12px 28px -6px rgb(30 48 87 / 0.14);
+  --elevation-lg: 0 4px 8px rgb(30 48 87 / 0.05), 0 24px 56px -12px rgb(30 48 87 / 0.22);
   --glass: rgb(255 255 255 / 0.78);
   --overlay: rgb(33 31 28 / 0.28);
 
@@ -107,23 +107,23 @@
 }
 
 .dark {
-  --background: #101116;
-  --surface: #191b23;
-  --surface-raised: #22252f;
-  --surface-subtle: #242732;
+  --background: #101725;
+  --surface: #172135;
+  --surface-raised: #20304a;
+  --surface-subtle: #25324a;
   --foreground: #eef0f5;
-  --muted-foreground: #9da4b4;
+  --muted-foreground: #a9b9d0;
   --border: rgb(255 255 255 / 0.08);
   --input: rgb(255 255 255 / 0.12);
-  --ring: #ff8a3d;
+  --ring: #a9beff;
 
-  --brand: #ff8a3d;
-  --brand-hover: #ff9c59;
-  --brand-active: #f07a2c;
-  --brand-subtle: rgb(255 138 61 / 0.14);
-  --brand-text: #ff9c59;
-  --brand-foreground: #1a0f08;
-  --brand-gradient: linear-gradient(180deg, #ff9a52 0%, #ff8a3d 100%);
+  --brand: #a9beff;
+  --brand-hover: #bdceff;
+  --brand-active: #94aefa;
+  --brand-subtle: rgb(131 164 255 / 0.14);
+  --brand-text: #bdceff;
+  --brand-foreground: #111c35;
+  --brand-gradient: linear-gradient(180deg, #c2d2ff 0%, #a9beff 100%);
 
   --success: #4ade80;
   --success-subtle: rgb(74 222 128 / 0.12);
@@ -139,7 +139,7 @@
   --elevation-sm: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 4px 12px -2px rgb(0 0 0 / 0.4);
   --elevation-md: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 12px 28px -6px rgb(0 0 0 / 0.55);
   --elevation-lg: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 24px 56px -12px rgb(0 0 0 / 0.65);
-  --glass: rgb(27 26 24 / 0.72);
+  --glass: rgb(23 33 53 / 0.72);
   --overlay: rgb(0 0 0 / 0.5);
 
   color-scheme: dark;
@@ -404,7 +404,7 @@
 /* Workspace surfaces share the same depth in light and dark appearances. */
 .wl-workspace { height: 100dvh; overflow: hidden; isolation: isolate; }
 .wl-context-bar { background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(18px); }
-.wl-workspace-panel { overflow: hidden; background: var(--surface); }
+.wl-workspace-panel { overflow: hidden; }
 .wl-page { overscroll-behavior: contain; scrollbar-gutter: stable; }
 .wl-primary { background-image: var(--brand-gradient); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 2px 5px color-mix(in srgb, var(--brand) 18%, transparent); }
 .wl-primary:hover { background-image: none; box-shadow: var(--elevation-sm); }
@@ -421,43 +421,67 @@
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
 
-/* Chat renders as the WorkLite CLI: its terminal palette (apps/cli/src/terminal.mjs) in both
-   app themes. Theme variables are re-pointed inside the surface so nested markdown, menus and
-   dialogs launched from it inherit the same colors. */
-.wl-terminal {
-  --term-bg: #12161c;
-  --term-border: #303946;
-  --term-text: #dce3ed;
-  --term-muted: #8996a8;
-  --term-input-border: #4c817b;
-  --term-accent: #82c8bb;
-  --term-success: #91d69a;
-  --term-selected: #253b40;
-  --term-error: #ed9393;
-  --term-warning: #e7c586;
-  --term-code: #a7c7ef;
-  --term-model: #a7c7ef;
-  --term-paused: #d5a9eb;
-  --background: var(--term-bg);
-  --foreground: var(--term-text);
-  --muted-foreground: var(--term-muted);
-  --border: var(--term-border);
-  --surface: var(--term-bg);
-  --surface-subtle: #1a2028;
-  --surface-raised: #1a2028;
-  --brand: var(--term-accent);
-  --brand-text: var(--term-accent);
-  --danger: var(--term-error);
-  --success: var(--term-success);
-  --warning: var(--term-warning);
-  color-scheme: dark;
-  background: var(--term-bg);
-  color: var(--term-text);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.5;
+.wl-navigation {
+  background: linear-gradient(155deg, var(--brand-subtle), var(--surface) 45%, var(--surface-subtle));
 }
-.wl-terminal ::selection { background: var(--term-selected); color: var(--term-text); }
+.wl-workspace-panel {
+  background: radial-gradient(ellipse at 88% 0%, var(--brand-subtle), transparent 45%), var(--background);
+}
+.wl-atlas-heading {
+  justify-content: center;
+  min-height: clamp(5.5rem, 10vw, 8rem);
+  padding: 1.25rem clamp(1.25rem, 3vw, 2.5rem);
+  border-radius: var(--radius-xl);
+  background: linear-gradient(90deg, #101b3b 0%, transparent 75%), #101b3b url('/illustrations/star-atlas.webp') center right / cover;
+  color: #fff;
+}
+@media (min-width: 640px) {
+  .wl-atlas-heading { justify-content: flex-start; }
+}
+.wl-terminal {
+  --term-border: var(--border);
+  --term-text: var(--foreground);
+  --term-muted: var(--muted-foreground);
+  --term-accent: var(--brand-text);
+  --term-success: var(--success);
+  --term-error: var(--danger);
+  --term-code: var(--info);
+  --term-model: var(--info);
+  --term-paused: var(--brand-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.wl-chat-pane {
+  container-type: inline-size;
+  padding: clamp(.75rem, 2vw, 1.75rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elevation-xs);
+}
+.wl-night-flight {
+  display: flex;
+  align-items: flex-end;
+  min-height: 8rem;
+  height: clamp(8rem, 36cqi, 19rem);
+  flex: none;
+  margin-block: auto;
+  padding: clamp(1.1rem, 4cqi, 3rem);
+  border-radius: var(--radius-xl);
+  color: #fff7dc;
+  background: #0a1831 url('/illustrations/night-flight.webp') center / cover;
+  animation: wl-rise-in 480ms var(--ease-out) both;
+}
+.wl-night-flight span {
+  font-size: clamp(2.5rem, 9cqi, 6.5rem);
+  font-weight: 650;
+  letter-spacing: -.075em;
+  line-height: 1;
+}
+.wl-chat-composer { box-shadow: var(--elevation-xs); transition: box-shadow 180ms, border-color 180ms; }
+.wl-chat-composer:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px var(--brand-subtle); }
+.wl-task-panel h2 { margin-block-end: .75rem; }
+.wl-task-panel button[aria-pressed="true"] { background: var(--brand-subtle); }
 .wl-terminal .wl-term-md :is(h1, h2, h3, h4, h5, h6) { color: var(--term-accent); font-weight: 700; font-size: inherit; margin: 0.5em 0 0.25em; }
 .wl-terminal .wl-term-md :is(p, li, td, th) { font-size: inherit; line-height: inherit; }
 .wl-terminal .wl-term-md :is(ul, ol) > li::marker { color: var(--term-accent); }
@@ -472,9 +496,12 @@
 .wl-terminal .wl-term-md strong { color: var(--term-text); }
 .wl-terminal .wl-term-md :is(p, ul, ol):first-child { margin-top: 0; }
 .wl-terminal .wl-term-md :is(p, ul, ol):last-child { margin-bottom: 0; }
-.wl-term-banner {
-  background: linear-gradient(to bottom right, rgb(80 215 180), rgb(190 145 245));
-  background-clip: text;
-  color: transparent;
-  line-height: 1;
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .wl-navigation nav a svg {
+    transition: transform 220ms var(--ease-spring), color 140ms;
+  }
+  .wl-navigation nav a:hover svg {
+    transform: translateY(-1px) rotate(-5deg);
+  }
 }

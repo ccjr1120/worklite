@@ -240,14 +240,19 @@ describe('commands', () => {
 });
 
 describe('messages', () => {
-  it('sends a new session message and keeps input history', async () => {
+  it.each(['keyboard', 'button'])('sends a new session message via %s and keeps input history', async (source) => {
     const dispatch = vi.spyOn(api, 'dispatchChat').mockResolvedValue({ reference: { kind: 'conversation', executionId: 'cnv_new' } } as never);
     vi.spyOn(api, 'agentExecution').mockResolvedValue(execution({ id: 'cnv_new', status: 'running', messages: [{ id: 'u', role: 'user', content: 'hello', createdAt }] }));
     mount();
     await screen.findByText(/Chat tokens/);
-    enter('hello');
+    const send = screen.getByRole('button', { name: 'Send message' });
+    expect(send).toBeDisabled();
+    type('hello');
+    if (source === 'button') fireEvent.click(send);
+    else press('Enter');
     await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ message: 'hello', executionId: null, target: { kind: 'conversation' } })));
     expect(await screen.findByText('Thinking…', { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'WorkLite' })).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_new' } });
     press('ArrowUp');
     expect(input()).toHaveValue('hello');
