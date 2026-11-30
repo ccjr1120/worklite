@@ -58,7 +58,6 @@ function ArtifactListPane({ activeArtifactId }: { activeArtifactId: string | nul
   }, [data, isFetching, page]);
 
   const items = data?.items ?? [];
-  const total = data?.total ?? 0;
   const currentPage = data?.page ?? page;
   const totalPages = data?.totalPages ?? 0;
   const filtered = Boolean(debouncedSearch.trim() || workflowId !== 'all');
@@ -68,12 +67,12 @@ function ArtifactListPane({ activeArtifactId }: { activeArtifactId: string | nul
     : t('list.noWorkflowMatches', { workflow: activeWorkflowName ?? '' });
 
   return (
-    <div className="flex h-full min-h-0 flex-col border-b border-border bg-surface/40 md:border-b-0 md:border-r">
+    <div className={cn("flex h-full min-h-0 flex-col", activeArtifactId ? "border-r border-border bg-surface" : "wl-artifact-gallery")}>
       <div className="shrink-0 px-4 pb-3 pt-4">
         <div className="flex items-center gap-2">
           <FileText className="size-4 text-brand" aria-hidden="true" />
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{t('title')}</h1>
-          {data ? <Badge variant="neutral">{t('list.count', { count: total })}</Badge> : null}
+
         </div>
         <div className="relative mt-3">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -128,7 +127,7 @@ function ArtifactListPane({ activeArtifactId }: { activeArtifactId: string | nul
             )}
           </div>
         ) : (
-          <ul className="divide-y divide-border/70">
+          <ul className={activeArtifactId ? "divide-y divide-border/70" : "wl-artifact-grid"}>
             {items.map((item) => {
               const active = item.id === activeArtifactId;
               const summary = toSingleLine(item.summary);
@@ -153,11 +152,7 @@ function ArtifactListPane({ activeArtifactId }: { activeArtifactId: string | nul
                     ) : summary ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground/90">{summary}</p> : null}
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
                       <time dateTime={item.createdAt}>{formatDateTime(item.createdAt, locale)}</time>
-                      <span className="shrink-0">
-                        {item.format === 'image'
-                          ? `${item.width ?? '—'} × ${item.height ?? '—'} · ${item.size}`
-                          : t('list.length', { count: item.contentLength })}
-                      </span>
+
                     </div>
                   </Link>
                 </li>

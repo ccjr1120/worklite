@@ -4,7 +4,7 @@ import type { ChatCoder } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
 import { cn } from '@/lib/utils';
-import { agentMetrics, agentStateText, agentStatusText, coderTranscript, completedAgents, isSettled, singleLine, taskElapsedText, taskTitle, toolCountText, toolTranscript, type TranscriptEntry } from './terminal-format';
+import { agentStatusText, coderTranscript, completedAgents, isSettled, singleLine, taskElapsedText, taskTitle, toolCountText, toolTranscript, type TranscriptEntry } from './terminal-format';
 
 const completedTaskLimit = 7;
 
@@ -18,72 +18,47 @@ function useNow(active: boolean) {
   return now;
 }
 
-/** The CLI's workspace task sidebar: running coders, the selected coder's activity and recent completions. */
-export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
+export function TerminalSidebar({ coders, selectedId, onSelect, onOpenConversation }: {
   coders: ChatCoder[];
-  selectedId: string | undefined;
+  selectedId?: string;
   onSelect: (id: string) => void;
-  wide: boolean;
+  onOpenConversation: (id: string) => void;
 }) {
   const running = coders.filter((coder) => !isSettled(coder.status));
-  const completed = completedAgents(coders).slice(0, completedTaskLimit);
-  const selected = running.find((coder) => coder.id === selectedId) ?? running[0];
-  const showDetails = wide && running.length > 0;
-  const metrics = agentMetrics(selected);
+  const waiting = running.filter((coder) => coder.status === 'waiting_for_input');
+  const groups = [
+    { title: '待我答复', items: waiting },
+    { title: '进行中', items: running.filter((coder) => coder.status !== 'waiting_for_input') },
+    { title: '最近结束', items: completedAgents(coders).slice(0, completedTaskLimit) },
+  ];
   const now = useNow(running.length > 0);
-
   return (
-    <aside aria-label="Running Task" className={cn('wl-task-panel flex min-h-0 shrink-0 flex-col border-r bg-surface p-4', showDetails ? 'w-2/5' : 'w-[24%]')}>
-      {!showDetails && metrics.length ? <p className="shrink-0 whitespace-pre px-0 text-[var(--term-muted)]">{metrics.join('\n')}</p> : null}
-      <div className="flex min-h-0 flex-1">
-        <div className={cn('flex min-h-0 min-w-0 flex-col', showDetails ? 'w-[32ch] shrink-0 border-r border-[var(--term-border)]' : 'flex-1')}>
-          <h2 className="shrink-0 font-bold text-[var(--term-accent)]">Running Task</h2>
-          {running.length ? (
-            <ul className="min-h-0 flex-1 overflow-y-auto">
-              {running.map((coder) => {
-                const tool = coder.currentActivity?.phase === 'tool' && singleLine(coder.currentActivity.toolName);
-                const detail = singleLine(coder.progress) || (tool ? `Running ${tool}` : '');
-                const elapsed = taskElapsedText(coder.createdAt, now);
-                const color = coder.status !== 'running' ? 'var(--term-paused)'
-                  : coder.stage === 'model' || coder.currentActivity?.phase === 'model' ? 'var(--term-model)' : 'var(--term-accent)';
-                return (
-                  <li key={coder.id}>
-                    <button type="button" className="block w-full min-w-0 rounded-md px-2 py-1.5 text-left hover:bg-brand-subtle" aria-pressed={coder.id === selected?.id} onClick={() => onSelect(coder.id)}>
-                      <span className="flex min-w-0"><span className="shrink-0" style={{ color }}>●&nbsp;</span><span className={cn('truncate', coder.id === selected?.id && 'font-bold')}>{taskTitle(coder)}</span></span>
-                      {detail ? <span className="block truncate pl-[2ch] text-[var(--term-muted)]">{detail}</span> : null}
-                      {elapsed ? <span className="block truncate pl-[2ch] text-[var(--term-muted)]">Worked for {elapsed}</span> : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-              <img src="/illustrations/empty-tray.webp" alt="" className="wl-illustration max-h-full w-full max-w-28 object-contain" />
-            </div>
-          )}
-        </div>
-        {showDetails && selected ? <CoderDetail key={`${selected.agentId ?? ''}:${selected.id}`} coder={selected} /> : null}
-      </div>
-      {completed.length ? (
-        <section aria-label="Completed Tasks" className="flex max-h-[40%] shrink-0 flex-col">
-          <h2 className="shrink-0 font-bold text-[var(--term-accent)]">Completed Tasks</h2>
-          <ul className="min-h-0 overflow-y-auto text-[var(--term-muted)]">
-            {completed.map((coder) => {
-              const title = taskTitle(coder);
-              const failed = coder.status === 'failed', cancelled = coder.status === 'cancelled';
-              const reason = singleLine(coder.error) || agentStatusText(coder.status);
-              return (
-                <li key={coder.id} className="truncate">
-                  <span className={failed ? 'text-[var(--term-error)]' : cancelled ? '' : 'text-[var(--term-success)]'}>{failed ? '✗ ' : cancelled ? '– ' : '✓ '}</span>
-                  {failed || cancelled ? (title ? `${title} · ${reason}` : reason) : title}
-                </li>
-              );
-            })}
-          </ul>
+    <div className="min-h-0 overflow-y-auto px-5 pb-6">
+      {!coders.length ? <p className="py-6 text-sm text-muted-foreground">当前没有后台任务</p> : null}
+      {groups.filter((group) => group.items.length).map(({ title, items }) => (
+        <section key={title} aria-label={title} className="wl-task-group">
+          <h3>{title}</h3>
+          <ul>{items.map((coder) => {
+            const expanded = selectedId === coder.id;
+            const elapsed = !isSettled(coder.status) && taskElapsedText(coder.createdAt, now);
+            const detail = singleLine(coder.error || (coder.status === 'running' ? coder.progress : '')) || agentStatusText(coder.status);
+            return <li key={coder.id}>
+              <button type="button" className="wl-task-select" aria-expanded={expanded} onClick={() => onSelect(expanded ? '' : coder.id)}>
+                <span>{taskTitle(coder)}</span><span aria-hidden="true">{expanded ? '−' : '+'}</span>
+              </button>
+              <p className="text-sm text-muted-foreground">{detail}</p>
+              {coder.conversationId ? <button type="button" className="wl-task-open" onClick={() => onOpenConversation(coder.conversationId!)}>
+                {coder.status === 'waiting_for_input' ? '回到会话答复' : '打开所属会话'} ↗
+              </button> : null}
+              {expanded ? <div className="wl-task-inspect">
+                {elapsed ? <p className="text-xs text-muted-foreground">已用时 {elapsed}</p> : null}
+                <CoderDetail coder={coder} />
+              </div> : null}
+            </li>;
+          })}</ul>
         </section>
-      ) : null}
-    </aside>
+      ))}
+    </div>
   );
 }
 
@@ -92,20 +67,14 @@ function CoderDetail({ coder }: { coder: ChatCoder }) {
     queryKey: ['chat-coder-detail', coder.agentId, coder.id],
     queryFn: () => api.agentRun(coder.agentId!, coder.id),
     enabled: Boolean(coder.agentId),
-    refetchInterval: 2_000,
+    refetchInterval: isSettled(coder.status) ? false : 2_000,
   });
   const entries = detail.data ? coderTranscript(detail.data) : [];
   const activity = detail.data?.run.currentActivity || coder.currentActivity;
-  const header = detail.data
-    ? [`${coder.name} · ${agentStateText({ status: coder.status })}`, ...agentMetrics(coder), coder.task && `› ${coder.task}`]
-    : [coder.name, agentStatusText(coder.status), coder.stage && `Stage ${coder.stage}`, ...agentMetrics(coder),
-      coder.currentActivity?.phase === 'tool' && coder.currentActivity.toolName && `Tool ${coder.currentActivity.toolName}`,
-      coder.progress, coder.task, coder.conversationTitle || coder.conversationId];
-  const state = detail.isError ? 'Failed to refresh activity, retrying…'
-    : detail.data ? (coder.status === 'running' && activity?.phase === 'model' ? 'Thinking…' : entries.length ? '' : 'No activity yet') : 'Loading activity…';
+  const state = !coder.agentId ? '暂无执行明细' : detail.isError ? '执行明细加载失败'
+    : detail.data ? (coder.status === 'running' && activity?.phase === 'model' ? '思考中…' : entries.length ? '' : '暂无执行明细') : '正在加载执行明细…';
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-[1lh] overflow-y-auto px-[1ch]">
-      <p className="whitespace-pre-wrap break-words">{header.filter(Boolean).join('\n\n')}</p>
       {entries.map((entry) => <CoderEntry key={entry.id} entry={entry} />)}
       {state ? <p className="text-[var(--term-muted)]">{state}</p> : null}
     </div>

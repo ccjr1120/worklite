@@ -1,7 +1,8 @@
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { CHAT_AGENT_ID, type AgentExecutionView, type AgentToolCallView, type AgentView, type ChatAttachmentView, type ChatCoder, type ChatConversationList, type ChatConversationView, type DispatchChatRequest } from '@worklite/contracts';
-import { ArrowUp } from 'lucide-react';
+import { Activity, MessageCircleReply, ArrowUp, AtSign, History, ImagePlus, Plus, SquareSplitVertical, Minimize2, SlidersHorizontal, X } from 'lucide-react';
 import { ApiError, api } from '@/api/client';
 import { chatConversationsQueryKey, useAgentQuery, useAgentsQuery } from '@/api/queries';
 import { Conversation, ConversationContent } from '@/components/ai-elements/conversation';
@@ -21,10 +22,10 @@ const NO_RECEIPTS: ChatConversationView['pendingReceipts'] = [];
 // WebKit fires compositionend first; an Enter within this window of compositionend still belongs
 // to the IME confirmation and must not send.
 const COMPOSITION_ENTER_GUARD_MS = 30;
-const PLACEHOLDER = 'Ask anything';
+const PLACEHOLDER = '描述你想完成的事…';
 
 type MenuOption = { name: string; value: string; searchText?: string };
-type Picker = { mode: 'sessions' | 'models'; title: string; placeholder: string; options: MenuOption[]; onSelect: (value: string) => void; onMore?: () => void; draft: string };
+type Picker = { mode: 'sessions' | 'models' | 'agents'; title: string; placeholder: string; options: MenuOption[]; onSelect: (value: string) => void; onMore?: () => void; draft: string };
 type DraftImage = { number: number; attachment: ChatAttachmentView };
 type SelectedAgent = AgentView & { continuation?: { executionId: string; runId: string } };
 
@@ -40,6 +41,9 @@ type ChatPaneProps = {
   onSplit: () => void;
   onUnsplit: () => void;
   onOpenSettings: () => void;
+  onOpenTasks: () => void;
+  onOpenAttention: () => void;
+  needsReply: boolean;
   refreshCoders: () => Promise<ChatCoder[]>;
 };
 
@@ -55,13 +59,13 @@ function stateLabel(execution: AgentExecutionView | null) {
   return ({ running: 'Replying', waiting_for_input: 'Waiting for input', completed: 'Completed', failed: 'Failed', cancelled: 'Stopped' } as Record<string, string>)[status ?? ''] || 'New session';
 }
 
-export function ChatPane({ side, primary, split, focused, onFocus, otherSessionId, onSessionChange, onSplit, onUnsplit, onOpenSettings, refreshCoders }: ChatPaneProps) {
+export function ChatPane({ side, primary, split, focused, onFocus, otherSessionId, onSessionChange, onSplit, onUnsplit, onOpenSettings, onOpenTasks, onOpenAttention, needsReply, refreshCoders }: ChatPaneProps) {
   const navigate = useNavigate();
   const locationSearch = useRouterState({ select: (state) => state.location.search as Record<string, unknown> });
   const { applyAppearancePreference } = useTheme();
   const agentQuery = useAgentQuery(workspaceSlug, CHAT_AGENT_ID);
   const agentsQuery = useAgentsQuery();
-  const [selectedId, setSelectedId] = useState<string | null>(() => primary ? (typeof locationSearch.conversation === 'string' ? locationSearch.conversation : readSelectedConversation()) : null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => primary ? (typeof locationSearch.conversation === 'string' ? locationSearch.conversation : locationSearch.agentId && !locationSearch.agentRunId ? null : readSelectedConversation()) : null);
   const [conversationView, setConversationView] = useState<ChatConversationView | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -71,6 +75,8 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   const [cancelling, setCancelling] = useState(false);
   const [notices, setNotices] = useState<TerminalNotice[]>([]);
   const [draft, setDraftState] = useState(() => primary ? readChatDraft(selectedId) ?? '' : '');
+  const liveDraft = useRef(draft);
+  liveDraft.current = draft;
   const [images, setImages] = useState<DraftImage[]>([]);
   const [uploading, setUploading] = useState(0);
   const [picker, setPicker] = useState<Picker | null>(null);
@@ -85,6 +91,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   const appliedResultIdsRef = useRef(new Set<string>());
   const pendingDispatch = useRef<{ signature: string; id: string } | null>(null);
   const imeRef = useRef({ active: false, endedAt: -Infinity });
+  const attachmentInput = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<{ entries: string[]; index: number; draft: string }>({ entries: [], index: -1, draft: '' });
   const nextImageRef = useRef(1);
@@ -136,6 +143,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
     setNotices([]);
     setPicker(null);
     setImages([]);
+    setSelectedAgent(null);
     setDismissedQuestionId(null);
     setLoading(Boolean(id));
     setDraft(primary ? readChatDraft(id) ?? '' : '');
@@ -261,11 +269,18 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
     const children = new Set(agents.flatMap((agent) => agent.collaboration?.subAgentIds ?? []));
     return agents.filter((agent) => !children.has(agent.id));
   }, [agentsQuery.data]);
+  const appliedAgentLink = useRef('');
   const { agentId: continuationAgentId, agentRunId: continuationRunId, agentExecutionId: continuationExecutionId } = locationSearch;
   useEffect(() => {
-    if (!primary || typeof continuationAgentId !== 'string' || typeof continuationRunId !== 'string' || typeof continuationExecutionId !== 'string') return;
+    if (!primary || typeof continuationAgentId !== 'string') { appliedAgentLink.current = ''; return; }
+    const link = JSON.stringify([continuationAgentId, continuationRunId, continuationExecutionId]);
+    if (appliedAgentLink.current === link) return;
     const agent = eligibleAgents.find((item) => item.id === continuationAgentId);
-    if (agent) setSelectedAgent({ ...agent, continuation: { executionId: continuationExecutionId, runId: continuationRunId } });
+    if (!agent) return;
+    appliedAgentLink.current = link;
+    if (typeof continuationRunId === 'string' && typeof continuationExecutionId === 'string') {
+      setSelectedAgent({ ...agent, continuation: { executionId: continuationExecutionId, runId: continuationRunId } });
+    } else if (!continuationRunId && !continuationExecutionId) setSelectedAgent(agent);
   }, [primary, eligibleAgents, continuationAgentId, continuationRunId, continuationExecutionId]);
 
   async function send(text: string) {
@@ -348,7 +363,9 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   }
 
   async function showSessions(cursor?: string) {
+    const generation = generationRef.current;
     const page = await api.chatConversations({ search: searchRef.current || undefined, cursor });
+    if (generation !== generationRef.current) return;
     const items = page.items.filter((item) => item.executionId && (!item.state || item.state === 'active'));
     pageRef.current = { ...page, items };
     openPicker({
@@ -384,9 +401,18 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   }
 
   function openPicker(next: Omit<Picker, 'draft'>) {
-    setPicker((current) => ({ ...next, draft: current?.draft ?? draft }));
+    const previousDraft = liveDraft.current;
+    setPicker((current) => ({ ...next, draft: current?.draft ?? previousDraft }));
     setMenuValue('');
     setDraftState('');
+  }
+
+  function chooseAgent() {
+    openPicker({ mode: 'agents', title: '选择 Agent', placeholder: '搜索名称或专长…',
+      options: eligibleAgents.map((agent) => ({ name: agent.name, value: agent.id, searchText: agent.name + ' ' + (agent.responsibility ?? '') })),
+      onSelect: (id) => setSelectedAgent(eligibleAgents.find((agent) => agent.id === id) ?? null),
+    });
+    editorRef.current?.focus();
   }
 
   function dismissPicker(restoreDraft: boolean) {
@@ -508,7 +534,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
     ...picker.options.filter((option) => (option.searchText ?? option.name).toLowerCase().includes(pickerSearch)),
     ...(picker.onMore && !pickerSearch ? [{ name: 'Load more…', value: '__more__' }] : []),
   ] : [];
-  const menu: { mode: string; title: string; options: MenuOption[] } | null = picker ? { mode: picker.mode, title: pickerOptions.length ? picker.title : '', options: pickerOptions }
+  const menu: { mode: string; title: string; options: MenuOption[] } | null = picker ? { mode: picker.mode, title: picker.title, options: pickerOptions }
     : commandMenu ? { mode: 'commands', title: '', options: commandMenu }
       : mentionMatch ? { mode: 'mentions', title: '', options: eligibleAgents.filter((agent) => agent.name.toLocaleLowerCase().includes(mentionMatch[1].toLocaleLowerCase())).map((agent) => ({ name: `@${agent.name}`, value: agent.id })) }
         : pendingQuestion && questionOptions.length && !busy && dismissedQuestionId !== pendingQuestion.id ? { mode: 'question', title: 'Select Answer', options: questionOptions }
@@ -519,7 +545,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   function chooseMenuOption(option: MenuOption) {
     if (!menu) return;
     if (picker) {
-      dismissPicker(picker.mode === 'models');
+      dismissPicker(true);
       if (option.value === '__more__') picker.onMore?.();
       else picker.onSelect(option.value);
       return;
@@ -547,6 +573,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   }
 
   async function pasteImages(files: File[]) {
+    const generation = generationRef.current;
     setUploading((count) => count + files.length);
     await Promise.all(files.map(async (file, index) => {
       try {
@@ -554,11 +581,12 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
           fileName: file.name || `pasted-${Date.now()}-${index + 1}.${(file.type.split('/')[1] ?? 'png').replace(/[^a-z0-9]/g, '')}`,
           conversationId: selectedId,
         });
+        if (generation !== generationRef.current) return;
         const number = nextImageRef.current++;
         setImages((current) => [...current, { number, attachment }]);
         setDraftState((current) => current + imageLabel(number));
       } catch (error) {
-        print(`Paste failed: ${errorText(error)}`, 'error');
+        if (generation === generationRef.current) print(`Paste failed: ${errorText(error)}`, 'error');
       } finally {
         setUploading((count) => Math.max(0, count - 1));
       }
@@ -658,104 +686,143 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   const visibleImages = images.filter((image) => draft.includes(imageLabel(image.number)));
   const queued = execution?.queuedMessages ?? [];
   const showWelcome = !split && !selectedId && !execution && !busy && !notices.length;
+  const recentSessions = useQuery({ queryKey: [...chatConversationsQueryKey, 'recent'], queryFn: () => api.chatConversations(), enabled: showWelcome && !picker });
+  const resume = recentSessions.data?.items.filter((session) => session.executionId && session.title?.trim() && (!session.state || session.state === 'active')).slice(0, 2) ?? [];
   const placeholder = picker?.placeholder ?? (pendingQuestion ? 'Answer question…' : PLACEHOLDER);
 
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- clicking anywhere in a pane focuses it, as in the CLI; keyboard users switch with F6
     <section aria-label={`${side} chat`} className="wl-chat-pane flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden" onMouseDown={(event) => { if (event.button === 0) onFocus(); }}>
-      {split ? (
-        <p className={cn('shrink-0 truncate', focused ? 'font-bold text-[var(--term-accent)]' : 'text-[var(--term-muted)]')}>
-          {focused ? '› ' : '  '}{side} · {selectedId || 'New session'}
-        </p>
-      ) : null}
-      <Conversation scrollToBottomKey={scrollKey} scrollToEndLabel="Scroll to end" className="px-0">
-        <ConversationContent className="gap-[1lh] py-0">
-          {showWelcome ? (
-            <div role="img" aria-label="WorkLite" className="wl-conversation-desk">
-              <img src="/illustrations/conversation-desk.webp" alt="" className="wl-illustration" />
-              <span aria-hidden="true">WorkLite</span>
-            </div>
-          ) : null}
-          {loading ? <p className="text-[var(--term-muted)]">Loading session…</p> : null}
-          <TerminalTranscript execution={execution} notices={notices} receipts={currentView?.pendingReceipts ?? NO_RECEIPTS} streamingReplyId={running ? execution?.streamingReplyId : undefined} />
-          {pendingQuestion && !questionShown ? (
-            <div className="flex min-w-0"><span className="w-[2ch] shrink-0 text-[var(--term-accent)]">•</span><StreamingMarkdown content={pendingQuestion.question} className="wl-term-md min-w-0 flex-1 text-[inherit]" /></div>
-          ) : null}
-          {execution?.status === 'failed' ? <p className="text-[var(--term-error)]">Error: {execution.error || 'Chat could not complete this turn.'} Run /retry to try again.</p> : null}
-          {observing && stream.state === 'reconnecting' ? <p className="text-[var(--term-muted)]">Reconnecting… ({stream.attempt}/{stream.maxAttempts})</p> : null}
-          {observing && (stream.state === 'failed' || stream.state === 'cancelled') ? <p className="text-[var(--term-error)]">Connection lost. Run /retry to reconnect.</p> : null}
-          {showThinking ? <SpinnerStatus text={execution?.streamingReplyId ? 'Replying…' : 'Thinking…'} /> : null}
-        </ConversationContent>
-      </Conversation>
-      {menu && (menu.title || menu.options.length) ? (
-        <div id={`chat-menu-${side}`} role="listbox" aria-label={menu.title || 'Commands'} className="shrink-0">
-          {menu.title ? <p className="font-bold text-[var(--term-accent)]">{menu.title}</p> : null}
-          <MenuList options={menu.options} index={menuIndex} onHover={setMenuValue} onChoose={chooseMenuOption} />
+      <header className="wl-pane-bar">
+        <span className="wl-pane-title">{currentView?.conversation.title || '工作台'}</span>
+        <div className="wl-pane-tools">
+          {needsReply ? <button type="button" className="wl-attention" onClick={onOpenAttention}><MessageCircleReply />待我答复</button> : null}
+          <button type="button" title="后台任务" aria-label="后台任务" onClick={onOpenTasks}><Activity /></button>
+          <button type="button" title="继续会话" aria-label="继续会话" onClick={() => { void runLine('/sessions'); editorRef.current?.focus(); }}><History /></button>
+          <button type="button" title="新对话" aria-label="新对话" disabled={!selectedId && !notices.length && !picker} onClick={() => { selectConversation(null); editorRef.current?.focus(); }}><Plus /></button>
+          <button type="button" title={split ? '收起分屏' : '打开分屏'} aria-label={split ? '收起分屏' : '打开分屏'} onClick={split ? onUnsplit : onSplit}>{split ? <Minimize2 /> : <SquareSplitVertical />}</button>
+          <button type="button" title="对话设置" aria-label="对话设置" onClick={onOpenSettings}><SlidersHorizontal /></button>
         </div>
-      ) : null}
-      {queued.length ? (
-        <div aria-label="Queue" className="flex max-h-[6lh] shrink-0 flex-col">
-          <p className="shrink-0 text-[var(--term-muted)]">Queue</p>
-          <ul className="min-h-0 overflow-y-auto text-[var(--term-muted)]">
-            {queued.map((entry) => <li key={entry.id} className="whitespace-pre-wrap break-words">[queued] {entry.message}</li>)}
-          </ul>
-        </div>
-      ) : null}
-      {visibleImages.length || uploading ? (
-        <div className="flex shrink-0 gap-[1ch] overflow-x-auto px-[1ch]">
-          {visibleImages.map((image) => <img key={image.number} src={image.attachment.url} alt={imageLabel(image.number)} title={imageLabel(image.number)} className="h-[6lh] max-w-[24ch] object-contain" />)}
-          {uploading ? <p className="text-[var(--term-muted)]">Uploading image…</p> : null}
-        </div>
-      ) : null}
-      <div className="wl-chat-composer mt-2 flex shrink-0 items-center gap-2 rounded-xl border border-input bg-surface-raised px-3 py-2">
-        <span aria-hidden="true" className="w-[2ch] shrink-0 font-bold text-[var(--term-accent)]">›</span>
-        {selectedAgent ? <span className="max-w-[40%] truncate text-[var(--term-accent)]">@{selectedAgent.name}{selectedAgent.continuation ? ' · continue' : ''}</span> : null}
-        <label htmlFor={`chat-input-${side}`} className="sr-only">Message</label>
-        <textarea
-          ref={editorRef}
-          id={`chat-input-${side}`}
-          name="chat-message"
-          rows={1}
-          autoComplete="off"
-          spellCheck={false}
-          value={draft}
-          placeholder={placeholder}
-          role="combobox"
-          aria-expanded={Boolean(menu)}
-          aria-controls={`chat-menu-${side}`}
-          onChange={(event) => { setDraft(event.target.value); historyRef.current.index = -1; }}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          onFocus={onFocus}
-          onCompositionStart={() => { imeRef.current.active = true; }}
-          onCompositionEnd={(event) => { imeRef.current = { active: false, endedAt: event.timeStamp }; }}
-          className="min-w-0 flex-1 resize-none border-0 bg-transparent p-0 font-[inherit] text-[length:inherit] leading-[inherit] text-[var(--term-text)] caret-[var(--term-accent)] outline-none placeholder:text-[var(--term-muted)]"
-        />
-        {!menu ? (
-          <button type="button" aria-label="Send message" disabled={Boolean(uploading) || (!draft.trim() && !selectedAgent)}
-            onClick={() => { submitLine(draft); editorRef.current?.focus(); }}
-            className="wl-press grid size-9 shrink-0 place-items-center rounded-full bg-brand text-brand-foreground disabled:bg-surface-subtle disabled:text-muted-foreground">
-            <ArrowUp className="size-4" aria-hidden="true" />
-          </button>
+      </header>
+      <div className="wl-chat-stage" data-welcome={showWelcome}>
+        {split ? (
+          <p className={cn('shrink-0 truncate', focused ? 'font-bold text-[var(--term-accent)]' : 'text-[var(--term-muted)]')}>
+            {focused ? '› ' : '  '}{side} · {selectedId || 'New session'}
+          </p>
         ) : null}
+        {showWelcome ? (
+          <div className="wl-studio-cover" onPointerMove={(event) => {
+            if (event.pointerType !== 'mouse') return;
+            const node = event.currentTarget;
+            const box = node.getBoundingClientRect();
+            node.style.setProperty('--studio-x', ((event.clientX - box.left) / box.width - .5) * 1.5 + '%');
+            node.style.setProperty('--studio-y', ((event.clientY - box.top) / box.height - .5) * 2 + '%');
+          }}>
+            <img src="/illustrations/studio-light.webp" alt="" fetchPriority="high" />
+            <h1>今天想<br />推进什么？</h1>
+          </div>
+        ) : <Conversation scrollToBottomKey={scrollKey} scrollToEndLabel="Scroll to end" className="px-0">
+          <ConversationContent className="gap-[1lh] py-0">
+            {loading ? <p className="text-[var(--term-muted)]">Loading session…</p> : null}
+            <TerminalTranscript execution={execution} notices={notices} receipts={currentView?.pendingReceipts ?? NO_RECEIPTS} streamingReplyId={running ? execution?.streamingReplyId : undefined} />
+            {pendingQuestion && !questionShown ? (
+              <div className="flex min-w-0"><span className="w-[2ch] shrink-0 text-[var(--term-accent)]">•</span><StreamingMarkdown content={pendingQuestion.question} className="wl-term-md min-w-0 flex-1 text-[inherit]" /></div>
+            ) : null}
+            {execution?.status === 'failed' ? <p className="text-[var(--term-error)]">Error: {execution.error || 'Chat could not complete this turn.'} Run /retry to try again.</p> : null}
+            {observing && stream.state === 'reconnecting' ? <p className="text-[var(--term-muted)]">Reconnecting… ({stream.attempt}/{stream.maxAttempts})</p> : null}
+            {observing && (stream.state === 'failed' || stream.state === 'cancelled') ? <p className="text-[var(--term-error)]">Connection lost. Run /retry to reconnect.</p> : null}
+            {showThinking ? <SpinnerStatus text={execution?.streamingReplyId ? 'Replying…' : 'Thinking…'} /> : null}
+          </ConversationContent>
+        </Conversation>}
+        {menu && (menu.title || menu.options.length) ? (
+          <div id={`chat-menu-${side}`} role="listbox" aria-label={menu.title || 'Commands'} className="shrink-0">
+            {menu.title ? <p className="font-bold text-[var(--term-accent)]">{menu.title}</p> : null}
+            {picker && !menu.options.length ? <p role="status" className="px-2 py-1 text-sm text-muted-foreground">{draft ? '没有匹配项' : picker.mode === 'agents' ? '还没有可委派的 Agent' : '没有可选项'}</p> : null}
+            <MenuList idPrefix={'chat-option-' + side} options={menu.options} index={menuIndex} onHover={setMenuValue} onChoose={chooseMenuOption} />
+          </div>
+        ) : null}
+        {queued.length ? (
+          <div aria-label="Queue" className="flex max-h-[6lh] shrink-0 flex-col">
+            <p className="shrink-0 text-[var(--term-muted)]">Queue</p>
+            <ul className="min-h-0 overflow-y-auto text-[var(--term-muted)]">
+              {queued.map((entry) => <li key={entry.id} className="whitespace-pre-wrap break-words">[queued] {entry.message}</li>)}
+            </ul>
+          </div>
+        ) : null}
+        {visibleImages.length || uploading ? (
+          <div className="flex shrink-0 gap-[1ch] overflow-x-auto px-[1ch]">
+            {visibleImages.map((image) => <img key={image.number} src={image.attachment.url} alt={imageLabel(image.number)} title={imageLabel(image.number)} className="h-[6lh] max-w-[24ch] object-contain" />)}
+            {uploading ? <p className="text-[var(--term-muted)]">Uploading image…</p> : null}
+          </div>
+        ) : null}
+        <div className="wl-chat-composer">
+          <div className="flex min-w-0 items-center gap-2">
+            {selectedAgent ? <button type="button" className="wl-recipient" aria-label={'移除 ' + selectedAgent.name} onClick={() => { setSelectedAgent(null); editorRef.current?.focus(); }}>@{selectedAgent.name}{selectedAgent.continuation ? ' · continue' : ''}<X size={12} /></button> : null}
+            <label htmlFor={`chat-input-${side}`} className="sr-only">Message</label>
+            <textarea
+              ref={editorRef}
+              id={`chat-input-${side}`}
+              name="chat-message"
+              rows={1}
+              autoComplete="off"
+              spellCheck={false}
+              value={draft}
+              placeholder={placeholder}
+              role="combobox"
+              aria-expanded={Boolean(menu)}
+              aria-controls={menu ? 'chat-menu-' + side : undefined}
+              aria-activedescendant={menuOption ? 'chat-option-' + side + '-' + menuIndex : undefined}
+              onChange={(event) => { setDraft(event.target.value); historyRef.current.index = -1; }}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              onFocus={onFocus}
+              onCompositionStart={() => { imeRef.current.active = true; }}
+              onCompositionEnd={(event) => { imeRef.current = { active: false, endedAt: event.timeStamp }; }}
+              className="min-w-0 flex-1 resize-none border-0 bg-transparent p-0 font-[inherit] text-[length:inherit] leading-[inherit] text-[var(--term-text)] caret-[var(--term-accent)] outline-none placeholder:text-[var(--term-muted)]"
+            />
+            {!menu ? (
+              <button type="button" aria-label="Send message" disabled={Boolean(uploading) || (!draft.trim() && !selectedAgent)}
+                onClick={() => { submitLine(draft); editorRef.current?.focus(); }}
+                className="wl-press grid size-9 shrink-0 place-items-center rounded-full bg-brand text-brand-foreground disabled:bg-surface-subtle disabled:text-muted-foreground">
+                <ArrowUp className="size-4" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+          <div className="wl-compose-tools">
+            {picker ? <button type="button" onClick={() => { dismissPicker(true); editorRef.current?.focus(); }}><X />返回输入</button> : <>
+              {!pendingQuestion ? <button type="button" onClick={chooseAgent}><AtSign />选择 Agent</button> : null}
+              <button type="button" onClick={() => attachmentInput.current?.click()} disabled={Boolean(uploading)}><ImagePlus />添加图片</button>
+              <input type="file" ref={attachmentInput} hidden multiple accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => {
+                const files = Array.from(event.target.files ?? []); event.target.value = '';
+                void pasteImages(files); editorRef.current?.focus();
+              }} />
+            </>}
+          </div>
+        </div>
+        {showWelcome && !picker && resume.length > 0 ? <section className="wl-resume-strip" aria-label="最近会话">
+          <h2>接着做</h2>
+          <div>{resume.map((session) => <button type="button" key={session.id} onClick={() => selectConversation(session.id)}>
+            <History aria-hidden="true" /><span>{session.title}</span><span aria-hidden="true">↗</span>
+          </button>)}</div>
+        </section> : null}
+        <details className="wl-chat-footnote"><summary>模型与用量</summary><p>{modelInfo} · {chatTokenText(execution?.usage)}</p></details>
       </div>
-      <p className="mt-2 shrink-0 px-[1ch] font-mono text-[11px] text-[var(--term-muted)]">{modelInfo} · {chatTokenText(execution?.usage)}</p>
     </section>
   );
 }
 
-function MenuList({ options, index, onHover, onChoose }: { options: MenuOption[]; index: number; onHover: (value: string) => void; onChoose: (option: MenuOption) => void }) {
+function MenuList({ idPrefix, options, index, onHover, onChoose }: { idPrefix: string; options: MenuOption[]; index: number; onHover: (value: string) => void; onChoose: (option: MenuOption) => void }) {
   const listRef = useRef<HTMLUListElement>(null);
   useEffect(() => { listRef.current?.children[index]?.scrollIntoView({ block: 'nearest' }); }, [index]);
   return (
     <ul ref={listRef} className="max-h-[7lh] overflow-y-auto rounded-lg border border-border bg-surface-raised p-1 shadow-sm">
       {options.map((option, i) => (
-        <li key={option.value} role="option" aria-selected={i === index}
-          className={cn('cursor-pointer truncate whitespace-pre rounded-md px-2 py-1', i === index ? 'bg-brand-subtle font-semibold text-[var(--term-accent)]' : 'text-[var(--term-text)]')}
+        <li key={option.value} role="presentation"><button type="button" role="option" id={idPrefix + '-' + i} tabIndex={-1} aria-selected={i === index}
+          className={cn('block w-full cursor-pointer truncate whitespace-pre rounded-md px-2 py-1 text-left', i === index ? 'bg-brand-subtle font-semibold text-[var(--term-accent)]' : 'text-[var(--term-text)]')}
           onMouseEnter={() => onHover(option.value)}
-          onMouseDown={(event) => { event.preventDefault(); onChoose(option); }}>
+          onMouseDown={(event) => event.preventDefault()} onClick={() => onChoose(option)}>
           {option.name}
-        </li>
+        </button></li>
       ))}
     </ul>
   );

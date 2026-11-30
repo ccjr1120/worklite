@@ -112,28 +112,29 @@ function Sidebar({
 
   return (
     <aside className={cn('wl-navigation flex h-full shrink-0 flex-col border-r border-border transition-[width] duration-[280ms] ease-[var(--ease-out)]', collapsed ? 'w-14' : 'w-[240px]')}>
-      {onToggleCollapsed ? (
-        <div className={cn('flex h-14 shrink-0 items-center border-b border-border px-2', collapsed ? 'justify-center px-1.5' : 'justify-between pl-3')}>
-          {!collapsed ? <span className="text-[11px] font-medium text-muted-foreground">{t('nav.title')}</span> : null}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-compact"
-                onClick={onToggleCollapsed}
-                aria-label={t(collapsed ? 'expandNavigation' : 'collapseNavigation')}
-                aria-expanded={!collapsed}
-                aria-controls="workspace-sidebar-navigation"
-                className="text-muted-foreground hover:text-foreground"
-              >
-                {collapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="right">{t(collapsed ? 'expandNavigation' : 'collapseNavigation')}</TooltipContent>
-          </Tooltip>
-        </div>
-      ) : null}
+      <div className={cn('shrink-0 border-b border-border p-2', collapsed && 'px-1.5')}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={reloadPage}
+              aria-label={`${t('reload')} · ${APP_VERSION_LABEL}`}
+              className={cn(
+                'wl-press flex w-full items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-surface-subtle',
+                collapsed && 'flex-col justify-center gap-1 px-0',
+                focusRingInset,
+              )}
+            >
+              <WorkLiteMark className="size-9 shrink-0" />
+              {!collapsed ? <span className="text-base font-semibold tracking-tight">WorkLite</span> : null}
+              <span className={cn('font-mono text-muted-foreground', collapsed ? 'text-[10px] leading-none' : 'ml-auto truncate text-[11px]')}>
+                {APP_VERSION_LABEL}
+              </span>
+            </button>
+          </TooltipTrigger>
+          {collapsed ? <TooltipContent side="right">{t('reload')}</TooltipContent> : null}
+        </Tooltip>
+      </div>
       <nav id="workspace-sidebar-navigation" ref={navRef} className="relative flex-1 overflow-y-auto px-2 pb-3 pt-3" aria-label={t('nav.title')}>
         {pill ? (
           <span
@@ -164,31 +165,28 @@ function Sidebar({
           ))}
         </div>
       </nav>
-      {/* The footer carries the brand mark and build version as one reload control, so the
-          identity is visible without a separate header row. */}
-      <div className={cn('shrink-0 border-t border-border p-2', collapsed && 'px-1.5')}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={reloadPage}
-              aria-label={`${t('reload')} · ${APP_VERSION_LABEL}`}
-              className={cn(
-                'wl-press flex w-full items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-surface-subtle',
-                collapsed && 'flex-col justify-center gap-1 px-0',
-                focusRingInset,
-              )}
-            >
-              <WorkLiteMark className="size-9 shrink-0" />
-              {!collapsed ? <span className="text-base font-semibold tracking-tight">WorkLite</span> : null}
-              <span className={cn('font-mono text-muted-foreground', collapsed ? 'text-[10px] leading-none' : 'ml-auto truncate text-[11px]')}>
-                {APP_VERSION_LABEL}
-              </span>
-            </button>
-          </TooltipTrigger>
-          {collapsed ? <TooltipContent side="right">{t('reload')}</TooltipContent> : null}
-        </Tooltip>
-      </div>
+      {onToggleCollapsed ? (
+        <div className={cn('flex h-14 shrink-0 items-center border-t border-torder px-2', collapsed ? 'justify-center px-1.5' : 'justify-between pl-3')}>
+          {!collapsed ? <span className="text-[11px] font-medium text-muted-foreground">{t('nav.title')}</span> : null}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-compact"
+                onClick={onToggleCollapsed}
+                aria-label={t(collapsed ? 'expandNavigation' : 'collapseNavigation')}
+                aria-expanded={!collapsed}
+                aria-controls="workspace-sidebar-navigation"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                {collapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{t(collapsed ? 'expandNavigation' : 'collapseNavigation')}</TooltipContent>
+          </Tooltip>
+        </div>
+      ) : null}
     </aside>
   );
 }

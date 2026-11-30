@@ -44,13 +44,6 @@ export function agentStateText(agent: Pick<ChatCoder, 'status'> & Partial<Pick<C
   return detail ? `${status} · ${detail}` : status;
 }
 
-export function agentMetrics(agent: Pick<ChatCoder, 'model' | 'totalTokens'> | undefined) {
-  const model = agent?.model?.trim() ?? '';
-  return [model && `Model ${model}`,
-    Number.isSafeInteger(agent?.totalTokens) && agent!.totalTokens! >= 0 ? `Token ${agent!.totalTokens!.toLocaleString('en-US')}` : '',
-  ].filter(Boolean);
-}
-
 export function completedAgents(agents: ChatCoder[]) {
   const completionTime = (agent: ChatCoder) => Date.parse(agent.updatedAt) || 0;
   return agents.filter((agent) => terminalStatuses.has(agent.status)).reverse()

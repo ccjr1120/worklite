@@ -81,16 +81,17 @@ const type = (text: string, side?: string) => fireEvent.change(input(side), { ta
 const press = (key: string, options: Partial<KeyboardEventInit> = {}, side?: string) => fireEvent.keyDown(input(side), { key, ...options });
 const enter = (text: string, side?: string) => { type(text, side); press('Enter', {}, side); };
 
-describe('CLI layout', () => {
-  it('shows the CLI chrome: banner, › input box and the model · runtime · token footer', async () => {
+describe('work surface', () => {
+  it('opens on the composer with recent work and model details on demand', async () => {
     mount();
     expect(await screen.findByText('model OpenAI/gpt-5 · Runtime native · Chat tokens 0 (in 0 · out 0)')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'WorkLite' })).toBeInTheDocument();
-    expect(input()).toHaveAttribute('placeholder', 'Ask anything');
-    expect(screen.queryByRole('complementary', { name: '会话' })).toBeNull();
+    expect(screen.getByRole('heading', { name: /今天想.*推进什么/ })).toBeInTheDocument();
+    expect(input()).toHaveAttribute('placeholder', '描述你想完成的事…');
+    fireEvent.click(await screen.findByRole('button', { name: 'Earlier work' }));
+    expect(navigate).toHaveBeenCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_1' } });
   });
 
-  it('lists running and completed workspace tasks in the sidebar, with the selected task’s activity', async () => {
+  it('opens task progress and fetches detailed activity only after selection', async () => {
     vi.mocked(api.chatCoders).mockResolvedValue({ items: [
       coder({ progress: 'Reading auth.ts', model: 'gpt-5', totalTokens: 1200 }),
       coder({ id: 'run_2', name: 'reviewer', task: 'Review', status: 'failed', error: 'Timed out', updatedAt: '2026-11-10T01:00:00Z' }),
@@ -98,24 +99,28 @@ describe('CLI layout', () => {
     ] });
     vi.mocked(api.agentRun).mockResolvedValue({ run: { status: 'running', output: '', error: null, activities: [{ id: 'a1', kind: 'tool', toolName: 'Read', summary: 'src/auth.ts', status: 'completed' }] }, invocations: [], artifacts: [] } as never);
     mount();
-    const sidebar = await screen.findByRole('complementary', { name: 'Running Task' });
+    expect(api.agentRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '后台任务' }));
+    const sidebar = await screen.findByRole('dialog', { name: '后台任务' });
+    fireEvent.click(await within(sidebar).findByRole('button', { name: /coder: Fix login/ }));
     expect(within(sidebar).getByText('coder: Fix login')).toBeInTheDocument();
-    expect(within(sidebar).getByText('Reading auth.ts')).toBeInTheDocument();
-    expect(within(sidebar).getByText(/^Worked for /)).toBeInTheDocument();
-    const completed = within(sidebar).getByRole('region', { name: 'Completed Tasks' });
-    expect(completed).toHaveTextContent('✗ reviewer: Review · Timed out');
-    expect(completed).toHaveTextContent('✓ writer: Docs');
+    expect(within(sidebar).getAllByText('Reading auth.ts')[0]).toBeInTheDocument();
+    expect(within(sidebar).getByText(/^已用时 /)).toBeInTheDocument();
+    const completed = within(sidebar).getByRole('region', { name: '最近结束' });
+    expect(completed).toHaveTextContent('Timed out');
+    expect(completed).toHaveTextContent('writer: Docs');
     expect(await within(sidebar).findByText('● Read · Completed')).toBeInTheDocument();
     expect(within(sidebar).getByText('src/auth.ts')).toBeInTheDocument();
   });
 
-  it('hides the sidebar in a narrow window, as the CLI does under 100 columns', async () => {
+  it('returns to the conversation that needs a reply from a narrow window', async () => {
     width = 600;
-    vi.mocked(api.chatCoders).mockResolvedValue({ items: [coder()] });
+    vi.mocked(api.chatCoders).mockResolvedValue({ items: [coder({ status: 'waiting_for_input' })] });
     mount();
     await screen.findByText(/Chat tokens/);
     await waitFor(() => expect(api.chatCoders).toHaveBeenCalled());
-    expect(screen.queryByRole('complementary', { name: 'Running Task' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: '待我答复' }));
+    expect(navigate).toHaveBeenCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_1' } });
   });
 });
 
@@ -240,6 +245,34 @@ describe('commands', () => {
 });
 
 describe('messages', () => {
+  it('keeps an unfinished request when selecting an Agent by responsibility', async () => {
+    vi.mocked(api.agents).mockResolvedValue([{ id: 'author', name: 'Writer', kind: 'custom', responsibility: '撰写报告' }] as AgentView[]);
+    mount();
+    await screen.findByText(/Chat tokens/);
+    type('整理调研结果');
+    fireEvent.click(screen.getByRole('button', { name: '选择 Agent' }));
+    type('报告');
+    fireEvent.click(await screen.findByRole('option', { name: 'Writer' }));
+    expect(input()).toHaveValue('整理调研结果');
+    expect(screen.getByRole('button', { name: '移除 Writer' })).toBeInTheDocument();
+    expect(api.chatConversation).not.toHaveBeenCalled();
+  });
+
+  it('starts a fresh addressed draft from the Agent directory', async () => {
+    localStorage.setItem('worklite.chat.selected', 'old');
+    search.agentId = 'author';
+    vi.mocked(api.agents).mockResolvedValue([{ id: 'author', name: 'Writer', kind: 'custom' }] as AgentView[]);
+    mount();
+    expect(await screen.findByRole('button', { name: '移除 Writer' })).toBeInTheDocument();
+    expect(api.chatConversation).not.toHaveBeenCalledWith('old');
+    const dispatch = vi.spyOn(api, 'dispatchChat').mockResolvedValue({ reference: { kind: 'conversation', executionId: 'new' } } as never);
+    vi.spyOn(api, 'agentExecution').mockResolvedValue(execution({ id: 'new' }));
+    enter('拟定提纲');
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      executionId: null, message: expect.stringMatching(/^\[@Writer\]\(\/agents\/author\?runId=air_[^)]+\) 拟定提纲$/),
+    })));
+  });
+
   it.each(['keyboard', 'button'])('sends a new session message via %s and keeps input history', async (source) => {
     const dispatch = vi.spyOn(api, 'dispatchChat').mockResolvedValue({ reference: { kind: 'conversation', executionId: 'cnv_new' } } as never);
     vi.spyOn(api, 'agentExecution').mockResolvedValue(execution({ id: 'cnv_new', status: 'running', messages: [{ id: 'u', role: 'user', content: 'hello', createdAt }] }));
@@ -252,7 +285,7 @@ describe('messages', () => {
     else press('Enter');
     await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ message: 'hello', executionId: null, target: { kind: 'conversation' } })));
     expect(await screen.findByText('Thinking…', { exact: false })).toBeInTheDocument();
-    expect(screen.queryByRole('img', { name: 'WorkLite' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /今天想.*推进什么/ })).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_new' } });
     press('ArrowUp');
     expect(input()).toHaveValue('hello');
@@ -330,7 +363,7 @@ describe('split panes', () => {
     const lower = await screen.findByRole('region', { name: 'Lower chat' });
     expect(screen.getByText('› Lower · New session')).toBeInTheDocument();
     expect(screen.getByText('Upper · cnv_1')).toBeInTheDocument();
-    expect(screen.queryByRole('img', { name: 'WorkLite' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /今天想.*推进什么/ })).toBeNull();
     enter('/resume cnv_1', 'Lower');
     expect(await within(lower).findByText('Error: This session is already open in the other chat pane.')).toBeInTheDocument();
     enter('/unsplit', 'Lower');

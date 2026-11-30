@@ -5,7 +5,7 @@ import { useAgentsQuery } from '@/api/queries';
 import { Route } from '@/routes/agents/index';
 vi.mock('@/api/queries', () => ({ useAgentsQuery: vi.fn() }));
 vi.mock('@/components/workspace/workspace-chrome', () => ({ WorkspaceChrome: ({ actions }: { actions: React.ReactNode }) => <div>{actions}</div> }));
-vi.mock('@tanstack/react-router', () => ({ createFileRoute: () => (options: { component: unknown }) => ({ options }), Link: ({ to, params, children, ...props }: { to: string; params: { agentId: string }; children: React.ReactNode }) => <a href={to.replace('$agentId', params.agentId)} {...props}>{children}</a> }));
+vi.mock('@tanstack/react-router', () => ({ createFileRoute: () => (options: { component: unknown }) => ({ options }), Link: ({ to, params, search, children, ...props }: { to: string; params?: { agentId: string }; search?: Record<string, string>; children: React.ReactNode }) => <a href={to.replace('$agentId', params?.agentId ?? '') + (search ? '?' + new URLSearchParams(search) : '')} {...props}>{children}</a> }));
 afterEach(cleanup);
 describe('unified Agents page', () => {
   it('shows only top-level Agents and never exposes children through search', () => {
@@ -18,6 +18,7 @@ describe('unified Agents page', () => {
     const Component = Route.options.component as React.ComponentType;
     render(<Component />);
     expect(screen.getByRole('link', { name: 'Project Agent' })).toHaveAttribute('href', '/agents/lead');
+    expect(screen.getByRole('link', { name: '委派给 Project Agent' })).toHaveAttribute('href', '/chat?view=conversation&agentId=lead');
     expect(screen.queryByRole('link', { name: 'Implementer' })).not.toBeInTheDocument();
     expect(screen.queryByText('实现代码与测试')).not.toBeInTheDocument();
     expect(screen.getByText('协调项目任务')).toBeInTheDocument();
