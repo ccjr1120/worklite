@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { lstat, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { SubscriptionAccount } from '@worklite/contracts';
 import { jsonObject, openSubscriptionCli, type JsonObject, SubscriptionCliError } from './rpc.ts';
 
 export const AGY_DATA_DIR = 'antigravity-acp';
+const execFileAsync = promisify(execFile);
 
 export function cliEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TMPDIR|TEMP|TMP|LANG|LC_.*|.*_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR))$/i.test(name)));
@@ -103,6 +105,46 @@ export function agyModels(session: JsonObject): string[] {
   return [...new Set(models)];
 }
 
+export async function readAgyQuotas(profile: string): Promise<SubscriptionAccount['quota']> {
+  const appData = join(profile, AGY_DATA_DIR);
+  const credentials = await lstat(join(appData, 'antigravity-oauth-token')).catch(() => undefined);
+  if (!credentials?.isFile()) return [];
+  const executable = await agyExecutable();
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-agy-usage-'));
+  try {
+    // The standalone usage command resolves its data beneath its home directory.
+    const gemini = join(directory, '.gemini');
+    await mkdir(gemini, { mode: 0o700 });
+    await symlink(appData, join(gemini, 'antigravity-cli'), 'junction');
+    const usage = execFileAsync(executable, [
+      '-p', '/usage', '--output-format', 'json', '--print-timeout', '8s', '--sandbox', '--log-file', join(directory, 'usage.log'),
+    ], {
+      cwd: directory, timeout: 10_000, maxBuffer: 256_000, killSignal: 'SIGKILL',
+      env: { ...agyEnvironment(gemini), HOME: directory, USERPROFILE: directory, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+    });
+    usage.child.stdin?.end();
+    const { stdout } = await usage;
+    const result = jsonObject(JSON.parse(stdout));
+    const command = jsonObject(result.command);
+    const groups = jsonObject(command.data).groups;
+    if (result.status !== 'SUCCESS' || result.num_turns !== 0 || result.conversation_id !== '' ||
+      command.name !== 'usage' || !Array.isArray(groups)) return [];
+    return groups.flatMap((group) => {
+      const { name, buckets } = jsonObject(group);
+      if (typeof name !== 'string' || !name || !Array.isArray(buckets)) return [];
+      return buckets.flatMap((bucket) => {
+        const { window, remaining_fraction: remaining, reset_time: resetTime } = jsonObject(bucket);
+        if (typeof window !== 'string' || !window || typeof remaining !== 'number' || !Number.isFinite(remaining)) return [];
+        const reset = typeof resetTime === 'string' ? Date.parse(resetTime) : NaN;
+        return [{ name: `${name} · ${window}`, remaining: Math.min(100, Math.max(0, remaining * 100)),
+          ...(Number.isFinite(reset) && reset > 0 ? { resetsAt: new Date(reset).toISOString() } : {}) }];
+      });
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 export function codexQuotas(data: unknown): SubscriptionAccount['quota'] {
   const windows = jsonObject(data);
   return [windows.primary, windows.secondary].map(jsonObject).flatMap(({ usedPercent, windowDurationMins, resetsAt }) => {
@@ -111,4 +153,20 @@ export function codexQuotas(data: unknown): SubscriptionAccount['quota'] {
     const reset = typeof resetsAt === 'number' ? new Date(resetsAt * 1000) : undefined;
     return [{ name, remaining: Math.max(0, Math.min(100, 100 - usedPercent)), ...(!reset || Number.isNaN(reset.getTime()) ? {} : { resetsAt: reset.toISOString() }) }];
   });
+}
+
+export function codexResetCredits(data: unknown): SubscriptionAccount['resetCredits'] {
+  const { availableCount, credits } = jsonObject(data);
+  if (typeof availableCount !== 'number' || !Number.isSafeInteger(availableCount) || availableCount < 0) return undefined;
+  if (availableCount === 0 || !Array.isArray(credits)) return { availableCount };
+  const now = Date.now();
+  let nextExpiry = Infinity;
+  for (const credit of credits) {
+    const { status, expiresAt } = jsonObject(credit);
+    if (status !== 'available' || typeof expiresAt !== 'number') continue;
+    const timestamp = expiresAt * 1000;
+    if (timestamp > now && timestamp < nextExpiry) nextExpiry = timestamp;
+  }
+  const date = new Date(nextExpiry);
+  return { availableCount, nextExpiresAt: Number.isFinite(date.getTime()) ? date.toISOString() : undefined };
 }

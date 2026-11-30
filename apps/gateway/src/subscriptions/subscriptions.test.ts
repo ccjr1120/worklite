@@ -14,6 +14,7 @@ const directory = mkdtempSync(join(tmpdir(), 'worklite-cli-gateway-test-'));
 const home = join(directory, 'home');
 const fixture = fileURLToPath(new URL('./fixtures/subscription-cli.mjs', import.meta.url));
 const prefix = '/worklite/subscriptions';
+const resetCredits = { availableCount: 3, nextExpiresAt: '2030-01-01T00:00:00.000Z' };
 let codexId: string;
 let agyId: string;
 
@@ -82,8 +83,9 @@ it('connects the two official CLIs through isolated native sign-ins and lists th
 
   const accounts = await (await app.request(`${prefix}/accounts`)).json() as SubscriptionAccount[];
   expect(accounts).toEqual(expect.arrayContaining([
-    { id: codex.id, provider: 'codex', label: 'codex@example.invalid', enabled: true, quota: [{ name: '5h', remaining: 86 }] },
-    { id: agy.id, provider: 'antigravity', label: 'agy@example.invalid', enabled: true, quota: [] },
+    { id: codex.id, provider: 'codex', label: 'codex@example.invalid', enabled: true, quota: [{ name: '5h', remaining: 86 }], resetCredits },
+    { id: agy.id, provider: 'antigravity', label: 'agy@example.invalid', enabled: true,
+      quota: [{ name: 'Gemini Models · weekly', remaining: 72, resetsAt: '2030-01-01T00:00:00.000Z' }] },
   ]));
   expect(await (await app.request('/worklite/providers')).json()).toMatchObject([
     { id: 'subscription-antigravity', name: 'antigravity', protocol: 'cli/responses', models: ['gemini-fixture'] },
@@ -158,7 +160,10 @@ it('uses a second account after a pre-response quota error and rejects separate 
     createdAt: 0, models: ['gpt-fixture'], quota: [] });
   const auth = join(subscriptionDirectory(id), 'auth');
   mkdirSync(auth);
+  mkdirSync(join(subscriptionDirectory(id), 'workspace'));
   writeFileSync(join(auth, 'auth.json'), '{"fixtureQuota":true}');
+  const accounts = await (await app.request(`${prefix}/accounts`)).json() as SubscriptionAccount[];
+  expect(accounts).toContainEqual(expect.objectContaining({ id, quota: [{ name: '5h', remaining: 86 }], resetCredits }));
   const model = 'codex/gpt-fixture';
   const response = await post('/v1/responses', { model, input: 'hello' });
   expect(await response.json()).toMatchObject({ model, output: [{ content: [{ text: 'Codex response' }] }] });

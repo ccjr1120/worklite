@@ -5,12 +5,15 @@ import { createInterface } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn } from '@worklite/contracts';
 import {
-  AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels,
-  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, hasCodexCredentials, initializeAgy, initializeCodex,
+  AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels, readAgyQuotas,
+  codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, codexResetCredits, hasCodexCredentials, initializeAgy, initializeCodex,
 } from './cli.ts';
 import { antigravityAuthorization, antigravityLoginResponse, codexAuthorization, forwardCodexCallback } from './oauth.ts';
 import { deferred, jsonObject, openSubscriptionCli, SubscriptionCliError, type JsonObject } from './rpc.ts';
-import { createSubscriptionProfile, subscriptionDirectory, subscriptionProfiles, subscriptionProvider, writeSubscriptionProfile, type SubscriptionProfile } from './store.ts';
+import {
+  claimSubscription, createSubscriptionProfile, readSubscriptionProfile, subscriptionDirectory, subscriptionProfiles, subscriptionProvider,
+  subscriptionUsage, updateSubscriptionUsage, writeSubscriptionProfile, type SubscriptionProfile,
+} from './store.ts';
 
 type SignIn = {
   view: SubscriptionSignIn;
@@ -20,14 +23,55 @@ type SignIn = {
   submitting?: boolean;
 };
 
-type AccountDetails = Pick<SubscriptionProfile, 'label' | 'identity' | 'models' | 'quota'>;
+type AccountDetails = Pick<SubscriptionProfile, 'label' | 'identity' | 'models' | 'quota' | 'resetCredits'>;
 const signIns = new Map<string, SignIn>();
 const registering = new Set<string>();
 const SIGN_IN_TIMEOUT = 10 * 60_000;
+const USAGE_REFRESH_INTERVAL = 60_000;
+const USAGE_REFRESH_TIMEOUT = 5_000;
 let codexBrowserSignInActive = false;
 
+async function readCodexUsage(directory: string): Promise<Pick<SubscriptionAccount, 'quota' | 'resetCredits'>> {
+  const rpc = openSubscriptionCli('codex', codexArguments(), join(directory, 'workspace'), codexEnvironment(join(directory, 'auth')),
+    () => undefined, async () => { throw new Error('Unexpected Codex usage request.'); }, () => undefined);
+  const timeout = setTimeout(() => void rpc.close(), USAGE_REFRESH_TIMEOUT);
+  timeout.unref();
+  try {
+    await initializeCodex(rpc);
+    const limits = await rpc.call('account/rateLimits/read', {});
+    return { quota: codexQuotas(limits.rateLimits), resetCredits: codexResetCredits(limits.rateLimitResetCredits) };
+  } finally {
+    clearTimeout(timeout);
+    await rpc.close();
+  }
+}
+
+async function refreshSubscriptionUsage(id: string): Promise<void> {
+  const checkedAt = Date.now();
+  if (checkedAt - (subscriptionUsage(id)?.checkedAt ?? 0) < USAGE_REFRESH_INTERVAL) return;
+  const release = claimSubscription(id);
+  if (!release) return;
+  try {
+    const account = await readSubscriptionProfile(id);
+    if (!account?.enabled) return;
+    const directory = subscriptionDirectory(id);
+    const usage = account.provider === 'codex'
+      ? await readCodexUsage(directory)
+      : { quota: await readAgyQuotas(join(directory, 'auth')) };
+    updateSubscriptionUsage(id, { ...usage, checkedAt });
+  } catch {
+    updateSubscriptionUsage(id, { checkedAt });
+  } finally {
+    release();
+  }
+}
+
 export async function subscriptionAccounts(): Promise<SubscriptionAccount[]> {
-  return (await subscriptionProfiles()).map(({ id, provider, label, enabled, quota }) => ({ id, provider, label, enabled, quota }));
+  return Promise.all((await subscriptionProfiles()).map(async ({ id, provider, label, enabled, quota }) => {
+    if (enabled) await refreshSubscriptionUsage(id);
+    const usage = subscriptionUsage(id);
+    return { id, provider, label, enabled, quota: usage?.quota ?? quota, resetCredits: usage?.resetCredits };
+  }));
 }
 
 async function codexSignIn(signIn: SignIn, profile: string, cwd: string): Promise<AccountDetails> {
@@ -68,11 +112,11 @@ async function codexSignIn(signIn: SignIn, profile: string, cwd: string): Promis
     signal.throwIfAborted();
     if (!await hasCodexCredentials(profile)) throw new SubscriptionCliError('Codex did not save the authorized account.');
     const account = await codexAccount(rpc);
-    const [models, quota] = await Promise.all([
+    const [models, limits] = await Promise.all([
       codexModels(rpc),
-      rpc.call('account/rateLimits/read', {}).then((r) => codexQuotas(r.rateLimits)).catch(() => []),
+      rpc.call('account/rateLimits/read', {}).catch(() => undefined),
     ]);
-    return { ...account, models, quota };
+    return { ...account, models, quota: codexQuotas(limits?.rateLimits), resetCredits: codexResetCredits(limits?.rateLimitResetCredits) };
   } finally {
     signIn.submit = undefined;
     signal.removeEventListener('abort', cancel);
@@ -194,7 +238,7 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider): Pro
       reservedCodexBrowser = true;
     }
     await Promise.all([mkdir(profile, { mode: 0o700 }), mkdir(cwd, { mode: 0o700 })]);
-    const account = await (provider === 'codex'
+    const { resetCredits, ...account } = await (provider === 'codex'
       ? codexSignIn(signIn, profile, cwd)
       : antigravitySignIn(signIn, profile, cwd));
     const { signal } = signIn.controller;
@@ -210,6 +254,7 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider): Pro
       signal.throwIfAborted();
       await writeSubscriptionProfile({ ...account, id, provider, enabled: true, createdAt: Date.now() });
       signal.throwIfAborted();
+      if (provider === 'codex' && (resetCredits || account.quota.length)) updateSubscriptionUsage(id, { checkedAt: Date.now(), resetCredits });
       signIn.view = { id, state: 'done' };
     } finally {
       registering.delete(key);

@@ -200,7 +200,7 @@ for (const segment of path.slice(1).split('/')) {
 const allowed = READ_PREFIXES.some((prefix) => path === prefix || path.indexOf(prefix + '/') === 0);
 if (!allowed) reject('path is outside the supported read-only prefixes.');
 if (path.slice(-7) === '/events') reject('Event streams are not supported.');
-for (const rule of DENIED_PATHS) if (new RegExp(rule.pattern).test(decodeURIComponent(path))) reject(rule.reason);
+for (const rule of DENIED_PATHS) if (new RegExp(rule.pattern, 'i').test(decodeURIComponent(path))) reject(rule.reason);
 
 function normalizeQuery(value) {
   if (value === undefined) return {};

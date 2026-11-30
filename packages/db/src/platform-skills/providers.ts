@@ -1,9 +1,15 @@
+import { LOCAL_CLAUDE_MODEL_ROLES, LOCAL_CLAUDE_PROXY_TOOLS } from '@worklite/contracts';
 import { toolInput, toolString, toolStrings } from './shared';
 import type { PlatformSkillModule } from './types';
 
+const localClaudeModels = toolInput(Object.fromEntries(LOCAL_CLAUDE_MODEL_ROLES.map((role) => [role, {
+  type: role === 'default' ? 'string' : ['string', 'null'],
+  minLength: 1,
+}])), [...LOCAL_CLAUDE_MODEL_ROLES]);
+
 export const providersSkill: PlatformSkillModule = {
   name: 'worklite-providers',
-  description: 'Model providers and model discovery',
+  description: 'Model providers, model discovery and the local Claude Code proxy',
   ruleTopics: [],
   tools: [
     ['scripts/create-provider.mjs', 'Create a model Provider draft. The protocol must be chosen explicitly and is never defaulted. System One model ids are entered manually because it has no discovery endpoint.', toolInput({
@@ -21,7 +27,15 @@ export const providersSkill: PlatformSkillModule = {
   }, ['providerId', 'addModels'])]
   ],
   runtimeTools: [
-
+    ['__runtime__/inspect-local-claude-proxy', LOCAL_CLAUDE_PROXY_TOOLS.inspect,
+      'Read the local Claude Code proxy status and current model mappings. Use this before applying or restoring the WorkLite Gateway connection for the local Claude Code CLI. Available from local WorkLite Chat.',
+      toolInput()],
+    ['__runtime__/apply-local-claude-proxy', LOCAL_CLAUDE_PROXY_TOOLS.apply,
+      'Apply model mappings to the local Claude Code proxy. Use connected Anthropic Messages model IDs in provider/model format from query_platform /gateway/providers. Read the current state and copy active mappings the user did not ask to change. When enabling the proxy, ask for a default model if the intended model is ambiguous, and pass null for unrequested optional mappings. Null uses the default for Haiku, Sonnet and Opus and leaves Fable and the subagent unset. After success tell the user to restart Claude Code and keep WorkLite Gateway running.',
+      toolInput({ models: localClaudeModels }, ['models'])],
+    ['__runtime__/restore-local-claude-proxy', LOCAL_CLAUDE_PROXY_TOOLS.restore,
+      'Restore the local Claude Code routing saved before switching to WorkLite. Inspect the proxy first. If it is already inactive, report that status. After restoring an active proxy, tell the user to restart Claude Code.',
+      toolInput()],
   ],
   files: [
     ['scripts/discover-provider-models.mjs', [

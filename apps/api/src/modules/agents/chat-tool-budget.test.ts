@@ -7,7 +7,9 @@ import { agentExecutionColumns, executionUpdates, CHAT_DELEGATION_RULE, CHAT_RUL
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatInvestigationService } from './chat-investigation.service';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
+import { LOCAL_CLAUDE_PROXY_TOOLS, type LocalClaudeProxyModels } from '@worklite/contracts';
 import { localSkillId } from '../skills/local-skill-source';
+import { LocalClaudeProxyService } from '../model-providers/local-claude-proxy.service';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 import * as webSearch from '../web-search/tavily-search';
 
@@ -31,7 +33,7 @@ afterEach(() => {
   gateway.runWorkflowAgent.mockReset();
 });
 
-async function setup(priorToolCalls: number, path = ':memory:') {
+async function setup(priorToolCalls: number, path = ':memory:', localClaudeProxy?: LocalClaudeProxyService) {
   const db = createDb(path);
   dbs.push(db);
   await initializeDatabase(db);
@@ -63,13 +65,13 @@ async function setup(priorToolCalls: number, path = ':memory:') {
   const stats = vi.fn();
   const usage = vi.fn();
   const investigation = new ChatInvestigationService(db, { requestLogs: logs, stats } as never, { list: () => [] } as never, { usage } as never);
-  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation);
+  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation, localClaudeProxy);
   return { db, service: restartService(), restartService, investigation, logs, stats, usage };
 }
 
-async function advance(service: AgentExecutionsService) {
+async function advance(service: AgentExecutionsService, request: unknown = {}) {
   return (service as unknown as { advance(request: unknown, slug: string, id: string): Promise<{ status: string; error: string | null }> })
-    .advance({}, 'personal', 'aex_budget');
+    .advance(request, 'personal', 'aex_budget');
 }
 
 function skillChoices(request: { builtinTools: readonly GatewayToolDefinition[] }, name: string, key = 'name') {
@@ -774,6 +776,106 @@ describe('native Chat tools', () => {
   });
 
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];
+
+  const claudeModels: LocalClaudeProxyModels = {
+    default: 'provider/sonnet', haiku: null, sonnet: null, opus: null, fable: null, subagent: null,
+  };
+
+  function chatRequest(headers: Record<string, string | undefined>, remoteAddress = '127.0.0.1') {
+    return { socket: { remoteAddress }, get: (name: string) => name === 'host' ? '127.0.0.1:23391' : headers[name] };
+  }
+
+  it.each([
+    { origin: 'http://127.0.0.1:23390' },
+    { 'x-chat-channel': 'cli' },
+  ])('loads the providers module and manages the local Claude Code proxy from %j', async (headers) => {
+    const proxy = new LocalClaudeProxyService({} as never);
+    const inactive = { enabled: false, models: null };
+    const active = { enabled: true, models: claudeModels };
+    const inspect = vi.spyOn(proxy, 'status').mockReturnValue(inactive);
+    const apply = vi.spyOn(proxy, 'apply').mockResolvedValue(active);
+    const restore = vi.spyOn(proxy, 'restore').mockReturnValue(inactive);
+    const { db, service } = await setup(0, ':memory:', proxy);
+    captureModules(db);
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('open_providers', 'load_tool', { name: 'providers' }))
+      .mockResolvedValueOnce(step('load_inspect', 'load_tool', { name: LOCAL_CLAUDE_PROXY_TOOLS.inspect }))
+      .mockResolvedValueOnce(step('inspect_proxy', LOCAL_CLAUDE_PROXY_TOOLS.inspect, {}))
+      .mockResolvedValueOnce(step('load_apply', 'load_tool', { name: LOCAL_CLAUDE_PROXY_TOOLS.apply }))
+      .mockResolvedValueOnce(step('apply_proxy', LOCAL_CLAUDE_PROXY_TOOLS.apply, { models: claudeModels }))
+      .mockResolvedValueOnce(step('load_restore', 'load_tool', { name: LOCAL_CLAUDE_PROXY_TOOLS.restore }))
+      .mockResolvedValueOnce(step('restore_proxy', LOCAL_CLAUDE_PROXY_TOOLS.restore, {}))
+      .mockResolvedValueOnce(done);
+
+    await advance(service, chatRequest(headers));
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+
+    const [initial, expanded, selected] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
+    expect(skillChoices(initial, 'load_tool')).toContain('manage the local Claude Code proxy');
+    expect(skillChoices(initial, 'load_tool')).not.toContain(LOCAL_CLAUDE_PROXY_TOOLS.apply);
+    for (const name of Object.values(LOCAL_CLAUDE_PROXY_TOOLS)) expect(skillChoices(expanded, 'load_tool')).toContain(name);
+    expect(names(selected)).toContain(LOCAL_CLAUDE_PROXY_TOOLS.inspect);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(apply).toHaveBeenCalledExactlyOnceWith(claudeModels, expect.any(AbortSignal));
+    expect(restore).toHaveBeenCalledOnce();
+    for (const [toolCallId, state] of Object.entries({ inspect_proxy: inactive, apply_proxy: active, restore_proxy: inactive })) {
+      expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, toolCallId)).get()).toMatchObject({
+        status: 'completed', output: JSON.stringify(state), commandExecutionId: null,
+      });
+    }
+  });
+
+  it.each([
+    ['a remote request', chatRequest({ 'x-chat-channel': 'cli' }, '192.0.2.1')],
+    ['a nonlocal browser origin', chatRequest({ origin: 'https://worklite.example' })],
+    ['a server-side loopback request', chatRequest({})],
+    ['a conversation without a client request', {}],
+  ])('denies writing the local Claude Code proxy from %s', async (_description, request) => {
+    const proxy = new LocalClaudeProxyService({} as never);
+    const apply = vi.spyOn(proxy, 'apply');
+    const { db, service } = await setup(0, ':memory:', proxy);
+    captureModules(db);
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('load_apply', 'load_tool', { name: LOCAL_CLAUDE_PROXY_TOOLS.apply }))
+      .mockResolvedValueOnce(step('apply_proxy', LOCAL_CLAUDE_PROXY_TOOLS.apply, { models: claudeModels }))
+      .mockResolvedValueOnce(done);
+
+    await advance(service, request);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+
+    expect(apply).not.toHaveBeenCalled();
+    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'apply_proxy')).get()!;
+    expect(call.status).toBe('failed');
+    expect(JSON.parse(call.output)).toMatchObject({
+      failure: { code: 'PLATFORM_PERMISSION_DENIED', effect: 'not_started', evidence: { message: expect.stringContaining('本机') } },
+    });
+  });
+
+  it.each([true, false])('uses the queued message source for Claude Code proxy writes (local: %s)', async (local) => {
+    const proxy = new LocalClaudeProxyService({} as never);
+    const restore = vi.spyOn(proxy, 'restore').mockReturnValue({ enabled: false, models: null });
+    const { db, service } = await setup(0, ':memory:', proxy);
+    captureModules(db);
+    const localRequest = chatRequest({ origin: 'http://127.0.0.1:23390' });
+    const remoteRequest = chatRequest({ origin: 'https://worklite.example' });
+    const queued = await service.queueMessage((local ? localRequest : remoteRequest) as never, 'personal', CHAT_AGENT_ID, 'aex_budget', {
+      mode: 'steering', message: 'Restore the local Claude Code configuration.',
+    });
+    expect(queued.queuedMessages?.[0]).not.toHaveProperty('localChatClient');
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('load_restore', 'load_tool', { name: LOCAL_CLAUDE_PROXY_TOOLS.restore }))
+      .mockResolvedValueOnce(step('restore_proxy', LOCAL_CLAUDE_PROXY_TOOLS.restore, {}))
+      .mockResolvedValueOnce(done);
+
+    await advance(service, local ? remoteRequest : localRequest);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+
+    expect(restore).toHaveBeenCalledTimes(local ? 1 : 0);
+    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'restore_proxy')).get()?.status).toBe(local ? 'completed' : 'failed');
+    expect(gateway.generateAgentStep.mock.calls[0][0].messages.at(-1)).toEqual({
+      role: 'user', content: 'Restore the local Claude Code configuration.',
+    });
+  });
 
   it('adds opened module operations to the directory and retains the loaded tool', async () => {
     const { db, service } = await setup(0);

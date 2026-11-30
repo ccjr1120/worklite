@@ -24,6 +24,17 @@ if (provider === 'agy' && args.includes('--version')) {
   process.exit(0);
 }
 
+if (provider === 'agy' && args.includes('/usage')) {
+  const credentials = join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  if (!isolatedAgy || !args.includes('--sandbox') || !existsSync(credentials)) process.exit(13);
+  console.log(JSON.stringify({ status: 'SUCCESS', num_turns: 0, conversation_id: '', command: {
+    name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets: [
+      { window: 'weekly', remaining_fraction: 0.72, reset_time: '2030-01-01T00:00:00Z' },
+    ] }] },
+  } }));
+  process.exit(0);
+}
+
 if (provider === 'agy' && args.includes('--login')) {
   const redirect = 'https://antigravity.google/oauth-callback';
   const authorization = new URL('https://accounts.google.com/o/oauth2/auth');
@@ -110,7 +121,16 @@ lines.on('line', async (line) => {
       });
       break;
     }
-    case 'account/rateLimits/read': reply(id, { rateLimits: { primary: { usedPercent: 14, windowDurationMins: 300 } } }); break;
+    case 'account/rateLimits/read':
+      reply(id, {
+        rateLimits: { primary: { usedPercent: 14, windowDurationMins: 300 } },
+        rateLimitResetCredits: { availableCount: 3, credits: [
+          { status: 'available', expiresAt: 1893542400 }, { status: 'available', expiresAt: null },
+          { status: 'redeemed', expiresAt: 1893369600 }, { status: 'available', expiresAt: 1893456000 },
+          { status: 'available', expiresAt: 946684800 },
+        ] },
+      });
+      break;
     case 'model/list': reply(id, { data: [{ model: 'gpt-fixture', hidden: false }] }); break;
     case 'thread/start':
       if (!params.ephemeral || params.environments.length || params.approvalPolicy !== 'never' || !args.includes('shell_tool') ||

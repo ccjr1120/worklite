@@ -1,8 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
 import { GatewayService } from './gateway.service';
 import { LocalClaudeProxyService } from './local-claude-proxy.service';
+import { requireLocalGatewayRequest } from './local-gateway-request';
 import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, SubscriptionSignIn, SubscriptionAccount, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
@@ -44,20 +45,6 @@ function statsGroupBy(value: unknown): GatewayStatsGroupBy | undefined {
     throw new BadRequestException(`Unknown Gateway usage grouping ${groupBy}.`);
   }
   return groupBy as GatewayStatsGroupBy;
-}
-
-function requireLocalGatewayRequest(request: Request, message: string): void {
-  const loopback = (url: string) => {
-    const parsed = URL.parse(url);
-    return parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
-  };
-  const origin = request.get('origin');
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '') ||
-      !loopback(`http://${request.get('host')}`) ||
-      (origin !== undefined && !loopback(origin)) || request.get('sec-fetch-site') === 'cross-site') {
-    throw new ForbiddenException(message);
-  }
 }
 
 @Controller('gateway')

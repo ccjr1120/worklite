@@ -195,6 +195,26 @@ describe('model providers page', () => {
     expect(createProvider).not.toHaveBeenCalled();
   });
 
+  it('shows quota bars and the Codex reset credit count with the next expiration', async () => {
+    const expiresAt = '2030-01-01T00:00:00.000Z';
+    subscriptionAccounts.mockResolvedValueOnce([
+      { id: 'codex-fixture', provider: 'codex', label: 'codex@example.test', enabled: true,
+        quota: [{ name: '5h', remaining: 86 }, { name: 'Week', remaining: 24.5 }],
+        resetCredits: { availableCount: 3, nextExpiresAt: expiresAt } },
+      { id: 'agy-fixture', provider: 'antigravity', label: 'agy@example.test', enabled: true,
+        quota: [{ name: 'Gemini Models · weekly', remaining: 72 }] },
+    ]);
+    renderPage();
+    const codex = within(screen.getByRole('region', { name: 'Codex' }));
+    const antigravity = within(screen.getByRole('region', { name: 'Antigravity' }));
+    expect(await codex.findByRole('progressbar', { name: '5 小时剩余' })).toHaveAttribute('aria-valuenow', '86');
+    expect(codex.getByRole('progressbar', { name: '每周剩余' })).toHaveAttribute('aria-valuenow', '24.5');
+    expect(codex.getByText('3 张')).toBeVisible();
+    expect(codex.getByText('最近到期')).toBeVisible();
+    expect(codex.getByText(/2030/)).toHaveAttribute('datetime', expiresAt);
+    expect(antigravity.getByRole('progressbar', { name: 'Gemini Models · 每周剩余' })).toHaveAttribute('aria-valuenow', '72');
+  });
+
   it('submits an Antigravity code and updates the account switch from the server', async () => {
     const account = { id: 'id-google', provider: 'antigravity' as const, label: 'account@example.test', enabled: true, quota: [] };
     subscriptionSignIn
@@ -212,6 +232,7 @@ describe('model providers page', () => {
     expect(startSubscriptionSignIn).toHaveBeenCalledWith('antigravity');
     const enabled = await accounts.findByRole('switch', { name: '启用 account@example.test' });
     expect(enabled).toBeChecked();
+    expect(accounts.getByText('暂无额度数据')).toBeVisible();
     fireEvent.click(enabled);
     await waitFor(() => expect(enabled).not.toBeChecked());
     expect(subscriptionAccountAction).toHaveBeenCalledWith(account.id, 'disable');

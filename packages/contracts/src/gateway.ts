@@ -12,6 +12,12 @@ export const LOCAL_CLAUDE_MODEL_ROLES = ['default', 'haiku', 'sonnet', 'opus', '
 export type LocalClaudeModelRole = typeof LOCAL_CLAUDE_MODEL_ROLES[number];
 export type LocalClaudeProxyModels = Record<LocalClaudeModelRole, string | null>;
 
+export const LOCAL_CLAUDE_PROXY_TOOLS = {
+  inspect: 'inspect_local_claude_proxy',
+  apply: 'apply_local_claude_proxy',
+  restore: 'restore_local_claude_proxy',
+} as const;
+
 export type LocalClaudeProxyView = {
   enabled: boolean;
   models: LocalClaudeProxyModels | null;
@@ -289,6 +295,7 @@ export type SubscriptionAccount = {
   label: string;
   enabled: boolean;
   quota: Array<{ name: string; remaining: number; resetsAt?: string }>;
+  resetCredits?: { availableCount: number; nextExpiresAt?: string };
 };
 
 export type SubscriptionSignIn = {
