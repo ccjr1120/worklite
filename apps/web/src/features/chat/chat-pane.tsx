@@ -10,6 +10,7 @@ import { useTheme } from '@/components/theme-provider';
 import { queryClient } from '@/lib/query-client';
 import { cn } from '@/lib/utils';
 import { clearNewConversationDraft, readChatDraft, writeChatDraft } from './draft-storage';
+import { readInputHistory, recordInputHistory } from './input-history';
 import { applyChatStreamEvent, mergeChatSnapshot, useChatStream, type ChatStreamExecution } from './use-chat-stream';
 import { chatTokenText, commandOptions, formatCoders, HELP_TEXT, singleLine } from './terminal-format';
 import { SpinnerStatus, TerminalTranscript, type TerminalNotice } from './terminal-transcript';
@@ -539,7 +540,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
     if (uploading) return;
     if (!text.trim() && !selectedAgent) return;
     const history = historyRef.current;
-    history.entries = [text, ...history.entries.filter((entry) => entry !== text)].slice(0, 200);
+    history.entries = recordInputHistory(text);
     history.index = -1;
     setDraft('');
     void runLine(text);
@@ -634,7 +635,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
       const history = historyRef.current;
       if (draft && history.index < 0) return;
       stop();
-      if (history.index < 0) history.draft = draft;
+      if (history.index < 0) { history.draft = draft; history.entries = readInputHistory(); }
       history.index = event.key === 'ArrowUp' ? Math.min(history.entries.length - 1, history.index + 1) : Math.max(-1, history.index - 1);
       setDraftState(history.index < 0 ? history.draft : history.entries[history.index]);
     }

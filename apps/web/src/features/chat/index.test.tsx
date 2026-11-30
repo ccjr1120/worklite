@@ -258,6 +258,19 @@ describe('messages', () => {
     expect(input()).toHaveValue('hello');
   });
 
+  it('recalls stored input history from earlier conversations', async () => {
+    window.localStorage.setItem('worklite.chat.input-history', JSON.stringify(['latest', 'older']));
+    mount();
+    await screen.findByText(/Chat tokens/);
+    press('ArrowUp');
+    expect(input()).toHaveValue('latest');
+    press('ArrowUp');
+    expect(input()).toHaveValue('older');
+    press('ArrowDown');
+    press('ArrowDown');
+    expect(input()).toHaveValue('');
+  });
+
   it('queues a message during a run and Esc takes the latest one back into the input', async () => {
     const running = execution({ status: 'running' });
     vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, execution: running, submissions: [], pendingReceipts: [] });
