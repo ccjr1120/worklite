@@ -48,18 +48,39 @@ async function signInState(id: string) {
   return (await app.request(`${prefix}/sign-in/${id}`)).json() as Promise<SubscriptionSignIn>;
 }
 
+function callbackFor(view: SubscriptionSignIn): URL {
+  const authorization = new URL(view.url!);
+  const callback = new URL(authorization.searchParams.get('redirect_uri')!);
+  callback.searchParams.set('state', authorization.searchParams.get('state')!);
+  callback.searchParams.set('code', 'terminal-fixture-code');
+  return callback;
+}
+
 it('connects the two official CLIs through isolated native sign-ins and lists their models', async () => {
   const blocked = await app.request(`${prefix}/accounts`, { headers: { origin: 'https://example.invalid' } });
   expect(blocked.status).toBe(403);
   expect((await post(`${prefix}/sign-in`, { provider: 'unsupported', method: 'cli' })).status).toBe(400);
   expect((await post(`${prefix}/sign-in`, { provider: 'codex', method: 'unsupported' })).status).toBe(400);
+  expect((await post(`${prefix}/sign-in`, { provider: 'antigravity', method: 'cli' })).status).toBe(400);
   const codex = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'authorize' })).json() as SubscriptionSignIn;
   codexId = codex.id;
+  await vi.waitFor(async () => expect(await signInState(codex.id)).toMatchObject({ state: 'waiting', paste: 'callback' }));
+  const codexCallback = callbackFor(await signInState(codex.id));
+  const wrongState = new URL(codexCallback);
+  wrongState.searchParams.set('state', 'other-login');
+  const wrongPath = new URL(codexCallback);
+  wrongPath.pathname = '/other';
+  for (const value of [wrongState.href, wrongPath.href]) {
+    expect((await post(`${prefix}/sign-in/${codex.id}/complete`, { value })).status).toBe(400);
+  }
+  expect((await post(`${prefix}/sign-in/${codex.id}/complete`, { value: codexCallback.href })).status).toBe(204);
   await vi.waitFor(async () => expect(await signInState(codex.id)).toMatchObject({ state: 'done' }), { timeout: 5_000 });
   const agy = await (await post(`${prefix}/sign-in`, { provider: 'antigravity', method: 'authorize' })).json() as SubscriptionSignIn;
   agyId = agy.id;
   await vi.waitFor(async () => expect(await signInState(agy.id)).toMatchObject({ state: 'waiting', paste: 'code' }), { timeout: 5_000 });
-  expect((await post(`${prefix}/sign-in/${agy.id}/code`, { value: 'terminal-fixture-code' })).status).toBe(204);
+  const agyCallback = callbackFor(await signInState(agy.id));
+  expect((await post(`${prefix}/sign-in/${agy.id}/complete`, { value: codexCallback.href })).status).toBe(400);
+  expect((await post(`${prefix}/sign-in/${agy.id}/complete`, { value: agyCallback.href })).status).toBe(204);
   await vi.waitFor(async () => expect(await signInState(agy.id)).toMatchObject({ state: 'done' }), { timeout: 5_000 });
 
   const accounts = await (await app.request(`${prefix}/accounts`)).json() as SubscriptionAccount[];
@@ -144,40 +165,43 @@ it('uses a second account after a pre-response quota error and rejects separate 
   expect(await (await app.request('/v1/models')).json()).toEqual({ object: 'list', data: [] });
 });
 
-it.each(['request', 'notification'])('reports disabled Codex device auth from the CLI %s', async (failure) => {
-  const marker = join(home, 'device-code-disabled');
-  writeFileSync(marker, failure);
+it('allows a new Codex browser sign-in after cancelling the previous one', async () => {
+  const start = async () => (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'authorize' })).json() as Promise<SubscriptionSignIn>;
+  const cancel = (id: string) => app.request(`${prefix}/sign-in/${id}`, { method: 'DELETE' });
+  const active = await start();
   try {
-    const attempt = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'authorize' })).json() as SubscriptionSignIn;
-    await vi.waitFor(async () => expect(await signInState(attempt.id)).toMatchObject({
-      state: 'failed', errorCode: 'deviceCodeDisabled',
+    await vi.waitFor(async () => expect(await signInState(active.id)).toMatchObject({ paste: 'callback' }));
+    const other = await start();
+    await vi.waitFor(async () => expect(await signInState(other.id)).toMatchObject({
+      state: 'failed', error: 'Finish the current Codex browser sign-in first.',
     }));
   } finally {
-    rmSync(marker);
+    expect((await cancel(active.id)).status).toBe(204);
+  }
+  expect(await signInState(active.id)).toMatchObject({ state: 'canceled' });
+  const next = await start();
+  try {
+    await vi.waitFor(async () => expect(await signInState(next.id)).toMatchObject({ state: 'waiting', paste: 'callback' }));
+  } finally {
+    expect((await cancel(next.id)).status).toBe(204);
   }
 });
 
-it.each(['codex', 'antigravity'])('asks for a host CLI login when %s has no cached account', async (provider) => {
-  const attempt = await (await post(`${prefix}/sign-in`, { provider, method: 'cli' })).json() as SubscriptionSignIn;
+it('asks for a host CLI login when Codex has no cached account', async () => {
+  const attempt = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
   await vi.waitFor(async () => expect(await signInState(attempt.id)).toMatchObject({
     state: 'failed', errorCode: 'cliNotSignedIn',
   }));
 });
 
-it('runs requests with cached CLI logins and preserves the host credentials on removal', async () => {
+it('runs requests with a cached Codex login and preserves the host credentials on removal', async () => {
   const codexAuth = join(codexHome, 'auth.json');
-  const agyKeyring = join(home, 'agy-keyring');
   const credentials = { email: 'cli@example.invalid', tokens: { account_id: 'cli-workspace' } };
   writeFileSync(codexAuth, JSON.stringify(credentials));
-  writeFileSync(agyKeyring, 'signed in');
-  const accounts = await Promise.all(['codex', 'antigravity'].map(async (provider) => {
-    const attempt = await (await post(`${prefix}/sign-in`, { provider, method: 'cli' })).json() as SubscriptionSignIn;
-    await vi.waitFor(async () => expect(await signInState(attempt.id)).toEqual({ id: attempt.id, state: 'done' }));
-    return attempt.id;
-  }));
+  const attempt = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
+  await vi.waitFor(async () => expect(await signInState(attempt.id)).toEqual({ id: attempt.id, state: 'done' }));
   expect(await (await app.request(`${prefix}/accounts`)).json()).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: accounts[0], provider: 'codex', label: credentials.email, enabled: true }),
-    expect.objectContaining({ id: accounts[1], provider: 'antigravity', label: 'Antigravity CLI', enabled: true }),
+    expect.objectContaining({ id: attempt.id, provider: 'codex', label: credentials.email, enabled: true }),
   ]));
 
   const duplicate = await (await post(`${prefix}/sign-in`, { provider: 'codex', method: 'cli' })).json() as SubscriptionSignIn;
@@ -187,8 +211,6 @@ it('runs requests with cached CLI logins and preserves the host credentials on r
 
   const codex = await post('/v1/responses', { model: 'codex/gpt-fixture', input: 'hello' });
   expect(await codex.json()).toMatchObject({ output: [{ content: [{ text: 'Codex response' }] }] });
-  const agy = await post('/v1/responses', { model: 'antigravity/gemini-fixture', input: 'hello' });
-  expect(await agy.json()).toMatchObject({ output: [{ content: [{ text: 'Antigravity response' }] }] });
 
   writeFileSync(codexAuth, JSON.stringify({ ...credentials, tokens: { account_id: 'other-workspace' } }));
   const changed = await post('/v1/responses', { model: 'codex/gpt-fixture', input: 'hello' });
@@ -198,7 +220,6 @@ it('runs requests with cached CLI logins and preserves the host credentials on r
   });
   writeFileSync(codexAuth, JSON.stringify(credentials));
   await closeSubscriptionTurns();
-  for (const id of accounts) expect((await post(`${prefix}/accounts`, { id, action: 'remove' })).status).toBe(204);
+  expect((await post(`${prefix}/accounts`, { id: attempt.id, action: 'remove' })).status).toBe(204);
   expect(readFileSync(codexAuth, 'utf8')).toBe(JSON.stringify(credentials));
-  expect(readFileSync(agyKeyring, 'utf8')).toBe('signed in');
 });

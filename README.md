@@ -225,7 +225,8 @@ WorkLite Gateway 管理模型供应商、请求记录与用量归因。自定义
 ## CLI 订阅
 
 1. 安装官方 `codex` 和 `agy` CLI。Codex 订阅使用 App Server，已用 `0.172.0` 检查协议。Antigravity 订阅需要 `agy 1.5.16` 或更新版本。
-2. 在模型提供商页面的「账号池」中连接账号。选择「使用已登录的 CLI」可复用运行 Gateway 的系统用户已有的 Codex 或 Antigravity 登录。Codex 读取该用户的 `CODEX_HOME`（默认 `~/.codex`），Antigravity 读取该用户的系统凭证库。也可直接连接新账号。Codex 使用设备授权码，需要在 ChatGPT 安全设置中启用设备码登录。Antigravity 使用 CLI 提供的 Google 授权链接和终端验证码。新授权存进部署数据目录的 `subscriptions/` 下独立的账号目录。
-3. 授权后，模型按 `codex` 和 `antigravity` 提供商列出，分别使用 `codex/<model>` 和 `antigravity/<model>`。Gateway 通过官方 CLI 提供 Responses 聊天、流式响应和工具调用。网关可在返回首个文本或工具调用前切换同一提供商的故障账号。CLI 订阅对独立图片生成和 `/v1/responses/compact` 返回暂不支持。
+2. 在模型提供商页面的「账号池」中连接账号。「连接 Codex」打开官方 ChatGPT 浏览器授权，本机授权会自动完成。远程浏览器无法返回运行 Gateway 的主机时，粘贴浏览器地址栏中的完整回调地址。Codex 也支持通过「使用已登录的 CLI」读取运行 Gateway 的系统用户的 `CODEX_HOME`（默认 `~/.codex`）。
+3. 「连接 Antigravity」打开官方 Google 授权页面。把授权码或完整回调地址粘贴到 WorkLite。新连接的 Codex 和 Antigravity 账号分别使用部署数据目录 `subscriptions/` 下各自的授权目录。
+4. 授权后，模型按 `codex` 和 `antigravity` 提供商列出，分别使用 `codex/<model>` 和 `antigravity/<model>`。Gateway 通过官方 CLI 提供 Responses 聊天、流式响应和工具调用。网关可在返回首个文本或工具调用前切换同一提供商的故障账号。CLI 订阅对独立图片生成和 `/v1/responses/compact` 返回暂不支持。
 
 本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。

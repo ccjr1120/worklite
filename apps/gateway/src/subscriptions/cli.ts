@@ -32,11 +32,14 @@ export function codexArguments(useHostCli = false): string[] {
   ];
 }
 
-export function agyEnvironment(profile: string, useHostCli = false): NodeJS.ProcessEnv {
-  const env = { ...cliEnvironment(), GEMINI_HOME: profile };
-  return useHostCli
-    ? { ...env, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }
-    : { ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' };
+export function agyEnvironment(profile: string): NodeJS.ProcessEnv {
+  return {
+    ...cliEnvironment(),
+    GEMINI_HOME: profile,
+    AGY_ACP_FORCE_FILE_STORAGE: '1',
+    // SSH mode gives each profile its own Google credentials.
+    SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
+  };
 }
 
 export function agyArguments(profile: string): string[] {

@@ -136,14 +136,14 @@ function partsForAgy(parts: JsonObject[]) {
 async function antigravityTurn(account: SubscriptionProfile, input: SubscriptionInput, events: SubscriptionEvents, cwd: string, signal: AbortSignal) {
   const executable = await agyExecutable();
   const profile = join(subscriptionDirectory(account.id), 'auth');
-  if (!account.hostCli) {
-    await access(join(profile, AGY_DATA_DIR, 'antigravity-oauth-token')).catch(() => { throw new SubscriptionCliError('Reconnect this Antigravity subscription in WorkLite.', 503); });
-  }
+  await access(join(profile, AGY_DATA_DIR, 'antigravity-oauth-token')).catch(() => {
+    throw new SubscriptionCliError('Reconnect this Antigravity subscription in WorkLite.', 503);
+  });
   const bridge = input.tools.length ? await subscriptionMcp(input.tools, events.tool) : undefined;
   let sessionId: string | undefined;
   const rpc = openSubscriptionCli(executable, [
     ...agyArguments(profile), '--sandbox', '--include-default-customizations=false', ...(bridge ? ['--process-per-session'] : []),
-  ], cwd, agyEnvironment(profile, account.hostCli), (method, params) => {
+  ], cwd, agyEnvironment(profile), (method, params) => {
     if (method !== 'session/update' || params.sessionId !== sessionId) return;
     const update = jsonObject(params.update), content = jsonObject(update.content);
     if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') events.text(content.text);

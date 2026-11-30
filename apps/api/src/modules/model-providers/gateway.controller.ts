@@ -148,11 +148,11 @@ export class GatewayController {
     return this.subscriptionRequest(request, `sign-in/${encodeURIComponent(id)}`);
   }
 
-  @Post('subscriptions/sign-in/:id/code')
+  @Post('subscriptions/sign-in/:id/complete')
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
   completeSubscriptionSignIn(@Req() request: Request, @Param('id') id: string, @Body() body: unknown): Promise<void> {
-    return this.subscriptionRequest(request, `sign-in/${encodeURIComponent(id)}/code`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+    return this.subscriptionRequest(request, `sign-in/${encodeURIComponent(id)}/complete`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
   }
 
   @Delete('subscriptions/sign-in/:id')

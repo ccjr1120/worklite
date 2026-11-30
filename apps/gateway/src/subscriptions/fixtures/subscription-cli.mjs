@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const isolatedCodex = args.includes('cli_auth_credentials_store="file"');
-const isolatedAgy = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === '1';
-const deviceCodeDisabled = join(process.env.HOME, 'device-code-disabled');
+const isolatedAgy = process.env.AGY_ACP_FORCE_FILE_STORAGE === '1' && Boolean(process.env.SSH_CONNECTION);
 const lines = createInterface({ input: process.stdin });
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const reply = (id, result = {}) => send({ id, result });
@@ -24,9 +24,12 @@ if (provider === 'agy' && args.includes('--version')) {
 
 if (provider === 'agy' && args.includes('--login')) {
   if (!isolatedAgy) process.exit(9);
-  console.log('https://accounts.google.com/o/oauth2/auth?fixture=1');
+  const redirect = 'https://antigravity.google/oauth-callback';
+  const authorization = new URL('https://accounts.google.com/o/oauth2/auth');
+  authorization.search = new URLSearchParams({ redirect_uri: redirect, response_type: 'code', state: 'agy-state' }).toString();
+  console.log(authorization.href);
   const [code] = await new Promise((resolve) => lines.once('line', (value) => resolve([value])));
-  if (code !== 'terminal-fixture-code') process.exit(8);
+  if (code !== 'terminal-fixture-code' && code !== redirect + '?state=agy-state&code=terminal-fixture-code') process.exit(8);
   const profile = join(process.env.GEMINI_HOME, 'antigravity-acp');
   mkdirSync(profile, { recursive: true });
   writeFileSync(join(profile, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'agy@example.invalid', token: { issued: true } }));
@@ -37,6 +40,29 @@ function codexFinish(text) {
   notice('item/agentMessage/delta', { threadId: 'thread', delta: text });
   notice('thread/tokenUsage/updated', { threadId: 'thread', tokenUsage: { last: { inputTokens: 4, outputTokens: 2, cachedInputTokens: 1 } } });
   notice('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'completed' } });
+}
+
+async function codexBrowserLogin(id) {
+  const loginId = 'codex-login';
+  const state = 'codex-state';
+  const callback = createServer((request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.pathname !== '/auth/callback' || url.searchParams.get('state') !== state || url.searchParams.get('code') !== 'terminal-fixture-code') {
+      response.writeHead(400).end();
+      return;
+    }
+    const auth = { email: 'codex@example.invalid', tokens: { account_id: 'mock-workspace' } };
+    writeFileSync(join(process.env.CODEX_HOME, 'auth.json'), JSON.stringify(auth));
+    response.writeHead(302, { location: '/success' }).end();
+    notice('account/login/completed', { loginId, success: true });
+  });
+  await new Promise((resolve) => callback.listen(0, '127.0.0.1', resolve));
+  const authorization = new URL('https://auth.openai.com/oauth/authorize');
+  authorization.search = new URLSearchParams({
+    response_type: 'code', redirect_uri: `http://127.0.0.1:${callback.address().port}/auth/callback`, state,
+  }).toString();
+  reply(id, { type: 'chatgpt', authUrl: authorization.href, loginId });
+  notice('account/login/completed', { loginId: 'unrelated-login', success: false });
 }
 
 function agyPermission(id, sessionId, toolCall) {
@@ -67,23 +93,8 @@ lines.on('line', async (line) => {
   switch (method) {
     case 'initialize': reply(id, { protocolVersion: 1 }); break;
     case 'account/login/start': {
-      if (!isolatedCodex || params.type !== 'chatgptDeviceCode') process.exit(10);
-      const error = 'Enable device code sign-in for Codex, Excel, PowerPoint, and Word in ChatGPT Security Settings, then run "codex login --device-auth" again.';
-      const blocked = existsSync(deviceCodeDisabled) ? readFileSync(deviceCodeDisabled, 'utf8') : undefined;
-      if (blocked === 'request') {
-        send({ id, error: { code: -32000, message: error } });
-        break;
-      }
-      const device = { type: 'chatgptDeviceCode', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'DEVICE-TEST' };
-      if (blocked === 'notification') {
-        reply(id, device);
-        notice('account/login/completed', { success: false, error });
-        break;
-      }
-      const auth = { email: 'codex@example.invalid', tokens: { account_id: 'mock-workspace' } };
-      writeFileSync(join(process.env.CODEX_HOME, 'auth.json'), JSON.stringify(auth));
-      reply(id, device);
-      notice('account/login/completed', { success: true });
+      if (!isolatedCodex || params.type !== 'chatgpt') process.exit(10);
+      await codexBrowserLogin(id);
       break;
     }
     case 'account/read': {
@@ -126,10 +137,8 @@ lines.on('line', async (line) => {
       break;
     }
     case 'session/new': {
-      if (!args.includes('--sandbox') || !args.includes('--include-default-customizations=false')) process.exit(6);
-      const auth = isolatedAgy
-        ? join(process.env.GEMINI_HOME, 'antigravity-acp', 'antigravity-oauth-token')
-        : join(process.env.HOME, 'agy-keyring');
+      if (!isolatedAgy || !args.includes('--sandbox') || !args.includes('--include-default-customizations=false')) process.exit(6);
+      const auth = join(process.env.GEMINI_HOME, 'antigravity-acp', 'antigravity-oauth-token');
       if (!existsSync(auth)) {
         send({ id, error: { code: -32000, message: 'Authentication required' } });
         break;

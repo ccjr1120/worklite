@@ -200,7 +200,7 @@ export const api = {
   startSubscriptionSignIn: (provider: SubscriptionProvider, method: SubscriptionSignInMethod) =>
     apiPost<SubscriptionSignIn>('/api/gateway/subscriptions/sign-in', { provider, method }),
   subscriptionSignIn: (id: string) => apiGet<SubscriptionSignIn>(`/api/gateway/subscriptions/sign-in/${encodeURIComponent(id)}`),
-  completeSubscriptionSignIn: (id: string, value: string) => apiPost<void>(`/api/gateway/subscriptions/sign-in/${encodeURIComponent(id)}/code`, { value }),
+  completeSubscriptionSignIn: (id: string, value: string) => apiPost<void>(`/api/gateway/subscriptions/sign-in/${encodeURIComponent(id)}/complete`, { value }),
   cancelSubscriptionSignIn: (id: string) => apiDelete<void>(`/api/gateway/subscriptions/sign-in/${encodeURIComponent(id)}`),
   modelProviders: (_workspace?: string) => apiGet<ModelProviderView[]>('/api/gateway/providers'),
   saveModelProvider: (_workspace: string | undefined, input: CreateModelProviderRequest) => apiPost<ModelProviderView>('/api/gateway/providers', input),

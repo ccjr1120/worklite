@@ -53,7 +53,7 @@ app.post('/worklite/subscriptions/sign-in', (c) => subscriptionManagement(c, asy
   return startSubscriptionSignIn(body?.provider, body?.method);
 }));
 app.get('/worklite/subscriptions/sign-in/:id', (c) => subscriptionManagement(c, () => subscriptionSignIn(c.req.param('id'))));
-app.post('/worklite/subscriptions/sign-in/:id/code', (c) => subscriptionManagement(c, async () => {
+app.post('/worklite/subscriptions/sign-in/:id/complete', (c) => subscriptionManagement(c, async () => {
   const body = await c.req.json().catch(() => null);
   await completeSubscriptionSignIn(c.req.param('id'), body?.value);
 }));

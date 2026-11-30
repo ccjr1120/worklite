@@ -3,10 +3,9 @@ import {
   type SubscriptionAction, type SubscriptionProvider, type SubscriptionSignInMethod,
 } from '@worklite/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, ExternalLink, LoaderCircle, Plus, Trash2 } from 'lucide-react';
+import { ExternalLink, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
 import { ApiError, api } from '@/api/client';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button } from '@/components/ui/button';
@@ -26,7 +25,7 @@ export function SubscriptionAccounts() {
   const { t } = useTranslation(['settings', 'common']);
   const cache = useQueryClient();
   const [session, setSession] = useState<SignIn>();
-  const [authorizationCode, setAuthorizationCode] = useState('');
+  const [authorizationResponse, setAuthorizationResponse] = useState('');
   const [signInBusy, setSignInBusy] = useState(false);
   const [signInError, setSignInError] = useState('');
   const [removing, setRemoving] = useState<SubscriptionAccount>();
@@ -62,7 +61,7 @@ export function SubscriptionAccounts() {
 
   function connect(provider: SubscriptionProvider, method: SubscriptionSignInMethod) {
     setSession({ provider, method });
-    setAuthorizationCode('');
+    setAuthorizationResponse('');
     void runSignIn(async () => {
       const view = await api.startSubscriptionSignIn(provider, method);
       setSession({ provider, method, view });
@@ -87,18 +86,8 @@ export function SubscriptionAccounts() {
     }
   }
 
-  async function copyCode(code: string | undefined) {
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      toast.success(t('common:copy.copied'));
-    } catch {
-      toast.error(t('providers.subscriptions.copyFailed'));
-    }
-  }
-
   const signInMessage = current?.errorCode
-    ? t(`providers.subscriptions.errors.${current.errorCode}`, { command: session?.provider === 'codex' ? 'codex login' : 'agy' })
+    ? t(`providers.subscriptions.errors.${current.errorCode}`)
     : current?.error;
   const cliSignIn = session?.method === 'cli';
   const signInPanel = current ? (
@@ -112,43 +101,32 @@ export function SubscriptionAccounts() {
           <Button type="button" size="compact" variant="ghost" disabled={signInBusy} onClick={() => void runSignIn(async () => {
             await api.cancelSubscriptionSignIn(current.id);
             setSession(undefined);
-            setAuthorizationCode('');
+            setAuthorizationResponse('');
           })}>{t('common:actions.cancel')}</Button>
         ) : (
           <Button type="button" size="compact" variant="ghost" onClick={() => { setSession(undefined); setSignInError(''); }}>{t('common:actions.close')}</Button>
         )}
       </div>
-      {waiting && (current.url || current.code) ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {current.url ? (
-            <Button asChild size="compact" variant="secondary">
-              <a href={current.url} target="_blank" rel="noopener noreferrer">{t('providers.subscriptions.authorize')}<ExternalLink aria-hidden="true" /></a>
-            </Button>
-          ) : null}
-          {current.code ? (
-            <div className="inline-flex items-center gap-1 rounded-md bg-surface-subtle pl-2 text-sm">
-              <span className="text-xs text-muted-foreground">{t('providers.subscriptions.deviceCode')}</span>
-              <code className="select-all font-mono">{current.code}</code>
-              <Button type="button" size="icon-compact" variant="ghost" aria-label={t('providers.subscriptions.copyCode')} onClick={() => void copyCode(current.code)}><Copy aria-hidden="true" /></Button>
-            </div>
-          ) : null}
-        </div>
+      {waiting && current.url ? (
+        <Button asChild size="compact" variant="secondary">
+          <a href={current.url} target="_blank" rel="noopener noreferrer">{t('providers.subscriptions.authorize')}<ExternalLink aria-hidden="true" /></a>
+        </Button>
       ) : null}
-      {waiting && current.paste === 'code' ? (
+      {waiting && current.paste ? (
         <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
           event.preventDefault();
-          const code = authorizationCode.trim();
-          if (!code) return;
+          const response = authorizationResponse.trim();
+          if (!response) return;
           void runSignIn(async () => {
-            await api.completeSubscriptionSignIn(current.id, code);
-            setAuthorizationCode('');
+            await api.completeSubscriptionSignIn(current.id, response);
+            setAuthorizationResponse('');
             await progress.refetch();
           });
         }}>
-          <Field label={t('providers.subscriptions.authorizationCode')} htmlFor="subscription-code" className="min-w-40 flex-1">
-            <Input id="subscription-code" autoComplete="off" value={authorizationCode} onChange={(event) => setAuthorizationCode(event.target.value)} disabled={signInBusy} />
+          <Field label={t(current.paste === 'callback' ? 'providers.subscriptions.remoteCallback' : 'providers.subscriptions.googleResponse')} htmlFor="subscription-response" className="min-w-40 flex-1">
+            <Input id="subscription-response" autoComplete="off" value={authorizationResponse} onChange={(event) => setAuthorizationResponse(event.target.value)} disabled={signInBusy} />
           </Field>
-          <Button type="submit" disabled={signInBusy || !authorizationCode.trim()}>{t('providers.subscriptions.submit')}</Button>
+          <Button type="submit" disabled={signInBusy || !authorizationResponse.trim()}>{t('providers.subscriptions.submit')}</Button>
         </form>
       ) : null}
       {progress.isError && !signInExpired(progress.error) ? <p className="text-sm text-danger" role="alert">{progress.error.message}</p> : null}
@@ -175,9 +153,11 @@ export function SubscriptionAccounts() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 id={`subscription-${provider}-title`} className="text-sm font-semibold">{label}</h3>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider, 'cli')}>
-                  {t('providers.subscriptions.reuseCli')}
-                </Button>
+                {provider === 'codex' ? (
+                  <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider, 'cli')}>
+                    {t('providers.subscriptions.reuseCli')}
+                  </Button>
+                ) : null}
                 <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider, 'authorize')}>
                   <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: label })}
                 </Button>

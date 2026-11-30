@@ -1,44 +1,50 @@
 import { spawn } from 'node:child_process';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import type { SubscriptionAccount, SubscriptionProvider, SubscriptionSignIn, SubscriptionSignInMethod } from '@worklite/contracts';
 import {
   AGY_DATA_DIR, agyArguments, agyEnvironment, agyExecutable, agyModels,
   codexAccount, codexArguments, codexEnvironment, codexModels, codexQuotas, initializeAgy, initializeCodex,
 } from './cli.ts';
-import { codexDeviceAuthDisabled, deferred, jsonObject, openSubscriptionCli, SubscriptionCliError } from './rpc.ts';
+import { antigravityAuthorization, antigravityLoginResponse, codexAuthorization, forwardCodexCallback } from './oauth.ts';
+import { deferred, jsonObject, openSubscriptionCli, SubscriptionCliError, type JsonObject } from './rpc.ts';
 import { createSubscriptionProfile, subscriptionDirectory, subscriptionProfiles, subscriptionProvider, writeSubscriptionProfile, type SubscriptionProfile } from './store.ts';
 
 type SignIn = {
   view: SubscriptionSignIn;
   controller: AbortController;
   done: Promise<void>;
-  submit?: (value: string) => void;
+  submit?: (value: string) => Promise<void>;
+  submitting?: boolean;
 };
 
 type AccountDetails = Pick<SubscriptionProfile, 'label' | 'identity' | 'models' | 'quota'>;
 const signIns = new Map<string, SignIn>();
 const registering = new Set<string>();
 const SIGN_IN_TIMEOUT = 10 * 60_000;
+let codexBrowserSignInActive = false;
 
 export async function subscriptionAccounts(): Promise<SubscriptionAccount[]> {
   return (await subscriptionProfiles()).map(({ id, provider, label, enabled, quota }) => ({ id, provider, label, enabled, quota }));
 }
 
-function httpsUrl(value: unknown, host: string): string | undefined {
-  const url = typeof value === 'string' ? URL.parse(value) : null;
-  return url?.protocol === 'https:' && url.hostname === host && !url.username && !url.password ? url.href : undefined;
-}
-
 async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHostCli: boolean): Promise<AccountDetails> {
   const completion = deferred<void>();
   void completion.promise.catch(() => undefined);
+  let loginId: string | undefined;
+  let earlyCompletion: JsonObject | undefined;
+  function complete(params: JsonObject) {
+    if (params.loginId !== loginId) return;
+    if (params.success === true) completion.resolve();
+    else completion.reject(new SubscriptionCliError('Codex sign-in did not complete.', 409));
+  }
   const rpc = openSubscriptionCli('codex', codexArguments(useHostCli), cwd, codexEnvironment(profile, useHostCli),
     (method, params) => {
       if (method !== 'account/login/completed') return;
-      if (params.success) completion.resolve();
-      else completion.reject(codexDeviceAuthDisabled(params.error) ?? new SubscriptionCliError('Codex sign-in did not complete.', 409));
+      if (loginId === undefined) earlyCompletion = params;
+      else complete(params);
     },
     async () => { throw new Error('Unexpected Codex sign-in request.'); },
     completion.reject,
@@ -50,10 +56,15 @@ async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHost
     signal.throwIfAborted();
     await initializeCodex(rpc);
     if (!useHostCli) {
-      const started = await rpc.call('account/login/start', { type: 'chatgptDeviceCode' });
-      const url = httpsUrl(started.verificationUrl, 'auth.openai.com');
-      if (!url || typeof started.userCode !== 'string') throw new SubscriptionCliError('Codex did not return a device sign-in code.');
-      signIn.view = { ...signIn.view, url, code: started.userCode };
+      const started = await rpc.call('account/login/start', { type: 'chatgpt' });
+      const auth = codexAuthorization(started.authUrl);
+      if (started.type !== 'chatgpt' || typeof started.loginId !== 'string' || !auth) {
+        throw new SubscriptionCliError('Codex did not return a valid browser sign-in.');
+      }
+      loginId = started.loginId;
+      if (earlyCompletion) complete(earlyCompletion);
+      signIn.submit = (value) => forwardCodexCallback(auth, value, signal);
+      signIn.view = { ...signIn.view, url: auth.url, paste: 'callback' };
       await completion.promise;
       signal.throwIfAborted();
       await access(join(profile, 'auth.json'));
@@ -65,6 +76,7 @@ async function codexSignIn(signIn: SignIn, profile: string, cwd: string, useHost
     ]);
     return { ...account, models, quota };
   } finally {
+    signIn.submit = undefined;
     signal.removeEventListener('abort', cancel);
     await rpc.close();
   }
@@ -75,23 +87,29 @@ async function antigravityLogin(signIn: SignIn, executable: string, profile: str
   signal.throwIfAborted();
   // The CLI's terminal auth flow prints the authorization URL and waits for the code on stdin.
   const child = spawn(executable, [...agyArguments(profile), '--login'], {
-    cwd, env: { ...agyEnvironment(profile), SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 2' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    cwd, env: agyEnvironment(profile), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
-  let captured = '';
-  function output(chunk: Buffer) {
+  const stdout = createInterface({ input: child.stdout });
+  const stderr = createInterface({ input: child.stderr });
+  function output(line: string) {
     if (signIn.view.url || signal.aborted) return;
-    captured = (captured + chunk.toString()).slice(-32_768);
-    const match = /https:\/\/accounts\.google\.com\/[^\s<>"']+/.exec(stripVTControlCharacters(captured));
-    const url = httpsUrl(match?.[0], 'accounts.google.com');
-    if (url) signIn.view = { ...signIn.view, url, paste: 'code' };
+    const match = /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?[^\s<>"']+/.exec(stripVTControlCharacters(line));
+    const auth = antigravityAuthorization(match?.[0]);
+    if (!auth) return;
+    signIn.submit = (value) => {
+      const response = antigravityLoginResponse(auth, value);
+      return new Promise<void>((resolve, reject) => {
+        child.stdin.write(response + '\n', (error) => {
+          if (error) reject(new SubscriptionCliError('Could not deliver the Antigravity sign-in response.', 502));
+          else resolve();
+        });
+      });
+    };
+    signIn.view = { ...signIn.view, url: auth.url, paste: 'code' };
   }
-  child.stdout.on('data', output);
-  child.stderr.on('data', output);
+  stdout.on('line', output);
+  stderr.on('line', output);
   child.stdin.on('error', () => { /* Process exit reports the sign-in result. */ });
-  signIn.submit = (value) => {
-    child.stdin.write(value + '\n');
-    signIn.view = { id: signIn.view.id, state: 'waiting' };
-  };
   let kill: NodeJS.Timeout | undefined;
   const cancel = () => {
     child.kill('SIGTERM');
@@ -106,6 +124,8 @@ async function antigravityLogin(signIn: SignIn, executable: string, profile: str
     });
     signal.throwIfAborted();
   } finally {
+    stdout.close();
+    stderr.close();
     if (kill) clearTimeout(kill);
     signal.removeEventListener('abort', cancel);
     signIn.submit = undefined;
@@ -120,13 +140,11 @@ async function antigravityAccount(appData: string) {
   return { label: state.id_token_email, identity: state.id_token_email.toLowerCase() };
 }
 
-async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string, useHostCli: boolean): Promise<AccountDetails> {
+async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string): Promise<AccountDetails> {
   const executable = await agyExecutable();
   const appData = join(profile, AGY_DATA_DIR);
-  if (useHostCli) await mkdir(appData, { mode: 0o700 });
-  else await antigravityLogin(signIn, executable, profile, cwd);
-  // ACP validates the cached keyring login through session/new and does not expose the user's email.
-  const account = useHostCli ? { label: 'Antigravity CLI', identity: 'host-cli' } : await antigravityAccount(appData);
+  await antigravityLogin(signIn, executable, profile, cwd);
+  const account = await antigravityAccount(appData);
   const settingsPath = join(appData, 'settings.json');
   const settings = await readFile(settingsPath, 'utf8').then((contents) => jsonObject(JSON.parse(contents)), (error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return {};
@@ -141,7 +159,7 @@ async function antigravitySignIn(signIn: SignIn, profile: string, cwd: string, u
     },
   }), { mode: 0o600 });
   const rpc = openSubscriptionCli(executable, [...agyArguments(profile), '--sandbox', '--include-default-customizations=false'],
-    cwd, agyEnvironment(profile, useHostCli),
+    cwd, agyEnvironment(profile),
     () => undefined, async () => { throw new Error('Unexpected Antigravity sign-in request.'); }, () => undefined);
   const { signal } = signIn.controller;
   const cancel = () => void rpc.close();
@@ -162,12 +180,20 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, meth
   const cwd = join(subscriptionDirectory(id), 'workspace');
   const profile = join(subscriptionDirectory(id), 'auth');
   const useHostCli = method === 'cli';
+  let reservedCodexBrowser = false;
   const deadline = setTimeout(() => signIn.controller.abort(new Error('Sign-in timed out.')), SIGN_IN_TIMEOUT);
   deadline.unref();
   try {
+    if (provider === 'codex' && !useHostCli) {
+      // Codex App Server uses a machine-wide browser callback port.
+      if (codexBrowserSignInActive) throw new SubscriptionCliError('Finish the current Codex browser sign-in first.', 409);
+      codexBrowserSignInActive = true;
+      reservedCodexBrowser = true;
+    }
     await Promise.all([mkdir(profile, { mode: 0o700 }), mkdir(cwd, { mode: 0o700 })]);
-    const signInWithProvider = provider === 'codex' ? codexSignIn : antigravitySignIn;
-    const account = await signInWithProvider(signIn, profile, cwd, useHostCli);
+    const account = await (provider === 'codex'
+      ? codexSignIn(signIn, profile, cwd, useHostCli)
+      : antigravitySignIn(signIn, profile, cwd));
     const { signal } = signIn.controller;
     signal.throwIfAborted();
     if (!account.models.length) throw new SubscriptionCliError('This subscription did not return any available models.', 409);
@@ -195,6 +221,7 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, meth
     }
     await rm(subscriptionDirectory(id), { recursive: true, force: true }).catch(() => undefined);
   } finally {
+    if (reservedCodexBrowser) codexBrowserSignInActive = false;
     clearTimeout(deadline);
     const forget = setTimeout(() => signIns.delete(id), SIGN_IN_TIMEOUT);
     forget.unref();
@@ -203,7 +230,9 @@ async function finishSignIn(signIn: SignIn, provider: SubscriptionProvider, meth
 
 export async function startSubscriptionSignIn(provider: unknown, method: unknown): Promise<SubscriptionSignIn> {
   if (!subscriptionProvider(provider)) throw new SubscriptionCliError('Unsupported subscription provider.', 400);
-  if (method !== 'authorize' && method !== 'cli') throw new SubscriptionCliError('Unsupported sign-in method.', 400);
+  if (method !== 'authorize' && (provider !== 'codex' || method !== 'cli')) {
+    throw new SubscriptionCliError('Unsupported sign-in method for this provider.', 400);
+  }
   const id = await createSubscriptionProfile();
   const signIn: SignIn = { view: { id, state: 'waiting' }, controller: new AbortController(), done: Promise.resolve() };
   signIns.set(id, signIn);
@@ -221,13 +250,22 @@ export async function subscriptionSignIn(id: string): Promise<SubscriptionSignIn
   return getSignIn(id).view;
 }
 
-export function completeSubscriptionSignIn(id: string, value: unknown): void {
+export async function completeSubscriptionSignIn(id: string, value: unknown): Promise<void> {
   const signIn = getSignIn(id);
-  if (signIn.view.state !== 'waiting' || !signIn.view.paste || !signIn.submit) throw new SubscriptionCliError('No sign-in code is expected.', 409);
-  if (typeof value !== 'string' || !/^[\x21-\x7E]{1,8192}$/.test(value.trim())) {
-    throw new SubscriptionCliError('A valid sign-in code is required.', 400);
+  const view = signIn.view;
+  if (view.state !== 'waiting' || !view.paste || !signIn.submit || signIn.submitting) {
+    throw new SubscriptionCliError('No sign-in response is expected.', 409);
   }
-  signIn.submit(value.trim());
+  if (typeof value !== 'string' || !/^[\x21-\x7E]{1,16384}$/.test(value.trim())) {
+    throw new SubscriptionCliError('A valid sign-in response is required.', 400);
+  }
+  signIn.submitting = true;
+  try {
+    await signIn.submit(value.trim());
+    if (signIn.view === view) signIn.view = { id, state: 'waiting' };
+  } finally {
+    signIn.submitting = false;
+  }
 }
 
 export async function cancelSubscriptionSignIn(id: string): Promise<void> {

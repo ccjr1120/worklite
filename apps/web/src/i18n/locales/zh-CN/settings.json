@@ -127,10 +127,8 @@
       "checkingCli": "正在验证 CLI 登录状态…",
       "expired": "授权已过期，请重新连接",
       "authorize": "打开官方授权页面",
-      "deviceCode": "设备验证码",
-      "copyCode": "复制验证码",
-      "copyFailed": "无法复制，请手动选中验证码。",
-      "authorizationCode": "终端授权码",
+      "remoteCallback": "远程授权时粘贴完整回调地址",
+      "googleResponse": "Google 授权码或完整回调地址",
       "submit": "提交",
       "signIn": {
         "waiting": "等待授权",
@@ -139,8 +137,7 @@
         "canceled": "登录已取消"
       },
       "errors": {
-        "deviceCodeDisabled": "ChatGPT 尚未启用设备码登录。可以选择「使用已登录的 CLI」，或在 ChatGPT 的安全设置中开启设备码登录后重试。",
-        "cliNotSignedIn": "请在运行 Gateway 的机器上用同一系统用户执行「{{command}}」登录，然后重试。"
+        "cliNotSignedIn": "请在运行 Gateway 的机器上用同一系统用户执行「codex login」，然后重试。"
       },
       "loading": "正在加载订阅账号…",
       "empty": "暂无订阅账号。",

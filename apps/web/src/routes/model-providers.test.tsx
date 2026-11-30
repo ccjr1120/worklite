@@ -176,38 +176,39 @@ describe('model providers page', () => {
     expect(testProvider).toHaveBeenCalledWith('personal', 'p_openai', { model: 'gpt-4o', modelParameters: {} });
   });
 
-  it('keeps the device sign-in visible while filtering providers and cancels it on request', async () => {
-    subscriptionSignIn.mockResolvedValueOnce({ id: 'test-session', state: 'waiting', url: 'https://auth.openai.com/codex/device', code: 'TEST-CODE' });
+  it('keeps the Codex browser sign-in visible while filtering providers and cancels it on request', async () => {
+    const url = 'https://auth.openai.com/oauth/authorize';
+    subscriptionSignIn.mockResolvedValueOnce({ id: 'test-session', state: 'waiting', url, paste: 'callback' });
     renderPage();
     const accounts = within(screen.getByRole('region', { name: 'Codex' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
     await waitFor(() => expect(startSubscriptionSignIn).toHaveBeenCalledWith('codex', 'authorize'));
-    expect(await accounts.findByText('TEST-CODE')).toBeInTheDocument();
-    expect(accounts.getByRole('link', { name: '打开官方授权页面' })).toHaveAttribute('href', 'https://auth.openai.com/codex/device');
+    const input = await accounts.findByLabelText('远程授权时粘贴完整回调地址');
+    expect(accounts.getByRole('link', { name: '打开官方授权页面' })).toHaveAttribute('href', url);
     fireEvent.change(screen.getByRole('textbox', { name: '搜索提供商' }), { target: { value: 'openai-main' } });
     expect(screen.queryByRole('button', { name: /查看 antigravity/ })).not.toBeInTheDocument();
-    expect(accounts.getByText('TEST-CODE')).toBeVisible();
+    expect(input).toBeVisible();
     fireEvent.click(accounts.getByRole('button', { name: '取消' }));
     await waitFor(() => expect(cancelSubscriptionSignIn).toHaveBeenCalledWith('test-session'));
-    expect(accounts.queryByText('TEST-CODE')).not.toBeInTheDocument();
+    expect(input).not.toBeInTheDocument();
     expect(createProvider).not.toHaveBeenCalled();
   });
 
-  it('allows a cached Codex login after device code sign-in is rejected', async () => {
+  it('allows a cached Codex login after browser sign-in fails', async () => {
     const account = { id: 'cli-account', provider: 'codex' as const, label: 'cli@example.test', enabled: true, quota: [] };
     startSubscriptionSignIn
-      .mockResolvedValueOnce({ id: 'device-attempt', state: 'waiting' })
+      .mockResolvedValueOnce({ id: 'browser-attempt', state: 'waiting' })
       .mockResolvedValueOnce({ id: 'cli-account', state: 'waiting' });
     subscriptionSignIn
-      .mockResolvedValueOnce({ id: 'device-attempt', state: 'failed', errorCode: 'deviceCodeDisabled' })
+      .mockResolvedValueOnce({ id: 'browser-attempt', state: 'failed', error: 'Codex sign-in did not complete.' })
       .mockResolvedValueOnce({ id: 'cli-account', state: 'done' });
     subscriptionAccounts.mockResolvedValueOnce([]).mockResolvedValueOnce([account]);
     renderPage();
     const accounts = within(screen.getByRole('region', { name: 'Codex' }));
     await accounts.findByText('暂无订阅账号。');
     fireEvent.click(accounts.getByRole('button', { name: '连接 Codex' }));
-    expect(await accounts.findByText(/ChatGPT 尚未启用设备码登录/)).toBeVisible();
+    expect(await accounts.findByText('Codex sign-in did not complete.')).toBeVisible();
     fireEvent.click(accounts.getByRole('button', { name: '使用已登录的 CLI' }));
     expect(await accounts.findByText('cli@example.test')).toBeVisible();
     expect(startSubscriptionSignIn).toHaveBeenLastCalledWith('codex', 'cli');
@@ -223,8 +224,9 @@ describe('model providers page', () => {
     renderPage();
     const accounts = within(screen.getByRole('region', { name: 'Antigravity' }));
     await accounts.findByText('暂无订阅账号。');
+    expect(accounts.queryByRole('button', { name: '使用已登录的 CLI' })).not.toBeInTheDocument();
     fireEvent.click(accounts.getByRole('button', { name: '连接 Antigravity' }));
-    const code = await accounts.findByLabelText('终端授权码');
+    const code = await accounts.findByLabelText('Google 授权码或完整回调地址');
     fireEvent.change(code, { target: { value: ' test-code ' } });
     fireEvent.click(accounts.getByRole('button', { name: '提交' }));
     await waitFor(() => expect(completeSubscriptionSignIn).toHaveBeenCalledWith('test-session', 'test-code'));

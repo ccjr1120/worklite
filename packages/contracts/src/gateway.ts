@@ -283,7 +283,7 @@ export const SUBSCRIPTION_PROVIDERS = ['codex', 'antigravity'] as const;
 export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number];
 export type SubscriptionAction = 'enable' | 'disable' | 'remove';
 export type SubscriptionSignInMethod = 'authorize' | 'cli';
-export type SubscriptionSignInError = 'deviceCodeDisabled' | 'cliNotSignedIn';
+export type SubscriptionSignInError = 'cliNotSignedIn';
 
 export type SubscriptionAccount = {
   id: string;
@@ -297,8 +297,7 @@ export type SubscriptionSignIn = {
   id: string;
   state: 'waiting' | 'done' | 'failed' | 'canceled';
   url?: string;
-  code?: string;
-  paste?: 'code';
+  paste?: 'code' | 'callback';
   error?: string;
   errorCode?: SubscriptionSignInError;
 };
