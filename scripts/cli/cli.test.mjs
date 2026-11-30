@@ -418,6 +418,28 @@ test('/model lists the current choice and changes the shared Chat configuration 
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
+test('background task status changes reach the terminal as cards without any new Agent request', async (t) => {
+  const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
+  const f = await fixture(t, { initial: current, disconnect: true });
+  const cards = [];
+  const ui = await interactiveFixture(t, f, [], (instance) => {
+    instance.setCoders = () => {};
+    instance.showBackgroundTask = (task) => cards.push(`${task.name}:${task.status}`);
+  });
+  ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);
+  const call = (status) => ({ id: 'call', status: 'completed', agentInvocation: { runId: 'run', agentName: 'Coder A', status, task: '修复输入' } });
+  Object.assign(current, { status: 'completed', toolCalls: [call('running')] });
+  f.emit(event(12, { kind: 'snapshot', execution: current }));
+  await waitFor(() => cards.length === 1);
+  f.emit(event(13, { kind: 'snapshot', execution: current }));
+  Object.assign(current, { toolCalls: [call('completed')] });
+  f.emit(event(14, { kind: 'snapshot', execution: current }));
+  await waitFor(() => cards.length === 2);
+  assert.deepEqual(cards, ['Coder A:running', 'Coder A:completed']);
+  assert.equal(f.calls.filter((entry) => entry.path.endsWith('/dispatch')).length, 1); // Only the user's message.
+  ui.line('/exit'); assert.equal(await ui.result, 0);
+});
+
 test('background dispatch leaves the turn idle without body progress and delivers later SSE results', async (t) => {
   const current = view('running', [], { phase: 'model', conversationStatus: 'running' });
   const f = await fixture(t, { initial: current, disconnect: true });

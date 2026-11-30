@@ -3,6 +3,7 @@ import { formatCoders, pollCoderDetail, pollCoders } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
+import { BackgroundTaskWatcher } from './cli/background-task-card.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, SPLIT_COMMANDS, terminalText } from './cli/terminal.mjs';
@@ -153,7 +154,10 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
   conversation.onWarning = (text) => terminal.print(text);
   const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
   const showQueue = () => terminal.setQueue?.(queue.rows());
+  // Optional channel capability: cards are derived from observed state and never sent to the Agent.
+  const taskCards = new BackgroundTaskWatcher((task) => terminal.showBackgroundTask?.(task));
   const showExecution = (view) => {
+    taskCards.update(view);
     terminal.setExecution?.(view); terminal.setChatUsage?.(view?.usage); queue.reconcile(view); showQueue();
   };
   const makeTranscript = () => new Transcript({

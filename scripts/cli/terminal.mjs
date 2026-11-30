@@ -1,4 +1,5 @@
 import { renderBanner } from './banner.mjs';
+import { backgroundTaskCardText } from './background-task-card.mjs';
 import { chatToolActivity, groupToolCalls, toolTranscript } from './coder-transcript.mjs';
 import { queueStatus, visibleQueueEntries } from './message-queue.mjs';
 import { createInterface, emitKeypressEvents, moveCursor, cursorTo, clearScreenDown } from 'node:readline';
@@ -151,6 +152,7 @@ export class ChatTerminal {
     const count = `${entry.count} ${entry.count === 1 ? 'tool' : 'tools'}`;
     this.print([`${cleanTitle} · ${count}`, summary && `  ${summary}`].filter(Boolean).join('\n'));
   }
+  showBackgroundTask(task) { this.print(backgroundTaskCardText(task)); }
   setExecution(view) {
     if (view?.status !== 'running') this.flushTools();
   }

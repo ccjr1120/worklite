@@ -5,6 +5,7 @@ import {
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
 import { chatTokenText, COMMANDS, SPLIT_COMMANDS, replyDurationText, terminalText } from '../../../scripts/cli/terminal.mjs';
+import { backgroundTaskCard } from '../../../scripts/cli/background-task-card.mjs';
 import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-queue.mjs';
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { chatToolActivity, coderTranscript, groupToolCalls, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
@@ -615,6 +616,19 @@ class ChatPane {
     [group.entry] = groupToolCalls(group.calls.values());
     this.renderGroupedTool(group, this.chatWidth);
     if (call.agentInvocation) this.renderAgentDispatch(call, group.box);
+  }
+  showBackgroundTask(task) {
+    if (this.closed) return;
+    const c = this.colors, card = backgroundTaskCard(task);
+    const color = card.status === 'failed' ? c.error : card.status === 'waiting_for_input' ? c.warning : settledStatuses.has(card.status) ? c.success : c.accent;
+    this.finish();
+    const box = new BoxRenderable(this.renderer, { id: this.id('task-card'), width: '100%', flexDirection: 'column', flexShrink: 0,
+      border: true, borderStyle: 'rounded', borderColor: color, title: ` ${card.icon} ${card.title} `, paddingLeft: 1, paddingRight: 1 });
+    for (const [label, value] of card.rows) {
+      box.add(new TextRenderable(this.renderer, { content: `${label.padEnd(8)} ${value}`, fg: label === 'Error' ? c.error : c.text, width: '100%', wrapMode: 'word', flexShrink: 0 }));
+    }
+    this.messageList.add(box);
+    this.scroll.scrollTo(Infinity);
   }
   renderAgentDispatch(call, parent) {
     const invocation = call.agentInvocation;

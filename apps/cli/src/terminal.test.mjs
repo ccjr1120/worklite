@@ -1445,3 +1445,15 @@ test('empty bracketed paste reads the system image clipboard and keeps markers m
 }, {}, { noColor: true, clipboard: { async read() {
   return { status: 'read', representation: { mimeType: 'image/png', bytes: pngBytes } };
 } } }));
+
+test('background task cards render as bordered blocks and keep the draft', () => screen(async ({ ui, flush, captureCharFrame }) => {
+  ui.print('> hello');
+  ui.showBackgroundTask({ id: 'r1', name: 'Coder', task: '修复输入', status: 'waiting_for_input', progress: 'needs a decision' });
+  await flush();
+  const frame = captureCharFrame();
+  expect(frame).toContain('╭');
+  expect(frame).toContain('? Coder');
+  expect(frame).toContain('Status   Waiting for input');
+  expect(frame).toContain('Progress needs a decision');
+  expect(ui.rl.line).toBe('');
+}));
