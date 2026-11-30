@@ -79,7 +79,7 @@ function protocolOperation(protocol: ModelProviderProtocol): 'chat/completions' 
 
 function discoveryConfig(input: DiscoverModelProviderRequest) {
   const protocol = input.protocol;
-  if (protocol !== 'openai/chat' && protocol !== 'openai/responses' && protocol !== 'anthropic/messages' && protocol !== 'magpie/responses') throw new BadRequestException('Unsupported model provider protocol.');
+  if (protocol !== 'openai/chat' && protocol !== 'openai/responses' && protocol !== 'anthropic/messages' ) throw new BadRequestException('Unsupported model provider protocol.');
   const apiKey = input.apiKey?.trim() ?? '';
   if (!apiKey) throw new BadRequestException('An API key is required to fetch models.');
   const baseURL = input.baseURL?.trim();
@@ -186,6 +186,11 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   async requestLog(requestLogId: string): Promise<GatewayRequestLogDetail> {
     await this.ensureGatewayForDiscovery();
     return this.gatewayJson<GatewayRequestLogDetail>(`/worklite/request-logs/${encodeURIComponent(requestLogId)}`);
+  }
+
+  async magpieManagement<T>(path: string, init?: RequestInit): Promise<T> {
+    await this.ensureGatewayForDiscovery();
+    return this.gatewayJson<T>(`/worklite/magpie/${path}`, init);
   }
 
   async createProvider(input: CreateModelProviderRequest): Promise<ModelProviderView> {

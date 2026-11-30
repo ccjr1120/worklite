@@ -222,13 +222,12 @@ curl -fsS -G 'http://127.0.0.1:23392/worklite/request-logs/replay' \
 
 模型网关由 WorkLite 启动并通过本机 HTTP 调用 Magpie。构建时下载并校验固定版本的 Magpie CLI。WorkLite 管理模型供应商、请求记录与用量归因。
 
-### 使用 Magpie 订阅
+### 使用订阅模型
 
-1. 在能够被 WorkLite Gateway 访问的 Magpie 实例中登录订阅账号，例如运行 `magpie accounts add codex`。在 Magpie 中启用需要参与路由的账号并配置调度。
-2. 在 Magpie 的 Gateway → Connect 复制 OpenAI Base URL 和网关密钥。默认 Base URL 是 `http://127.0.0.1:3425/v1`。
-3. 在 WorkLite 的「模型提供商」中新建或编辑提供商，选择 `magpie/responses`，填入该 Base URL 和密钥。点击「获取模型」，选择需要的模型并保存。保留 Magpie 返回的模型 ID，例如 `codex/gpt-5.5`。提供商名为 `magpie` 时，该模型在 WorkLite 中的完整 ID 为 `magpie/codex/gpt-5.5`。
-4. 在 Chat、Workflow 或 Codex 执行器中选用配置好的模型。WorkLite 将 Responses、上下文压缩和图片生成请求发给 Magpie，并记录 WorkLite 请求用量。登录、更新账号、查看订阅额度和故障切换都在 Magpie 中完成。
+WorkLite 启动时托管 Magpie，停止或重启网关时会一并处理。Magpie 在本机回环地址运行，订阅和路由配置保存在部署数据目录的 `magpie/` 中。
 
-从 WorkLite 的旧 Codex 账号池切换时，请在 Magpie 重新登录并更新 WorkLite 提供商和模型选择。
+1. 在本机打开 WorkLite 的「模型提供商 → 订阅账号」，选择 ChatGPT、Claude、GitHub Copilot 或 Gemini Code Assist，并点击「添加账号」。
+2. 打开官方授权页面完成登录。需要设备验证码或回调地址的服务会在 WorkLite 中提示。
+3. 授权后，订阅模型自动出现在 WorkLite 模型列表中，例如 `magpie/codex/gpt-5.5`。可以直接在 Chat、Workflow 或 Codex 执行器中选择。账号启停、移除和额度查询也在「订阅账号」中进行，请求由 Magpie 调度。
 
 本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。真实订阅调用需要已登录的 Magpie 实例。

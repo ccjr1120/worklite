@@ -5,6 +5,7 @@ import { deflateSync, inflateSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import BetterSqlite3 from 'better-sqlite3';
+import { magpieModels } from '../magpie.ts';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { requestBodyCaptureEnabled, requestLogBodyLimit, requestSectionBytes } from './request-log-capture.ts';
@@ -144,16 +145,18 @@ type ProviderRow = {
 
 const VALID_PROTOCOLS: GatewayProviderProtocol[] = ['openai/chat', 'openai/responses', 'anthropic/messages', 'magpie/responses', 'typesafe/systemone'];
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
+const MAGPIE_PROVIDER_NAME = 'magpie';
+const MAGPIE_PROVIDER_ID = 'magpie-provider';
 let database: BetterSqlite3.Database | null = null;
 
-function databasePath(): string {
+export function gatewayDatabasePath(): string {
   const configured = process.env.WORKLITE_GATEWAY_DB_PATH?.trim();
   return configured ? resolve(process.cwd(), configured) : resolve(process.cwd(), '../../.data/deployment/worklite-gateway.db');
 }
 
 function getDatabase(): BetterSqlite3.Database {
   if (database) return database;
-  const path = databasePath();
+  const path = gatewayDatabasePath();
   mkdirSync(dirname(path), { recursive: true });
   database = new BetterSqlite3(path);
   // WAL keeps /logs and stats reads off the write lock that every captured request
@@ -292,7 +295,7 @@ export function startGatewayDatabaseMaintenance(): void {
   const script = ['scripts/sqlite-maintenance.cjs', '../../scripts/sqlite-maintenance.cjs'].map((path) => resolve(process.cwd(), path)).find(existsSync);
   if (!script) throw new Error('SQLite maintenance worker script could not be located.');
   maintenanceStopped = false;
-  maintenanceWorker = new Worker(script, { workerData: { path: databasePath(), kind: 'gateway' } });
+  maintenanceWorker = new Worker(script, { workerData: { path: gatewayDatabasePath(), kind: 'gateway' } });
   maintenanceWorker.unref();
   maintenanceWorker.on('message', (value: { report?: { backlog: boolean }; error?: string }) => {
     if (value.error) console.warn(`Gateway database maintenance failed: ${value.error}`);
@@ -391,7 +394,7 @@ function maskSecret(value: string): string {
 
 function configured(provider: GatewayProvider): boolean {
   if (!VALID_PROTOCOLS.includes(provider.protocol)) return false;
-  return Boolean(provider.apiKey);
+  return provider.protocol === 'magpie/responses' ? provider.models.length > 0 : Boolean(provider.apiKey);
 }
 
 function view(provider: GatewayProvider): GatewayProviderView {
@@ -445,18 +448,30 @@ function validateInput(input: unknown, partial = false): Partial<GatewayProvider
 
 function validateProvider(provider: GatewayProvider): void {
   if (!VALID_PROTOCOLS.includes(provider.protocol)) throw new Error('Unsupported model provider protocol.');
-  if (provider.protocol === 'magpie/responses' && !new URL(providerBaseURL(provider)).pathname.endsWith('/v1')) {
-    throw new Error('The Magpie gateway base URL must end in /v1.');
-  }
+  if (provider.name === MAGPIE_PROVIDER_NAME || provider.protocol === 'magpie/responses') throw new Error('Magpie is managed by WorkLite.');
+}
+
+function managedProviderId(): string {
+  const row = getDatabase().prepare('SELECT id FROM gateway_providers WHERE name = ? AND protocol = ?')
+    .get(MAGPIE_PROVIDER_NAME, 'magpie/responses') as { id: string } | undefined;
+  return row?.id ?? MAGPIE_PROVIDER_ID;
+}
+
+async function managedProvider(id = managedProviderId()): Promise<GatewayProvider> {
+  return { id, name: MAGPIE_PROVIDER_NAME, protocol: 'magpie/responses', baseURL: '', apiKey: '',
+    models: await magpieModels(), updatedAt: new Date(0).toISOString() };
 }
 
 function rows(): GatewayProvider[] {
-  const records = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id <> ? ORDER BY name').all(GATEWAY_PROVIDER_ID) as ProviderRow[];
+  const records = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id <> ? AND protocol <> ? ORDER BY name').all(GATEWAY_PROVIDER_ID, 'magpie/responses') as ProviderRow[];
   return records.map(providerFromRow);
 }
 
 export async function listProviders(): Promise<GatewayProviderView[]> {
-  return rows().map(view);
+  const providers = rows();
+  const magpie = await managedProvider();
+  if (magpie.models.length) providers.push(magpie);
+  return providers.sort((a, b) => a.name.localeCompare(b.name)).map(view);
 }
 
 export async function createProvider(input: unknown): Promise<GatewayProviderView> {
@@ -472,6 +487,7 @@ export async function createProvider(input: unknown): Promise<GatewayProviderVie
 export async function updateProvider(id: string, input: unknown): Promise<GatewayProviderView> {
   const current = await getProvider(id);
   if (!current) throw new Error('Model provider not found.');
+  if (current.protocol === 'magpie/responses') throw new Error('Magpie is managed by WorkLite.');
   const values = validateInput(input, true);
   if (values.name && rows().some((provider) => provider.id !== id && provider.name === values.name)) throw new Error('A provider with this name already exists.');
   const provider: GatewayProvider = { ...current, ...values, updatedAt: new Date().toISOString() };
@@ -491,6 +507,7 @@ export function addProviderModels(id: string, input: unknown): { providerId: str
   const additions = addModels.map((model) => typeof model === 'string' ? model.trim() : '');
   if (additions.some((model) => !model || model.length > 240)) throw new Error('Every added model id must be a non-empty string of at most 240 characters.');
   if (id === GATEWAY_PROVIDER_ID) throw new Error('Model provider not found.');
+  if (id === managedProviderId()) throw new Error('Magpie is managed by WorkLite.');
 
   const database = getDatabase();
   const add = database.transaction(() => {
@@ -505,14 +522,16 @@ export function addProviderModels(id: string, input: unknown): { providerId: str
 }
 
 export async function deleteProvider(id: string): Promise<void> {
+  if (id === managedProviderId()) throw new Error('Magpie is managed by WorkLite.');
   const result = getDatabase().prepare('DELETE FROM gateway_providers WHERE id = ? AND id <> ?').run(id, GATEWAY_PROVIDER_ID);
   if (result.changes === 0) throw new Error('Model provider not found.');
 }
 
 export async function getProvider(id: string): Promise<GatewayProvider | undefined> {
   if (id === GATEWAY_PROVIDER_ID) return undefined;
+  if (id === managedProviderId()) return managedProvider(id);
   const row = getDatabase().prepare('SELECT id, name, base_url, protocol, models, api_key, headers, updated_at FROM gateway_providers WHERE id = ?').get(id) as ProviderRow | undefined;
-  return row ? providerFromRow(row) : undefined;
+  return row && row.protocol !== 'magpie/responses' ? providerFromRow(row) : undefined;
 }
 
 export function providerView(provider: GatewayProvider): GatewayProviderView {

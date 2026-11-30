@@ -4,8 +4,9 @@ import { addProviderModels, createProvider, deleteProvider, getProvider, listPro
 import { SYSTEM_ONE_TEST_INPUT, parseSystemOneTestOutput } from './worklite/systemone-test.ts';
 import { canReadRequestLogBodies } from './worklite/request-log-capture.ts';
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyOperation } from './worklite/unified-proxy.ts';
-import { magpieHealthy, removeMagpieProvider } from './magpie.ts';
+import { MagpieError, magpieHealthy, removeMagpieProvider } from './magpie.ts';
 import { discoverModels, relayModel } from './relay.ts';
+import { cancelMagpieSignIn, changeMagpieSubscription, completeMagpieSignIn, magpieSignIn, magpieSubscriptionAccounts, startMagpieSignIn } from './worklite/magpie-accounts.ts';
 
 const app = new Hono();
 const operations = ['chat/completions', 'responses', 'responses/compact', 'messages', 'images/generations', 'systemone'] as const;
@@ -21,6 +22,41 @@ app.get('/worklite/runtime', (c) => c.json({
   gatewayHash: process.env.WORKLITE_GATEWAY_HASH ?? null,
   wrapperPid: process.env.WORKLITE_GATEWAY_PID ? Number(process.env.WORKLITE_GATEWAY_PID) : null,
 }));
+
+async function magpieManagement(c: Context, action: () => Promise<unknown>): Promise<Response> {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const data = await action();
+    return data === undefined ? c.body(null, 204) : c.json(data);
+  } catch (error) {
+    if (error instanceof MagpieError && (error.status === 400 || error.status === 404 || error.status === 409)) {
+      return c.json({ message: error.message }, error.status);
+    }
+    return c.json({ message: 'Magpie account management is unavailable.' }, 502);
+  }
+}
+
+app.use('/worklite/magpie/*', async (c, next) => {
+  if (c.req.header('origin') || c.req.header('sec-fetch-site')) {
+    return c.json({ message: 'Use WorkLite to manage subscription accounts.' }, 403);
+  }
+  await next();
+});
+app.get('/worklite/magpie/accounts', (c) => magpieManagement(c, magpieSubscriptionAccounts));
+app.post('/worklite/magpie/accounts', (c) => magpieManagement(c, async () => {
+  const body = await c.req.json().catch(() => null);
+  await changeMagpieSubscription(body?.id, body?.action);
+}));
+app.post('/worklite/magpie/sign-in', (c) => magpieManagement(c, async () => {
+  const body = await c.req.json().catch(() => null);
+  return startMagpieSignIn(body?.provider);
+}));
+app.get('/worklite/magpie/sign-in/:id', (c) => magpieManagement(c, () => magpieSignIn(c.req.param('id'))));
+app.post('/worklite/magpie/sign-in/:id/callback', (c) => magpieManagement(c, async () => {
+  const body = await c.req.json().catch(() => null);
+  await completeMagpieSignIn(c.req.param('id'), body?.value);
+}));
+app.delete('/worklite/magpie/sign-in/:id', (c) => magpieManagement(c, () => cancelMagpieSignIn(c.req.param('id'))));
 
 app.get('/worklite/providers', async (c) => c.json(await listProviders()));
 // Attribution filters select one platform surface's traffic. The same names apply to

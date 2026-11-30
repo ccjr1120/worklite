@@ -1,9 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
 import { GatewayService } from './gateway.service';
 import { LocalClaudeProxyService } from './local-claude-proxy.service';
-import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, MagpieSignIn, MagpieSubscriptionAccount, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
 // one string before it is validated or forwarded; a repeated filter takes its first
@@ -46,7 +46,7 @@ function statsGroupBy(value: unknown): GatewayStatsGroupBy | undefined {
   return groupBy as GatewayStatsGroupBy;
 }
 
-function requireLocalClaudeRequest(request: Request): void {
+function requireLocalGatewayRequest(request: Request, message: string): void {
   const loopback = (url: string) => {
     const parsed = URL.parse(url);
     return parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
@@ -56,7 +56,7 @@ function requireLocalClaudeRequest(request: Request): void {
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '') ||
       !loopback(`http://${request.get('host')}`) ||
       (origin !== undefined && !loopback(origin)) || request.get('sec-fetch-site') === 'cross-site') {
-    throw new ForbiddenException('请在本机打开 WorkLite 来修改 Claude Code 配置。');
+    throw new ForbiddenException(message);
   }
 }
 
@@ -111,16 +111,60 @@ export class GatewayController {
   @Get('local-claude-proxy')
   @Header('Cache-Control', 'no-store')
   localClaudeProxy(@Req() request: Request): LocalClaudeProxyView {
-    requireLocalClaudeRequest(request);
+    requireLocalGatewayRequest(request, '请在本机打开 WorkLite 来修改 Claude Code 配置。');
     return this.localClaude.status();
   }
 
   @Patch('local-claude-proxy')
   @Header('Cache-Control', 'no-store')
   updateLocalClaudeProxy(@Req() request: Request, @Body() body: { models?: unknown } | undefined): LocalClaudeProxyView | Promise<LocalClaudeProxyView> {
-    requireLocalClaudeRequest(request);
+    requireLocalGatewayRequest(request, '请在本机打开 WorkLite 来修改 Claude Code 配置。');
     if (body?.models === null) return this.localClaude.restore();
     return this.localClaude.apply(body?.models);
+  }
+
+  @Get('magpie/accounts')
+  @Header('Cache-Control', 'no-store')
+  magpieAccounts(@Req() request: Request): Promise<MagpieSubscriptionAccount[]> {
+    return this.magpieRequest(request, 'accounts');
+  }
+
+  @Post('magpie/accounts')
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  changeMagpieAccount(@Req() request: Request, @Body() body: unknown): Promise<void> {
+    return this.magpieRequest(request, 'accounts', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  }
+
+  @Post('magpie/sign-in')
+  @Header('Cache-Control', 'no-store')
+  startMagpieSignIn(@Req() request: Request, @Body() body: unknown): Promise<MagpieSignIn> {
+    return this.magpieRequest(request, 'sign-in', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  }
+
+  @Get('magpie/sign-in/:id')
+  @Header('Cache-Control', 'no-store')
+  magpieSignIn(@Req() request: Request, @Param('id') id: string): Promise<MagpieSignIn> {
+    return this.magpieRequest(request, `sign-in/${encodeURIComponent(id)}`);
+  }
+
+  @Post('magpie/sign-in/:id/callback')
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  completeMagpieSignIn(@Req() request: Request, @Param('id') id: string, @Body() body: unknown): Promise<void> {
+    return this.magpieRequest(request, `sign-in/${encodeURIComponent(id)}/callback`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  }
+
+  @Delete('magpie/sign-in/:id')
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  cancelMagpieSignIn(@Req() request: Request, @Param('id') id: string): Promise<void> {
+    return this.magpieRequest(request, `sign-in/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  private magpieRequest<T>(request: Request, path: string, init?: RequestInit): Promise<T> {
+    requireLocalGatewayRequest(request, '请在本机打开 WorkLite 来管理订阅账号。');
+    return this.gateway.magpieManagement(path, init);
   }
 
   @Post('providers')

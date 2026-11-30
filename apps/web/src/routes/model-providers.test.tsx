@@ -20,6 +20,9 @@ vi.mock('@/api/queries', () => ({
 
 const createProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
+const magpieAccounts = vi.hoisted(() => vi.fn(async () => []));
+const startMagpieSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'waiting' })));
+const magpieSignIn = vi.hoisted(() => vi.fn(async () => ({ id: 'test-session', state: 'done' })));
 const updateLocalClaudeProxy = vi.hoisted(() => vi.fn(async ({ models }: LocalClaudeProxyRequest) => (
   { enabled: models !== null, models }
 )));
@@ -28,6 +31,9 @@ vi.mock('@/api/client', () => ({
   api: {
     saveModelProvider: createProvider,
     discoverModelProviderModels: discoverModels,
+    magpieAccounts,
+    startMagpieSignIn,
+    magpieSignIn,
     localClaudeProxy: async () => ({ enabled: false, models: null }),
     updateLocalClaudeProxy,
   },
@@ -53,7 +59,8 @@ function page(route: unknown) {
 
 function renderPage() {
   const ModelProvidersPage = page(Route);
-  return render(<TooltipProvider><ModelProvidersPage /></TooltipProvider>);
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={cache}><TooltipProvider><ModelProvidersPage /></TooltipProvider></QueryClientProvider>);
 }
 
 function rowOf(providerName: string): HTMLElement {
@@ -110,24 +117,16 @@ describe('model providers page', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByLabelText('API 密钥')).toBeInTheDocument();
   });
-  it('saves a Magpie provider with the gateway key and discovered model IDs', async () => {
-    discoverModels.mockResolvedValueOnce({ models: ['codex/gpt-test'] });
+  it('starts subscription sign-in in WorkLite without creating a provider', async () => {
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: '创建提供商' }));
+    fireEvent.click(screen.getByRole('button', { name: '订阅账号' }));
     const dialog = within(screen.getByRole('dialog'));
-    const baseURL = 'http://127.0.0.1:3425/v1';
-    fireEvent.change(dialog.getByLabelText('提供商名称'), { target: { value: 'subscription' } });
-    fireEvent.change(dialog.getByLabelText('Base URL'), { target: { value: baseURL } });
-    fireEvent.change(dialog.getByLabelText('API 密钥'), { target: { value: 'gateway-key' } });
-    fireEvent.click(dialog.getByRole('combobox'));
-    fireEvent.click(screen.getByRole('option', { name: 'magpie/responses' }));
-    fireEvent.click(dialog.getByRole('button', { name: '获取模型' }));
-    expect(await dialog.findByRole('button', { name: '修改 codex/gpt-test' })).toBeInTheDocument();
-    fireEvent.click(dialog.getByRole('button', { name: '创建提供商' }));
+    await dialog.findByText('暂无订阅账号。');
+    fireEvent.click(dialog.getByRole('button', { name: '添加账号' }));
 
-    await waitFor(() => expect(createProvider).toHaveBeenCalledWith('personal', {
-      name: 'subscription', protocol: 'magpie/responses', baseURL, apiKey: 'gateway-key', models: ['codex/gpt-test'],
-    }));
+    await waitFor(() => expect(startMagpieSignIn).toHaveBeenCalledWith('codex'));
+    expect(await dialog.findByText('账号已连接')).toBeInTheDocument();
+    expect(createProvider).not.toHaveBeenCalled();
   });
 
   it('uses the explicitly configured key to discover a chat provider model', async () => {

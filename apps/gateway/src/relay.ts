@@ -1,4 +1,4 @@
-import { forwardToMagpie, magpieModelId } from './magpie.ts';
+import { forwardToMagpie, magpieModelId, magpieModels } from './magpie.ts';
 import { readAttribution } from './worklite/attribution.ts';
 import { providerBaseURL, recordRequestLog, recordRequestStat, type GatewayProvider } from './worklite/provider-registry.ts';
 import { requestBodyCaptureEnabled, requestLogBodyLimit } from './worklite/request-log-capture.ts';
@@ -81,7 +81,7 @@ export async function relayModel(input: ModelRequest): Promise<Response> {
   const start = Date.now();
   let upstream: Response;
   try {
-    upstream = await forwardToMagpie(input.provider, input.operation, input.model, input.body, input.headers, input.signal, input.search);
+    upstream = await forwardToMagpie(input.provider, input.operation, input.model, input.body, input.headers, input.signal, input.search, input.provider.protocol === 'magpie/responses' ? undefined : providerBaseURL(input.provider));
   } catch (error) {
     if (input.signal.aborted) throw error;
     upstream = Response.json({ error: { message: error instanceof Error ? error.message : 'Magpie request failed.' } }, { status: 502 });
@@ -111,18 +111,16 @@ type DiscoveryProvider = Pick<GatewayProvider, 'protocol' | 'baseURL' | 'apiKey'
 
 export async function discoverModels(provider: DiscoveryProvider, signal: AbortSignal): Promise<string[]> {
   if (provider.protocol === 'typesafe/systemone') throw new Error('This Provider protocol does not support model discovery.');
-  const magpie = provider.protocol === 'magpie/responses';
-  if (magpie && !provider.apiKey) throw new Error('A Magpie gateway key is required.');
+  if (provider.protocol === 'magpie/responses') return magpieModels();
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let response: Response;
   try {
     const url = new URL(`${providerBaseURL(provider)}/models`);
-    if (magpie) url.searchParams.set('kind', 'all');
     const headers = new Headers(provider.headers);
     if (provider.protocol === 'anthropic/messages') {
       if (!headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01');
       if (!headers.has('x-api-key')) headers.set('x-api-key', provider.apiKey);
-    } else if (magpie || !headers.has('authorization')) {
+    } else if (!headers.has('authorization')) {
       headers.set('authorization', `Bearer ${provider.apiKey}`);
     }
     response = await fetch(url, { headers, redirect: 'error', signal: deadline });
@@ -139,8 +137,7 @@ export async function discoverModels(provider: DiscoveryProvider, signal: AbortS
   const models = [...new Set(rows.flatMap((row) => {
     if (typeof row === 'string') return [row.trim()];
     if (!row || typeof row !== 'object') return [];
-    const { id, name, model, kind } = row as Record<string, unknown>;
-    if (provider.protocol === 'magpie/responses' && kind && kind !== 'chat' && kind !== 'image') return [];
+    const { id, name, model } = row as Record<string, unknown>;
     const value = [id, name, model].find((item): item is string => typeof item === 'string' && Boolean(item.trim()));
     return value ? [value.trim()] : [];
   }).filter(Boolean))];

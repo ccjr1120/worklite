@@ -3,94 +3,68 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import app from '../index.ts';
-import { prepareGatewayDatabase, requestLogs } from './provider-registry.ts';
+import { forwardToMagpie, invalidateMagpieModels, magpieJson, magpieModels } from '../magpie.ts';
+import { prepareGatewayDatabase } from './provider-registry.ts';
 
-const directory = mkdtempSync(join(tmpdir(), 'worklite-magpie-provider-'));
-const baseURL = 'http://127.0.0.1:3425/v1';
-const config = { name: 'subscription', protocol: 'magpie/responses', baseURL, apiKey: 'test-gateway-key' };
+vi.mock('../magpie.ts', async (original) => ({
+  ...await original<typeof import('../magpie.ts')>(),
+  forwardToMagpie: vi.fn(),
+  magpieJson: vi.fn(),
+  magpieModels: vi.fn(),
+  invalidateMagpieModels: vi.fn(),
+}));
 
-const post = (path: string, body: unknown, headers = {}) => app.request(path, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json', ...headers },
-  body: JSON.stringify(body),
-});
+const directory = mkdtempSync(join(tmpdir(), 'worklite-managed-magpie-'));
+
+function post(path: string, body: unknown) {
+  return app.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
 
 beforeAll(() => {
   vi.stubEnv('WORKLITE_GATEWAY_DB_PATH', join(directory, 'gateway.db'));
-  vi.stubEnv('SECRET_ENCRYPTION_KEY', 'magpie-provider-test');
   prepareGatewayDatabase();
 });
 
 afterAll(() => {
-  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true });
 });
 
-it('discovers subscription models and forwards Responses, compaction and images to Magpie', async () => {
-  const upstream = vi.fn(async (url: string | URL, init?: RequestInit) => {
-    const path = new URL(url).pathname;
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-gateway-key');
-    if (path === '/v1/models') {
-      expect(new URL(url).searchParams.get('kind')).toBe('all');
-      return Response.json({ data: [
-        { id: 'codex/gpt-test' },
-        { id: 'claude/sonnet-test' },
-        { id: 'codex/gpt-image-test', kind: 'image' },
-        { id: 'vendor/video-test', kind: 'video' },
-      ] });
-    }
-    if (path === '/v1/responses') {
-      expect(new Headers(init?.headers).get('x-magpie-session')).toBe('conversation-test');
-      return new Response('data: {"type":"response.output_text.delta","delta":"hello"}\n\n', {
-        headers: { 'content-type': 'text/event-stream' },
-      });
-    }
-    if (path === '/v1/responses/compact') return Response.json({ output: [{ type: 'compaction', encrypted_content: 'fixture' }] });
-    return Response.json({ data: [{ b64_json: 'fixture' }] });
-  });
-  vi.stubGlobal('fetch', upstream);
+it('exposes models automatically and routes requests via the managed provider', async () => {
+  vi.mocked(magpieModels).mockResolvedValueOnce([]).mockResolvedValue(['codex/gpt-test']);
+  expect(await (await app.request('/worklite/providers')).json()).toEqual([]);
+  expect((await post('/worklite/providers', { name: 'magpie', protocol: 'magpie/responses', baseURL: 'http://127.0.0.1:3425/v1', models: [] })).status).toBe(400);
+  const providers = await (await app.request('/worklite/providers')).json();
+  expect(providers).toEqual([expect.objectContaining({ name: 'magpie', status: 'connected', apiKey: '', baseURL: '', models: ['codex/gpt-test'] })]);
 
-  const discovered = await post('/worklite/discover-models', config);
-  expect(discovered.status).toBe(200);
-  const { models } = await discovered.json() as { models: string[] };
-  expect(models).toEqual(['codex/gpt-test', 'claude/sonnet-test', 'codex/gpt-image-test']);
-  const created = await post('/worklite/providers', { ...config, apiKey: '', models });
-  expect(created.status).toBe(201);
-  const provider = await created.json() as { id: string; status: string };
-  expect(provider.status).toBe('unconfigured');
-  const providerPath = `/worklite/providers/${provider.id}`;
-  expect((await post(`${providerPath}/discover-models`, {})).status).toBe(502);
-  const configured = await app.request(providerPath, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ apiKey: config.apiKey }),
-  });
-  expect(await configured.json()).toMatchObject({ id: provider.id, status: 'connected' });
-
-  const response = await post('/v1/responses', {
-    model: 'subscription/codex/gpt-test', input: 'hello', stream: true, service_tier: 'fast',
-  }, { 'x-worklite-conversation-id': 'conversation-test', 'x-worklite-log-id': 'subscription-stream' });
+  vi.mocked(forwardToMagpie).mockResolvedValueOnce(new Response('data: {"type":"response.output_text.delta","delta":"ok"}\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  }));
+  const response = await post('/v1/responses', { model: 'magpie/codex/gpt-test', input: 'hello', stream: true });
   expect(response.status).toBe(200);
-  expect(response.headers.get('content-type')).toBe('text/event-stream');
-  expect(await response.text()).toContain('"delta":"hello"');
-  expect(JSON.parse(String(upstream.mock.calls[1]?.[1]?.body))).toMatchObject({
-    model: 'codex/gpt-test', input: 'hello', stream: true, service_tier: 'priority',
+  expect(await response.text()).toContain('"delta":"ok"');
+  expect(forwardToMagpie).toHaveBeenCalledWith(expect.objectContaining({ name: 'magpie' }), 'responses', 'codex/gpt-test',
+    expect.objectContaining({ input: 'hello', stream: true }), expect.any(Headers), expect.any(AbortSignal), '', undefined);
+});
+
+it('delegates sign-in, quota and account changes to Magpie and refreshes models', async () => {
+  const account = { pin: 'codex/fixture', provider: 'codex', kind: 'account', label: 'fixture', user: 'fixture@example.invalid', on: true };
+  vi.mocked(magpieJson).mockImplementation(async (path) => {
+    if (path === '/v1/magpie/accounts') return { data: [account] };
+    if (path === '/v1/magpie/quotas') return { data: [{ provider: 'codex', user: account.user, windows: [{ name: 'Week', remaining: 70 }] }] };
+    if (path === '/v1/magpie/admin/signin') return { id: 'test-session', state: 'waiting', url: 'https://auth.openai.com/', code: 'fixture' };
+    if (path === '/v1/magpie/admin/signin/test-session') return { id: 'test-session', state: 'done' };
   });
-
-  const compact = await post('/worklite/proxy/responses/compact', {
-    model: 'claude/sonnet-test', input: 'hello',
-  }, { 'x-worklite-provider-id': provider.id });
-  expect(await compact.json()).toEqual({ output: [{ type: 'compaction', encrypted_content: 'fixture' }] });
-  expect(upstream.mock.calls[2]?.[0]).toBe(baseURL + '/responses/compact');
-  expect(JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)).model).toBe('claude/sonnet-test');
-
-  const image = await post('/v1/images/generations', { model: 'subscription/codex/gpt-image-test', prompt: 'a tree' });
-  expect(await image.json()).toEqual({ data: [{ b64_json: 'fixture' }] });
-  expect(upstream.mock.calls[3]?.[0]).toBe(baseURL + '/images/generations');
-  expect(JSON.parse(String(upstream.mock.calls[3]?.[1]?.body)).model).toBe('codex/gpt-image-test');
-
-  await vi.waitFor(() => expect(requestLogs({ provider: 'subscription' }).items).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: 'subscription-stream', model: 'codex/gpt-test', status: 200 }),
-  ])));
+  const browser = await app.request('/worklite/magpie/accounts', { headers: { origin: 'https://example.invalid' } });
+  expect(browser.status).toBe(403);
+  const start = await post('/worklite/magpie/sign-in', { provider: 'codex' });
+  expect(await start.json()).toMatchObject({ state: 'waiting', url: 'https://auth.openai.com/' });
+  expect(magpieJson).toHaveBeenCalledWith('/v1/magpie/admin/signin', { agent: 'codex', linkOnly: true });
+  const done = await app.request('/worklite/magpie/sign-in/test-session');
+  expect(await done.json()).toMatchObject({ state: 'done' });
+  const listed = await app.request('/worklite/magpie/accounts');
+  expect(await listed.json()).toEqual([{ id: account.pin, provider: 'codex', label: 'fixture', enabled: true, quota: [{ name: 'Week', remaining: 70 }] }]);
+  expect((await post('/worklite/magpie/accounts', { id: account.pin, action: 'disable' })).status).toBe(204);
+  expect(magpieJson).toHaveBeenCalledWith('/v1/magpie/admin/login/off', { agent: 'codex', user: account.user });
+  expect(invalidateMagpieModels).toHaveBeenCalledTimes(2);
 });

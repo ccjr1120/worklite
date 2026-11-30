@@ -30,6 +30,7 @@ import { queryClient } from '@/lib/query-client';
 import { formatList } from '@/i18n/format';
 import { useLocale } from '@/components/locale-provider';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { SubscriptionAccounts } from '@/features/model-providers/subscription-accounts';
 import { GatewayStatistics } from '@/features/logs/gateway-statistics';
 import { GatewayRequestLogs, type RequestLogFilters } from '@/features/logs/request-logs';
 
@@ -192,6 +193,7 @@ function ModelProvidersPage() {
   const { provider: requestedProvider } = Route.useSearch();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
+  const [subscriptionsOpen, setSubscriptionsOpen] = useState(false);
   const [testDialog, setTestDialog] = useState<ProviderTestDialog | null>(null);
   const [providerActivity, setProviderActivity] = useState<ProviderActivity | null>(null);
   const [providerActivityTab, setProviderActivityTab] = useState<'statistics' | 'requests'>('statistics');
@@ -413,10 +415,12 @@ function ModelProvidersPage() {
         t={(key) => t(key as never)}
       />
       <div className="my-4 flex flex-wrap gap-2">
+        <Button variant="secondary" onClick={() => setSubscriptionsOpen(true)}>{t('providers.subscriptions.title')}</Button>
         <Button asChild variant="secondary">
           <Link to="/model-providers/claude-code">{t('providers.localClaudeProxy.title')}</Link>
         </Button>
       </div>
+      {subscriptionsOpen ? <SubscriptionAccounts onClose={() => setSubscriptionsOpen(false)} /> : null}
       <section aria-labelledby="model-providers-section-title">
         <div className="flex items-center justify-between gap-4">
           <h2 id="model-providers-section-title" className="text-base font-semibold">{t('providers.views.providers')}</h2>
@@ -454,6 +458,7 @@ function ModelProvidersPage() {
                     <Button variant="secondary" size="compact" onClick={() => openProviderTest(provider)} disabled={testDialog?.status === 'loading' && testDialog.provider.id === provider.id}>
                       {testDialog?.status === 'loading' && testDialog.provider.id === provider.id ? t('providers.testing') : t('providers.test')}
                     </Button>
+                    {provider.protocol !== 'magpie/responses' ? <>
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button variant="ghost" size="icon-compact" aria-label={t('providers.edit')} onClick={() => openEdit(provider)}><Pencil /></Button>
@@ -466,6 +471,7 @@ function ModelProvidersPage() {
                       </TooltipTrigger>
                       <TooltipContent>{t('providers.delete')}</TooltipContent>
                     </Tooltip>
+                    </> : null}
                   </div>
                 </CollectionRow>
               ))}
@@ -482,7 +488,7 @@ function ModelProvidersPage() {
                 <DialogTitle>{providerActivity?.provider.name}</DialogTitle>
                 <DialogDescription>{providerActivity?.provider.protocol} · {t('providers.activity.last24h')}</DialogDescription>
               </div>
-              {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}<Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); openEdit(provider); }}><Pencil className="size-4" aria-hidden="true" />{t('providers.edit')}</Button></div> : null}
+              {providerActivity ? <div className="flex items-center gap-2">{providerActivity.provider.status === 'connected' ? <span className="text-xs text-muted-foreground">{t('providers.configured')}</span> : <StatusBadge status={providerActivity.provider.status} />}{providerActivity.provider.protocol !== 'magpie/responses' ? <Button type="button" variant="secondary" size="compact" onClick={() => { const provider = providerActivity.provider; setProviderActivity(null); openEdit(provider); }}><Pencil className="size-4" aria-hidden="true" />{t('providers.edit')}</Button> : null}</div> : null}
             </div>
           </DialogHeader>
           {providerActivity ? <>
@@ -541,7 +547,6 @@ function ModelProvidersPage() {
                 <SelectItem value="openai/responses">openai/responses</SelectItem>
                 <SelectItem value="anthropic/messages">anthropic/messages</SelectItem>
                 <SelectItem value="typesafe/systemone">typesafe/systemone</SelectItem>
-                <SelectItem value="magpie/responses">magpie/responses</SelectItem>
               </SelectContent>
             </Select>
           </Field>
