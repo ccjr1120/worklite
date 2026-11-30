@@ -19,7 +19,7 @@ export function nativeToolPolicy(workspaceId: string, name: string, input: unkno
     if (identity) return { mode: 'parallel', resourceKeys: [`${workspaceId}:${identity}:${JSON.stringify(value[identity])}`] };
   }
   if (name === 'run_agent' && typeof value.executionId === 'string') return { mode: 'parallel', resourceKeys: [`${workspaceId}:execution:${value.executionId}`] };
-  if (definition?.executionMode === 'parallel' || /^(inspect|list|get|search|read|fetch)_/.test(name) || ['run_host_command', 'run_agent', 'web_fetch'].includes(name)) return { mode: 'parallel' };
+  if (definition?.executionMode === 'parallel' || /^(inspect|list|get|search|read|fetch)_/.test(name) || ['run_agent', 'web_fetch'].includes(name)) return { mode: 'parallel' };
   // Unknown operations may mutate shared state. Their owner can explicitly opt into parallel execution.
   return { mode: 'sequential', resourceKeys: [`${workspaceId}:platform-mutation`] };
 }

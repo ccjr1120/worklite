@@ -35,7 +35,7 @@ async function setup() {
   const runtime = { executeTurn: vi.fn(), waitForStop: vi.fn() };
   const unused = {} as never;
   executions = new AgentExecutionsService(db, workspace, resources as never, unused, { discover: async () => [] } as never, unused, unused, unused,
-    { list: () => [], activeForExecution: () => [], subscriptionsFor: () => [] } as never, { describe: () => undefined, load: () => undefined } as never, unused,
+    { list: () => [], activeForExecution: () => [], subscriptionsFor: () => [] } as never, unused,
     { notify: () => {} } as never, runtime as never);
   return { runtime, workspace, resources };
 }

@@ -29,7 +29,7 @@ beforeEach(async () => {
   for (const id of ['worker', 'sibling']) db.insert(auditLogs).values({ id: `binding:${id}`, workspaceId, action: 'chat_agent.dispatched', resource: id, metadata: { conversationId: 'chat' } }).run();
   const unused = {} as never;
   service = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, unused, unused, unused, unused, unused, unused,
-    { activeForExecution: () => [], list: () => [], subscriptionsFor: () => [] } as never, unused, unused, { notify: () => {} } as never, unused);
+    { activeForExecution: () => [], list: () => [], subscriptionsFor: () => [] } as never, unused, { notify: () => {} } as never, unused);
   channel = (service as unknown as { chatMessages: ChatMessageChannelService }).chatMessages;
 });
 afterEach(() => {

@@ -135,22 +135,17 @@ describe('WorkspaceResourcesService.platformSnapshot', () => {
     expect(snapshot.agents).toEqual([{ id: 'lead', name: 'lead', responsibility: 'lead' }]);
   });
 
-  it('advertises the general Chat terminal without a command allow-list', async () => {
+  it('advertises that Chat has no local command tool', async () => {
     const { resources } = await setup();
     vi.spyOn(resources, 'providers').mockResolvedValue([]);
 
     const snapshot = await resources.platformSnapshot(request, 'personal');
 
     expect(snapshot.capabilities.chat.channels.map(({ id }) => id)).toEqual(['web', 'wechat', 'cli']);
-    expect(snapshot.capabilities.troubleshooting.chatHostTools).toEqual(['run_host_command']);
-    expect(snapshot.capabilities.chatShell).toMatchObject({
-      available: true,
-      tool: 'run_host_command',
-      runtime: '/bin/zsh -lc',
-      commandPolicy: 'arbitrary local shell commands; no command allow-list',
-      automaticReplay: false,
-    });
-    expect(snapshot.capabilities.chatCapabilities.orchestration.localCommandTarget).toContain('run_host_command');
+    expect(snapshot.capabilities.troubleshooting).not.toHaveProperty('chatHostTools');
+    expect(snapshot.capabilities.troubleshooting.chatDirectTools).toEqual(['ask_question']);
+    expect(snapshot.capabilities).not.toHaveProperty('chatShell');
+    expect(JSON.stringify(snapshot.capabilities)).not.toContain('run_host_command');
   });
 });
 

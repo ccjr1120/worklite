@@ -4,7 +4,7 @@ import type { PlatformSkillModule } from './types';
 export const projectsSkill: PlatformSkillModule = {
   name: 'worklite-projects',
   description: 'Local project discovery and aliases',
-  ruleTopics: [],
+  ruleTopics: ["projects"],
   tools: [
     ['scripts/search-local-projects.mjs', 'Locate local project directories from a read-only, metadata-only index when the user names a project or keyword without an absolute path. Returns matching absolute paths with directory name, repository name, display name/description, git remote, current branch, ownership category (company, self, temp, forks, other), score, match reasons, matchedVia ("alias" or "metadata"), and for alias hits the alias and any note. Use it before dispatch_task to resolve the project, then choose a Coder by its current configuration and the task. A user-stated alias is ranked above every metadata field; when an alias target no longer exists the entry is returned with missing: true and a note explaining that the path is stale, so tell the user instead of using it. When nothing matches it returns approximate candidates, which may include alias candidates, and the total indexed project count, so "not indexed" is distinguishable from "does not exist".', toolInput({
     query: toolString('Fuzzy project name or keyword, such as a directory name, repository name, description term, remote path fragment or a user-stated alias.'),

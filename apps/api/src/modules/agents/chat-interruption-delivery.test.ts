@@ -28,7 +28,7 @@ beforeEach(async () => {
   const resources = { reconcileWorkspaceSkills: async () => {}, providerRuntime: async () => ({ provider: { id: 'provider', adapter: 'openai' }, model: 'model', protocol: 'openai/responses' }) };
   const unused = {} as never;
   executions = new AgentExecutionsService(db, workspace, resources as never, unused, { discover: async () => [] } as never, unused, unused, unused,
-    { list: () => [], activeForExecution: () => [], subscriptionsFor: () => [] } as never, { describe: () => undefined, load: () => undefined } as never, unused,
+    { list: () => [], activeForExecution: () => [], subscriptionsFor: () => [] } as never, unused,
     { notify: () => {} } as never, unused);
   dispatch = new ChatDispatchService(db, workspace, executions);
 });

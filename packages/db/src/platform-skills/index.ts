@@ -13,9 +13,8 @@ import { publishingSkill } from './publishing';
 import { deploymentSkill } from './deployment';
 import { settingsSkill } from './settings';
 import { memorySkill } from './memory';
-import { terminalSkill } from './terminal';
 
-const modules: PlatformSkillModule[] = [agentsSkill, artifactsSkill, workspaceSkill, skillsSkill, mcpServersSkill, providersSkill, chatSkill, projectsSkill, publishingSkill, deploymentSkill, settingsSkill, memorySkill, terminalSkill];
+const modules: PlatformSkillModule[] = [agentsSkill, artifactsSkill, workspaceSkill, skillsSkill, mcpServersSkill, providersSkill, chatSkill, projectsSkill, publishingSkill, deploymentSkill, settingsSkill, memorySkill];
 
 function moduleFiles(module: PlatformSkillModule): SkillPackageFile[] {
   const tools = Object.fromEntries([

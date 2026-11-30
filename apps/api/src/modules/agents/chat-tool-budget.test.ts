@@ -44,15 +44,15 @@ async function setup(priorToolCalls: number, path = ':memory:', localClaudeProxy
     modelMessages: [
       { role: 'user', content: 'Look into how Claude Code and Codex handle conditional tasks.' },
       ...calls.flatMap((toolCallId) => [
-        { role: 'assistant', content: [{ type: 'tool-call', toolCallId, toolName: 'run_host_command', input: {} }] },
-        { role: 'tool', content: [{ type: 'tool-result', toolCallId, toolName: 'run_host_command', output: { type: 'text', value: 'ok' } }] },
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId, toolName: 'inspect_agents', input: {} }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId, toolName: 'inspect_agents', output: { type: 'text', value: 'ok' } }] },
       ]),
     ] as never,
   }).run();
   for (const toolCallId of calls) {
     db.insert(agentToolCalls).values({
       id: `acall_${toolCallId}`, executionId: 'aex_budget', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, toolCallId,
-      toolName: 'builtin', mcpToolName: 'run_host_command', workingDirectory: '/tmp', status: 'completed', resultAppended: true,
+      toolName: 'builtin', mcpToolName: 'inspect_agents', workingDirectory: '/tmp', status: 'completed', resultAppended: true,
     }).run();
   }
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal' }) };
@@ -65,7 +65,7 @@ async function setup(priorToolCalls: number, path = ':memory:', localClaudeProxy
   const stats = vi.fn();
   const usage = vi.fn();
   const investigation = new ChatInvestigationService(db, { requestLogs: logs, stats } as never, { list: () => [] } as never, { usage } as never);
-  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, unused, hostNotifications, unused, undefined, undefined, investigation, localClaudeProxy);
+  const restartService = () => new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, hostNotifications, unused, undefined, undefined, investigation, localClaudeProxy);
   return { db, service: restartService(), restartService, investigation, logs, stats, usage };
 }
 
@@ -741,8 +741,7 @@ describe('native Chat tools', () => {
     chatSkill.files.find((file) => file.path === 'references/chat-rules/tooling.md')!.content = 'Captured modular tooling rules.';
     const snapshot = db.select(agentExecutionColumns).from(agentExecutions).get()!.capabilitySnapshot!;
     db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills } }).run();
-    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void>; hostCommands: { run: ReturnType<typeof vi.fn> } };
-    internal.hostCommands = { run: vi.fn(async () => ({ status: 'completed', command: 'pwd', cwd: '/test', argv: ['-lc', 'pwd'], exitCode: 0, output: '/test', durationMs: 1 })) };
+    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
     const execute = internal.executeToolCall.bind(internal);
     vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
       const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, String(args[5]))).get()!;
@@ -750,8 +749,6 @@ describe('native Chat tools', () => {
       db.update(agentToolCalls).set({ status: 'completed', output: 'Deleted requested Agent.' }).where(eq(agentToolCalls.id, call.id)).run();
     });
     gateway.generateAgentStep
-      .mockResolvedValueOnce(step('load_terminal', 'load_tool', { name: 'run_host_command' }))
-      .mockResolvedValueOnce(step('terminal_module', 'run_host_command', { command: 'pwd' }))
       .mockResolvedValueOnce(step('load_delete', 'load_tool', { name: 'delete_agent' }))
       .mockResolvedValueOnce(step('delete_module', 'delete_agent', { agentId: 'requested-agent' }))
       .mockResolvedValue(done);
@@ -759,20 +756,18 @@ describe('native Chat tools', () => {
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     const calls = db.select().from(agentToolCalls).all();
     expect(calls.every((call) => call.status === 'completed')).toBe(true);
-    expect(internal.hostCommands.run).toHaveBeenCalledOnce();
     const saved = calls.find((call) => call.toolCallId === 'delete_module')!;
     expect(saved).toMatchObject({ skillId: agentSkill.id, skillName: 'worklite-agents', scriptPath: 'scripts/delete-agent.mjs', arguments: [JSON.stringify({ agentId: 'requested-agent' })] });
     expect(saved.packageFiles.some((file) => file.path === 'scripts/create-provider.mjs')).toBe(false);
     const first = gateway.generateAgentStep.mock.calls[0][0];
     expect(names(first)).toEqual(['load_tool']);
-    expect(names(gateway.generateAgentStep.mock.calls[1][0])).toEqual(['run_host_command', 'load_tool']);
-    expect(names(gateway.generateAgentStep.mock.calls[3][0])).toEqual(['run_host_command', 'load_tool', 'delete_agent']);
+    expect(names(gateway.generateAgentStep.mock.calls[1][0])).toEqual(['load_tool', 'delete_agent']);
     expect(skillChoices(first, 'load_tool')).toContain('providers: Configure model providers');
     expect(skillChoices(first, 'load_tool')).toContain('memory: Search and manage durable workspace memories');
     expect(skillChoices(first, 'load_tool')).not.toMatch(/create_provider|search_memories|list_memories|save_memory|delete_memory/);
     expect(first.systemPrompt).not.toMatch(/read_background_progress|investigate_chat|ask_question|create_provider|search_memories/);
     for (const [request] of gateway.generateAgentStep.mock.calls) expect(request.systemPrompt).not.toContain('Captured modular Agent rules.');
-    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[4][0].messages)).not.toContain('load_tool');
+    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[2][0].messages)).not.toContain('load_tool');
   });
 
   const names = (request: { builtinTools: Array<{ name: string }>; skillScripts: Array<{ tool?: { name: string } }> }) => [...request.builtinTools.map((tool) => tool.name), ...request.skillScripts.flatMap((script) => script.tool ? [script.tool.name] : [])];

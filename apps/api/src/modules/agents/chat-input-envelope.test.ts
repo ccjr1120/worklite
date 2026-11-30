@@ -13,7 +13,7 @@ beforeEach(async () => {
   db = createDb(':memory:'); await initializeDatabase(db);
   const workspace = { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never;
   const unused = {} as never;
-  executions = new AgentExecutionsService(db, workspace, unused, unused, unused, unused, unused, unused, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, unused, unused, unused, unused);
+  executions = new AgentExecutionsService(db, workspace, unused, unused, unused, unused, unused, unused, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, unused, unused, unused);
   dispatch = new ChatDispatchService(db, workspace, executions);
 });
 afterEach(() => { vi.restoreAllMocks(); db.$client.close(); });

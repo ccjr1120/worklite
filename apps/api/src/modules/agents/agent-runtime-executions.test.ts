@@ -53,7 +53,7 @@ async function setup(execute: (request: ProjectExecutorRequest) => Promise<strin
   runtime = new AgentRuntimeService(db, adapter as never);
   const channel = new ChatMessageChannelService(db);
   const collaboration = assignedTools ? new AgentCollaborationService(db, resources as never, unused, unused, adapter as never, undefined, undefined, channel) : undefined;
-  executions = new AgentExecutionsService(db, workspaces, resources as never, unused, unused, unused, unused, unused, unused, unused, { notify: () => {} } as never, runtime, collaboration, channel);
+  executions = new AgentExecutionsService(db, workspaces, resources as never, unused, unused, unused, unused, unused, unused, { notify: () => {} } as never, runtime, collaboration, channel);
   const agent = await agents.create(request, 'personal', { name: 'Runtime Agent', responsibility: '', systemPrompt: 'Original instructions', runtime: { kind: runtimeKind, projectDirectory: root }, providerId: null, model: '', skillIds: [], mcpServerIds: [] });
   return { agents, agent, adapter, workspaces };
 }

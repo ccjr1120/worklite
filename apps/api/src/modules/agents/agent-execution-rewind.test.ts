@@ -29,8 +29,8 @@ async function setup() {
       { role: 'user', content: 'First question', displayMessageId: 'msg_1' },
       { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] },
       { role: 'user', content: 'Second question', displayMessageId: 'msg_3' },
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tc1', toolName: 'run_host_command', input: {} }] },
-      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc1', toolName: 'run_host_command', output: { type: 'text', value: 'ok' } }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tc1', toolName: 'inspect_agents', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc1', toolName: 'inspect_agents', output: { type: 'text', value: 'ok' } }] },
       { role: 'assistant', content: [{ type: 'text', text: 'Second answer' }] },
     ] as never,
     displayMessages: [
@@ -42,7 +42,7 @@ async function setup() {
   }).run();
   db.insert(agentToolCalls).values({
     id: 'acall_tc1', executionId: 'aex_rewind', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, toolCallId: 'tc1',
-    toolName: 'builtin', mcpToolName: 'run_host_command', workingDirectory: '/tmp', status: 'completed', resultAppended: true,
+    toolName: 'builtin', mcpToolName: 'inspect_agents', workingDirectory: '/tmp', status: 'completed', resultAppended: true,
   }).run();
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal' }) };
   const resources = { providerRuntime: async () => ({ provider: { id: 'provider', adapter: 'openai', apiKey: 'key' }, model: 'model', protocol: 'openai/responses' }) };
@@ -50,7 +50,7 @@ async function setup() {
   const hostNotifications = { notify: () => {} } as unknown as HostNotificationsService;
   const mcpRuntime = { discover: async () => [] };
   const unused = {} as never;
-  const service = new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, unused, hostNotifications, unused);
+  const service = new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, hostNotifications, unused);
   return { db, service };
 }
 

@@ -3,7 +3,6 @@ import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
 const TOOL_SUMMARIES: Record<string, string> = {
-  run_host_command: 'Run local commands outside repositories. Delegate repository work to an Agent.',
   investigate_chat: 'Investigate execution records, failures, token usage and Gateway logs.',
   query_agents: 'Read Agent settings, private children and authorization status.',
   inspect_agents: 'List top-level Agents and responsibilities.',

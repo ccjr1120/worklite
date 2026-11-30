@@ -17,7 +17,7 @@ async function setup() {
   const execute = vi.fn<(request: Invocation) => Promise<string>>();
   const resources = { resolveSkillIds: async (_workspace: string, ids: string[]) => ids, reconcileWorkspaceSkills: async () => {}, workflowMcpRuntimes: async () => [] } as never;
   const collaboration = new AgentCollaborationService(db, resources, { execute } as never, {} as never);
-  const executions = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, collaboration);
+  const executions = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, resources, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, collaboration);
   const controller = new AgentsController({} as never, executions, {} as never);
   return { executions, collaboration, execute, controller };
 }

@@ -16,7 +16,6 @@ Each module file owns its script bodies, tool descriptions, input schemas and ru
 | Upgrades | `worklite-deployment` |
 | Appearance and navigation | `worklite-settings` |
 | Durable memories | `worklite-memory` |
-| Host command runtime | `worklite-terminal` |
 
 `moduleFiles` generates `SKILL.md`, `scripts/tools.json` and `references/chat-rules/<topic>.md`. Rules retain their existing topic keys and source registry (`../chat-rules.ts`). Each package contains its own `scripts/lib.mjs`, so captured script execution does not depend on another installed package. Runtime entries remain non-script manifest keys; `inspect_agents` and `run_agent` remain native runtime handlers.
 

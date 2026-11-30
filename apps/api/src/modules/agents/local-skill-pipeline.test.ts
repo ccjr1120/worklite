@@ -218,7 +218,7 @@ describe('Local directory Skill pipeline', () => {
     expect(protectedSkill.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(await readFile(join(root!, 'worklite-agents', 'SKILL.md'), 'utf8')).toContain('User-defined instructions');
     await expect(resources.createSkill({} as Request, 'personal', { name: 'worklite-agents', files: [{ path: 'SKILL.md', content: '# Module' }] })).rejects.toThrow('reserved');
-    await expect(resources.createSkill({} as Request, 'personal', { name: 'worklite-terminal', files: [{ path: 'SKILL.md', content: '---\nname: misleading-name\n---\nInstructions' }] })).rejects.toThrow('reserved');
+    await expect(resources.createSkill({} as Request, 'personal', { name: 'worklite-memory', files: [{ path: 'SKILL.md', content: '---\nname: misleading-name\n---\nInstructions' }] })).rejects.toThrow('reserved');
   });
 
 });

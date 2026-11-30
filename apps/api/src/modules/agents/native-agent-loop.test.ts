@@ -76,7 +76,7 @@ describe('native loop scheduling and lifecycle', () => {
   it('resolves resource identities across tool names while retaining explicit policies', () => {
     expect(nativeToolPolicy('w', 'update_agent', { agentId: 'a' })).toEqual(nativeToolPolicy('w', 'delete_agent', { agentId: 'a' }));
     expect(nativeToolPolicy('w', 'update_agent', { agentId: 'b' })).not.toEqual(nativeToolPolicy('w', 'update_agent', { agentId: 'a' }));
-    expect(nativeToolPolicy('w', 'run_host_command', {})).toEqual({ mode: 'parallel' });
+    expect(nativeToolPolicy('w', 'run_agent', {})).toEqual({ mode: 'parallel' });
     expect(nativeToolPolicy('w', 'custom', {}, { name: 'custom', description: '', inputSchema: {}, executionMode: 'sequential' }).mode).toBe('sequential');
     expect(nativeToolPolicy('w', 'custom', { id: 'a' }, { name: 'custom', description: '', inputSchema: {}, concurrency: { namespace: 'resource', keyFields: ['id'] } }).resourceKeys).toEqual(['w:resource:["a"]']);
   });

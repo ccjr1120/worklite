@@ -397,39 +397,24 @@ describe('initializeDatabase restart recovery', () => {
     expect(ruleReferences()).toContain('/platform/snapshot for a workspace overview');
   });
 
-  it('publishes the general Chat terminal tool and its split from project tasks', async () => {
+  it('does not publish a local command tool and routes local machine work to Agents', async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
 
     const files = platformSkillPackageFiles();
     const content = new Map(files.map((file) => [file.path, file.content]));
-    const tools = JSON.parse(content.get('scripts/tools.json')!) as Record<string, {
-      name: string;
-      description: string;
-      inputSchema: { required?: string[]; additionalProperties?: boolean; properties: Record<string, { type?: string; minLength?: number; maxLength?: number; minimum?: number; maximum?: number }> };
-    }>;
-    const skill = ruleReferences();
-    const terminal = tools['__runtime__/run-host-command'];
+    const tools = JSON.parse(content.get('scripts/tools.json')!) as Record<string, { name: string }>;
+    const rules = ruleReferences();
 
-    expect(terminal.name).toBe('run_host_command');
-    expect(terminal.inputSchema.required).toEqual(['command']);
-    expect(terminal.inputSchema.additionalProperties).toBe(false);
-    expect(terminal.inputSchema.properties.command).toMatchObject({ type: 'string', minLength: 1, maxLength: 20_000 });
-    expect(terminal.inputSchema.properties.cwd).toMatchObject({ type: 'string', maxLength: 4_096 });
-    expect(terminal.inputSchema.properties.timeoutMs).toMatchObject({ type: 'integer', minimum: 100, maximum: 900_000 });
-    expect(terminal.description).toContain('no command allow-list');
-    expect(terminal.description).toContain('run_agent to an Agent');
-    expect(tools['scripts/run-host-command.mjs']).toBeUndefined();
-    expect(skill).toContain('Use run_host_command directly');
-    expect(skill).toContain('no command allow-list');
-    expect(skill).toContain('Codex');
-    expect(skill).toContain('ordinary file management');
-    expect(skill).not.toContain('batch file changes and directory removal belong to a project executor');
-    expect(skill).not.toMatch(/whitelist|restricted Chat|no new Shell execution|no direct read|no bash/i);
-    expect(ruleReferences()).toContain('run_host_command');
-    expect(ruleReferences()).toContain('Do not dispatch an Agent for those operations');
-    expect(ruleReferences()).toContain('build/test validation belong to an appropriate Agent');
-    expect(ruleReferences()).not.toMatch(/whitelist|restricted run_host_command|General read, glob, grep and bash|no bash|no direct read/i);
+    expect(Object.values(tools).map((tool) => tool.name)).not.toContain('run_host_command');
+    expect(tools['__runtime__/run-host-command']).toBeUndefined();
+    expect(rules).not.toContain('run_host_command');
+    expect(rules).toContain('Chat has no local command capability');
+    expect(rules).toContain('search_local_projects');
+    expect(rules).toContain('list_local_project_aliases');
+    expect(rules).toContain('Delegate every other local machine question');
+    expect(rules).toContain('build/test validation also belong to an appropriate Agent');
+    expect(rules).not.toMatch(/whitelist|restricted run_host_command|General read, glob, grep and bash|no bash|no direct read/i);
   });
 
   it('registers saved Provider model tools with credential-free outputs', async () => {

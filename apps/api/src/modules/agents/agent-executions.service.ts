@@ -55,7 +55,6 @@ import { agentModelSelection, currentAgentModelSelection } from './agent-model-s
 import { isGatewayPublicModel } from './project-executor.types';
 import { CommandsService } from '../commands/commands.service';
 import { executionFailure, executionFailureSource, type ExecutionFailure } from './agent-execution-failure';
-import { ChatHostCommandService, type ChatHostCommandResult } from './chat-host-command.service';
 import { HostNotificationsService } from '../notifications/host-notifications.service';
 import { LocalClaudeProxyService } from '../model-providers/local-claude-proxy.service';
 import { isLocalChatRequest } from '../model-providers/local-gateway-request';
@@ -169,7 +168,6 @@ export class AgentExecutionsService implements OnModuleInit {
   private readonly logger = new Logger(AgentExecutionsService.name);
   private readonly activeModelRequests = new Map<string, AbortController>();
   private readonly activeMcpRequests = new Map<string, AbortController>();
-  private readonly activeHostCommands = new Map<string, AbortController>();
   private readonly scheduledExecutions = new Map<string, Promise<void>>();
   private readonly pendingChatCancellations = new Map<string, Promise<AgentExecutionView>>();
   private readonly continuationQueues = new Map<string, Promise<AgentExecutionView>>();
@@ -191,7 +189,6 @@ export class AgentExecutionsService implements OnModuleInit {
     private readonly commands: CommandsService,
     private readonly invocations: IsolatedAgentInvocationService,
     private readonly attachments: ChatAttachmentsService,
-    private readonly hostCommands: ChatHostCommandService,
     private readonly hostNotifications: HostNotificationsService,
     private readonly agentRuntime: AgentRuntimeService,
     private readonly collaboration?: AgentCollaborationService,
@@ -862,7 +859,6 @@ export class AgentExecutionsService implements OnModuleInit {
     if (cancelled) {
       this.activeNativeBatches.get(executionId)?.abort();
       this.activeModelRequests.get(executionId)?.abort();
-      for (const call of runningCalls) this.activeHostCommands.get(call.id)?.abort();
       for (const call of runningCalls) this.activeMcpRequests.get(call.id)?.abort();
       await Promise.all(runningCalls.flatMap((call) => call.commandExecutionId
         ? [this.skillScripts.cancel(call.commandExecutionId).catch(() => undefined)]
@@ -928,7 +924,6 @@ export class AgentExecutionsService implements OnModuleInit {
     const assignedSkills = capturedSkills;
     const protectedPlatformSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const protectedPlatformManifest = Object.assign({}, ...protectedPlatformSkills.map((skill) => platformToolManifest(skill.files))) as Record<string, GatewayToolDefinition>;
-    const hostCommandTool = protectedPlatformSkills.map((skill) => platformRuntimeTool(skill.files, 'run_host_command')).find(Boolean);
     const providerSkill = this.localClaudeProxy && protectedPlatformSkills.find((skill) => skill.name === 'worklite-providers');
     const providerRuntimeTools = providerSkill
       ? [...LOCAL_CLAUDE_PROXY_TOOL_NAMES].map((name) => platformRuntimeTool(providerSkill.files, name)).filter((tool) => tool !== undefined)
@@ -949,7 +944,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
       ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL,
-        ...(hostCommandTool ? [hostCommandTool] : []), ...providerRuntimeTools, ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
+        ...providerRuntimeTools, ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
     const platformModules = chatPlatformToolModules([
       ...platformScripts,
@@ -1318,11 +1313,6 @@ export class AgentExecutionsService implements OnModuleInit {
     if (!call) throw new NotFoundException('Agent tool request not found');
     if (call.status !== 'running') return;
 
-    if (agentId === CHAT_AGENT_ID && call.toolName === 'builtin' && call.mcpToolName === 'run_host_command') {
-      await this.executeHostCommand(request, workspaceSlug, workspaceId, executionId, call);
-      return;
-    }
-
     let result: AgentScriptExecutionResult;
     let commandExecutionId: string | null = null;
     let failure: PlatformFailure | null = null;
@@ -1574,72 +1564,6 @@ export class AgentExecutionsService implements OnModuleInit {
       queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
     });
     return JSON.stringify({ status: 'running', executionId: background.id, backgroundTaskId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，可以按任务 ID 查询状态、进度和结果；不要等待或轮询，不要将启动成功当作任务完成。' });
-  }
-
-  private async executeHostCommand(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<void> {
-    const abortController = new AbortController();
-    this.activeHostCommands.set(call.id, abortController);
-    try {
-      await this.executeHostCommandOnce(request, workspaceSlug, workspaceId, executionId, call, abortController.signal);
-    } catch (error) {
-      this.logger.warn(`Chat host command ${call.id} failed before it could settle: ${error instanceof Error ? error.message : String(error)}`);
-      const output = 'Failed: run_host_command could not complete inside WorkLite. No command output is available; inspect the recorded command and working directory before retrying.';
-      const finishedAt = new Date();
-      let settled = false;
-      this.db.transaction((transaction) => {
-        const updated = transaction.update(agentToolCalls).set({ status: 'failed', output, finishedAt })
-          .where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
-        if (updated.changes === 0) return;
-        settled = true;
-        transaction.insert(auditLogs).values({
-          id: `audit_${randomUUID()}`, workspaceId, action: 'chat_host_command.failed', resource: call.id,
-          metadata: { agentId: CHAT_AGENT_ID, executionId, toolName: 'run_host_command', internalFailure: true },
-        }).run();
-      });
-      if (settled) {
-        const [updatedCall] = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, call.id)).limit(1);
-        if (updatedCall) await this.persistEvent(executionId, { kind: 'tool_call', call: toToolCallView(updatedCall) });
-      }
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-      await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-    } finally {
-      if (this.activeHostCommands.get(call.id) === abortController) this.activeHostCommands.delete(call.id);
-    }
-  }
-
-  private async executeHostCommandOnce(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect, signal: AbortSignal): Promise<void> {
-    const turn = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    if (turn.status !== 'running') return;
-    const platformSkill = turn.capabilitySnapshot?.skills.find((skill) => isProtectedPlatformSkillId(workspaceId, skill.id) && platformRuntimeTool(skill.files, 'run_host_command'));
-    if (!platformSkill || !platformRuntimeTool(platformSkill.files, 'run_host_command')) {
-      const output = 'Rejected: run_host_command requires a protected terminal Skill and its runtime tool declaration in this conversation turn.';
-      await this.db.update(agentToolCalls).set({ status: 'failed', output, finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running')));
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-      await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-      return;
-    }
-    const result: ChatHostCommandResult = await this.hostCommands.run(call.input, signal, undefined, this.nativeToolProgress.get(call.id));
-    const finishedAt = new Date();
-    let finalized = false;
-    this.db.transaction((transaction) => {
-      const update = hostCommandToolCallUpdate(result);
-      const updated = transaction.update(agentToolCalls).set({ ...update, finishedAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
-      if (updated.changes === 0) {
-        const cancelled = transaction.update(agentToolCalls).set({ ...update, status: 'cancelled', finishedAt })
-          .where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'cancelled'))).run();
-        if (cancelled.changes === 0) return;
-      }
-      finalized = true;
-      transaction.insert(auditLogs).values({
-        id: `audit_${randomUUID()}`, workspaceId, action: `chat_host_command.${result.status}`, resource: call.id,
-        metadata: { agentId: CHAT_AGENT_ID, executionId, toolName: 'run_host_command', command: result.command, cwd: result.cwd, exitCode: result.exitCode, durationMs: result.durationMs, timedOut: result.timedOut, cancelled: result.cancelled, rejected: result.rejected, stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, outputTruncated: result.outputTruncated },
-      }).run();
-    });
-    if (!finalized) return;
-    const [updatedCall] = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, call.id)).limit(1);
-    if (updatedCall) await this.persistEvent(executionId, { kind: 'tool_call', call: toToolCallView(updatedCall) });
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
   }
 
   private async resumeAfterToolCalls(request: Request, workspaceSlug: string, workspaceId: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
@@ -2196,7 +2120,7 @@ function toolCallOutput(call: typeof agentToolCalls.$inferSelect, workspaceId: s
   const output = call.output || '(no output)';
   const header = `status=${call.status}\nexitCode=${call.exitCode ?? 'none'}\n\n`;
   const marker = '\n\n[Output limited to 60000 characters for Chat context; full output remains in the execution record.]';
-  const boundedOutput = (call.toolName === 'skill_script' || (call.toolName === 'builtin' && call.mcpToolName === 'run_host_command')) && header.length + output.length > 60_000
+  const boundedOutput = call.toolName === 'skill_script' && header.length + output.length > 60_000
     ? `${output.slice(0, Math.max(0, 60_000 - header.length - marker.length))}${marker}`
     : output;
   const expectedInput = call.agentId !== CHAT_AGENT_ID && call.status === 'failed' && isProtectedPlatformSkillId(workspaceId, call.skillId) && call.scriptPath
@@ -2269,7 +2193,7 @@ function executableSkillScripts(
 }
 
 // The protected platform package keys script tools by script path and runtime tools by a non-script key.
-// Runtime-only tools such as run_host_command are never exposed as skill_script calls.
+// Runtime-only tools are never exposed as skill_script calls.
 function platformToolManifest(files: ReadonlyArray<{ path: string; content: string }>): Record<string, GatewayToolDefinition> {
   const manifest = files.find((file) => file.path === 'scripts/tools.json');
   return manifest ? JSON.parse(manifest.content) as Record<string, GatewayToolDefinition> : {};
@@ -2277,18 +2201,6 @@ function platformToolManifest(files: ReadonlyArray<{ path: string; content: stri
 
 export function platformRuntimeTool(files: ReadonlyArray<{ path: string; content: string }>, name: string): GatewayToolDefinition | undefined {
   return Object.entries(platformToolManifest(files)).find(([key, tool]) => !key.startsWith('scripts/') && tool.name === name)?.[1];
-}
-
-// These are the existing agent_tool_calls evidence columns. The bounded output text retains duration,
-// timeout flags and both stream tails; arguments retains the complete shell command.
-export function hostCommandToolCallUpdate(result: ChatHostCommandResult) {
-  return {
-    workingDirectory: result.cwd,
-    arguments: result.argv,
-    status: result.status,
-    output: result.output,
-    exitCode: result.exitCode,
-  };
 }
 
 function toToolCallView(call: typeof agentToolCalls.$inferSelect): AgentToolCallView {

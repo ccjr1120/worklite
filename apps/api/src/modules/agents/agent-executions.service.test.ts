@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatTurnNotificationBody, hostCommandToolCallUpdate, platformRuntimeTool, toolCallRejection, type ToolCallAdmission } from './agent-executions.service';
-import type { ChatHostCommandResult } from './chat-host-command.service';
+import { chatTurnNotificationBody, platformRuntimeTool, toolCallRejection, type ToolCallAdmission } from './agent-executions.service';
 
 const admission = (overrides: Partial<ToolCallAdmission> = {}): ToolCallAdmission => ({
   index: 0,
@@ -31,55 +30,20 @@ describe('toolCallRejection', () => {
     expect(toolCallRejection(admission({ toolName: 'mcp_x', chatOnly: false, total: 2, hasMcpTool: false }))).toBe('The model requested an MCP tool that is not assigned or available.');
   });
 
-  it('admits run_host_command only when the protected runtime tool is exposed', () => {
-    expect(toolCallRejection(admission({ toolName: 'run_host_command', hasBuiltinTool: true }))).toBeNull();
-    expect(toolCallRejection(admission({ toolName: 'run_host_command', hasBuiltinTool: false })))
-      .toBe('Chat may only dispatch tasks and use protected platform operations.');
-  });
-
 });
 
-describe('run_host_command runtime tool', () => {
+describe('platform runtime tool', () => {
   it('resolves only a non-script runtime declaration from the protected manifest', () => {
     const files = [{
       path: 'scripts/tools.json',
       content: JSON.stringify({
-        '__runtime__/run-host-command': { name: 'run_host_command', description: 'runtime terminal', inputSchema: { type: 'object', required: ['command'] } },
-        'scripts/run-host-command.mjs': { name: 'run_host_command', description: 'executable script', inputSchema: { type: 'object' } },
+        '__runtime__/run-example': { name: 'run_example', description: 'runtime tool', inputSchema: { type: 'object', required: ['command'] } },
+        'scripts/run-example.mjs': { name: 'run_example', description: 'executable script', inputSchema: { type: 'object' } },
       }),
     }];
 
-    expect(platformRuntimeTool(files, 'run_host_command')?.description).toBe('runtime terminal');
+    expect(platformRuntimeTool(files, 'run_example')?.description).toBe('runtime tool');
     expect(platformRuntimeTool(files, 'missing')).toBeUndefined();
-  });
-
-  it('maps the complete command and bounded result into existing tool-call evidence', () => {
-    const result: ChatHostCommandResult = {
-      status: 'failed',
-      command: 'sleep 30',
-      cwd: '/Users/example/project',
-      shell: '/bin/zsh',
-      argv: ['/bin/zsh', '-lc', 'sleep 30'],
-      exitCode: 137,
-      stdout: 'stdout tail',
-      stderr: 'stderr tail',
-      output: 'command: sleep 30\ncwd: /Users/example/project\nexitCode: 137\ndurationMs: 150\ntimedOut: true',
-      durationMs: 150,
-      timedOut: true,
-      cancelled: false,
-      rejected: false,
-      stdoutTruncated: false,
-      stderrTruncated: false,
-      outputTruncated: false,
-    };
-
-    expect(hostCommandToolCallUpdate(result)).toEqual({
-      workingDirectory: '/Users/example/project',
-      arguments: ['/bin/zsh', '-lc', 'sleep 30'],
-      status: 'failed',
-      output: result.output,
-      exitCode: 137,
-    });
   });
 });
 

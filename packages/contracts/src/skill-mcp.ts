@@ -11,7 +11,6 @@ export const WORKLITE_MODULE_SKILL_NAMES = [
   'worklite-deployment',
   'worklite-settings',
   'worklite-memory',
-  'worklite-terminal',
 ] as const;
 
 export const WORKLITE_PROTECTED_SKILL_NAMES: readonly string[] = WORKLITE_MODULE_SKILL_NAMES;
