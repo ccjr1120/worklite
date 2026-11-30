@@ -15,7 +15,7 @@ function PageHeading({ title, description, actions, meta, className }: PageHeadi
     <div className={cn('flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between', className)}>
       <div className="min-w-0 space-y-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <h1 className="truncate text-xl font-semibold tracking-[-0.02em]">{title}</h1>
+          <h1 className="break-words text-2xl font-semibold tracking-[-0.035em]">{title}</h1>
           {meta}
         </div>
         {description ? <p className="max-w-2xl text-[13px] leading-5 text-muted-foreground">{description}</p> : null}

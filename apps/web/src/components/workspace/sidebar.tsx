@@ -94,7 +94,7 @@ function Sidebar({
         onClick={onNavigate}
         aria-label={label}
         className={cn(
-          'wl-press relative z-[1] flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[13px]',
+          'wl-press relative z-[1] flex h-10 items-center gap-2.5 rounded-md px-2.5 text-[13px]',
           collapsed && 'justify-center px-0',
           active ? 'font-medium text-foreground' : 'text-muted-foreground hover:bg-surface-subtle hover:text-foreground',
           focusRingInset,
@@ -111,7 +111,7 @@ function Sidebar({
   }
 
   return (
-    <aside className={cn('flex h-full shrink-0 flex-col border-r border-border bg-surface transition-[width] duration-[280ms] ease-[var(--ease-out)]', collapsed ? 'w-14' : 'w-[240px]')}>
+    <aside className={cn('wl-navigation flex h-full shrink-0 flex-col border-r border-border transition-[width] duration-[280ms] ease-[var(--ease-out)]', collapsed ? 'w-14' : 'w-[240px]')}>
       {onToggleCollapsed ? (
         <div className={cn('flex h-14 shrink-0 items-center border-b border-border px-2', collapsed ? 'justify-center px-1.5' : 'justify-between pl-3')}>
           {!collapsed ? <span className="text-[11px] font-medium text-muted-foreground">{t('nav.title')}</span> : null}
@@ -138,7 +138,7 @@ function Sidebar({
         {pill ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-2 rounded-md bg-brand-subtle transition-[top,height] duration-[280ms] ease-[var(--ease-out)]"
+            className="pointer-events-none absolute inset-x-2 rounded-md border border-input bg-surface-raised shadow-xs transition-[top,height] duration-[280ms] ease-[var(--ease-out)]"
             style={{ top: pill.top, height: pill.height }}
           />
         ) : null}

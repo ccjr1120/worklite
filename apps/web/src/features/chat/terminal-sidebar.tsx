@@ -7,7 +7,6 @@ import { cn } from '@/lib/utils';
 import { agentMetrics, agentStateText, agentStatusText, coderTranscript, completedAgents, isSettled, singleLine, taskElapsedText, taskTitle, toolCountText, toolTranscript, type TranscriptEntry } from './terminal-format';
 
 const completedTaskLimit = 7;
-const coderEmptyArt = ['    ╭───────╮', '  ✦ │ ◉   ◉ │', '    │  ╰─╯  │', '    ╰───┬───╯', '      ──┴──  ✧'].join('\n');
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -34,7 +33,7 @@ export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
   const now = useNow(running.length > 0);
 
   return (
-    <aside aria-label="Running Task" className="flex min-h-0 w-2/5 shrink-0 flex-col border-r border-[var(--term-input-border)] pr-0">
+    <aside aria-label="Running Task" className={cn('wl-task-panel flex min-h-0 shrink-0 flex-col rounded-xl border bg-surface p-4', showDetails ? 'w-2/5' : 'w-[24%]')}>
       {!showDetails && metrics.length ? <p className="shrink-0 whitespace-pre px-0 text-[var(--term-muted)]">{metrics.join('\n')}</p> : null}
       <div className="flex min-h-0 flex-1">
         <div className={cn('flex min-h-0 min-w-0 flex-col', showDetails ? 'w-[32ch] shrink-0 border-r border-[var(--term-border)]' : 'flex-1')}>
@@ -49,7 +48,7 @@ export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
                   : coder.stage === 'model' || coder.currentActivity?.phase === 'model' ? 'var(--term-model)' : 'var(--term-accent)';
                 return (
                   <li key={coder.id}>
-                    <button type="button" className="block w-full min-w-0 cursor-default text-left" onMouseDown={(event) => { if (event.button === 0) { event.preventDefault(); onSelect(coder.id); } }}>
+                    <button type="button" className="block w-full min-w-0 rounded-md px-2 py-1.5 text-left hover:bg-brand-subtle" aria-pressed={coder.id === selected?.id} onClick={() => onSelect(coder.id)}>
                       <span className="flex min-w-0"><span className="shrink-0" style={{ color }}>●&nbsp;</span><span className={cn('truncate', coder.id === selected?.id && 'font-bold')}>{taskTitle(coder)}</span></span>
                       {detail ? <span className="block truncate pl-[2ch] text-[var(--term-muted)]">{detail}</span> : null}
                       {elapsed ? <span className="block truncate pl-[2ch] text-[var(--term-muted)]">Worked for {elapsed}</span> : null}
@@ -60,7 +59,7 @@ export function TerminalSidebar({ coders, selectedId, onSelect, wide }: {
             </ul>
           ) : (
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-              <pre aria-hidden="true" className="select-none font-[inherit] text-[var(--term-accent)]">{coderEmptyArt}</pre>
+              <img src="/illustrations/stargazer.webp" alt="" className="aspect-square w-full max-w-36 rounded-full object-cover" />
             </div>
           )}
         </div>

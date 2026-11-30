@@ -1,6 +1,7 @@
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { CHAT_AGENT_ID, type AgentExecutionView, type AgentToolCallView, type AgentView, type ChatAttachmentView, type ChatCoder, type ChatConversationList, type ChatConversationView, type DispatchChatRequest } from '@worklite/contracts';
+import { ArrowUp } from 'lucide-react';
 import { ApiError, api } from '@/api/client';
 import { chatConversationsQueryKey, useAgentQuery, useAgentsQuery } from '@/api/queries';
 import { Conversation, ConversationContent } from '@/components/ai-elements/conversation';
@@ -655,11 +656,12 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
   const showThinking = !cancelling && (running || (busy && !waitingForInput));
   const visibleImages = images.filter((image) => draft.includes(imageLabel(image.number)));
   const queued = execution?.queuedMessages ?? [];
+  const showWelcome = !split && !selectedId && !execution && !busy && !notices.length;
   const placeholder = picker?.placeholder ?? (pendingQuestion ? 'Answer question…' : PLACEHOLDER);
 
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- clicking anywhere in a pane focuses it, as in the CLI; keyboard users switch with F6
-    <section aria-label={`${side} chat`} className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden" onMouseDown={(event) => { if (event.button === 0) onFocus(); }}>
+    <section aria-label={`${side} chat`} className="wl-chat-pane flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden" onMouseDown={(event) => { if (event.button === 0) onFocus(); }}>
       {split ? (
         <p className={cn('shrink-0 truncate', focused ? 'font-bold text-[var(--term-accent)]' : 'text-[var(--term-muted)]')}>
           {focused ? '› ' : '  '}{side} · {selectedId || 'New session'}
@@ -667,7 +669,11 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
       ) : null}
       <Conversation scrollToBottomKey={scrollKey} scrollToEndLabel="Scroll to end" className="px-0">
         <ConversationContent className="gap-[1lh] py-0">
-          {split ? null : <Banner />}
+          {showWelcome ? (
+            <div role="img" aria-label="WorkLite" className="wl-night-flight">
+              <span aria-hidden="true">WorkLite</span>
+            </div>
+          ) : null}
           {loading ? <p className="text-[var(--term-muted)]">Loading session…</p> : null}
           <TerminalTranscript execution={execution} notices={notices} receipts={currentView?.pendingReceipts ?? NO_RECEIPTS} streamingReplyId={running ? execution?.streamingReplyId : undefined} />
           {pendingQuestion && !questionShown ? (
@@ -699,9 +705,9 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
           {uploading ? <p className="text-[var(--term-muted)]">Uploading image…</p> : null}
         </div>
       ) : null}
-      <div className={cn('flex shrink-0 items-start border-y px-[1ch]', split ? '' : 'mt-[1lh]', focused ? 'border-[var(--term-input-border)]' : 'border-[var(--term-border)]')}>
+      <div className="wl-chat-composer mt-2 flex shrink-0 items-center gap-2 rounded-xl border border-input bg-surface-raised px-3 py-2">
         <span aria-hidden="true" className="w-[2ch] shrink-0 font-bold text-[var(--term-accent)]">›</span>
-        {selectedAgent ? <span className="mr-[1ch] shrink-0 text-[var(--term-accent)]">@{selectedAgent.name}{selectedAgent.continuation ? ' · continue' : ''}</span> : null}
+        {selectedAgent ? <span className="max-w-[40%] truncate text-[var(--term-accent)]">@{selectedAgent.name}{selectedAgent.continuation ? ' · continue' : ''}</span> : null}
         <label htmlFor={`chat-input-${side}`} className="sr-only">Message</label>
         <textarea
           ref={editorRef}
@@ -723,8 +729,15 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
           onCompositionEnd={(event) => { imeRef.current = { active: false, endedAt: event.timeStamp }; }}
           className="min-w-0 flex-1 resize-none border-0 bg-transparent p-0 font-[inherit] text-[length:inherit] leading-[inherit] text-[var(--term-text)] caret-[var(--term-accent)] outline-none placeholder:text-[var(--term-muted)]"
         />
+        {!menu ? (
+          <button type="button" aria-label="Send message" disabled={Boolean(uploading) || (!draft.trim() && !selectedAgent)}
+            onClick={() => { submitLine(draft); editorRef.current?.focus(); }}
+            className="wl-press grid size-9 shrink-0 place-items-center rounded-full bg-brand text-brand-foreground disabled:bg-surface-subtle disabled:text-muted-foreground">
+            <ArrowUp className="size-4" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
-      <p className="shrink-0 truncate px-[1ch] text-[var(--term-muted)]">{modelInfo} · {chatTokenText(execution?.usage)}</p>
+      <p className="mt-2 shrink-0 px-[1ch] font-mono text-[11px] text-[var(--term-muted)]">{modelInfo} · {chatTokenText(execution?.usage)}</p>
     </section>
   );
 }
@@ -733,38 +746,15 @@ function MenuList({ options, index, onHover, onChoose }: { options: MenuOption[]
   const listRef = useRef<HTMLUListElement>(null);
   useEffect(() => { listRef.current?.children[index]?.scrollIntoView({ block: 'nearest' }); }, [index]);
   return (
-    <ul ref={listRef} className="max-h-[6lh] overflow-y-auto">
+    <ul ref={listRef} className="max-h-[7lh] overflow-y-auto rounded-lg border border-border bg-surface-raised p-1 shadow-sm">
       {options.map((option, i) => (
         <li key={option.value} role="option" aria-selected={i === index}
-          className={cn('cursor-default truncate whitespace-pre', i === index ? 'font-bold text-[var(--term-accent)]' : 'text-[var(--term-text)]')}
+          className={cn('cursor-pointer truncate whitespace-pre rounded-md px-2 py-1', i === index ? 'bg-brand-subtle font-semibold text-[var(--term-accent)]' : 'text-[var(--term-text)]')}
           onMouseEnter={() => onHover(option.value)}
           onMouseDown={(event) => { event.preventDefault(); onChoose(option); }}>
           {option.name}
         </li>
       ))}
     </ul>
-  );
-}
-
-// The CLI's WORKLITE wordmark (scripts/cli/banner.mjs) with its teal → violet diagonal gradient.
-const glyphs = [
-  ['█     █', '█     █', '█  █  █', '███ ███', '█     █'],
-  [' █████ ', '█     █', '█     █', '█     █', ' █████ '],
-  ['██████ ', '█     █', '██████ ', '█   █  ', '█    ██'],
-  ['█    ██', '█  ██  ', '███    ', '█  ██  ', '█    ██'],
-  ['█      ', '█      ', '█      ', '█      ', '███████'],
-  ['█████', '  █  ', '  █  ', '  █  ', '█████'],
-  ['███████', '   █   ', '   █   ', '   █   ', '   █   '],
-  ['███████', '█      ', '██████ ', '█      ', '███████'],
-];
-const wordmark = Array.from({ length: 5 }, (_, row) => glyphs.map((glyph) => glyph[row]).join('  ')).join('\n');
-const compactWordmark = ['█   █ █    ', '█ █ █ █    ', '██ ██ █████'].join('\n');
-
-function Banner() {
-  return (
-    <div aria-label="WorkLite" role="img" className="@container flex shrink-0 justify-center">
-      <pre className="wl-term-banner hidden font-[inherit] @min-[34rem]:block">{wordmark}</pre>
-      <pre className="wl-term-banner font-[inherit] @min-[34rem]:hidden">{compactWordmark}</pre>
-    </div>
   );
 }
