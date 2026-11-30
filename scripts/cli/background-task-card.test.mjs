@@ -5,7 +5,7 @@ import { BackgroundTaskWatcher, backgroundTaskCard, backgroundTaskCardText, reso
 import { ChatTerminal } from './terminal.mjs';
 
 const call = (status, extra = {}) => ({ id: `call-${extra.runId ?? 'r1'}`, status: 'completed',
-  agentInvocation: { runId: 'r1', executionId: 'task-1', agentName: 'Coder', task: '修复输入', status, ...extra } });
+  agentInvocation: { runId: 'r1', executionId: extra.runId ?? 'task-1', agentName: 'Coder', task: '修复输入', status, ...extra } });
 const view = (id, ...calls) => ({ id, status: 'completed', messages: [], toolCalls: calls });
 
 test('card shows task, status, progress and error with sanitized single-line values', () => {
@@ -28,6 +28,16 @@ test('watcher seeds silently, then shows new tasks and status changes once', () 
   assert.deepEqual(shown, ['new:running', 'old:completed']);
   watcher.update(null); watcher.update(view('chat-2', call('running', { runId: 'late' })));
   assert.equal(shown.length, 2);
+});
+
+test('a dispatch first shown by its toolu_ runId and later bound to an execution yields one card', () => {
+  const shown = [], watcher = new BackgroundTaskWatcher((task) => shown.push(`${task.id}:${task.status}`));
+  watcher.update(view('chat-1'));
+  const unbound = { id: 'toolu_x', status: 'running', agentInvocation: { runId: 'toolu_x', agentName: 'Coder', task: 't', status: 'running' } };
+  watcher.update(view('chat-1', unbound));
+  assert.deepEqual(shown, []);
+  watcher.update(view('chat-1', { ...unbound, agentInvocation: { ...unbound.agentInvocation, runId: 'air_y', executionId: 'exec-1' } }));
+  assert.deepEqual(shown, ['exec-1:running']);
 });
 
 test('watcher never mutates the observed view', () => {
@@ -81,7 +91,7 @@ test('a waiting task holds its card until the question is read, then shows one c
   watcher.update(view('chat-1', waiting())); // Replayed state while holding does not ask again or emit.
   assert.deepEqual(shown, []); assert.equal(wanted.length, 1);
   watcher.setCoders([coder(ask('Continue?'))]);
-  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']);
+  assert.deepEqual(shown, ['task-1:waiting_for_input:Continue?']);
 });
 
 test('the question may arrive before the status change and still yields a single card', () => {
@@ -90,14 +100,14 @@ test('the question may arrive before the status change and still yields a single
   watcher.setCoders([coder(ask('Continue?'))]);
   assert.deepEqual(shown, []);
   watcher.update(view('chat-1', waiting()));
-  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']); assert.equal(wanted.length, 0);
+  assert.deepEqual(shown, ['task-1:waiting_for_input:Continue?']); assert.equal(wanted.length, 0);
 });
 
 test('settle releases a held status card when no question exists', () => {
   const { watcher, shown } = watching();
   watcher.update(view('chat-1', call('running'))); watcher.update(view('chat-1', waiting()));
   watcher.setCoders([coder()]); assert.deepEqual(shown, []);
-  watcher.settle(); assert.deepEqual(shown, ['r1:waiting_for_input:']);
+  watcher.settle(); assert.deepEqual(shown, ['task-1:waiting_for_input:']);
   watcher.settle(); assert.equal(shown.length, 1);
 });
 
@@ -106,10 +116,10 @@ test('the same question is shown once and a changed question or options show aga
   watcher.update(view('chat-1', call('running'))); watcher.update(view('chat-1', waiting()));
   for (const question of [ask('Continue?', ['Yes', 'No']), ask('Continue?', ['Yes', 'No']), ask('  Continue?\n', ['Yes', 'No'])]) watcher.setCoders([coder(question)]);
   watcher.update(view('chat-1', waiting()));
-  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']);
+  assert.deepEqual(shown, ['task-1:waiting_for_input:Continue?']);
   watcher.setCoders([coder(ask('Which file?'))]);
   watcher.setCoders([coder(ask('Which file?', ['a']))]);
-  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?', 'r1:waiting_for_input:Which file?', 'r1:waiting_for_input:Which file?']);
+  assert.deepEqual(shown, ['task-1:waiting_for_input:Continue?', 'task-1:waiting_for_input:Which file?', 'task-1:waiting_for_input:Which file?']);
 });
 
 test('answering updates the task through the normal status rule', () => {
@@ -120,7 +130,7 @@ test('answering updates the task through the normal status rule', () => {
   assert.equal(shown.length, 1);
   watcher.update(view('chat-1', call('running', { executionId: 'task-1' })));
   watcher.update(view('chat-1', call('completed', { executionId: 'task-1' })));
-  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?', 'r1:running:', 'r1:completed:']);
+  assert.deepEqual(shown, ['task-1:waiting_for_input:Continue?', 'task-1:running:', 'task-1:completed:']);
 });
 
 test('a question already pending when a session is opened is shown once without replaying statuses', () => {
@@ -128,7 +138,7 @@ test('a question already pending when a session is opened is shown once without 
   watcher.update(view('chat-1', waiting(), call('completed', { runId: 'done' })));
   assert.deepEqual(shown, []);
   watcher.setCoders([coder(ask('Continue?'))]); watcher.setCoders([coder(ask('Continue?'))]);
-  assert.deepEqual(shown, ['r1:waiting_for_input:Continue?']);
+  assert.deepEqual(shown, ['task-1:waiting_for_input:Continue?']);
 });
 
 test('questions of other executions never attach to a task and progress never emits', () => {
@@ -167,7 +177,7 @@ test('questions get stable labels shown on the card with a reply hint', () => {
   assert.match(backgroundTaskCard({ id: 'r', name: 'A', status: 'waiting_for_input', label: 5, question: asked('q', 'x', [], { recovery: true }) }).rows.at(-1)[1], /Web/);
   const { watcher, shown } = pendingFixture(asked('qa'), asked('qb', 'Other?'));
   assert.equal(shown.length, 2);
-  assert.deepEqual(watcher.pendingQuestions().map(({ label, taskId }) => [label, taskId]), [[1, 'r1'], [2, 'r2']]);
+  assert.deepEqual(watcher.pendingQuestions().map(({ label, taskId }) => [label, taskId]), [[1, 'task-1'], [2, 'task-2']]);
   watcher.markAnswered('qa');
   assert.deepEqual(watcher.pendingQuestions().map(({ label }) => label), [2]);
   // Labels are never reused: a later question gets a fresh number.

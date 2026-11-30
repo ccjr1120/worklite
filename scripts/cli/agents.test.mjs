@@ -3,7 +3,7 @@ import test from 'node:test';
 import { executionAgents, agentStateText, completedAgents, agentDetails } from './agents.mjs';
 
 const invocation = (runId, status, name = '开发 Agent') => ({ id: `call-${runId}`, status: 'completed',
-  agentInvocation: { agentId: 'developer', agentName: name, runId, status, phase: 'skill' } });
+  agentInvocation: { agentId: 'developer', agentName: name, runId, executionId: runId, status, phase: 'skill' } });
 
 test('agent membership follows execution state, including background runs after Chat finishes', () => {
   const view = { id: 'chat', status: 'completed', toolCalls: [

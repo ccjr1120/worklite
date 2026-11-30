@@ -21,7 +21,8 @@ export function executionAgents(view) {
   const agents = new Map();
   for (const call of view.toolCalls || []) {
     const run = call.agentInvocation;
-    if (run) {
+    // A dispatch without executionId is not bound to a background execution yet; its toolu_ runId is replaced later.
+    if (run?.executionId) {
       const status = run.status || call.status;
       if (!activeStatuses.has(status) && !terminalStatuses.has(status)) continue;
       const updates = (taskProgress.get(run.executionId) || []).toSorted((a, b) => b.seq - a.seq);
@@ -29,7 +30,7 @@ export function executionAgents(view) {
       const update = updates.map(({ payload: { items } }) => items.find((item) =>
         identifiers.has(item.runId) || identifiers.has(item.id)) ?? items.findLast((item) => item.progress || item.stage))
         .find(Boolean) ?? progress.get(run.runId);
-      agents.set(run.runId, { id: run.runId, ...(run.executionId ? { executionId: run.executionId } : {}), name: run.agentName, status,
+      agents.set(run.executionId, { id: run.executionId, executionId: run.executionId, name: run.agentName, status,
         stage: update?.stage || run.phase, progress: update?.progress, task: run.task, error: run.error,
         model: run.model, totalTokens: run.usage?.totalTokens, currentActivity: run.currentActivity,
         createdAt: run.createdAt ?? call.createdAt, finishedAt: run.finishedAt });

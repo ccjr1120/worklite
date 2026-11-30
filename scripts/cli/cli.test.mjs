@@ -428,7 +428,7 @@ test('background task status changes reach the terminal as cards without any new
     instance.showBackgroundTask = (task) => cards.push(`${task.name}:${task.status}`);
   });
   ui.line('做任务'); await waitFor(() => f.eventRequests.length > 0);
-  const call = (status) => ({ id: 'call', status: 'completed', agentInvocation: { runId: 'run', agentName: 'Coder A', status, task: '修复输入' } });
+  const call = (status) => ({ id: 'call', status: 'completed', agentInvocation: { runId: 'run', executionId: 'task-1', agentName: 'Coder A', status, task: '修复输入' } });
   Object.assign(current, { status: 'completed', toolCalls: [call('running')] });
   f.emit(event(12, { kind: 'snapshot', execution: current }));
   await waitFor(() => cards.length === 1);

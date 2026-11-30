@@ -726,7 +726,7 @@ test('monochrome messages keep their symbols without depending on color', async 
 });
 
 const agentView = (count = 1) => ({ id: 'chat', status: 'completed', toolCalls: Array.from({ length: count }, (_, i) => ({
-  id: `call-${i}`, status: 'completed', agentInvocation: { agentName: `开发 Agent ${i}`, runId: `run-${i}`, status: 'running', phase: 'skill' },
+  id: `call-${i}`, status: 'completed', agentInvocation: { agentName: `开发 Agent ${i}`, runId: `run-${i}`, executionId: `run-${i}`, status: 'running', phase: 'skill' },
 })) });
 
 test('compact sidebar uses reported progress without disturbing the draft, menus or message scroll', () => screen(async ({ ui, flush, mockInput, captureCharFrame }) => {
