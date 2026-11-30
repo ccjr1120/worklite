@@ -146,7 +146,7 @@
       "idx": 20,
       "version": "6",
       "when": 1791062400000,
-      "tag": "0021_feishu_master_chat",
+      "tag": "0021_chat_submissions",
       "breakpoints": true
     },
     {
@@ -154,13 +154,6 @@
       "version": "6",
       "when": 1791062460000,
       "tag": "0022_chat_bot_capabilities",
-      "breakpoints": true
-    },
-    {
-      "idx": 22,
-      "version": "6",
-      "when": 1791062520000,
-      "tag": "0023_feishu_registration",
       "breakpoints": true
     },
     {
@@ -465,13 +458,6 @@
       "breakpoints": true
     },
     {
-      "idx": 66,
-      "version": "7",
-      "when": 1794100000000,
-      "tag": "0067_remove_feishu_history",
-      "breakpoints": true
-    },
-    {
       "idx": 67,
       "version": "7",
       "when": 1794200000000,
@@ -602,13 +588,6 @@
       "version": "7",
       "when": 1795800000002,
       "tag": "0086_chat_usage",
-      "breakpoints": true
-    },
-    {
-      "idx": 86,
-      "version": "7",
-      "when": 1795800000003,
-      "tag": "0087_remove_retired_channel",
       "breakpoints": true
     },
     {

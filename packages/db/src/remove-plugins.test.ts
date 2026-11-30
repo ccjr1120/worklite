@@ -17,9 +17,10 @@ describe('retiring executable plugins', () => {
     expect(db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_codex_cli_chat')).get()).toBeUndefined();
     db.update(schema.chatChannels).set({ wechatBotToken: 'encrypted-token', wechatAllowedUserId: 'user', wechatSyncBuf: 'cursor', wechatEnabled: true }).where(eq(schema.chatChannels.id, 'wechat')).run();
     await initializeDatabase(db);
+    expect(db.select({ id: schema.chatChannels.id }).from(schema.chatChannels).all()).toEqual([{ id: 'wechat' }]);
     expect(db.select().from(schema.chatChannels).where(eq(schema.chatChannels.id, 'wechat')).get()).toMatchObject({ wechatBotToken: 'encrypted-token', wechatAllowedUserId: 'user', wechatSyncBuf: 'cursor', wechatEnabled: true });
     const chat = db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_system_helper_chat')).get()!;
-    expect(chat.systemPrompt).toBe('You are Chat, the WorkLite conversation Agent for Web and WeChat.');
+    expect(chat.systemPrompt).toBe('You are Chat, the WorkLite conversation Agent.');
     expect(chat.systemPrompt).not.toContain('/plugins');
   });
 

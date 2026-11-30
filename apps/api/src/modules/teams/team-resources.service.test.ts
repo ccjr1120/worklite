@@ -141,6 +141,7 @@ describe('WorkspaceResourcesService.platformSnapshot', () => {
 
     const snapshot = await resources.platformSnapshot(request, 'personal');
 
+    expect(snapshot.capabilities.chat.channels.map(({ id }) => id)).toEqual(['web', 'wechat', 'cli']);
     expect(snapshot.capabilities.troubleshooting.chatHostTools).toEqual(['run_host_command']);
     expect(snapshot.capabilities.chatShell).toMatchObject({
       available: true,

@@ -7,7 +7,7 @@ const CHAT_ORCHESTRATION_RULE = 'The user-facing catalog and count include only 
 
 const NATIVE_CHAT_TOOL_GUIDANCE = 'Use load_tool to open a platform module or to select a known operation by exact name. Call a loaded operation directly with its original arguments. Loaded operations stay available in the same conversation. Read a selected workspace Skill with read_skill before following its instructions. Use query_platform for ordinary read-only platform facts; use inspect_agents to select an Agent and query_agents for Agent configuration and authorization state. A background task is work dispatched to another Agent; each has its own progress block, read with read_background_progress. Chat turns themselves are not background tasks. Never read execution records, run history, token usage or logs directly; when details are required, call investigate_chat, which delegates the reading to a read-only sub-agent and returns a short summary. Specialized inspection tools provide aggregation, revision checks or diagnostics. Use wait_chat_conversation only when an explicit wait for a separate Chat conversation is needed. Use the corresponding platform Skill for platform mutations.';
 
-export const CHAT_ROLE_PROMPT = "You are Chat, the WorkLite conversation Agent for Web and WeChat.";
+export const CHAT_ROLE_PROMPT = "You are Chat, the WorkLite conversation Agent.";
 
 /** Platform rules shared by the protected Skill packages. */
 export const CHAT_RULES = {

@@ -1,4 +1,7 @@
-export const CHAT_REPLY_POLICY = `Write your final reply directly as assistant text. Include registered attachment references verbatim when needed.
+import { chatChannelManager } from '../connections/chat-channel-manager';
+
+export const CHAT_REPLY_POLICY = `The supported WorkLite Chat channels are ${chatChannelManager.list().map(({ name }) => name).join(', ')}. Use this list as the source of truth when describing Chat availability.
+Write your final reply directly as assistant text. Include registered attachment references verbatim when needed.
 Keep replies channel-independent and separate progress from final answers. The platform records task status and dispatch notices.
 Check actual effects before retrying a write with applied or uncertain effects.`;
 

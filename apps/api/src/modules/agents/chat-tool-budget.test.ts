@@ -128,12 +128,14 @@ describe('Chat tool execution', () => {
     peer.$client.exec('INSERT INTO maintenance_probe VALUES (2)');
   });
 
-  it.each(['wechat', 'web'] as const)('keeps the %s delivery channel out of the Agent prompt', async (channel) => {
+  it.each(['wechat', 'web'] as const)('gives Chat the same channel catalog regardless of %s delivery', async (channel) => {
     const { db, service } = await setup(0);
     if (channel !== 'web') db.insert(externalChats).values({ id: `${channel}:user`, workspaceId: WORKSPACE_ID, channel, externalId: 'user', userId: 'user', executionId: 'aex_budget' }).run();
     gateway.generateAgentStep.mockResolvedValueOnce({ text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
     await advance(service);
-    expect(gateway.generateAgentStep.mock.calls[0]![0].systemPrompt).not.toContain('Current conversation delivery channel:');
+    const { systemPrompt } = gateway.generateAgentStep.mock.calls[0]![0];
+    expect(systemPrompt).toContain('The supported WorkLite Chat channels are Web, 微信, CLI.');
+    expect(systemPrompt).not.toContain('Current conversation delivery channel:');
   });
 
   it('supplies Skill metadata, shared entry points and the bound delivery port before any action', async () => {
