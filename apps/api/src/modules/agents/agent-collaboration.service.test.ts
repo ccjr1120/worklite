@@ -41,6 +41,25 @@ async function setup() {
 }
 
 describe('Agent-selected collaboration', () => {
+  it('lets a delegated lead inspect calls from a sibling task in its conversation', async () => {
+    const { service, execute } = await setup();
+    const workspaceId = 'workspace_personal';
+    db.insert(chatConversationSessions).values([{ id: 'chat', workspaceId }, { id: 'other', workspaceId }]).run();
+    db.update(agentExecutions).set({ conversationId: 'chat' }).where(eq(agentExecutions.id, 'execution')).run();
+    db.insert(agentExecutions).values([{ id: 'target', workspaceId, agentId: 'lead', conversationId: 'chat' },
+      { id: 'unrelated', workspaceId, agentId: 'lead', conversationId: 'other' }]).run();
+    db.insert(agentToolCalls).values({ id: 'running', workspaceId, executionId: 'target', agentId: 'lead', toolCallId: 'model-call',
+      toolName: 'builtin', mcpToolName: 'run_sub_agent', workingDirectory: '', status: 'running' }).run();
+    execute.mockImplementationOnce(async (request) => {
+      expect(request.managedTools?.map((tool) => tool.name)).toContain('read_task_evidence');
+      const inspect = async (executionId: string) => JSON.parse(await request.executeManagedTool!(tool('read_task_evidence', { executionId })));
+      expect((await inspect('target')).result).toMatchObject({ execution: { id: 'target' }, calls: [{ name: 'run_sub_agent', status: 'running' }] });
+      expect(await inspect('unrelated')).toMatchObject({ status: 'failed', error: 'Background task not found in this conversation.' });
+      return 'Checked';
+    });
+    await service.run(workspaceId, 'execution', 'lead', 'Investigate task', new AbortController().signal);
+  });
+
   it.each(['codex', 'claude'] as const)('records %s child public messages and live tool summaries', async (runtime) => {
     const { service, execute, executeEngine } = await setup();
     db.update(agents).set({ runtime: { kind: runtime, projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();

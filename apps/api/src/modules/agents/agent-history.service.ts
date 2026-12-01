@@ -83,7 +83,7 @@ export class AgentHistoryService {
       run = this.execution(execution, agent.name);
       invocations = [run];
     }
-    const calls = this.db.select({ id: agentToolCalls.id, createdAt: agentToolCalls.createdAt, scriptPath: agentToolCalls.scriptPath, output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).orderBy(agentToolCalls.createdAt, sql`${agentToolCalls}.rowid`).all();
+    const calls = this.db.select({ id: agentToolCalls.id, toolCallId: agentToolCalls.toolCallId, createdAt: agentToolCalls.createdAt, scriptPath: agentToolCalls.scriptPath, output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).orderBy(agentToolCalls.createdAt, sql`${agentToolCalls}.rowid`).all();
     const invocationIds = new Set(invocations.map((item) => item.id));
     const refs = calls.flatMap((call) => {
       const input = call.input as { __agentRunId?: string } | null;
@@ -140,7 +140,9 @@ export class AgentHistoryService {
       }
       if (row) {
         const checkpoint = this.db.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.id, `${item.id}:state`), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, item.executionId), eq(auditLogs.action, 'agent.invocation_state'))).get();
-        const activities = nativeRunActivities(checkpoint?.metadata.messages, item.id, ['running', 'waiting_for_input', 'paused'].includes(item.status));
+        const statuses = new Map(calls.filter((call) => (call.input as { __agentRunId?: string } | null)?.__agentRunId === item.id)
+          .map((call) => [call.toolCallId, call.status]));
+        const activities = nativeRunActivities(checkpoint?.metadata.messages, item.id, ['running', 'waiting_for_input', 'paused'].includes(item.status), statuses);
         if (activities.length) return { ...item, activities };
       }
       const timeline: Array<{ at: number; activity: NonNullable<AgentRunView['activities']>[number] }> = [];

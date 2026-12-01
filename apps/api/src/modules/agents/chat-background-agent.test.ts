@@ -11,6 +11,8 @@ import { parseAttachmentBlock } from './chat-attachment-paths';
 import { CHAT_AGENT_ID, type AgentExecutionStatus } from '@worklite/contracts';
 import type { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentExecutionsService } from './agent-executions.service';
+import { AgentSchedulesService } from './agent-schedules.service';
+import { scheduledAgentTasks } from '@worklite/db';
 import { ChatConversationsService } from './chat-conversations.service';
 
 const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn() }));
@@ -40,6 +42,37 @@ async function setup() {
 }
 
 describe('background Agent dispatch from Chat', () => {
+  it('starts recurring silent work as separate queryable background tasks and stops future rounds', async () => {
+    const { internal } = await setup();
+    const workspaceId = 'workspace_personal';
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
+    const execute = (id: string) => internal.executeToolCall({}, 'personal', workspaceId, CHAT_AGENT_ID, 'chat', id);
+    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Check deployments', mode: 'new', intervalSeconds: 120, onCompletion: 'silent' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    await execute('dispatch');
+    const { scheduleId, executionId } = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.dispatchReceipt!;
+    const schedule = () => db.select().from(scheduledAgentTasks).get()!;
+    expect(schedule()).toMatchObject({ id: scheduleId, activeExecutionId: executionId, running: true, intervalSeconds: 120 });
+    const timer = () => new AgentSchedulesService(db, service, { tick: async () => {} } as never);
+    await timer().tick();
+    expect(schedule().activeExecutionId).toBe(executionId);
+    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, executionId)).run();
+    await timer().tick();
+    expect(schedule().nextRunAt.getTime()).toBeGreaterThan(Date.now() + 119000);
+    db.update(scheduledAgentTasks).set({ nextRunAt: new Date(0) }).run();
+    await Promise.all([timer().tick(), timer().tick()]);
+    const nextId = schedule().activeExecutionId;
+    expect(nextId).toBeTruthy();
+    expect(nextId).not.toBe(executionId);
+    const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, service, {} as never);
+    expect((await views.backgroundTasks({} as never, 'chat', undefined, scheduleId)).items.map((item) => item.id)).toEqual([nextId, executionId]);
+    expect(db.select().from(auditLogs).where(eq(auditLogs.resource, nextId!)).all()).toContainEqual(expect.objectContaining({ action: 'chat_agent.dispatched', metadata: expect.objectContaining({ onCompletion: 'silent', scheduleId }) }));
+    db.insert(agentToolCalls).values({ id: 'stop', workspaceId, executionId: 'chat', agentId: CHAT_AGENT_ID, toolCallId: 'stop', toolName: 'builtin', mcpToolName: 'manage_agent_schedule', workingDirectory: '', input: { action: 'stop', scheduleId } }).run();
+    await execute('stop');
+    expect(schedule().enabled).toBe(false);
+    expect(schedule().activeExecutionId).toBe(nextId);
+    expect(gateway.generateAgentStep).not.toHaveBeenCalled();
+  });
+
   it('forwards child-control instructions to the original Agent without continuing or cancelling its execution', async () => {
     const { internal, collaboration } = await setup();
     db.insert(agentExecutions).values({ id: 'owning-execution', workspaceId: 'workspace_personal', agentId: 'lead', status: 'running' }).run();

@@ -2,7 +2,8 @@ import { chatChannelManager } from '../connections/chat-channel-manager';
 
 export const CHAT_REPLY_POLICY = `The supported WorkLite Chat channels are ${chatChannelManager.list().map(({ name }) => name).join(', ')}. Use this list as the source of truth when describing Chat availability.
 Write your final reply directly as assistant text. Include registered attachment references verbatim when needed.
-Delegate the original request and explicit constraints to the selected top-level Agent. A launch receipt identifies the background task. Use its execution ID for status, answers and requested continuations. Deliver standalone results directly. When further Chat work is required, follow up on the result and finish the original request. Channels present task progress independently.
+For reported Agent or tool failures, inspect the platform execution evidence first using the relevant task ID. Pass the findings to a coder if the user needs source investigation or a fix.
+Delegate the original request and explicit constraints to the selected top-level Agent. A launch receipt identifies the background task. Use its execution ID for status, answers and requested continuations. Use intervalSeconds for recurring background work. Choose onCompletion=silent for polling or when the user wants results kept on the task. Deliver standalone results directly when requested. When further Chat work is required, follow up on the result and finish the original request. Channels present task progress independently.
 Check actual effects before retrying a write with applied or uncertain effects.`;
 
 const CHAT_DELIVERY_POLICY = `Background task reporting policy:

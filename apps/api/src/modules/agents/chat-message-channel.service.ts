@@ -1,4 +1,4 @@
-import { findChatBackgroundTask, saveChatTaskProgress } from './chat-background-tasks';
+import { reportsTaskProgress, saveChatTaskProgress } from './chat-background-tasks';
 import { conversationState } from './chat-conversation-lifecycle';
 import { ConflictException, Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -134,7 +134,7 @@ export class ChatMessageChannelService {
       const existing = execution.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
       if (progressTaskId && progressUpdate) saveChatTaskProgress(tx, source.workspaceId, execution.id, progressUpdate, now);
-      if (progressUpdate && conversationId && execution.status === 'running' && findChatBackgroundTask(tx, source.workspaceId, execution.id)) {
+      if (progressUpdate && conversationId && execution.status === 'running' && reportsTaskProgress(tx, source.workspaceId, execution.id)) {
         const text = `@${agentName}\n${taskProgressLine(progressUpdate.items.at(-1)!)}`;
         queueTaskProgressWindow(tx, source.workspaceId, conversationId, { taskId: execution.id, turnId: owner.turnId, text }, seq, now);
       }

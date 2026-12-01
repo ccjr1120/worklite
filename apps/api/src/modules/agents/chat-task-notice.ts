@@ -92,13 +92,13 @@ export function queueChatTaskNotice(db: Database, workspaceId: string, task: Cha
     tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_task_notice.state', resource: execution.id, metadata: { state } }).run();
     // An answered or superseded question must not start a later Chat turn.
     const queued = chat.queuedMessages.filter((entry) => !(entry.taskNotice?.taskId === execution.id && entry.taskNotice.questionId));
-    if (!NOTIFIED_STATUSES.includes(execution.status)) {
+    const binding = tx.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, execution.id))).get();
+    if (binding?.metadata.onCompletion === 'silent' || !NOTIFIED_STATUSES.includes(execution.status)) {
       if (queued.length !== chat.queuedMessages.length) tx.update(agentExecutions).set({ queuedMessages: queued }).where(eq(agentExecutions.id, chat.id)).run();
       return undefined;
     }
     const agentName = tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
     const result = execution.status === 'completed' ? completion(execution) : undefined;
-    const binding = result?.text ? tx.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, execution.id))).get() : undefined;
     const directResult = binding?.metadata.onCompletion === 'deliver' && result ? { taskId: execution.id, agentName, summary: result.summary } : undefined;
     const summary = result?.summary ?? (execution.status === 'failed' ? clip(execution.error, TASK_NOTICE_SUMMARY_MAX) : '');
     const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary,

@@ -1,3 +1,4 @@
+import { invocationEvidence, recentToolCalls } from './task-evidence';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { CHAT_AGENT_ID, GATEWAY_STATS_GROUP_BYS, type GatewayAttributionFilters, type GatewayRequestLogStatusClass, type GatewayStatsGroupBy, type GatewayStats, type GatewayStatsQuery } from '@worklite/contracts';
@@ -226,21 +227,8 @@ export class ChatInvestigationService {
     }
     if (toolName === 'read_execution_evidence') {
       const { execution, invocationId } = this.resolveTarget(scope.workspaceId, input.id ?? scope.conversationId);
-      const invocations = this.db.select({ id: auditLogs.id,
-        parentId: sql<string | null>`json_extract(${auditLogs.metadata}, '$.parentRunId')`,
-        agentName: sql<string | null>`json_extract(${auditLogs.metadata}, '$.agentName')`,
-        status: sql<string | null>`json_extract(${auditLogs.metadata}, '$.status')`,
-        executor: sql<string | null>`json_extract(${auditLogs.metadata}, '$.executor')`,
-        error: sql<string | null>`substr(json_extract(${auditLogs.metadata}, '$.error'), 1, 400)`,
-        requestedProjectDirectory: sql<string | null>`json_extract(${auditLogs.metadata}, '$.requestedProjectDirectory')`,
-        projectDirectory: sql<string | null>`json_extract(${auditLogs.metadata}, '$.projectDirectory')`,
-      }).from(auditLogs).where(and(eq(auditLogs.workspaceId, scope.workspaceId), eq(auditLogs.resource, execution.id),
-        eq(auditLogs.action, 'agent.invocation'), invocationId ? or(eq(auditLogs.id, invocationId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') = ${invocationId}`) : undefined))
-        .orderBy(...(invocationId ? [sql`${auditLogs.id} = ${invocationId} DESC`] : []), desc(auditLogs.createdAt), desc(auditLogs.id)).limit(GROUP_LIMIT).all();
-      const calls = invocationId ? undefined : this.db.select({ id: agentToolCalls.id, name: agentToolCalls.mcpToolName,
-        kind: agentToolCalls.toolName, status: agentToolCalls.status, exitCode: agentToolCalls.exitCode, finishedAt: agentToolCalls.finishedAt })
-        .from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, scope.workspaceId), eq(agentToolCalls.executionId, execution.id)))
-        .orderBy(desc(agentToolCalls.createdAt)).limit(8).all();
+      const invocations = invocationEvidence(this.db, scope.workspaceId, execution.id, invocationId);
+      const calls = recentToolCalls(this.db, scope.workspaceId, execution.id, invocationId);
       const isChat = execution.agentId === CHAT_AGENT_ID;
       if (isChat) rememberConversation({ id: execution.id, createdAt: execution.createdAt, updatedAt: execution.updatedAt });
       const sourceConversationId = isChat ? execution.id : execution.conversationId;

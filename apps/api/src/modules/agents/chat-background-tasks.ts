@@ -12,6 +12,12 @@ const agentRowId = sql<number>`${agentExecutions}.rowid`;
 
 const agentTaskBinding = and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.workspaceId, agentExecutions.workspaceId), eq(auditLogs.resource, agentExecutions.id));
 
+const reportsToChat = sql`json_extract(${auditLogs.metadata}, '$.onCompletion') IS NOT 'silent'`;
+
+export function reportsTaskProgress(db: AgentTaskReader, workspaceId: string, executionId: string) {
+  return !!chatAgentTaskRows(db, workspaceId, eq(agentExecutions.id, executionId), reportsToChat).get();
+}
+
 function chatAgentTaskRows(db: AgentTaskReader, workspaceId: string, ...filters: (SQL | undefined)[]) {
   // The execution is the task and owns its current state.
   return db.selectDistinct({
@@ -44,23 +50,23 @@ export function transferredChatAgentFailures(db: AgentTaskReader, workspaceId: s
   }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
     .innerJoin(agents, and(eq(agents.id, agentExecutions.agentId), eq(agents.workspaceId, workspaceId)))
     .where(and(eq(auditLogs.workspaceId, workspaceId), eq(agentConversationId, conversationId),
-      ne(agentExecutions.agentId, CHAT_AGENT_ID), inArray(agentExecutions.status, ['failed', 'cancelled']),
+      ne(agentExecutions.agentId, CHAT_AGENT_ID), inArray(agentExecutions.status, ['failed', 'cancelled']), reportsToChat,
       sql`(json_extract(${auditLogs.metadata}, '$.dispatchConversationId') <> ${conversationId}
         or json_extract(${auditLogs.metadata}, '$.toolCallId') is null)`)).all();
 }
 
 export function activeChatBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationIds: string[]) {
-  return chatAgentTaskRows(db, workspaceId, inArray(agentConversationId, conversationIds), inArray(agentExecutions.status, ['running', 'waiting_for_input']))
+  return chatAgentTaskRows(db, workspaceId, inArray(agentConversationId, conversationIds), reportsToChat, inArray(agentExecutions.status, ['running', 'waiting_for_input']))
     .all().map((row) => ({ executionId: row.conversationId }));
 }
 
-export function backgroundChatQuestions(db: AgentTaskReader, workspaceId: string, conversationIds: string[]) {
+export function backgroundChatQuestions(db: AgentTaskReader, workspaceId: string, conversationIds: string[], includeSilent = false) {
   if (!conversationIds.length) return [];
   return db.selectDistinct({
     conversationId: agentConversationId, executionId: agentExecutions.id, question: agentExecutions.pendingQuestion,
   }).from(agentExecutions).leftJoin(auditLogs, agentTaskBinding)
     .where(and(eq(agentExecutions.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID),
-      inArray(agentConversationId, conversationIds), eq(agentExecutions.status, 'waiting_for_input'), isNotNull(agentExecutions.pendingQuestion)))
+      inArray(agentConversationId, conversationIds), includeSilent ? undefined : reportsToChat, eq(agentExecutions.status, 'waiting_for_input'), isNotNull(agentExecutions.pendingQuestion)))
     .orderBy(sql`json_extract(${agentExecutions.pendingQuestion}, '$.createdAt')`, agentExecutions.id).all()
     .map(({ conversationId, executionId, question }) => ({ conversationId, executionId, question: question! }));
 }
@@ -74,22 +80,23 @@ export function restartedChatAgentBackgroundExecutions(db: AgentTaskReader) {
 type TaskPosition = { createdAt: number; rowid: number };
 const TASK_PAGE_SIZE = 50;
 
-export function listChatBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationId: string, cursor?: string) {
+export function listChatBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationId: string, cursor?: string, scheduleId?: string) {
   let before: TaskPosition | undefined;
   if (cursor !== undefined) {
     try {
       const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-      if (parsed.id !== conversationId || !Number.isSafeInteger(parsed.before) || parsed.before <= 0 || !Number.isSafeInteger(parsed.createdAt)) throw new Error();
+      if (parsed.id !== conversationId || parsed.scheduleId !== scheduleId || !Number.isSafeInteger(parsed.before) || parsed.before <= 0 || !Number.isSafeInteger(parsed.createdAt)) throw new Error();
       before = { rowid: parsed.before, createdAt: parsed.createdAt };
     } catch { throw new BadRequestException('Invalid background task cursor.'); }
   }
   const olderThan = before ? sql`(${agentExecutions.createdAt}, ${agentRowId}) < (${before.createdAt}, ${before.rowid})` : undefined;
-  const rows = chatAgentTaskRows(db, workspaceId, eq(agentConversationId, conversationId), olderThan)
+  const rows = chatAgentTaskRows(db, workspaceId, eq(agentConversationId, conversationId), olderThan,
+    scheduleId ? sql`json_extract(${auditLogs.metadata}, '$.scheduleId') = ${scheduleId}` : undefined)
     .orderBy(desc(agentExecutions.createdAt), desc(agentRowId)).limit(TASK_PAGE_SIZE + 1).all();
   const page = rows.slice(0, TASK_PAGE_SIZE);
   const last = page.at(-1);
   return { items: page.map(chatAgentTaskView), nextCursor: last && rows.length > TASK_PAGE_SIZE
-    ? Buffer.from(JSON.stringify({ id: conversationId, before: last.rowid, createdAt: last.createdAt.getTime() })).toString('base64url') : null };
+    ? Buffer.from(JSON.stringify({ id: conversationId, scheduleId, before: last.rowid, createdAt: last.createdAt.getTime() })).toString('base64url') : null };
 }
 
 type ProgressTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];

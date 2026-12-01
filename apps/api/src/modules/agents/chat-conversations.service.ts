@@ -132,12 +132,12 @@ export class ChatConversationsService {
     };
   }
 
-  async backgroundTasks(request: Request, id: string, cursor?: string) {
+  async backgroundTasks(request: Request, id: string, cursor?: string, scheduleId?: string) {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
     const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
       .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
     if (!conversation) throw new NotFoundException('Chat conversation not found.');
-    return listChatBackgroundTasks(this.db, workspace.id, id, cursor);
+    return listChatBackgroundTasks(this.db, workspace.id, id, cursor, scheduleId);
   }
 
   async backgroundProgress(request: Request, id: string, taskId?: string) {

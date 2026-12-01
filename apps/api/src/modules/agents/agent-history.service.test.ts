@@ -1,3 +1,4 @@
+import { PENDING_TOOL_RESULT } from '@worklite/model-gateway';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentCapabilityResults, agentExecutions, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agents, agentToolCalls, artifacts, auditLogs, createDb, initializeDatabase, type Database } from '@worklite/db';
@@ -39,6 +40,23 @@ describe('Agent history', () => {
       expect.objectContaining({ kind: 'message', text: 'Verified' }),
     ]);
     expect(JSON.stringify(run.activities)).not.toContain('User instruction');
+  });
+
+  it('shows a pending recovery checkpoint as running, then uses the actual tool outcome', async () => {
+    record('root', 'lead');
+    const root = db.select().from(auditLogs).where(eq(auditLogs.id, 'root')).get()!;
+    db.update(auditLogs).set({ metadata: { ...root.metadata, status: 'running' } }).where(eq(auditLogs.id, 'root')).run();
+    db.insert(auditLogs).values({ id: 'root:state', workspaceId, resource: 'execution', action: 'agent.invocation_state', metadata: { messages: [
+      { role: 'assistant', content: [{ type: 'tool-call', toolName: 'run_sub_agent', toolCallId: 'model-call', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'model-call', output: { type: 'error-text', value: PENDING_TOOL_RESULT } }] },
+    ] } }).run();
+    const activity = async () => (await service.detail(request, 'lead', 'root')).run.activities?.[0];
+    expect(await activity()).toMatchObject({ toolName: 'run_sub_agent', status: 'running' });
+    db.insert(agentToolCalls).values({ id: 'call', workspaceId, executionId: 'execution', agentId: 'lead', toolCallId: 'model-call',
+      mcpToolName: 'run_sub_agent', toolName: 'builtin', workingDirectory: '', input: { __agentRunId: 'root' }, status: 'completed' }).run();
+    expect(await activity()).toMatchObject({ status: 'completed' });
+    db.update(agentToolCalls).set({ status: 'failed' }).where(eq(agentToolCalls.id, 'call')).run();
+    expect(await activity()).toMatchObject({ status: 'failed' });
   });
 
   it('reads every saved native invocation step from its own checkpoint', async () => {

@@ -536,7 +536,7 @@ export const agentSubSessions = sqliteTable('agent_sub_sessions', {
 
 export type AgentDispatchReceipt = {
   executionId: string; backgroundTaskId: string; runId: string; agentId: string; agentName: string;
-  status: 'running'; background: true; continued?: true;
+  status: 'running'; background: true; continued?: true; scheduleId?: string;
 };
 
 export const agentToolCalls = sqliteTable('agent_tool_calls', {
@@ -568,6 +568,9 @@ export const chatAttachments = sqliteTable('chat_attachments', {
 }, (table) => [index('chat_attachments_expires_idx').on(table.expiresAt)]);
 
 export const scheduledAgentTasks = sqliteTable('scheduled_agent_tasks', {
+  conversationId: text('conversation_id').references(() => chatConversationSessions.id, { onDelete: 'cascade' }),
+  projectDirectory: text('project_directory'),
+  onCompletion: text('on_completion').$type<'deliver' | 'follow_up' | 'silent'>().notNull().default('follow_up'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), label: text('label').notNull(), prompt: text('prompt').notNull(), intervalSeconds: integer('interval_seconds').notNull(), nextRunAt: timestamp('next_run_at'), activeExecutionId: text('active_execution_id'), lastRunAt: timestamp('last_run_at'), lastStatus: text('last_status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>(), unread: integer('unread', { mode: 'boolean' }).notNull().default(false), running: integer('running', { mode: 'boolean' }).notNull().default(false), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
 }, (table) => [index('scheduled_agent_tasks_workspace_next_run_idx').on(table.workspaceId, table.nextRunAt)]);

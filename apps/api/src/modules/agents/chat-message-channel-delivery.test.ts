@@ -74,6 +74,23 @@ describe('structured delivery windows', () => {
     expect(db.select().from(chatSubmissions).all()).toEqual([]);
   });
 
+  it('retains silent progress, results and questions without creating a channel delivery', async () => {
+    db.insert(agents).values({ id: 'agent', workspaceId, name: 'Coder', responsibility: '', model: '' }).run();
+    db.insert(agentExecutions).values({ id: 'worker', workspaceId, agentId: 'agent', conversationId: executionId }).run();
+    db.insert(auditLogs).values({ id: 'dispatch', workspaceId, action: 'chat_agent.dispatched', resource: 'worker', metadata: { conversationId: executionId, onCompletion: 'silent' } }).run();
+    const channel = new ChatMessageChannelService(db);
+    for (const input of [
+      { format: 'progress', payload: { items: [{ id: 'step', kind: 'task', title: 'Checking', status: 'running' }] } },
+      { format: 'result', payload: { text: 'Deployment ready' } },
+      { format: 'question', payload: { question: 'Which branch?' } },
+    ]) expect(await channel.send({ workspaceId, executionId: 'worker' }, input)).toMatchObject({ status: 'accepted' });
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
+    const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, { get } as never, {} as never);
+    expect(await views.backgroundProgress({} as never, executionId, 'worker')).toMatchObject({ items: [{
+      items: [{ title: 'Checking' }], reports: [{ content: 'Deployment ready' }], pendingQuestion: { question: 'Which branch?' },
+    }] });
+  });
+
   it('keeps reports on the task and skips a pending progress notification once input is needed', async () => {
     db.insert(agents).values({ id: 'agent', workspaceId, name: 'Coder', responsibility: '', model: '' }).run();
     db.insert(agentExecutions).values({ id: 'worker', workspaceId, agentId: 'agent', conversationId: executionId }).run();

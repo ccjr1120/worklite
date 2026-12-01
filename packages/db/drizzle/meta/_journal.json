@@ -638,6 +638,13 @@
       "when": 1795800000010,
       "tag": "0094_agent_dispatch_receipt",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1795800000011,
+      "tag": "0095_chat_agent_schedule",
+      "breakpoints": true
     }
   ]
 }

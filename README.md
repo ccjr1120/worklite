@@ -137,7 +137,9 @@ Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP
 
 后台任务记录 Chat 派发后即可继续对话的独立 Agent 工作。Chat 自身的运行状态由当前对话轮次记录。后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 按任务 ID 主动读取。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
 
-执行状态由平台负责。任务完成、失败、取消或等待用户输入时，平台向所属 Chat 排入一条精简状态消息（任务 ID、Agent、状态、不超过 200 字符的摘要），由 Chat 决定如何告知用户；渠道不直接展示后台任务。默认在有实质进展时汇报、需要决定时提问、收尾时交付结果。Agent 可在 `AGENT.md` 正文或 `skills/chat-delivery/SKILL.md` 调整上报时机。工具会去重重试请求，并在任务内合并短时间内的进度更新。
+Chat 派发 `run_agent` 时通过 `onCompletion` 决定上报方式。`deliver` 直接交付完成结果，`follow_up` 唤起 Chat 处理后续工作，`silent` 把进度、结果、失败和待答问题保存在任务内，供主动查询。静默任务的待答问题会暂停该任务。
+
+在 `mode=new` 时填写 `intervalSeconds` 即可立即运行第一轮，各轮结束后按指定间隔创建新的 bg task。每轮使用同一上报方式，调度器每 10 秒检查一次。派发回执包含 `scheduleId`。Chat 可用 `manage_agent_schedule` 列出本对话的定时任务或停止后续轮次。看板可请求 `GET /api/chat/conversations/:id/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/conversations/:id/background-tasks/progress?taskId=…` 读取结果。
 
 微信发送 Chat 自己的文本和原生附件，正文按 3500 UTF-8 字节分片。
 

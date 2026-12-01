@@ -1,5 +1,6 @@
-import { agentExecutionColumns, agentExecutions, scheduledAgentTasks, type Database } from '@worklite/db';
+import { agents, agentExecutions, auditLogs, chatConversationSessions, scheduledAgentTasks, workspaces, type Database } from '@worklite/db';
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { and, eq, lte } from 'drizzle-orm';
 import type { Request } from 'express';
 
@@ -28,21 +29,34 @@ export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
     try {
       const running = this.db.select().from(scheduledAgentTasks).where(eq(scheduledAgentTasks.running, true)).all();
       for (const task of running) {
-        const execution = task.activeExecutionId ? this.db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, task.activeExecutionId)).get() : undefined;
+        const execution = task.activeExecutionId ? this.db.select({ status: agentExecutions.status }).from(agentExecutions).where(eq(agentExecutions.id, task.activeExecutionId)).get() : undefined;
         if (execution && ['running', 'waiting_for_input'].includes(execution.status)) continue;
-        this.db.update(scheduledAgentTasks).set({ running: false, activeExecutionId: null, lastStatus: execution?.status ?? 'failed', nextRunAt: new Date(Date.now() + task.intervalSeconds * 1000), updatedAt: new Date() }).where(eq(scheduledAgentTasks.id, task.id)).run();
+        this.db.update(scheduledAgentTasks).set({ running: false, activeExecutionId: null, lastStatus: execution?.status ?? 'failed', nextRunAt: new Date(Date.now() + task.intervalSeconds * 1000), updatedAt: new Date() }).where(and(eq(scheduledAgentTasks.id, task.id), eq(scheduledAgentTasks.running, true), task.activeExecutionId ? eq(scheduledAgentTasks.activeExecutionId, task.activeExecutionId) : undefined)).run();
       }
-      const due = this.db.select().from(scheduledAgentTasks).where(and(eq(scheduledAgentTasks.enabled, true), eq(scheduledAgentTasks.running, false), lte(scheduledAgentTasks.nextRunAt, new Date()))).all();
-      for (const task of due) {
+      const due = this.db.select({ task: scheduledAgentTasks, slug: workspaces.slug, conversationId: chatConversationSessions.id,
+        agentName: agents.name, runtime: agents.runtime, collaboration: agents.collaboration }).from(scheduledAgentTasks)
+        .innerJoin(workspaces, eq(workspaces.id, scheduledAgentTasks.workspaceId))
+        .innerJoin(agents, and(eq(agents.id, scheduledAgentTasks.agentId), eq(agents.workspaceId, scheduledAgentTasks.workspaceId)))
+        .innerJoin(chatConversationSessions, and(eq(chatConversationSessions.id, scheduledAgentTasks.conversationId), eq(chatConversationSessions.workspaceId, scheduledAgentTasks.workspaceId)))
+        .where(and(eq(chatConversationSessions.state, 'active'), eq(scheduledAgentTasks.enabled, true), eq(scheduledAgentTasks.running, false), lte(scheduledAgentTasks.nextRunAt, new Date()))).all();
+      for (const { task, slug, conversationId, agentName, runtime, collaboration } of due) {
         if (runtimeAdmissionClosed()) break;
-        const acquired = this.db.update(scheduledAgentTasks).set({ running: true, lastRunAt: new Date(), updatedAt: new Date() }).where(and(eq(scheduledAgentTasks.id, task.id), eq(scheduledAgentTasks.running, false))).run();
-        if (!acquired.changes) continue;
+        const claim = and(eq(scheduledAgentTasks.id, task.id), eq(scheduledAgentTasks.enabled, true),
+          eq(scheduledAgentTasks.running, false), eq(scheduledAgentTasks.nextRunAt, task.nextRunAt));
         try {
-          await this.executions.create({} as Request, 'personal', task.agentId, { message: task.prompt }, (tx, executionId) => {
-            tx.update(scheduledAgentTasks).set({ activeExecutionId: executionId, lastStatus: 'running' }).where(eq(scheduledAgentTasks.id, task.id)).run();
+          // Commit the claim and its Chat binding with the execution. Competing ticks cannot start a second run.
+          await this.executions.create({} as Request, slug, task.agentId, { message: task.prompt, projectDirectory: task.projectDirectory ?? undefined }, (tx, executionId) => {
+            const started = tx.update(scheduledAgentTasks).set({ running: true, lastRunAt: new Date(), updatedAt: new Date(),
+              activeExecutionId: executionId, lastStatus: 'running' }).where(claim).run();
+            if (!started.changes) throw new ScheduleClaimLost();
+            tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, executionId)).run();
+            const invocationId = runtime.kind === 'native' && collaboration ? `air_${randomUUID()}` : executionId;
+            tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: task.workspaceId, action: 'chat_agent.dispatched', resource: executionId,
+              metadata: { conversationId, scheduleId: task.id, agentId: task.agentId, agentName, invocationId, onCompletion: task.onCompletion } }).run();
           });
         } catch (error) {
-          this.db.update(scheduledAgentTasks).set({ running: false, lastStatus: 'failed', nextRunAt: new Date(Date.now() + task.intervalSeconds * 1000), updatedAt: new Date() }).where(eq(scheduledAgentTasks.id, task.id)).run();
+          if (error instanceof ScheduleClaimLost) continue;
+          this.db.update(scheduledAgentTasks).set({ lastStatus: 'failed', nextRunAt: new Date(Date.now() + task.intervalSeconds * 1000), updatedAt: new Date() }).where(claim).run();
           this.logger.warn(`Scheduled Agent task ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
@@ -50,3 +64,5 @@ export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
     finally { this.ticking = false; }
   }
 }
+
+class ScheduleClaimLost extends Error {}

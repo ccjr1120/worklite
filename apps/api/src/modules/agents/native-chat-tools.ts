@@ -5,10 +5,10 @@ import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
 const TOOL_SUMMARIES: Record<string, string> = {
-  investigate_chat: 'Investigate execution records, failures, token usage and Gateway logs.',
+  investigate_chat: 'Investigate execution records, displayed tool failures, token usage and Gateway logs. Use first for background task diagnostics.',
   query_agents: 'Read Agent settings, private children and authorization status.',
   inspect_agents: 'List top-level Agents and responsibilities.',
-  run_agent: 'Delegate the original request to a selected Agent. Returns a background task receipt.',
+  run_agent: 'Delegate the original request as a one-time or recurring background task and choose whether it reports to Chat.',
   cancel_agent_execution: 'Stop an entire Agent execution. For child controls use run_agent mode=message.',
   create_agent: 'Create an Agent with its settings.',
   update_agent: 'Change Agent settings and preserve omitted fields.',

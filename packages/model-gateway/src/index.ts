@@ -2,7 +2,7 @@ export { DEFAULT_CONTEXT_WINDOW, estimateModelCost, modelCatalogEntry, modelCont
 export { gatewayAttributionHeaders, type GatewayCorrelation } from './attribution.ts';
 export type * from './types.ts';
 export { AiSdkModelGateway, createModelGateway } from './ai-sdk-model-gateway.ts';
-export { withBudgetReminder, adaptReasoningForProvider } from './agent-messages.ts';
+export { PENDING_TOOL_RESULT, withBudgetReminder, adaptReasoningForProvider } from './agent-messages.ts';
 export { ModelGatewayError, AgentJsonOutputError, AgentOutputTruncatedError } from './errors.ts';
 export { extractJsonText } from './json-utils.ts';
 export { normalizePublicModelList, gatewayBaseURL } from './provider.ts';

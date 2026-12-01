@@ -139,3 +139,5 @@ function normalizeToolResultOutput(output: unknown): GatewayToolResultOutput {
   if (output.type === 'text' && 'value' in output && typeof output.value === 'string') return { type: 'text', value: output.value };
   return { type: 'text', value: JSON.stringify(output) };
 }
+
+export const PENDING_TOOL_RESULT = 'Interrupted before a tool result was recorded. Outcome unknown; inspect prior effects before retrying.';

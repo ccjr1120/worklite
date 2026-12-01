@@ -13,6 +13,7 @@ import {
   ToolLoopAgent,
   type ToolSet,
 } from 'ai';
+import { PENDING_TOOL_RESULT } from './agent-messages.ts';
 import { withContextRecovery } from './context-recovery.ts';
 import type {
   AgentStepResult,
@@ -183,7 +184,7 @@ export class AiSdkModelGateway implements ModelGateway {
     const checkpointResults = new Map<string, WorkflowAgentToolResult>();
     const checkpointTools = async () => {
       if (!request.onMessages || !modelResponse) return;
-      const results = modelToolCalls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: call.toolName, output: checkpointResults.get(call.toolCallId) ?? { type: 'error-text' as const, value: 'Interrupted before a tool result was recorded. Outcome unknown; inspect prior effects before retrying.' } }));
+      const results = modelToolCalls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: call.toolName, output: checkpointResults.get(call.toolCallId) ?? { type: 'error-text' as const, value: PENDING_TOOL_RESULT } }));
       await request.onMessages([...preparedMessages, modelResponse, ...(results.length ? [{ role: 'tool' as const, content: results }] : [])]);
     };
     let lastToolTask = Promise.resolve();

@@ -23,6 +23,13 @@ const notify = () => queueChatTaskNotice(db, workspaceId, findChatBackgroundTask
 const queued = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.queuedMessages.map((entry) => entry.message);
 
 describe('Chat task state notice', () => {
+  it.each<AgentExecutionStatus>(['completed', 'failed', 'cancelled', 'waiting_for_input'])('keeps a silent %s task out of the Chat queue', (status) => {
+    db.update(auditLogs).set({ metadata: { conversationId: 'chat', onCompletion: 'silent' } }).where(eq(auditLogs.id, 'bind')).run();
+    setTask({ status });
+    expect(notify()).toBeUndefined();
+    expect(queued()).toEqual([]);
+  });
+
   it('does not notify for the started state or repeated running snapshots', () => {
     expect(notify()).toBeUndefined();
     expect(notify()).toBeUndefined();
