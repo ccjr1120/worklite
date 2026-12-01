@@ -14,6 +14,7 @@ test('stacked chats keep separate scroll positions, drafts, menus and input focu
   const upper = new OpenTuiTerminal(renderer);
   upper.start();
   try {
+    upper.selectTaskTab('agents');
     upper.setCoders([{ id: 'coder', kind: 'execution', name: 'Workspace Coder', status: 'running' }]);
     upper.setSession('chat-top');
     const lower = upper.split();
@@ -108,7 +109,7 @@ test('simultaneous live sessions route sends, replies, cancellation and queues t
     pendingQuestion: null, toolCalls: [], usage: { requests: 1, inputTokens: i ? 2600 : 1000, outputTokens: 200 },
   }]));
   const streams = new Map(), dispatches = [], stops = [], queues = [];
-  let sequence = 0, coderPolls = 0;
+  let sequence = 0, coderPolls = 0, panelPolls = 0;
   const publish = (id, data) => {
     streams.get(id)?.enqueue(`data: ${JSON.stringify({ sequence: ++sequence, executionId: id, createdAt: date, data })}\n\n`);
   };
@@ -117,6 +118,10 @@ test('simultaneous live sessions route sends, replies, cancellation and queues t
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname === '/api/health') return Response.json({ status: 'ok' });
+      if (pathname === '/api/status-panels') {
+        panelPolls++;
+        return Response.json({ panels: [{ id: 'release', title: 'Release monitor', columns: [], items: [], state: 'pending' }] });
+      }
       if (pathname === '/api/chat/coders') { coderPolls++; return Response.json({ items: [] }); }
       if (pathname === `/api/agents/${CHAT_AGENT_ID}`) return Response.json({ model: 'shared-model' });
       if (pathname === '/api/chat/dispatch') {
@@ -229,7 +234,8 @@ test('simultaneous live sessions route sends, replies, cancellation and queues t
     expect(upper.sessionId).toBe('chat-top');
     expect(lower.sessionId).toBe('chat-fresh');
     expect(new SessionStore(baseUrl, directory).load()).toBe('chat-top');
-    expect(coderPolls).toBe(1);
+    expect(coderPolls).toBe(1); expect(panelPolls).toBe(1);
+    expect(captureCharFrame()).toContain('Release monitor');
     await enter('/exit');
     expect(await running).toBe(0);
   } finally {

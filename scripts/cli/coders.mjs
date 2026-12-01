@@ -8,13 +8,21 @@ export function formatCoders(items) {
 
 /** One workspace poll survives conversation switches, including an unsent new Chat. */
 export function pollCoders(client, onUpdate, { signal, interval = 2000, onError = () => {} } = {}) {
+  return pollWorkspace(() => client.request('/chat/coders', { signal }).then((page) => page.items), onUpdate, { signal, interval, onError });
+}
+
+export function pollStatusPanels(client, onUpdate, { signal, interval = 10_000, onError }) {
+  return pollWorkspace(() => client.request('/status-panels', { signal }).then((page) => page.panels), onUpdate, { signal, interval, onError });
+}
+
+function pollWorkspace(read, onUpdate, { signal, interval, onError }) {
   let pending, stopped = false;
   const refresh = ({ fresh = false } = {}) => {
     if (stopped || signal?.aborted) return Promise.resolve();
     if (pending) return fresh ? pending.then(() => refresh()) : pending;
-    pending = client.request('/chat/coders', { signal }).then((page) => {
-      if (!stopped && !signal?.aborted) onUpdate(page.items);
-      return page.items;
+    pending = read().then((items) => {
+      if (!stopped && !signal?.aborted) onUpdate(items);
+      return items;
     }).catch((error) => { if (!stopped && !signal?.aborted) onError(error); })
       .finally(() => { pending = undefined; });
     return pending;

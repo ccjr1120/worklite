@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { formatCoders, pollCoderDetail, pollCoders } from './cli/coders.mjs';
+import { formatCoders, pollCoderDetail, pollCoders, pollStatusPanels } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
@@ -86,10 +86,14 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   terminal.onAgentSelect = (coder) => detailPoll?.select(coder);
   const coderPoll = pollCoders(conversation.client, (items) => { coders = items; terminal.setCoders?.(items); }, { signal: paneSignal });
 
+  const panelPoll = terminal.setStatusPanels && pollStatusPanels(conversation.client, (panels) => terminal.setStatusPanels(panels), {
+    signal: paneSignal, onError: () => terminal.setStatusPanels(undefined),
+  });
+
   const exit = (code = 0) => {
     if (lifecycle.signal.aborted) return;
     exitCode = code;
-    lifecycle.abort(); coderPoll.stop(); detailPoll?.stop(); terminal.close(); finish();
+    lifecycle.abort(); coderPoll.stop(); panelPoll?.stop(); detailPoll?.stop(); terminal.close(); finish();
   };
   const setModelInfo = (agent) => {
     const revision = agent?.chatConfiguration?.revision;
@@ -357,7 +361,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
     if (command === '/help') {
       const commands = canSplit ? { ...COMMANDS, ...SPLIT_COMMANDS } : COMMANDS;
-      const shortcuts = canSplit ? '\nF6 or click a pane to focus it · Page Up/Down scrolls the focused chat' : '';
+      const shortcuts = canSplit ? '\nF2 switches task tabs · Alt+↑/↓ navigates the task sidebar\nF6 or click a pane to focus it · Page Up/Down scrolls the focused chat' : '';
       terminal.print(Object.entries(commands).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; ↑ recalls recent messages across sessions and /reload.' + shortcuts);
       return;
     }

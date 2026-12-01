@@ -11,6 +11,7 @@ async function screen(check, width = 160) {
 }
 
 for (const width of [80, 120, 160]) test(`clicking outside the composer preserves typing and cursor at width ${width}`, () => screen(async ({ ui, mockMouse, mockInput, flush }) => {
+  ui.selectTaskTab('agents');
   ui.print('> 会话消息');
   ui.setCoders([
     { id: 'one', kind: 'execution', name: 'Coder One', task: '任务一', status: 'running' },
@@ -20,7 +21,7 @@ for (const width of [80, 120, 160]) test(`clicking outside the composer preserve
   ui.setText('草稿👋'); mockInput.pressArrow('left'); await flush();
   const cursor = ui.editor.cursorOffset;
   const targets = [ui.headerArt, ui.info, ui.messageList.getChildren()[0].getChildren()[1], ui.scroll, ui.queueScroll, ui.prompt, ui.composer];
-  if (ui.sidebar.visible) targets.push(ui.sidebar, ui.agentScroll, ui.agentRows.get('two').title);
+  if (ui.sidebar.visible) targets.push(ui.agentScroll, ui.agentRows.get('two').title);
   if (ui.agentDetailScroll.visible && ui.sidebar.visible) targets.push(ui.agentDetailScroll, ui.agentDetail);
   for (const target of targets) {
     await mockMouse.click(target.x, target.y); await flush();

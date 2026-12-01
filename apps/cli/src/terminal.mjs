@@ -1,6 +1,6 @@
 import {
   BoxRenderable, CodeRenderable, ImageRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable,
-  SyntaxStyle, StyledText, TextareaRenderable, TextRenderable, createCliRenderer,
+  SyntaxStyle, StyledText, TextAttributes, TextareaRenderable, TextRenderable, createCliRenderer,
   createClipboard, createHostClipboard, createRendererClipboardAdapter, decodePasteBytes, stripAnsiSequences,
 } from '@opentui/core';
 import { bannerCells, bannerDepth, bannerLines } from '../../../scripts/cli/banner.mjs';
@@ -34,6 +34,23 @@ function taskElapsedText(createdAt, now) {
   if (!Number.isFinite(started)) return '';
   const seconds = Math.max(0, Math.floor((now - started) / 1_000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function statusPanelText(panel) {
+  const entries = panel.items.map((item) => {
+    const fields = panel.columns.filter((column) => column.field !== 'title').map((column) => {
+      let value = item[column.field] ?? item.timestamps?.[column.field] ?? item.fields?.[column.field];
+      if (value == null || value === '') return '';
+      if (column.display === 'shortSha') value = String(value).slice(0, 7);
+      if (column.display === 'relativeTime') {
+        const elapsed = taskElapsedText(value, Date.now());
+        if (elapsed) value = `${elapsed} ago`;
+      }
+      return `${singleLine(column.label)}: ${singleLine(String(value))}`;
+    }).filter(Boolean);
+    return [singleLine(item.title), fields.join(' · '), singleLine(item.error)].filter(Boolean).join('\n');
+  });
+  return entries.join('\n\n') || (panel.state === 'pending' ? 'Waiting for first refresh…' : 'No status items.');
 }
 
 function takeCells(value, width) {
@@ -788,6 +805,7 @@ export class OpenTuiTerminal extends ChatPane {
     this.panes = [this];
     this.splitOpen = false;
     this.completedItems = [];
+    this.taskTab = 'status';
     this.buildWorkspace();
   }
   get whenClosed() { return this.renderer.closed; }
@@ -800,6 +818,20 @@ export class OpenTuiTerminal extends ChatPane {
     this.sidebar = new BoxRenderable(r, { id: 'agents', width: 32, height: '100%', flexShrink: 0, flexDirection: 'column',
       marginRight: 1, paddingLeft: 0, paddingRight: 0, border: ['right'], borderColor: c.inputBorder,
     });
+    const tabs = new BoxRenderable(r, { flexDirection: 'row', height: 1, flexShrink: 0, gap: 1 });
+    this.taskTabs = new Map();
+    for (const [id, label] of [['status', 'Status Running Task'], ['agents', 'Running Task']]) {
+      const tab = new TextRenderable(r, { content: label, height: 1, paddingX: 1, selectable: false });
+      tab.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectTaskTab(id); } };
+      tabs.add(tab); this.taskTabs.set(id, tab);
+    }
+    this.sidebar.add(tabs);
+    this.statusScroll = new ScrollBoxRenderable(r, { width: '100%', flexGrow: 1, flexBasis: 0, minHeight: 0,
+      contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false } });
+    this.panelNotice = new TextRenderable(r, { content: 'Loading status monitors…', fg: c.muted, flexShrink: 0 });
+    this.statusScroll.add(this.panelNotice);
+    this.sidebar.add(this.statusScroll);
+    this.panelCards = new Map();
     this.agentMetrics = new TextRenderable(r, { fg: c.muted, height: 2, width: '100%', wrapMode: 'none', flexShrink: 0, visible: false });
     this.sidebar.add(this.agentMetrics);
     this.agentColumns = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
@@ -813,7 +845,6 @@ export class OpenTuiTerminal extends ChatPane {
     this.agentList = new BoxRenderable(r, { flexDirection: 'column', height: '100%', flexShrink: 0, minWidth: 0 });
     const heading = { width: '100%', fg: c.accent, attributes: 1, height: 1, flexShrink: 0 };
     this.runningTasks = new BoxRenderable(r, { width: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 0 });
-    this.runningTasks.add(new TextRenderable(r, { ...heading, content: 'Running Task' }));
     this.agentEmpty = new BoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' });
     this.agentEmpty.add(new TextRenderable(r, { content: coderEmptyArt, fg: c.accent, width: 15, height: 5, wrapMode: 'none', selectable: false }));
     this.agentScroll = new ScrollBoxRenderable(r, { flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%',
@@ -836,7 +867,7 @@ export class OpenTuiTerminal extends ChatPane {
     this.chatColumn = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, height: '100%' });
     this.body.add(this.chatColumn);
     this.attachPane(this, 'Upper');
-    for (const view of [this.agentScroll, this.agentDetailScroll, this.completedTaskScroll]) view.focusable = false;
+    for (const view of [this.statusScroll, this.agentScroll, this.agentDetailScroll, this.completedTaskScroll]) view.focusable = false;
     this.agentRows = new Map(); this.setExecution(null);
     this.keyListener = (key) => this.keypress(key);
     this.pasteListener = (event) => {
@@ -924,6 +955,11 @@ export class OpenTuiTerminal extends ChatPane {
   keypress(key) {
     if (this.closed) return;
     const stop = () => { key.preventDefault(); key.stopPropagation(); };
+    if (key.name === 'f2' && this.sidebar.visible) {
+      stop();
+      this.selectTaskTab(this.taskTab === 'status' ? 'agents' : 'status');
+      return;
+    }
     if (key.name === 'f6' && this.splitOpen) {
       stop();
       this.focusPane(this.activePane === this ? this.lowerPane : this);
@@ -931,6 +967,10 @@ export class OpenTuiTerminal extends ChatPane {
     }
     if ((key.meta || key.option) && ['up', 'down'].includes(key.name) && this.sidebar.visible) {
       stop();
+      if (this.taskTab === 'status') {
+        this.statusScroll.scrollBy(key.name === 'up' ? -1 : 1);
+        return;
+      }
       const index = this.agents.findIndex((agent) => agent.id === this.selectedAgentId);
       const next = this.agents[Math.max(0, Math.min(this.agents.length - 1, index + (key.name === 'up' ? -1 : 1)))];
       if (next) this.selectAgent(next.id);
@@ -938,10 +978,49 @@ export class OpenTuiTerminal extends ChatPane {
     }
     this.activePane.handleKeypress(key);
   }
+  selectTaskTab(tab) {
+    this.taskTab = tab;
+    this.resize();
+  }
+  setStatusPanels(panels) {
+    if (this.closed) return;
+    this.panelNotice.visible = !panels?.length;
+    this.panelNotice.content = panels ? 'No status monitors.' : 'Status unavailable. Retrying…';
+    if (!panels) return;
+    const ids = new Set(panels.map((panel) => panel.id));
+    for (const [id, card] of this.panelCards) {
+      if (ids.has(id)) continue;
+      this.statusScroll.remove(card.box); card.box.destroyRecursively(); this.panelCards.delete(id);
+    }
+    panels.forEach((panel, index) => {
+      let card = this.panelCards.get(panel.id);
+      if (!card) {
+        const box = new BoxRenderable(this.renderer, { width: '100%', flexShrink: 0, flexDirection: 'column',
+          border: true, borderStyle: 'rounded', borderColor: this.colors.border, paddingX: 1 });
+        const heading = new TextRenderable(this.renderer, { width: '100%', fg: this.colors.accent, attributes: 1, flexShrink: 0 });
+        const body = new TextRenderable(this.renderer, { width: '100%', fg: this.colors.text, wrapMode: 'word', flexShrink: 0 });
+        box.add(heading); box.add(body);
+        card = { box, heading, body }; this.panelCards.set(panel.id, card);
+      }
+      const title = singleLine(panel.title);
+      if (card.heading.plainText !== title) card.heading.content = title;
+      const content = statusPanelText(panel);
+      if (card.body.plainText !== content) card.body.content = content;
+      if (this.statusScroll.getChildren()[index + 1] !== card.box) this.statusScroll.add(card.box, index + 1);
+    });
+  }
   resize() {
     if (this.closed) return;
     const expanded = this.renderer.width >= 140 && this.renderer.height >= 12;
-    const showTaskDetails = expanded && !this.agentEmpty.visible;
+    const showingAgents = this.taskTab === 'agents';
+    for (const [id, tab] of this.taskTabs) {
+      const active = id === this.taskTab;
+      tab.attributes = active ? TextAttributes.BOLD | TextAttributes.UNDERLINE : TextAttributes.NONE;
+      tab.fg = active ? this.colors.accent : this.colors.muted;
+    }
+    this.statusScroll.visible = !showingAgents;
+    this.agentColumns.visible = showingAgents;
+    const showTaskDetails = showingAgents && expanded && !this.agentEmpty.visible;
     this.sidebarWidth = Math.floor((this.renderer.width * 4) / 10);
     const sidebarContentWidth = Math.max(0, this.sidebarWidth - 1);
     const listWidth = showTaskDetails ? Math.min(wideTaskListWidth, Math.floor(sidebarContentWidth / 2)) : sidebarContentWidth;
@@ -962,12 +1041,11 @@ export class OpenTuiTerminal extends ChatPane {
     }
     this.updateTaskLabels(listWidth, sidebarContentWidth);
     this.resizeTaskPanels();
-    this.sidebar.visible = (this.globalCoders || this.agentRows.size > 0 || this.completedTasks.visible)
-      && this.renderer.width >= 100 && this.renderer.height >= 8;
+    this.sidebar.visible = this.renderer.width >= 100 && this.renderer.height >= 8;
     this.layoutChats();
   }
   updateTaskLabels(listWidth, completedWidth) {
-    const listTextWidth = Math.max(0, listWidth - 2);
+    const listTextWidth = Math.max(0, listWidth - 4);
     for (const row of this.agentRows.values()) {
       const title = truncateEnd(row.rawTitle, listTextWidth);
       const detail = truncateEnd(row.rawDetail, listTextWidth);
@@ -1000,12 +1078,12 @@ export class OpenTuiTerminal extends ChatPane {
     }
   }
   resizeTaskPanels() {
-    this.agentMetrics.visible = !this.agentDetailScroll.visible && Boolean(this.agentMetrics.plainText) && this.renderer.height >= 12;
-    const taskRows = this.renderer.height - (this.agentMetrics.visible ? this.agentMetrics.height : 0);
+    this.agentMetrics.visible = this.taskTab === 'agents' && !this.agentDetailScroll.visible && Boolean(this.agentMetrics.plainText) && this.renderer.height >= 12;
+    const taskRows = this.renderer.height - 1 - (this.agentMetrics.visible ? 2 : 0);
     const completedRows = Math.min(Math.floor(taskRows * 2 / 5), this.completedItems.length + taskHeadingRows);
     this.completedTasks.height = completedRows;
     this.completedTaskScroll.height = Math.max(0, completedRows - taskHeadingRows);
-    this.completedTasks.visible = completedRows > taskHeadingRows;
+    this.completedTasks.visible = this.taskTab === 'agents' && completedRows > taskHeadingRows;
   }
   setCoders(items) {
     this.globalCoders = true;
@@ -1028,7 +1106,7 @@ export class OpenTuiTerminal extends ChatPane {
     for (const agent of agents) {
       let row = this.agentRows.get(agent.id);
       if (!row) {
-        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', height: 3 });
+        const box = new BoxRenderable(this.renderer, { flexDirection: 'column', flexShrink: 0, width: '100%', border: true, borderStyle: 'rounded', borderColor: c.border });
         const line = new BoxRenderable(this.renderer, { flexDirection: 'row', width: '100%', height: 1, flexShrink: 0 });
         const dot = new TextRenderable(this.renderer, { content: '● ', width: 2, height: 1, flexShrink: 0, selectable: false });
         const title = new TextRenderable(this.renderer, { fg: c.text, wrapMode: 'none', height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0, selectable: false });
@@ -1046,7 +1124,7 @@ export class OpenTuiTerminal extends ChatPane {
       row.rawDetail = singleLine(agent.progress) || (tool ? `Running ${tool}` : '');
       row.rawElapsed = elapsed ? `Worked for ${elapsed}` : '';
       row.detail.visible = Boolean(row.rawDetail); row.elapsed.visible = Boolean(row.rawElapsed);
-      row.box.height = 1 + Number(row.detail.visible) + Number(row.elapsed.visible);
+      row.box.height = 3 + Number(row.detail.visible) + Number(row.elapsed.visible);
       const color = agent.status !== 'running' ? '#d5a9eb'
         : agent.stage === 'model' || agent.currentActivity?.phase === 'model' ? '#a7c7ef' : c.accent;
       row.dot.fg = this.noColor ? c.text : color;

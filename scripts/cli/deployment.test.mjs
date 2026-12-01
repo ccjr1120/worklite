@@ -53,7 +53,7 @@ test('deployed CLI build renders live tasks on the left with selection and curre
     const setup = await createTestRenderer({ width: 180, height: 28 });
     const ui = new OpenTuiTerminal(setup.renderer);
     try {
-      ui.start(); ui.setText('保留草稿');
+      ui.start(); ui.selectTaskTab('agents'); ui.setText('保留草稿');
       const live = ['running', 'queued', 'waiting_for_input', 'waiting_for_recovery', 'paused'].map((status) => ({
         id: status, kind: 'execution', name: status, status, currentActivity: { phase: 'tool', toolName: 'exec_command' },
       }));

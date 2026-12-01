@@ -16,7 +16,7 @@ async function screen(check, dimensions = {}, settings = {}) {
   finally { ui.close(); await ui.whenClosed; }
 }
 
-const taskColumn = (frame) => frame.split('\n').map((line) => line.split('│')[0].trimEnd());
+const taskColumn = (frame) => frame.split('\n').map((line) => line.replace(/^│/, '').split('│')[0].trimEnd());
 
 test('Markdown file and image labels carry absolute browser links in the native frame', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
   setRendererCapabilities(renderer, { hyperlinks: true });
@@ -110,6 +110,7 @@ test('SVG artifacts render as images and failed SVG previews retain their browse
 });
 
 test('Agent dispatches update by call ID in narrow Chat with global Coders enabled', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   setRendererCapabilities(renderer, { hyperlinks: true });
   ui.setCoders([{ id: 'coder', kind: 'execution', name: 'Coder', status: 'running' }]);
   const invocation = (id, status) => ({
@@ -186,6 +187,7 @@ test('live and resumed dispatches stay above the next user message', () => scree
 }));
 
 test('composer aligns with the chat column with or without the sidebar while editing and resizing', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame, captureSpans }) => {
+  ui.selectTaskTab('agents');
   ui.setCoders([{ id: 'one', kind: 'execution', name: 'Coder', task: '任务', status: 'running' }]);
   for (const width of [160, 120, 100, 99, 80, 12, 6, 80]) {
     resize(width, 24); ui.setText('中文abcdefghijk\n第二行'); await flush();
@@ -264,7 +266,7 @@ test('model information renders muted below the composer with sanitized fields a
   const infoSpan = captureSpans().lines[ui.info.y].spans.find((span) => span.text.includes('model antigravity/'));
   expect(infoSpan.fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
   ui.setModelInfo({ model: 'gpt' }); await flush();
-  expect(captureCharFrame().split('\n')[ui.info.y]).toMatch(/^\s*model gpt · Chat tokens/);
+  expect(captureCharFrame().split('\n')[ui.info.y].slice(ui.chat.x)).toMatch(/^\s*model gpt · Chat tokens/);
   ui.setModelInfo({ model: '', runtime: { kind: 'native' } }); await flush();
   expect(captureCharFrame()).toContain('Model unconfigured · Runtime native');
 }, { width: 132 }));
@@ -304,6 +306,7 @@ test('banner scrolls with the conversation while model information stays pinned 
 }));
 
 test('agents keep task and progress on separate clipped lines and hide empty lines through clicks, updates and resizing', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame, resize }) => {
+  ui.selectTaskTab('agents');
   const view = agentView(3);
   view.toolCalls[0].agentInvocation.task = '很长的任务描述'.repeat(12);
   view.toolCalls[0].agentInvocation.progress = '进度内容'.repeat(30) + '\n不应另起一行';
@@ -317,17 +320,17 @@ test('agents keep task and progress on separate clipped lines and hide empty lin
   for (const width of [120, 100, 140, 200]) {
     resize(width, 24); ui.setExecution(view); await flush();
     const rows = taskColumn(captureCharFrame());
-    expect(rows[row.title.y]).toStartWith(width === 140 ? '● 开发 Agent 0: 很长的任' : '● 开发 Agent 0: 很长的任务');
+    expect(rows[row.title.y]).toStartWith(width === 140 ? '● 开发 Agent 0: 很长的' : '● 开发 Agent 0: 很长的任务');
     expect(rows[row.title.y]).toEndWith('...');
     expect(rows[row.title.y]).not.toContain('进度内容');
     expect(rows[row.detail.y]).toStartWith('  进度内容'); expect(rows[row.detail.y]).toEndWith('...');
     expect(rows[row.detail.y]).not.toContain('不应另起一行');
     expect(row.detail.y).toBe(row.title.y + 1);
-    expect(rows[row.detail.y + 1]).toBe('● 开发 Agent 1');
+    expect(rows[row.detail.y + 3]).toBe('● 开发 Agent 1');
     // Without a start time the elapsed line is hidden; without progress only the title remains.
-    expect(row.box.height).toBe(2); expect(row.elapsed.visible).toBe(false);
-    expect(ui.agentRows.get('run-1').box.height).toBe(1); expect(ui.agentRows.get('run-1').detail.visible).toBe(false);
-    await mockMouse.click(row.line.x + 3, row.line.y); await flush(); expect(row.box.height).toBe(2);
+    expect(row.box.height).toBe(4); expect(row.elapsed.visible).toBe(false);
+    expect(ui.agentRows.get('run-1').box.height).toBe(3); expect(ui.agentRows.get('run-1').detail.visible).toBe(false);
+    await mockMouse.click(row.line.x + 3, row.line.y); await flush(); expect(row.box.height).toBe(4);
   }
   expect(ui.editor.plainText).toBe('未发送'); expect(ui.editor.cursorOffset).toBe(cursor); expect(ui.editor.focused).toBe(true);
 }, { width: 120, height: 24 }));
@@ -601,7 +604,7 @@ test('Chat groups adjacent tools, shows compact usage beside the model, and keep
   ui.setModelInfo({ model: 'gpt', providerName: 'local', runtime: { kind: 'native' } });
   await flush();
 
-  const frame = captureCharFrame();
+  const frame = captureCharFrame().split('\n').map((line) => line.slice(ui.chat.x)).join('\n');
   expect(ui.toolGroupsByCallId.get(call.id)).toBe(group);
   expect(frame).toContain('● shell · Completed');
   expect(frame).toContain('rg readme');
@@ -619,11 +622,11 @@ test('Chat groups adjacent tools, shows compact usage beside the model, and keep
   expect(ui.info.height).toBe(1);
   expect(footer()).toContain('model local/gp...');
   expect(footer()).toContain('Chat tokens 1.3k');
-  resize(100, 24); await flush();
+  resize(170, 24); await flush();
   ui.resetConversation(); await flush();
   expect(ui.toolGroupsByCallId.size).toBe(0);
   expect(captureCharFrame()).toContain('Chat tokens 0 (in 0 · out 0)');
-}, { width: 100 }));
+}, { width: 170 }));
 
 test('final snapshots replace revised stream text in the original message', () => screen(async ({ ui, flush, captureCharFrame }) => {
   const transcript = transcriptFor(ui);
@@ -744,6 +747,7 @@ const agentView = (count = 1) => ({ id: 'chat', status: 'completed', toolCalls: 
 })) });
 
 test('compact sidebar uses reported progress without disturbing the draft, menus or message scroll', () => screen(async ({ ui, flush, mockInput, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   ui.chunk(Array.from({ length: 60 }, (_, i) => `消息 ${i}`).join('\n')); ui.finish(); await flush(); ui.scroll.scrollTo(0);
   await mockInput.typeText('中文草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
   const view = agentView(2); view.toolCalls[1].agentInvocation.status = 'waiting_for_input';
@@ -752,7 +756,7 @@ test('compact sidebar uses reported progress without disturbing the draft, menus
   let frame = captureCharFrame();
   expect(frame).toContain('Running Task'); expect(frame).toContain('● 开发 Agent 0');
   const first = ui.agentRows.get('run-0');
-  expect(taskColumn(frame).slice(first.title.y, first.title.y + 4)).toEqual(['● 开发 Agent 0', '  测试通过 正在复核', '● 开发 Agent 1', '']);
+  expect(taskColumn(frame).slice(first.title.y, first.title.y + 5)).toEqual(['● 开发 Agent 0', '  测试通过 正在复核', expect.stringContaining('╰─'), expect.stringContaining('╭─'), '● 开发 Agent 1']);
   expect(ui.sidebar.x).toBe(0);
   expect(ui.chat.x).toBe(ui.sidebar.width + 1);
   expect(ui.composer.x).toBe(ui.chat.x);
@@ -762,10 +766,11 @@ test('compact sidebar uses reported progress without disturbing the draft, menus
   const row = ui.agentRows.get('run-0'); ui.setExecution(view); expect(ui.agentRows.get('run-0')).toBe(row);
   ui.setText('/res'); await flush(); expect(captureCharFrame()).toContain('/resume'); mockInput.pressTab(); expect(ui.editor.plainText).toBe('/resume ');
   ui.setExecution({ ...view, toolCalls: [] }); await flush(); frame = captureCharFrame();
-  expect(frame).not.toContain('开发 Agent'); expect(frame).not.toContain('测试通过'); expect(frame).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false); expect(ui.chat.width).toBe(120);
+  expect(frame).not.toContain('开发 Agent'); expect(frame).not.toContain('测试通过'); expect(frame).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(true); expect(ui.chat.width).toBe(71);
 }, { width: 120, height: 24 }));
 
 test('sidebar hides below 100 columns and restores current state while drafts reflow and keep their cursor', () => screen(async ({ ui, resize, mockInput, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   ui.setExecution(agentView()); ui.setText('中文输入'.repeat(20)); await flush();
   const draft = ui.editor.plainText, wideHeight = ui.editor.height, cursor = ui.editor.cursorOffset;
   expect(ui.sidebar.visible).toBe(true); expect(ui.editor.height).toBeGreaterThan(1);
@@ -781,6 +786,7 @@ test('sidebar hides below 100 columns and restores current state while drafts re
 }, { width: 100, height: 24 }));
 
 test('overflowing agents scroll independently by wheel and clear with the conversation', () => screen(async ({ ui, mockMouse, mockInput, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   ui.setExecution(agentView(20)); await flush();
   const chatScrollTop = ui.scroll.scrollTop;
   expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 0'))).toBe(true);
@@ -791,11 +797,12 @@ test('overflowing agents scroll independently by wheel and clear with the conver
   expect(taskColumn(captureCharFrame()).some((line) => line.includes('开发 Agent 19'))).toBe(true);
   expect(ui.scroll.scrollTop).toBe(chatScrollTop); expect(ui.editor.focused).toBe(true);
   await mockInput.typeText('保留输入'); ui.resetConversation(); await flush();
-  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false); expect(ui.editor.plainText).toBe('保留输入');
+  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(true); expect(ui.editor.plainText).toBe('保留输入');
 }, { width: 120, height: 16 }));
 
 
 test('queue receipts update in place without changing draft, cursor, menus or the agent sidebar', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+  ui.selectTaskTab('agents');
   ui.setExecution(agentView()); ui.setBusy(true);
   await mockInput.typeText('草稿'); mockInput.pressKey('👋'); mockInput.pressArrow('left'); const cursor = ui.editor.cursorOffset;
   const rows = [{ id: 'one', text: '第一条', status: 'queued' }, { id: 'two', text: '第二条', status: 'delivered' }];
@@ -830,6 +837,7 @@ test('overflowing queue scrolls independently while the composer keeps accepting
 
 
 test('command rows align with chat edges and show selection using foreground without a title or arrows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, captureSpans }) => {
+  ui.selectTaskTab('agents');
   ui.setExecution({ ...agentView(), status: 'running', phase: 'model' });
   await mockInput.typeText('/'); await flush();
   const frame = captureCharFrame(), row = frame.split('\n')[ui.select.y];
@@ -862,13 +870,14 @@ test('command rows align with chat edges and show selection using foreground wit
 }, { width: 120, height: 24 }));
 
 test('empty filtered menus and Chat-only execution leave no phantom choices or Agent rows', () => screen(async ({ ui, mockInput, flush, captureCharFrame, lines }) => {
+  ui.selectTaskTab('agents');
   ui.setExecution({ ...agentView(), status: 'running' }); await flush();
   ui.setExecution({ id: 'chat', status: 'running', toolCalls: [] });
   await mockInput.typeText('/zzzz'); await flush();
   expect(ui.select.options).toHaveLength(0); expect(ui.overlay.visible).toBe(false);
   mockInput.pressArrow('down'); mockInput.pressArrow('up'); mockInput.pressTab();
   expect(ui.editor.plainText).toBe('/zzzz'); expect(lines).toEqual([]);
-  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(false);
+  expect(ui.agentRows.size).toBe(0); expect(captureCharFrame()).not.toContain('当前无 Agent 记录'); expect(ui.sidebar.visible).toBe(true);
   ui.clearDraft(); await mockInput.typeText('/'); await flush();
   expect(ui.overlay.visible).toBe(true); expect(ui.select.getSelectedOption().value).toBe('/help');
   ui.showSessions({ items: [] }, { onSelect() {} }); await flush();
@@ -892,6 +901,7 @@ test('banner uses wider full glyphs at 80 columns and compact art within narrow 
 
 
 test('all settled agents leave selection and appear in the footer', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+  ui.selectTaskTab('agents');
   const view = agentView(2);
   view.toolCalls[0].agentInvocation.currentActivity = { phase: 'tool', toolName: 'read_file src/main.ts' };
   ui.setExecution(view); await mockInput.typeText('继续输入'); await flush();
@@ -915,11 +925,12 @@ test('all settled agents leave selection and appear in the footer', () => screen
   view.toolCalls[1].agentInvocation.status = 'completed'; ui.setExecution(view); await flush();
   expect(ui.agentRows.size).toBe(0); expect(ui.selectedAgentId).toBeUndefined(); expect(ui.sidebar.visible).toBe(true);
   expect(captureCharFrame()).toContain('Completed Tasks'); expect(captureCharFrame()).toContain('✓ 开发 Agent 1');
-  ui.resetConversation(); await flush(); expect(ui.agentRows.size).toBe(0); expect(ui.sidebar.visible).toBe(false);
+  ui.resetConversation(); await flush(); expect(ui.agentRows.size).toBe(0); expect(ui.sidebar.visible).toBe(true);
 }, { width: 120, height: 30 }));
 
 
 test('last consumed queue entry hides the panel while live Agents remain on the left', () => screen(async ({ ui, mockInput, flush, captureCharFrame, resize }) => {
+  ui.selectTaskTab('agents');
   const view = agentView();
   ui.setExecution(view); ui.setQueue([{ id: 'done', status: 'delivered', text: '等待消费' }]);
   await mockInput.typeText('草稿'); mockInput.pressKey('👋'); const cursor = ui.editor.cursorOffset;
@@ -942,15 +953,16 @@ test('last consumed queue entry hides the panel while live Agents remain on the 
 }, { width: 120, height: 24 }));
 
 
-test('blank conversation has no sidebar, empty notices or reserved columns even after resize and reset', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+test('blank conversation keeps task tabs at supported widths across resize and reset', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   for (const width of [120, 99, 100, 160]) {
     resize(width, 28); await flush();
-    expect(ui.sidebar.visible).toBe(false); expect(ui.chat.width).toBe(width);
-    expect(ui.headerArt.x).toBe(0); expect(ui.headerArt.width).toBe(width);
+    expect(ui.sidebar.visible).toBe(width >= 100);
+    expect(ui.headerArt.x).toBe(ui.chat.x); expect(ui.headerArt.width).toBe(ui.chat.width);
     expect(captureCharFrame()).not.toContain('当前 Agent'); expect(captureCharFrame()).not.toContain('输入消息开始对话');
   }
   ui.setExecution(agentView()); await flush(); expect(ui.sidebar.visible).toBe(true);
-  ui.resetConversation(); await flush(); expect(ui.chat.width).toBe(160); expect(ui.sidebar.visible).toBe(false);
+  ui.resetConversation(); await flush(); expect(ui.chat.width).toBe(95); expect(ui.sidebar.visible).toBe(true);
 }, { width: 120, height: 28 }));
 
 test('banner paints multiple RGB foregrounds and explicit indexed colors, and uses plain text with NO_COLOR', async () => {
@@ -1042,6 +1054,7 @@ test('copy failure is reported without interrupting the run or clearing the sele
 }, {}, { clipboard: { async writeText() { return { host: { status: 'unsupported' }, terminal: { status: 'not-attempted' } }; } } }));
 
 test('global coders retain progress across conversation reset and show owners in the wide detail panel', () => screen(async ({ ui, mockInput, resize, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   await mockInput.typeText('草稿');
   ui.setCoders([{ id: 'global', kind: 'execution', name: 'Global Coder', status: 'running', stage: 'model', progress: '正在检查', conversationTitle: '其他对话' }]);
   ui.resetConversation(); ui.setExecution(null); await flush();
@@ -1056,7 +1069,44 @@ test('global coders retain progress across conversation reset and show owners in
   expect(ui.agentRows.size).toBe(0); expect(ui.selectedAgentId).toBeUndefined();
 }, { width: 120, height: 24 }));
 
+test('status boards open by default and refresh independently of the selected tab and draft', () => screen(async ({ ui, flush, resize, mockInput, mockMouse, captureCharFrame }) => {
+  const monitor = {
+    id: 'deploy', title: 'rex-hub-workflow-monitor', state: 'ready',
+    columns: [{ field: 'workflow', label: 'Workflow' }, { field: 'status', label: 'Status' }, { field: 'sha', label: 'Commit', display: 'shortSha' }],
+    items: [{ title: 'Latest run', status: 'running', fields: { workflow: 'Ship', sha: 'abcdef123456' } }],
+  };
+  ui.setText('草稿'); ui.setCoders([{ id: 'worker', name: 'Build worker', status: 'running' }]);
+  const pending = { id: 'second', title: 'Second monitor', state: 'pending', columns: [], items: [] };
+  ui.setStatusPanels([monitor, pending]); await flush();
+  expect(captureCharFrame()).toContain('Status Running Task');
+  expect(captureCharFrame()).toContain('rex-hub-workflow-monitor');
+  expect(captureCharFrame()).toContain('Workflow: Ship · Status: running · Commit: abcdef1');
+  expect(captureCharFrame()).toContain('Waiting for first refresh');
+  expect(captureCharFrame()).not.toContain('Build worker');
+  const card = ui.panelCards.get('deploy');
+  const agentTab = ui.taskTabs.get('agents');
+  await mockMouse.click(agentTab.x + 1, agentTab.y); await flush();
+  expect(captureCharFrame()).toContain('Build worker');
+  monitor.items[0].status = 'success';
+  ui.setStatusPanels([monitor]); await flush();
+  expect(captureCharFrame()).not.toContain(monitor.title);
+  resize(99, 24); await flush(); resize(180, 24); await flush();
+  expect(captureCharFrame()).toContain('Build worker');
+  mockInput.pressKey('F2'); await flush();
+  expect(captureCharFrame()).toContain('Status: success');
+  expect(captureCharFrame()).not.toContain(pending.title);
+  expect(ui.panelCards.get('deploy')).toBe(card);
+  ui.setStatusPanels(undefined); await flush();
+  expect(captureCharFrame()).toContain('Status unavailable');
+  expect(captureCharFrame()).toContain('Commit: abcdef1');
+  ui.setStatusPanels([]); await flush();
+  expect(captureCharFrame()).toContain('No status monitors.');
+  expect(captureCharFrame()).not.toContain(monitor.title);
+  expect(ui.editor.plainText).toBe('草稿'); expect(ui.editor.focused).toBe(true);
+}, { width: 180, height: 24 }));
+
 test('running tasks show title, latest progress and muted Worked for time on three lines', () => screen(async ({ ui, flush, captureCharFrame, captureSpans }) => {
+  ui.selectTaskTab('agents');
   const started = Date.parse('2026-11-26T00:00:00Z');
   const clock = spyOn(Date, 'now').mockReturnValue(started + 59_000);
   try {
@@ -1064,7 +1114,7 @@ test('running tasks show title, latest progress and muted Worked for time on thr
       createdAt: new Date(started).toISOString(), progress: 'Checking' };
     ui.setCoders([task]); await flush();
     const row = ui.agentRows.get('live');
-    expect(row.box.height).toBe(3);
+    expect(row.box.height).toBe(5);
     expect(taskColumn(captureCharFrame()).slice(row.title.y, row.title.y + 3)).toEqual(['● Coder: Run checks', '  Checking', '  Worked for 59s']);
     expect(captureSpans().lines[row.elapsed.y].spans.find((span) => span.text.includes('Worked for')).fg.equals(RGBA.fromHex(ui.colors.muted))).toBe(true);
 
@@ -1075,15 +1125,16 @@ test('running tasks show title, latest progress and muted Worked for time on thr
     expect(row.elapsed.plainText).toBe('Worked for 2m 30s');
 
     ui.setCoders([{ ...task, progress: '', currentActivity: { phase: 'tool', toolName: 'exec_command' } }]); await flush();
-    expect(row.detail.plainText).toBe('Running exec_command'); expect(row.box.height).toBe(3);
+    expect(row.detail.plainText).toBe('Running exec_command'); expect(row.box.height).toBe(5);
     ui.setCoders([{ ...task, progress: '' }]); await flush();
-    expect(row.detail.visible).toBe(false); expect(row.box.height).toBe(2);
+    expect(row.detail.visible).toBe(false); expect(row.box.height).toBe(4);
     expect(taskColumn(captureCharFrame()).slice(row.title.y, row.title.y + 2)).toEqual(['● Coder: Run checks', '  Worked for 2m 30s']);
   } finally { clock.mockRestore(); }
 }, { width: 160, height: 24 }));
 
 
 test('wide global panel selects on the left, places details beside chat and preserves editor through refresh and folding', () => screen(async ({ ui, mockMouse, mockInput, resize, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   const coders = Array.from({ length: 18 }, (_, i) => ({ id: `coder-${i}`, kind: 'execution', name: `Coder ${i}`, task: `任务 ${i}`, status: 'running', stage: 'skill', progress: '正在验证', model: `model-${i}`, totalTokens: 12345 + i, currentActivity: { phase: 'tool', toolName: 'exec_command' }, conversationTitle: '所属对话' }));
   ui.setCoders(coders); ui.setText('中文草稿👋'); mockInput.pressArrow('left'); await flush();
   const cursor = ui.editor.cursorOffset, row = ui.agentRows.get('coder-1');
@@ -1091,7 +1142,7 @@ test('wide global panel selects on the left, places details beside chat and pres
   expect(ui.sidebar.x).toBe(0); expect(ui.sidebar.width).toBe(72); expect(ui.agentList.x).toBe(0); expect(ui.agentList.width).toBe(32);
   expect(ui.agentList.x + ui.agentList.width).toBeLessThanOrEqual(ui.agentDetailScroll.x);
   expect(ui.agentDetailScroll.x + ui.agentDetailScroll.width).toBeLessThan(ui.chat.x);
-  for (const item of ui.agentRows.values()) expect(item.box.height).toBe(2);
+  for (const item of ui.agentRows.values()) expect(item.box.height).toBe(4);
   expect(taskColumn(captureCharFrame())[row.detail.y]).toBe('  正在验证');
   expect(captureCharFrame()).toContain('Model model-0'); expect(captureCharFrame()).toContain('Token 12,345');
   await mockMouse.click(row.line.x + 3, row.line.y); await flush();
@@ -1116,13 +1167,14 @@ test('wide global panel selects on the left, places details beside chat and pres
 }, { width: 180, height: 28 }));
 
 test('task sidebar uses a 4:6 split and stacks up to seven recent completed tasks below running list and details', () => screen(async ({ ui, resize, mockMouse, flush, captureCharFrame, captureSpans }) => {
+  ui.selectTaskTab('agents');
   const active = { id: 'live', kind: 'execution', name: 'agent-name-xxx', task: '运行任务', status: 'running', stage: 'model', progress: '你好\n正在验证', model: 'model-x' };
   const completed = Array.from({ length: 20 }, (_, index) => ({
     id: `done-${index}`, status: index % 2 ? 'completed' : 'succeeded', kind: 'execution', name: `done-${index}`,
     task: `完成\n${'长标题'.repeat(20)}尾部标记`, updatedAt: `2026-11-17T00:00:${String(index).padStart(2, '0')}Z`, conversationTitle: '历史对话',
   }));
   ui.setCoders([active, ...completed, { id: 'failed', name: '失败任务', status: 'failed' }]);
-  for (const [width, height, available, completedHeight] of [[100, 8, 8, 3], [120, 12, 10, 4], [160, 16, 16, 6], [120, 20, 18, 7], [160, 31, 31, 8], [140, 11, 11, 4], [180, 16, 16, 6]]) {
+  for (const [width, height, available, completedHeight] of [[100, 8, 7, 2], [120, 12, 9, 3], [160, 16, 15, 6], [120, 20, 17, 6], [160, 31, 30, 8], [140, 11, 10, 4], [180, 16, 15, 6]]) {
     resize(width, height); await flush();
     const { runningTasks, completedTasks, agentScroll, completedTaskScroll } = ui;
     const frame = taskColumn(captureCharFrame());
@@ -1147,9 +1199,9 @@ test('task sidebar uses a 4:6 split and stacks up to seven recent completed task
     expect(completedTaskScroll.height).toBe(completedHeight - 1);
     expect(ui.completedTaskLabels.height).toBe(7);
     expect(completedTasks.y + completedTasks.height).toBe(height);
-    expect(agentScroll.y).toBe(runningTasks.y + 1);
+    expect(agentScroll.y).toBe(runningTasks.y);
     expect(completedTaskScroll.y).toBe(completedTasks.y + 1);
-    expect(frame.slice(runningTasks.y, agentScroll.y + 2)).toEqual(['Running Task', '● agent-name-xxx: 运行任务', '  你好 正在验证']);
+    expect(frame.slice(agentScroll.y + 1, agentScroll.y + 3)).toEqual(['● agent-name-xxx: 运行任务', '  你好 正在验证']);
     expect(frame.slice(completedTasks.y, completedTaskScroll.y)).toEqual(['Completed Tasks']);
     const firstCompletedSpans = captureSpans().lines[completedTaskScroll.y].spans;
     expect(firstCompletedSpans[0].text).toBe('✓ ');
@@ -1186,6 +1238,7 @@ test('task sidebar uses a 4:6 split and stacks up to seven recent completed task
 }, { width: 160, height: 16 }));
 
 test('completed task width and truncation stay stable across the full 4:6 sidebar as running details appear, grow and disappear', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   const completed = { id: 'done', name: 'Coder', task: '已完成的任务'.repeat(20), status: 'completed' };
   const active = { id: 'live', kind: 'execution', name: 'Coder', task: '修复布局', status: 'running' };
   const completedLayout = () => ({
@@ -1229,6 +1282,7 @@ test('completed task width and truncation stay stable across the full 4:6 sideba
 }, { width: 160, height: 24 }));
 
 test('selected metrics omit unknown values and details scroll separately without changing input focus', () => screen(async ({ ui, mockInput, mockMouse, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   ui.setCoders([{ id: 'coder', kind: 'execution', name: 'Coder', status: 'running', task: '长任务内容'.repeat(100), model: '', totalTokens: null }]);
   ui.setText('草稿'); await flush(); const frame = captureCharFrame();
   expect(taskColumn(frame).join('\n')).not.toContain('Model '); expect(frame).not.toContain('Token ');
@@ -1238,6 +1292,7 @@ test('selected metrics omit unknown values and details scroll separately without
 }, { width: 160, height: 16 }));
 
 test('running agent detail groups tools in three rows and preserves sanitized Markdown', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   const selected = [];
   ui.onAgentSelect = (coder) => selected.push(coder?.id);
   ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', task: '修复入口', status: 'running' }]);
@@ -1287,6 +1342,7 @@ test('running agent detail groups tools in three rows and preserves sanitized Ma
 }, { width: 200, height: 40 }));
 
 test('coder transcript follows new activity at the bottom and holds manual scroll across refresh and resize', () => screen(async ({ ui, mockMouse, resize, flush }) => {
+  ui.selectTaskTab('agents');
   ui.setCoders([{ id: 'coder', agentId: 'developer', kind: 'execution', name: 'Coder', status: 'running' }]);
   ui.setText('草稿');
   const detail = { run: { activities: Array.from({ length: 35 }, (_, i) => ({ id: `step-${i}`, kind: 'message', text: `执行记录 ${i}` })) } };
@@ -1305,6 +1361,7 @@ test('coder transcript follows new activity at the bottom and holds manual scrol
 
 
 test('empty coder illustration replaces both empty notices across sidebar sizes', () => screen(async ({ ui, resize, flush, captureCharFrame }) => {
+  ui.selectTaskTab('agents');
   for (const width of [100, 139, 140, 180]) {
     resize(width, 24); ui.setCoders([]); await flush();
     const frame = captureCharFrame();
