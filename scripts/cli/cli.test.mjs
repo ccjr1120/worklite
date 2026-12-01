@@ -357,6 +357,21 @@ async function interactiveFixture(t, f, args = [], setupTerminal = () => {}) {
   return { input, key, line, result, get terminal() { return terminal; }, text: () => text };
 }
 
+test('Up restores the previous message in a fresh interactive process after /reload', async (t) => {
+  const f = await fixture(t);
+  const first = await interactiveFixture(t, f);
+  first.line('上一轮的输入');
+  first.line('/reload');
+  assert.equal(await first.result, RELOAD_EXIT_CODE);
+
+  const second = await interactiveFixture(t, f);
+  second.key('', 'up');
+  assert.equal(second.terminal.rl.line, '上一轮的输入');
+  second.terminal.clearDraft();
+  second.line('/exit');
+  await second.result;
+});
+
 test('/reload closes the terminal and observer without cancelling the server task', async (t) => {
   for (const args of [['--resume', 'chat-1'], ['--plain', '--resume', 'chat-1']]) {
     const f = await fixture(t, { initial: view('running'), disconnect: true });

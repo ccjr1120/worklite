@@ -3,6 +3,7 @@ import { formatCoders, pollCoderDetail, pollCoders } from './cli/coders.mjs';
 import { pathToFileURL } from 'node:url';
 import { addAbortSignal } from 'node:stream';
 import { ApiClient, CHAT_AGENT_ID, SessionStore, apiBaseUrl, readableError } from './cli/client.mjs';
+import { InputHistory } from './cli/input-history.mjs';
 import { MessageQueue } from './cli/message-queue.mjs';
 import { Conversation, Transcript, isBusy } from './cli/conversation.mjs';
 import { ChatTerminal, COMMANDS, SPLIT_COMMANDS, terminalText } from './cli/terminal.mjs';
@@ -71,7 +72,8 @@ async function batch(conversation, options, prompt, { output, errorOutput, signa
 }
 
 async function interactive(conversation, options, prompt, { input, output, env, signal, terminalFactory }) {
-  const terminal = await terminalFactory({ input, output, env, apiBase: conversation.client.baseUrl, plain: options.plain, noColor: options.noColor });
+  const history = new InputHistory(conversation.client.baseUrl, env.WORKLITE_CLI_HOME);
+  const terminal = await terminalFactory({ input, output, env, inputHistory: history.load(), apiBase: conversation.client.baseUrl, plain: options.plain, noColor: options.noColor });
   if (signal.aborted) { terminal.close(); await terminal.whenClosed; throw signal.reason; }
   const lifecycle = new AbortController();
   const paneSignal = AbortSignal.any([signal, lifecycle.signal]);
@@ -109,7 +111,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   };
   const attachPane = (pane, session) => {
     const stop = startInteractivePane(session, pane, {
-      signal: paneSignal, exit, coderPoll, getCoders: () => coders, setModelInfo, canSplit, handleSplitCommand,
+      signal: paneSignal, exit, coderPoll, history, getCoders: () => coders, setModelInfo, canSplit, handleSplitCommand,
       sessionInOtherPane: (id) => [...panes.values()].some(({ session: other }) => other !== session && other.id === id),
     });
     panes.set(pane, { session, stop });
@@ -136,7 +138,7 @@ async function interactive(conversation, options, prompt, { input, output, env, 
   return exitCode;
 }
 
-function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, getCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
+function startInteractivePane(conversation, terminal, { signal, exit, coderPoll, history, getCoders, setModelInfo, canSplit, handleSplitCommand, sessionInOtherPane }) {
   let watchController, watching, transcript, generation = 0, busy = false, operation = false, questionSignature = '', lastInterrupt = 0, sending, stopping;
   let coderSelection = [];
   const reportedFailures = new Set();
@@ -351,11 +353,12 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     const command = enteredCommand === '/clear' ? '/new' : enteredCommand;
     if (command === '/reload') { exit(RELOAD_EXIT_CODE); return; }
     if (command === '/exit' || command === '/quit' || text === 'exit' || text === 'quit') { exit(); return; }
+    if (!command) history.record(line);
     if (command === '/cancel') { terminal.onInterrupt(true); return; }
     if (command === '/help') {
       const commands = canSplit ? { ...COMMANDS, ...SPLIT_COMMANDS } : COMMANDS;
       const shortcuts = canSplit ? '\nF6 or click a pane to focus it · Page Up/Down scrolls the focused chat' : '';
-      terminal.print(Object.entries(commands).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; input history is kept for this process.' + shortcuts);
+      terminal.print(Object.entries(commands).map(([key, value]) => `${key.padEnd(12)} ${value}`).join('\n') + '\n\nEnter send · Ctrl+J / backslash+Enter newline · Tab complete · ↑↓ history\nEsc edit latest queued message, or stop with an empty queue and draft\nF1 help · Ctrl/Cmd+C copy selection (TUI), or clear draft / stop / exit · Ctrl+D exit\nCtrl+V paste image in local TUI (PNG/JPEG/GIF/WebP, max 10 MB).\nMultiline paste stays one message; ↑ recalls recent messages across sessions and /reload.' + shortcuts);
       return;
     }
     try { if (handleSplitCommand(command, arg)) return; }

@@ -69,8 +69,8 @@ export class ReplyText {
 }
 
 export class ChatTerminal {
-  constructor({ input = process.stdin, output = process.stdout, plain = false, noColor = false, env = process.env } = {}) {
-    this.input = input; this.output = output;
+  constructor({ input = process.stdin, output = process.stdout, plain = false, noColor = false, env = process.env, inputHistory = [] } = {}) {
+    this.input = input; this.output = output; this.inputHistory = inputHistory;
     this.rich = !plain && input.isTTY && output.isTTY && env.TERM !== 'dumb';
     this.color = this.rich && !noColor && !('NO_COLOR' in env);
     this.bannerSettings = { output, env, noColor: noColor || plain };
@@ -219,7 +219,7 @@ export class ChatTerminal {
     }
     // Readline owns editing/history/completion; key routing keeps paste and newlines atomic.
     this.editorInput = new PassThrough();
-    this.rl = createInterface({ input: this.editorInput, output: this.output, terminal: true, historySize: 200, removeHistoryDuplicates: true,
+    this.rl = createInterface({ input: this.editorInput, output: this.output, terminal: true, history: [...this.inputHistory], historySize: 200, removeHistoryDuplicates: true,
       completer: (line) => [Object.keys(COMMANDS).filter((command) => command.startsWith(line)), line],
     });
     this.wasRaw = this.input.isRaw;

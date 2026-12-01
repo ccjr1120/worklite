@@ -93,7 +93,7 @@ export async function createOpenTuiTerminal(settings = {}) {
 }
 
 class ChatPane {
-  constructor(renderer, { noColor = false, env = process.env, output = process.stdout, clipboard, clipboardOwner, apiBase } = {}) {
+  constructor(renderer, { noColor = false, env = process.env, output = process.stdout, clipboard, clipboardOwner, apiBase, inputHistory = [] } = {}) {
     this.renderer = renderer;
     this.noColor = noColor || 'NO_COLOR' in env;
     this.bannerSettings = { noColor, env, output };
@@ -101,7 +101,7 @@ class ChatPane {
     this.apiBase = apiBase;
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.busy = false; this.serial = 0;
-    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.toolGroupsByCallId = new Map(); this.active = null; this.history = []; this.historyIndex = -1; this.historyDraft = null;
+    this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.toolGroupsByCallId = new Map(); this.active = null; this.history = inputHistory.map((text) => ({ text, images: [], message: text })); this.historyIndex = -1; this.historyDraft = null;
     this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
     this.draftGeneration = 0; this.draftImages = new Map(); this.nextImageNumber = 1;
@@ -259,6 +259,10 @@ class ChatPane {
     if (!this.editor || this.closed) return;
     this.updateImagePreviews();
     if (this.settingText) return;
+    if (this.historyIndex >= 0) {
+      if (this.editor.plainText === this.history[this.historyIndex].text) return;
+      this.historyIndex = -1;
+    }
     if (this.picker) { this.filterPicker(); return; }
     if (this.mode === 'question') return;
     const text = this.editor.plainText;
@@ -406,7 +410,7 @@ class ChatPane {
       }
       this.submit(); return;
     }
-    if (['up', 'down'].includes(key.name) && !this.mode && !this.editor.plainText.includes('\n') && (!this.editor.plainText || this.historyIndex >= 0)) {
+    if (['up', 'down'].includes(key.name) && !this.mode && (!this.editor.plainText || this.historyIndex >= 0)) {
       stop();
       if (this.historyIndex < 0) this.historyDraft = this.editorDraft();
       this.historyIndex = key.name === 'up' ? Math.min(this.history.length - 1, this.historyIndex + 1) : Math.max(-1, this.historyIndex - 1);

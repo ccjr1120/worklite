@@ -524,6 +524,14 @@ test('short narrow terminals retain composer, menu and editable CJK text after r
   expect(ui.header.height).toBe(3); expect(ui.editor.width).toBeGreaterThan(0);
 }));
 
+test('history loaded after reload navigates past multiline messages without sending them', () => screen(async ({ ui, mockInput, lines }) => {
+  mockInput.pressArrow('up'); expect(ui.editor.plainText).toBe('第一行\n第二行');
+  mockInput.pressArrow('up'); expect(ui.editor.plainText).toBe('更早的输入');
+  mockInput.pressArrow('down'); expect(ui.editor.plainText).toBe('第一行\n第二行');
+  mockInput.pressArrow('down'); expect(ui.editor.plainText).toBe('');
+  expect(lines).toEqual([]);
+}, {}, { inputHistory: ['第一行\n第二行', '更早的输入'] }));
+
 test('clear and repeated cleanup free native nodes and preserve input history', () => screen(async ({ ui, mockInput, flush, captureCharFrame }) => {
   await mockInput.typeText('hello'); mockInput.pressEnter(); ui.chunk('old answer'); ui.finish(); ui.clear(); await flush();
   expect(captureCharFrame()).not.toContain('old answer'); expect(captureCharFrame()).not.toContain('输入消息开始对话');
