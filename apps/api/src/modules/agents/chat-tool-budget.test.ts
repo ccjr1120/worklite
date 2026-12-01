@@ -150,8 +150,8 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
     expect(request.systemPrompt).not.toContain('search_memories');
-    expect(request.systemPrompt).not.toContain('run_agent');
-    expect(skillChoices(request, 'load_tool')).toContain('run_agent: Delegate the original request');
+    expect(request.systemPrompt).not.toContain('run_bg_task');
+    expect(skillChoices(request, 'load_tool')).toContain('run_bg_task: Delegate the original request');
     expect(request.systemPrompt).not.toContain('inputSchema');
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(CORE_CHAT_TOOLS);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
@@ -205,7 +205,7 @@ describe('Chat tool execution', () => {
       const evidence = await request.executeTool({ toolName: 'search_gateway_logs', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z' } });
       expect(evidence.value).toContain('raw-log-id');
       expect(evidence.value).not.toContain('raw-prompt-canary');
-      expect(await request.executeTool({ toolName: 'run_agent', input: {} })).toMatchObject({ type: 'error-text' });
+      expect(await request.executeTool({ toolName: 'run_bg_task', input: {} })).toMatchObject({ type: 'error-text' });
       const totals = await request.executeTool({ toolName: 'gateway_stats', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z', groupBy: 'surface' } });
       expect(totals.value).toContain('900');
       await request.executeTool({ toolName: 'gateway_stats', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z', scope: 'workspace' } });
@@ -240,7 +240,7 @@ describe('Chat tool execution', () => {
     }).run();
     db.insert(agentToolCalls).values({
       id: 'acall_dispatch', executionId: 'aex_budget', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, toolCallId: 'dispatch',
-      toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '/api', status: 'completed',
+      toolName: 'builtin', mcpToolName: 'run_bg_task', workingDirectory: '/api', status: 'completed',
       input: { agentId: 'agent', mode: 'new', projectDirectory: '/repo', task: 'private-task-canary' }, dispatchReceipt: { agentId: 'agent', agentName: 'coder', executionId: 'aex_child', runId: 'air_child', backgroundTaskId: 'aex_child', background: true, status: 'running' },
     }).run();
     db.insert(auditLogs).values([
@@ -1045,7 +1045,7 @@ describe('native Chat tools', () => {
   it.each([
     ['inspect_agents', {}],
     ['query_agents', { path: '/agents/agent' }],
-    ['run_agent', { agentId: 'agent', task: 'User task', mode: 'new' }],
+    ['run_bg_task', { agentId: 'agent', task: 'User task', mode: 'new' }],
     ['cancel_agent_execution', { agentId: 'agent', executionId: 'execution' }],
     ['create_agent', { name: 'agent', responsibility: 'User tasks', systemPrompt: 'Complete user tasks.' }],
     ['update_agent', { agentId: 'agent', name: 'renamed' }],
@@ -1086,19 +1086,19 @@ describe('native Chat tools', () => {
   it('exposes the loaded builtin with the directory and keeps its receipt on a final reply', async () => {
     const { db, service } = await setup(0);
     capturePlatform(db);
-    gateway.generateAgentStep.mockResolvedValueOnce(step('read', 'load_tool', { name: 'run_agent' })).mockResolvedValue(done);
+    gateway.generateAgentStep.mockResolvedValueOnce(step('read', 'load_tool', { name: 'run_bg_task' })).mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     const selected = gateway.generateAgentStep.mock.calls[1][0];
-    expect(names(selected)).toEqual(['run_agent', 'load_tool']);
+    expect(names(selected)).toEqual(['run_bg_task', 'load_tool']);
     expect(selected.builtinTools[0].inputSchema.required).toEqual(['agentId', 'task', 'mode']);
     const history = db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages;
     expect(JSON.stringify(history)).toContain('load_tool');
   });
 
   it.each([
-    { name: 'run_agent', input: { agentId: 'agent', task: 'Task' } },
-    { name: 'run_agent', input: { agentId: 'agent', task: 'Task', mode: 'invalid' } },
+    { name: 'run_bg_task', input: { agentId: 'agent', task: 'Task' } },
+    { name: 'run_bg_task', input: { agentId: 'agent', task: 'Task', mode: 'invalid' } },
     { name: 'cancel_agent_execution', input: { agentId: 'agent', executionId: 'execution', runId: 'child' } },
     { name: 'create_agent', input: {} },
     { name: 'delete_agent', input: {} },
@@ -1164,13 +1164,13 @@ describe('native Chat tools', () => {
       db.update(agentToolCalls).set({ dispatchReceipt: { agentId: 'agent', agentName: 'Agent', executionId: 'background', runId: 'background', backgroundTaskId: 'background', background: true, status: 'running' } }).where(eq(agentToolCalls.id, call.id)).run();
       return JSON.stringify({ executionId: 'background', background: true });
     });
-    gateway.generateAgentStep.mockResolvedValueOnce(step('load_dispatch', 'load_tool', { name: 'run_agent' }))
-      .mockResolvedValueOnce(step('dispatch', 'run_agent', { agentId: 'agent', task: 'Original task', mode: 'new' }));
+    gateway.generateAgentStep.mockResolvedValueOnce(step('load_dispatch', 'load_tool', { name: 'run_bg_task' }))
+      .mockResolvedValueOnce(step('dispatch', 'run_bg_task', { agentId: 'agent', task: 'Original task', mode: 'new' }));
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     expect(dispatch).toHaveBeenCalledOnce();
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2);
-    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'dispatch')).get()).toMatchObject({ mcpToolName: 'run_agent', toolName: 'builtin', status: 'completed', resultAppended: true });
+    expect(db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'dispatch')).get()).toMatchObject({ mcpToolName: 'run_bg_task', toolName: 'builtin', status: 'completed', resultAppended: true });
     expect(JSON.stringify(db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages)).toContain('load_dispatch');
   });
 
@@ -1201,7 +1201,7 @@ describe('native Chat tools', () => {
     const { db, service } = await setup(0);
     capturePlatform(db);
     const execute = vi.spyOn(service as unknown as { executeToolCall(): Promise<void> }, 'executeToolCall');
-    const hidden = step('hidden_agent', 'run_agent', { agentId: 'agent', task: 'Task', mode: 'new' });
+    const hidden = step('hidden_agent', 'run_bg_task', { agentId: 'agent', task: 'Task', mode: 'new' });
     gateway.generateAgentStep.mockResolvedValueOnce({ ...hidden, toolCalls: [{ ...hidden.toolCalls[0], normalizationFailure: 'TOOL_UNKNOWN' }] }).mockResolvedValue(done);
     await advance(service);
     expect(execute).not.toHaveBeenCalled();

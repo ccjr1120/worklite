@@ -7,6 +7,7 @@ import type { Request } from 'express';
 import { DATABASE } from '../../infrastructure/database.module';
 import { runtimeAdmissionClosed } from '../../infrastructure/runtime-upgrade-state';
 import { AgentExecutionsService } from './agent-executions.service';
+import { nextScheduledRun } from './schedule-rule';
 import { StatusPanelsService } from '../status-panels/status-panels.service';
 
 @Injectable()
@@ -31,7 +32,7 @@ export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
       for (const task of running) {
         const execution = task.activeExecutionId ? this.db.select({ status: agentExecutions.status }).from(agentExecutions).where(eq(agentExecutions.id, task.activeExecutionId)).get() : undefined;
         if (execution && ['running', 'waiting_for_input'].includes(execution.status)) continue;
-        this.db.update(scheduledAgentTasks).set({ running: false, activeExecutionId: null, lastStatus: execution?.status ?? 'failed', nextRunAt: new Date(Date.now() + task.intervalSeconds * 1000), updatedAt: new Date() }).where(and(eq(scheduledAgentTasks.id, task.id), eq(scheduledAgentTasks.running, true), task.activeExecutionId ? eq(scheduledAgentTasks.activeExecutionId, task.activeExecutionId) : undefined)).run();
+        this.db.update(scheduledAgentTasks).set({ running: false, activeExecutionId: null, lastStatus: execution?.status ?? 'failed', nextRunAt: nextScheduledRun(task, new Date()), updatedAt: new Date() }).where(and(eq(scheduledAgentTasks.id, task.id), eq(scheduledAgentTasks.running, true), task.activeExecutionId ? eq(scheduledAgentTasks.activeExecutionId, task.activeExecutionId) : undefined)).run();
       }
       const due = this.db.select({ task: scheduledAgentTasks, slug: workspaces.slug, conversationId: chatConversationSessions.id,
         agentName: agents.name, runtime: agents.runtime, collaboration: agents.collaboration }).from(scheduledAgentTasks)
@@ -56,7 +57,7 @@ export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
           });
         } catch (error) {
           if (error instanceof ScheduleClaimLost) continue;
-          this.db.update(scheduledAgentTasks).set({ lastStatus: 'failed', nextRunAt: new Date(Date.now() + task.intervalSeconds * 1000), updatedAt: new Date() }).where(claim).run();
+          this.db.update(scheduledAgentTasks).set({ lastStatus: 'failed', nextRunAt: nextScheduledRun(task, new Date()), updatedAt: new Date() }).where(claim).run();
           this.logger.warn(`Scheduled Agent task ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`);
         }
       }

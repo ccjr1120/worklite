@@ -137,9 +137,11 @@ Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP
 
 后台任务记录 Chat 派发后即可继续对话的独立 Agent 工作。Chat 自身的运行状态由当前对话轮次记录。后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 按任务 ID 主动读取。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
 
-Chat 派发 `run_agent` 时通过 `onCompletion` 决定上报方式。`deliver` 直接交付完成结果，`follow_up` 唤起 Chat 处理后续工作，`silent` 把进度、结果、失败和待答问题保存在任务内，供主动查询。静默任务的待答问题会暂停该任务。
+Chat 派发 `run_bg_task` 时通过 `onCompletion` 决定上报方式。`deliver` 直接交付完成结果，`follow_up` 唤起 Chat 处理后续工作，`silent` 把进度、结果、失败和待答问题保存在任务内，供主动查询。静默任务的待答问题会暂停该任务。
 
-在 `mode=new` 时填写 `intervalSeconds` 即可立即运行第一轮，各轮结束后按指定间隔创建新的 bg task。每轮使用同一上报方式，调度器每 10 秒检查一次。派发回执包含 `scheduleId`。Chat 可用 `manage_agent_schedule` 列出本对话的定时任务或停止后续轮次。看板可请求 `GET /api/chat/conversations/:id/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/conversations/:id/background-tasks/progress?taskId=…` 读取结果。
+在 `mode=new` 时填写 `intervalSeconds` 即可立即运行第一轮，各轮结束后按指定间隔创建新的 bg task。需要按具体时刻触发时改用 calendar 规则：`cron`（5 段表达式，按 `timezone` 时区求值）或 `dailyAt`（`"09:00"`，可配 `weekdays`），首轮在这些规则的下一匹配时刻开始，而不是立即开始。intervalSeconds 与 calendar 规则互斥，calendar 派发只返回 `scheduleId` 和 `nextRunAt`，尚未生成执行。夏令时跳过的墙上时间当天不触发，重复的墙上时间只触发一次。每轮使用同一上报方式，调度器每 10 秒检查一次。Chat 可用 `manage_agent_schedule` 列出本对话的定时任务、用 `update` 改写其定时规则（`intervalSeconds` 或 calendar 规则），或 `stop` 停止后续轮次。
+
+`run_bg_task` 用 `kind` 区分任务类型，默认 `agent`（委派给 Agent）。非 Agent 类型在 `bg-task-kinds.ts` 中注册处理器，不能定时；目前提供 `noop` 占位类型，用于验证派发链路。看板可请求 `GET /api/chat/conversations/:id/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/conversations/:id/background-tasks/progress?taskId=…` 读取结果。
 
 微信发送 Chat 自己的文本和原生附件，正文按 3500 UTF-8 字节分片。
 
@@ -157,7 +159,7 @@ Chat 通过配置的 Provider 和模型使用内置模型循环。Chat 没有运
 
 Codex App Server 和 Claude Agent SDK 是内置 Agent 运行时，无需插件配置。Codex 使用主机上可用的 `codex` 命令和 `CODEX_HOME`（默认 `~/.codex`）配置；显式选择 Gateway 模型时注入本次执行的 Responses Provider。旧会话保留已捕获的启动配置。Codex 的 `service_tier = "fast"` 会在本次进程中覆盖为上游接受的 `priority`，不会修改用户的 `config.toml`。Claude 默认配置位于 `~/.worklite/claude`；也可直接选择 `anthropic/messages` 的 Gateway 模型。
 
-Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求后会先中断当前轮并等待引擎收尾，再沿用同一 `executionId` 和 Codex thread / Claude session 继续；历史、部分回复和已有项目产出保留。Chat 中已派发的独立后台 Agent 不受改方向影响；要修改其任务，使用 `run_agent mode=continue` 指定原 `executionId`。显式停止优先于尚在等待收尾的新消息，停止后仍可按原执行继续。待回答的问题继续使用原回答入口。
+Chat 运行中可排队发送或立即改方向；独立 Agent 收到新要求后会先中断当前轮并等待引擎收尾，再沿用同一 `executionId` 和 Codex thread / Claude session 继续；历史、部分回复和已有项目产出保留。Chat 中已派发的独立后台 Agent 不受改方向影响；要修改其任务，使用 `run_bg_task mode=continue` 指定原 `executionId`。显式停止优先于尚在等待收尾的新消息，停止后仍可按原执行继续。待回答的问题继续使用原回答入口。
 
 Codex App Server 和 Claude Agent SDK 可使用各自的引擎运行时，也可通过 WorkLite Gateway 使用选定的模型。拥有子 Agent 或能力工具的引擎 Agent 通过受限 MCP 获得委派与工具能力。没有默认项目目录的 Agent 仍须在派发时提供绝对项目目录。
 

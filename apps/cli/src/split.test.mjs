@@ -200,7 +200,7 @@ test('simultaneous live sessions route sends, replies, cancellation and queues t
     expect(upper.messageById.get('answer').body.content).toBe('Top live reply');
     expect(lower.messageById.get('answer').body.content).toBe('Bottom live reply');
     for (const [id, agentName] of [['chat-top', 'Top Coder'], ['chat-bottom', 'Bottom Coder']]) {
-      publish(id, { kind: 'tool_call', call: { id: 'shared-call', status: 'running', mcpToolName: 'run_agent', agentInvocation: { agentName, status: 'running' } } });
+      publish(id, { kind: 'tool_call', call: { id: 'shared-call', status: 'running', mcpToolName: 'run_bg_task', agentInvocation: { agentName, status: 'running' } } });
     }
     await waitFor(() => upper.dispatchRows.has('shared-call') && lower.dispatchRows.has('shared-call'));
     expect(upper.dispatchRows.get('shared-call').plainText).toContain('Top Coder');

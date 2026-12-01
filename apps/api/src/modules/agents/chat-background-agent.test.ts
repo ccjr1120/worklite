@@ -25,8 +25,8 @@ async function setup() {
   db = createDb(':memory:'); await initializeDatabase(db);
   db.insert(agents).values({ id: 'lead', workspaceId: 'workspace_personal', name: 'qcoder', kind: 'custom', responsibility: 'Investigate', systemPrompt: 'Investigate', model: 'provider/model', collaboration: { subAgentIds: [], capabilities: [], publicModels: ['provider/model'] } }).run();
   db.insert(chatConversationSessions).values({ id: 'chat', workspaceId: 'workspace_personal' }).run();
-  db.insert(agentExecutions).values({ id: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, status: 'running', phase: 'skill', capabilitySnapshot: { agent: { id: CHAT_AGENT_ID, providerId: 'provider', model: 'model', systemPrompt: 'Chat' }, skills: [] } as never, modelMessages: [{ role: 'user', content: 'Do the task' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'model-call', toolName: 'run_agent', input: { agentId: 'lead', task: 'Investigate', mode: 'new' } }] }] }).run();
-  db.insert(agentToolCalls).values({ id: 'dispatch', executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, toolCallId: 'model-call', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'lead', task: 'Investigate', mode: 'new' }, status: 'running' }).run();
+  db.insert(agentExecutions).values({ id: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, status: 'running', phase: 'skill', capabilitySnapshot: { agent: { id: CHAT_AGENT_ID, providerId: 'provider', model: 'model', systemPrompt: 'Chat' }, skills: [] } as never, modelMessages: [{ role: 'user', content: 'Do the task' }, { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'model-call', toolName: 'run_bg_task', input: { agentId: 'lead', task: 'Investigate', mode: 'new' } }] }] }).run();
+  db.insert(agentToolCalls).values({ id: 'dispatch', executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, toolCallId: 'model-call', toolName: 'builtin', mcpToolName: 'run_bg_task', workingDirectory: '', input: { agentId: 'lead', task: 'Investigate', mode: 'new' }, status: 'running' }).run();
   let finish!: (value: string) => void;
   let fail!: (error: Error) => void;
   const work = new Promise<string>((resolve, reject) => { finish = resolve; fail = reject; });
@@ -553,5 +553,73 @@ it('transfers a live Agent and shows its failure in the destination tasks withou
   expect(await service.get({} as never, 'personal', CHAT_AGENT_ID, 'target')).toMatchObject({
     messages: [],
     transferredAgentFailures: [expect.objectContaining({ agentId: 'lead', status: 'failed', error })],
+  });
+});
+
+describe('run_bg_task kinds and calendar schedules', () => {
+  it('records a calendar schedule without starting an execution', async () => {
+    const { internal } = await setup();
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
+    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Morning report', mode: 'new', dailyAt: '09:00', timezone: 'Asia/Shanghai' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!;
+    expect(call.dispatchReceipt).toBeNull();
+    const output = JSON.parse(call.output!) as { scheduleId: string; nextRunAt: string; cron: string };
+    expect(output).toMatchObject({ cron: '0 9 * * *', nextRunAt: expect.stringMatching(/T01:00:00\.000Z$/) });
+    expect(db.select().from(scheduledAgentTasks).get()).toMatchObject({ id: output.scheduleId, scheduleCron: '0 9 * * *', scheduleTimezone: 'Asia/Shanghai', intervalSeconds: 0, running: false, enabled: true });
+    expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, output.scheduleId)).get()).toBeUndefined();
+  });
+
+  it('rejects invalid or mixed schedule input', async () => {
+    const { internal } = await setup();
+    const run = async (id: string, input: Record<string, unknown>) => {
+      db.insert(agentToolCalls).values({ id, executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, toolCallId: id, toolName: 'builtin', mcpToolName: 'run_bg_task', workingDirectory: '', input: { agentId: 'lead', task: 'Task', mode: 'new', ...input }, status: 'running' }).run();
+      await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', id);
+      const call = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!;
+      return (JSON.parse(call.output!) as { failure: { evidence: { message: string } } }).failure.evidence.message;
+    };
+    expect(await run('bad_mode', { cron: '0 9 * *' })).toContain('5 fields');
+    expect(await run('mixed', { dailyAt: '09:00', intervalSeconds: 60 })).toContain('cannot be combined');
+    expect(await run('bad_kind', { kind: 'command' })).toContain('kind must be one of');
+    expect(await run('bad_noop_schedule', { kind: 'noop', cron: '0 9 * * *' })).toContain('cannot be scheduled');
+    expect(db.select().from(scheduledAgentTasks).all()).toEqual([]);
+  });
+
+  it('updates a schedule between fixed interval and calendar timing', async () => {
+    const { internal } = await setup();
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
+    db.insert(scheduledAgentTasks).values({ id: 'schedule_fixed', workspaceId: 'workspace_personal', conversationId: 'chat', agentId: 'lead', label: 'Report', prompt: 'Report', intervalSeconds: 600, nextRunAt: new Date('2026-01-01T00:00:00Z') }).run();
+    const run = async (id: string, input: Record<string, unknown>) => {
+      db.insert(agentToolCalls).values({ id, executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID, toolCallId: id, toolName: 'builtin', mcpToolName: 'manage_agent_schedule', workingDirectory: '', input, status: 'running' }).run();
+      await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', id);
+      return JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!.output!);
+    };
+    expect(await run('to_cron', { action: 'update', scheduleId: 'schedule_fixed', dailyAt: '09:00', weekdays: [1, 3], timezone: 'UTC' })).toMatchObject({ scheduleId: 'schedule_fixed', intervalSeconds: 0, cron: '0 9 * * 1,3', timezone: 'UTC' });
+    expect(db.select().from(scheduledAgentTasks).get()).toMatchObject({ intervalSeconds: 0, scheduleCron: '0 9 * * 1,3', scheduleTimezone: 'UTC' });
+    expect(await run('to_interval', { action: 'update', scheduleId: 'schedule_fixed', intervalSeconds: 300 })).toMatchObject({ intervalSeconds: 300, cron: null, timezone: null });
+    expect(db.select().from(scheduledAgentTasks).get()).toMatchObject({ intervalSeconds: 300, scheduleCron: null });
+    expect(await run('bad_update', { action: 'update', scheduleId: 'schedule_fixed' })).toMatchObject({ failure: expect.anything() });
+    expect(await run('missing', { action: 'update', scheduleId: 'nope', intervalSeconds: 60 })).toMatchObject({ failure: expect.anything() });
+  });
+
+  it('reschedules a waiting calendar schedule at its next wall-clock time', async () => {
+    await setup();
+    db.insert(agentExecutions).values({ id: 'calendar-run', workspaceId: 'workspace_personal', agentId: 'lead', status: 'completed' }).run();
+    db.insert(scheduledAgentTasks).values({ id: 'calendar', workspaceId: 'workspace_personal', conversationId: 'chat', agentId: 'lead', label: 'Morning report', prompt: 'Report',
+      intervalSeconds: 0, scheduleCron: '0 9 * * *', scheduleTimezone: 'UTC', running: true, activeExecutionId: 'calendar-run' }).run();
+    await new AgentSchedulesService(db, service, { tick: async () => {} } as never).tick();
+    const task = db.select().from(scheduledAgentTasks).where(eq(scheduledAgentTasks.id, 'calendar')).get()!;
+    expect(task).toMatchObject({ running: false, activeExecutionId: null, lastStatus: 'completed' });
+    expect(task.nextRunAt!.toISOString()).toMatch(/T09:00:00\.000Z$/);
+    expect(task.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('runs a non-Agent kind without delegating', async () => {
+    const { internal, collaboration } = await setup();
+    db.update(agentToolCalls).set({ input: { kind: 'noop', task: 'Wiring check', mode: 'new' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+    await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+    expect(JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output!)).toEqual({ kind: 'noop', status: 'completed', background: false, task: 'Wiring check' });
+    expect(collaboration.run).not.toHaveBeenCalled();
+    expect(db.select().from(scheduledAgentTasks).all()).toEqual([]);
   });
 });

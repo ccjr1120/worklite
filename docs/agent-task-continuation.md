@@ -1,6 +1,6 @@
 # Agent task continuation
 
-Chat selects an action before selecting a session. Status, progress and error explanations read existing records. Stop/cancel requests use controls. Independent goals use `run_agent` with `mode: new`, even for the same Agent or project. A mention identifies a target and never implies continuation.
+Chat selects an action before selecting a session. Status, progress and error explanations read existing records. Stop/cancel requests use controls. Independent goals use `run_bg_task` with `mode: new`, even for the same Agent or project. A mention identifies a target and never implies continuation.
 
 Only a follow-up to the same task uses `mode: continue`, its exact `executionId` and a `continuationReason` describing the task and new input. Multiple possible tasks require clarification. Cancelled tasks additionally require `resumeCancelled: true`, reflecting an explicit user request. Running or pending-input instances use their existing controls/questions. Failure is inspected before deciding whether to resume; uncertain writes are not automatically replayed.
 

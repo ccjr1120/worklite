@@ -135,21 +135,21 @@ describe('transcript', () => {
       ],
       toolCalls: [
         call('t1', '2026-11-10T00:00:02.100Z'),
-        call('t2', '2026-11-10T00:00:03.100Z', { mcpToolName: 'run_agent', agentInvocation: { agentId: 'agt_coder', agentName: 'coder', runId: 'run_1', task: 'Fix login', status: 'running', progress: 'Testing redirects' } }),
+        call('t2', '2026-11-10T00:00:03.100Z', { mcpToolName: 'run_bg_task', agentInvocation: { agentId: 'agt_coder', agentName: 'coder', runId: 'run_1', task: 'Fix login', status: 'running', progress: 'Testing redirects' } }),
       ],
     }) });
     window.localStorage.setItem('worklite.chat.selected', session.id);
     mount();
     const pane = await screen.findByRole('region', { name: 'Upper chat' });
     expect(await within(pane).findByText('Fix the login page')).toBeInTheDocument();
-    expect(within(pane).getByText('● run_agent · Accepted')).toBeInTheDocument();
+    expect(within(pane).getByText('● run_bg_task · Accepted')).toBeInTheDocument();
     expect(within(pane).getByText('2 tools')).toBeInTheDocument();
     expect(within(pane).getByText('@coder: Fix login · Running · Testing redirects')).toBeInTheDocument();
     expect(within(pane).getByText('Took 4.2 s')).toBeInTheDocument();
     expect(within(pane).queryByText('progress')).toBeNull();
     const text = pane.textContent!;
-    expect(text.indexOf('Fix the login page')).toBeLessThan(text.indexOf('run_agent'));
-    expect(text.indexOf('run_agent')).toBeLessThan(text.indexOf('Took 4.2 s'));
+    expect(text.indexOf('Fix the login page')).toBeLessThan(text.indexOf('run_bg_task'));
+    expect(text.indexOf('run_bg_task')).toBeLessThan(text.indexOf('Took 4.2 s'));
   });
 });
 

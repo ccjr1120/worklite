@@ -157,7 +157,7 @@ test('live and resumed dispatches stay above the next user message', () => scree
   let transcript = makeTranscript();
   const first = { id: 'first', role: 'user', content: 'Start optimization', createdAt: '2026-11-25T09:54:35.200Z' };
   const second = { id: 'queued_second', role: 'user', content: 'Ask about tokens', createdAt: '2026-11-25T09:54:35.700Z' };
-  const call = { id: 'call', mcpToolName: 'run_agent', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
+  const call = { id: 'call', mcpToolName: 'run_bg_task', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
   const dispatch = { ...call, agentInvocation: { agentName: 'Coder', task: 'Optimize ESC', status: 'running' } };
   const view = { id: 'chat', messages: [first, second], toolCalls: [dispatch] };
   const assertOrder = () => {

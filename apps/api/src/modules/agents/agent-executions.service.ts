@@ -24,6 +24,8 @@ import { NativeAgentLoop } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
 import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { agentInvocationDisplays } from './agent-invocation-display';
+import { resolveBgTaskKind, runNonAgentBgTask } from './bg-task-kinds';
+import { nextCronRun, normalizeScheduleRule, type CronRule } from './schedule-rule';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
 import { AgentCollaborationService, CHAT_AGENT_TOOLS } from './agent-collaboration.service';
 import { assertRuntimeAdmission } from '../../infrastructure/runtime-upgrade-state';
@@ -245,7 +247,7 @@ export class AgentExecutionsService implements OnModuleInit {
     if (agentId !== CHAT_AGENT_ID && projectDirectory) await validateAgentRuntime({ kind: 'claude', projectDirectory });
     if (agentId !== CHAT_AGENT_ID && agent.runtime.kind !== 'native') {
       const runtime = await validateAgentRuntime({ ...agent.runtime, projectDirectory: projectDirectory || agent.runtime.projectDirectory });
-      if (runtime.kind !== 'native' && !runtime.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_agent.');
+      if (runtime.kind !== 'native' && !runtime.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_bg_task.');
     }
     const content = normalizeUserMessage(input?.message);
     const id = `aex_${randomUUID()}`;
@@ -1344,7 +1346,7 @@ export class AgentExecutionsService implements OnModuleInit {
     let failure: PlatformFailure | null = null;
     let phase: PlatformFailure['stage'] = 'start';
     try {
-      if (agentId === CHAT_AGENT_ID && call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined) throw new BadRequestException('Tell the owning Agent using run_agent mode=message; Chat cannot directly control child instances.');
+      if (agentId === CHAT_AGENT_ID && call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined) throw new BadRequestException('Tell the owning Agent using run_bg_task mode=message; Chat cannot directly control child instances.');
       if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === ASK_QUESTION_TOOL.name) {
         if (platformInputIssues(call.input, ASK_QUESTION_TOOL.inputSchema).length) throw new BadRequestException('Invalid question.');
         const { question, options } = call.input as { question: string; options?: string[] };
@@ -1393,13 +1395,26 @@ export class AgentExecutionsService implements OnModuleInit {
         let output;
         if (input?.action === 'list') {
           output = this.db.select({ scheduleId: scheduledAgentTasks.id, task: scheduledAgentTasks.label, intervalSeconds: scheduledAgentTasks.intervalSeconds,
+            cron: scheduledAgentTasks.scheduleCron, timezone: scheduledAgentTasks.scheduleTimezone,
             onCompletion: scheduledAgentTasks.onCompletion, activeExecutionId: scheduledAgentTasks.activeExecutionId, nextRunAt: scheduledAgentTasks.nextRunAt })
             .from(scheduledAgentTasks).where(and(scope, eq(scheduledAgentTasks.enabled, true))).all();
+        } else if (input?.action === 'update' && typeof input.scheduleId === 'string') {
+          const now = new Date();
+          let rule: CronRule | undefined;
+          try { rule = normalizeScheduleRule(input); } catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid schedule.'); }
+          const interval = input.intervalSeconds;
+          if (rule ? interval !== undefined : (typeof interval !== 'number' || !Number.isSafeInteger(interval) || interval < 1 || interval > 2147483647)) throw new BadRequestException('Update with either intervalSeconds or one of cron/dailyAt, not both.');
+          const changes = rule
+            ? { intervalSeconds: 0, scheduleCron: rule.cron, scheduleTimezone: rule.timezone, nextRunAt: nextCronRun(rule, now)! }
+            : { intervalSeconds: interval as number, scheduleCron: null, scheduleTimezone: null, nextRunAt: new Date(now.getTime() + (interval as number) * 1000) };
+          const updated = this.db.update(scheduledAgentTasks).set({ ...changes, updatedAt: now }).where(and(scope, eq(scheduledAgentTasks.id, input.scheduleId), eq(scheduledAgentTasks.enabled, true))).run();
+          if (!updated.changes) throw new BadRequestException('Active schedule not found in this conversation.');
+          output = { scheduleId: input.scheduleId, intervalSeconds: changes.intervalSeconds, cron: changes.scheduleCron, timezone: changes.scheduleTimezone, nextRunAt: changes.nextRunAt };
         } else if (input?.action === 'stop' && typeof input.scheduleId === 'string') {
           const updated = this.db.update(scheduledAgentTasks).set({ enabled: false, updatedAt: new Date() }).where(and(scope, eq(scheduledAgentTasks.id, input.scheduleId))).run();
           if (!updated.changes) throw new BadRequestException('Schedule not found in this conversation.');
           output = { scheduleId: input.scheduleId, enabled: false };
-        } else throw new BadRequestException('List schedules or stop an exact scheduleId.');
+        } else throw new BadRequestException('List, update or stop an exact scheduleId.');
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_BACKGROUND_PROGRESS.name) {
         if (platformInputIssues(call.input, READ_BACKGROUND_PROGRESS.inputSchema).length) throw new BadRequestException('Invalid background progress request.');
@@ -1435,7 +1450,7 @@ export class AgentExecutionsService implements OnModuleInit {
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
         const input = asRecord(call.input);
         result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 12000))), result: null, exitCode: null, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_agent'].includes(call.mcpToolName ?? '')) {
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_bg_task'].includes(call.mcpToolName ?? '')) {
         const value = call.mcpToolName === 'inspect_agents'
           ? JSON.stringify(this.collaboration!.list(workspaceId))
           : await this.dispatchBackgroundAgent(request, workspaceSlug, workspaceId, executionId, call);
@@ -1525,7 +1540,7 @@ export class AgentExecutionsService implements OnModuleInit {
       if (updated.changes === 0) {
         // Dispatch acceptance, its receipt and the child commit together. Finish the
         // caller's event and model bookkeeping even if the task settled immediately.
-        finalized = call.mcpToolName === 'run_agent' && !!transaction.select({ receipt: agentToolCalls.dispatchReceipt })
+        finalized = call.mcpToolName === 'run_bg_task' && !!transaction.select({ receipt: agentToolCalls.dispatchReceipt })
           .from(agentToolCalls).where(eq(agentToolCalls.id, callId)).get()?.receipt;
         return;
       }
@@ -1544,6 +1559,8 @@ export class AgentExecutionsService implements OnModuleInit {
   private async dispatchBackgroundAgent(request: Request, workspaceSlug: string, workspaceId: string, conversationId: string, call: typeof agentToolCalls.$inferSelect): Promise<string> {
     assertConversationActive(this.db, workspaceId, conversationId);
     const input = asRecord(call.input);
+    const kind = resolveBgTaskKind(input ?? undefined);
+    if (kind !== 'agent') return runNonAgentBgTask(kind, input!);
     if (input?.mode !== 'new' && input?.mode !== 'continue' && input?.mode !== 'message') throw new BadRequestException('Choose mode=new for independent work, mode=continue for the same task, or mode=message to ask the owning Agent to control its children. Read saved records for status/explanation; cancel_agent_execution stops the entire task.');
     if (input.mode === 'continue' && (typeof input.continuationReason !== 'string' || !input.continuationReason.trim())) throw new BadRequestException('continuationReason must explain which existing task is being continued and what changed.');
     if (input.mode === 'new' && input.executionId !== undefined) throw new BadRequestException('New tasks cannot carry executionId. Pass only necessary background or result references.');
@@ -1553,7 +1570,10 @@ export class AgentExecutionsService implements OnModuleInit {
     if (intervalSeconds !== undefined && (input.mode !== 'new' || typeof intervalSeconds !== 'number' || !Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 2147483647)) {
       throw new BadRequestException('intervalSeconds must be a positive integer up to 2147483647 for a new recurring task.');
     }
-    const scheduleId = intervalSeconds ? `schedule_${call.id}` : undefined;
+    let rule: CronRule | undefined;
+    try { rule = normalizeScheduleRule(input); } catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid schedule.'); }
+    if (rule && (input.mode !== 'new' || intervalSeconds !== undefined)) throw new BadRequestException('A cron/dailyAt schedule needs mode=new and cannot be combined with intervalSeconds.');
+    const scheduleId = intervalSeconds || rule ? `schedule_${call.id}` : undefined;
     const taskText = typeof input.task === 'string' ? input.task : JSON.stringify(input.task ?? '');
     const dispatchText = onCompletion === 'deliver' ? taskText + '\n\nReturn a standalone conclusion for direct delivery to the user. For a detailed result report, put the conclusion in payload.summary and the evidence in payload.text. Include requested deliverables.' : taskText;
     const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
@@ -1562,6 +1582,15 @@ export class AgentExecutionsService implements OnModuleInit {
     const agent = this.collaboration!.list(workspaceId).find((item) => item.id === agentId);
     if (!agent) throw new BadRequestException('Select an available top-level Agent.');
     const selected = this.db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId))).get()!;
+    if (rule && scheduleId) {
+      // A calendar schedule waits for its first fire time, so no execution (and no dispatch receipt) exists yet.
+      const nextRunAt = nextCronRun(rule, new Date())!;
+      this.db.insert(scheduledAgentTasks).values({ id: scheduleId, workspaceId, conversationId, agentId, label: taskText.slice(0, 160), prompt: dispatchText,
+        intervalSeconds: 0, scheduleCron: rule.cron, scheduleTimezone: rule.timezone, projectDirectory: typeof input.projectDirectory === 'string' ? input.projectDirectory : null,
+        onCompletion, nextRunAt }).onConflictDoNothing().run();
+      const saved = this.db.select().from(scheduledAgentTasks).where(eq(scheduledAgentTasks.id, scheduleId)).get()!;
+      return JSON.stringify({ scheduleId, agentId, agentName: agent.name, status: 'scheduled', cron: saved.scheduleCron, timezone: saved.scheduleTimezone, nextRunAt: saved.nextRunAt });
+    }
     const receipt = (executionId: string, runId: string): AgentDispatchReceipt => ({ executionId, backgroundTaskId: executionId, runId,
       agentId, agentName: agent.name, status: 'running', background: true, ...(scheduleId ? { scheduleId } : {}), ...(input.mode === 'continue' ? { continued: true } : {}) });
     const bindCall = (tx: AcceptanceTransaction, executionId: string, runId: string) => {
@@ -1669,7 +1698,7 @@ export class AgentExecutionsService implements OnModuleInit {
       // turn without asking the model to write a second launch acknowledgement.
       // Failed dispatches and batches with other work still need the normal model step.
       dispatchOnly = agentId === CHAT_AGENT_ID
-        && calls.every((call) => call.status === 'completed' && call.toolName === 'builtin' && call.mcpToolName === 'run_agent'
+        && calls.every((call) => call.status === 'completed' && call.toolName === 'builtin' && call.mcpToolName === 'run_bg_task'
           && call.dispatchReceipt !== null);
       const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: dispatchOnly ? 'completed' : 'running', phase: 'model', modelMessages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
       if (updated.changes === 0) return;
@@ -1830,7 +1859,7 @@ export class AgentExecutionsService implements OnModuleInit {
     if (execution.agentId === CHAT_AGENT_ID) throw new ConflictException('Chat only supports the native runtime.');
     const configuration = await validateAgentRuntime({ ...snapshot.agent.runtime, projectDirectory: execution.projectDirectory || snapshot.agent.runtime.projectDirectory });
     if (configuration.kind === 'native') throw new ConflictException('A native Agent cannot enter an external runtime.');
-    if (!configuration.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_agent.');
+    if (!configuration.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_bg_task.');
     const existing = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, execution.id), eq(agentRuntimeSessions.workspaceId, workspaceId))).get();
     const input = [...execution.modelMessages].reverse().find((message) => message.role === 'user');
     if (!input || input.role !== 'user') throw new ConflictException('An Agent runtime turn requires user input.');

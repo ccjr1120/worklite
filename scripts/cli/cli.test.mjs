@@ -727,7 +727,7 @@ test('interactive transport buffers during the first dispatch and queue delivery
 
 test('plain Chat displays a queued user turn after the previous tool in live output and history', async (t) => {
   const first = { ...message('first', 'Optimize ESC', 'user'), createdAt: '2026-11-25T09:54:35.200Z' };
-  const call = { id: 'call', mcpToolName: 'run_agent', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
+  const call = { id: 'call', mcpToolName: 'run_bg_task', status: 'completed', createdAt: '2026-11-25T09:54:35.000Z', finishedAt: '2026-11-25T09:54:35.600Z' };
   const initial = view('running', [first], { queuedMessages: [] });
   const f = await fixture(t, { initial, disconnect: true, queueMessage(body, response) {
     initial.queuedMessages.push({ id: `queued_${body.messageId}`, message: body.message, mode: body.mode });
@@ -756,7 +756,7 @@ test('plain Chat displays a queued user turn after the previous tool in live out
   f.emit(event(12, { kind: 'snapshot', execution: initial }));
   await waitFor(() => ui.text().includes('> Ask about tokens\n'));
   const assertOrder = (text) => {
-    assert.deepEqual(text.match(/> Optimize ESC|● run_agent|> Ask about tokens/g), ['> Optimize ESC', '● run_agent', '> Ask about tokens']);
+    assert.deepEqual(text.match(/> Optimize ESC|● run_bg_task|> Ask about tokens/g), ['> Optimize ESC', '● run_bg_task', '> Ask about tokens']);
   };
   assertOrder(ui.text().slice(replayStart));
 

@@ -112,7 +112,7 @@ test('plain dispatch updates print each observed change once and drop progress a
   const ui = new ChatTerminal({ input: new PassThrough(), output, plain: true });
   t.after(() => ui.close());
   const run = { agentName: 'Coder', task: '检查接口', status: 'running' };
-  const call = { id: 'call', status: 'completed', mcpToolName: 'run_agent', agentInvocation: run };
+  const call = { id: 'call', status: 'completed', mcpToolName: 'run_bg_task', agentInvocation: run };
   ui.showToolCall(call);
   ui.showToolCall(call);
   ui.showToolCall({ ...call, agentInvocation: { ...run, progress: '验证中' } });

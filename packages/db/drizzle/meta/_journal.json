@@ -645,6 +645,13 @@
       "when": 1795800000011,
       "tag": "0095_chat_agent_schedule",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1795800000012,
+      "tag": "0096_schedule_cron",
+      "breakpoints": true
     }
   ]
 }

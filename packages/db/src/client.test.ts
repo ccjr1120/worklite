@@ -386,7 +386,7 @@ describe('initializeDatabase restart recovery', () => {
 
   it('routes code and automation tasks through dynamically coordinated Agents', async () => {
     db = createDb(':memory:'); await initializeDatabase(db);
-    expect(ruleReferences()).toContain('run_agent');
+    expect(ruleReferences()).toContain('run_bg_task');
     expect(ruleReferences()).toContain('projectDirectory');
     expect(ruleReferences()).toContain('promptly delegate the original user request');
     expect(ruleReferences()).toContain('promptly delegate the original user request');
@@ -396,9 +396,9 @@ describe('initializeDatabase restart recovery', () => {
   it('routes automation through dynamically coordinated Agents', async () => {
     db = createDb(':memory:'); await initializeDatabase(db);
     expect(ruleReferences()).toContain('inspect_agents');
-    expect(ruleReferences()).toContain('run_agent');
+    expect(ruleReferences()).toContain('run_bg_task');
     expect(ruleReferences()).not.toMatch(/\b(?:inspect|patch|edit|create|publish)_workflow\b/);
-    expect(ruleReferences()).toContain('run_agent');
+    expect(ruleReferences()).toContain('run_bg_task');
     expect(platformFile('scripts/query-agents.mjs').content).toContain('READ_PREFIXES = ["/agents","/agent-actions"]');
   });
 

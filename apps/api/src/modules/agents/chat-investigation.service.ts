@@ -239,7 +239,7 @@ export class ChatInvestigationService {
         executionId: sql<string | null>`json_extract(${agentToolCalls.dispatchReceipt}, '$.executionId')`,
         requestedProjectDirectory: sql<string | null>`case when json_type(${agentToolCalls.input}, '$.projectDirectory') = 'text' then json_extract(${agentToolCalls.input}, '$.projectDirectory') end`,
       }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, scope.workspaceId), eq(agentToolCalls.agentId, CHAT_AGENT_ID),
-        eq(agentToolCalls.mcpToolName, 'run_agent'), eq(agentToolCalls.executionId, sourceConversationId),
+        eq(agentToolCalls.mcpToolName, 'run_bg_task'), eq(agentToolCalls.executionId, sourceConversationId),
         isChat ? undefined : sql`json_extract(${agentToolCalls.dispatchReceipt}, '$.executionId') = ${execution.id}`))
         .orderBy(desc(agentToolCalls.createdAt), desc(agentToolCalls.id)).limit(8).all() : [];
       return { execution, invocations, calls, dispatches };
