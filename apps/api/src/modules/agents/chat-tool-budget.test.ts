@@ -149,6 +149,9 @@ describe('Chat tool execution', () => {
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: GatewayToolDefinition[] };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
+    expect(request.systemPrompt).toContain('ask only for its purpose');
+    expect(request.systemPrompt).toContain('without a recurring Agent schedule');
+    expect(request.systemPrompt).toContain('a silently updated status.json');
     expect(request.systemPrompt).not.toContain('search_memories');
     expect(request.systemPrompt).not.toContain('run_bg_task');
     expect(skillChoices(request, 'load_tool')).toContain('run_bg_task: Delegate the original request');
