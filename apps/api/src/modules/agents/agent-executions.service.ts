@@ -1,5 +1,5 @@
 import { ANSWER_BACKGROUND_QUESTION, ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS } from './chat-investigation.service';
-import { backgroundChatQuestions, compactChatBackgroundProgress, readChatBackgroundProgress, findChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
+import { backgroundChatQuestions, compactChatBackgroundProgress, readChatBackgroundProgress, readPreviousAgentProgress, findChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { ChatBackgroundTask, TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
@@ -1391,7 +1391,7 @@ export class AgentExecutionsService implements OnModuleInit {
         if (!skill) throw new BadRequestException('This workspace Skill is not assigned to Chat.');
         result = { status: 'completed', output: skill.instructions, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'prepare_bg_task_directory') {
-        const { category, taskName } = call.input as { category: string; taskName: string };
+        const { category, taskName } = call.input as { category: string; taskName?: string };
         result = { status: 'completed', output: JSON.stringify(prepareBgTaskDirectory(category, taskName)), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'manage_agent_schedule') {
         const input = asRecord(call.input);
@@ -1422,10 +1422,12 @@ export class AgentExecutionsService implements OnModuleInit {
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_BACKGROUND_PROGRESS.name) {
         if (platformInputIssues(call.input, READ_BACKGROUND_PROGRESS.inputSchema).length) throw new BadRequestException('Invalid background progress request.');
-        const input = call.input as { conversationId?: string; taskId?: string };
-        const conversationId = input.conversationId ?? executionId;
-        const progress = readChatBackgroundProgress(this.db, workspaceId, conversationId, input.taskId);
-        result = { status: 'completed', output: JSON.stringify(compactChatBackgroundProgress(progress, !!input.taskId)), result: null, exitCode: null, commandExecutionId: null };
+        const input = call.input as { conversationId?: string; taskId?: string; previousAgent?: string };
+        if (input.previousAgent && (input.conversationId || input.taskId)) throw new BadRequestException('Use previousAgent alone, or supply exact IDs.');
+        const progress = input.previousAgent
+          ? readPreviousAgentProgress(this.db, workspaceId, executionId, input.previousAgent)
+          : readChatBackgroundProgress(this.db, workspaceId, input.conversationId ?? executionId, input.taskId);
+        result = { status: 'completed', output: JSON.stringify(compactChatBackgroundProgress(progress, !!(input.taskId || input.previousAgent))), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === ANSWER_BACKGROUND_QUESTION.name) {
         if (platformInputIssues(call.input, ANSWER_BACKGROUND_QUESTION.inputSchema).length) throw new BadRequestException('Invalid background question answer.');
         const { taskId, questionId, answer } = call.input as { taskId: string; questionId: string; answer: string };

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -707,6 +707,54 @@ describe('native Chat tools', () => {
       const [initial, , after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
       expect(initial.systemPrompt).toContain('Current category directories: ["agents"]');
       expect(JSON.stringify(after.messages)).toContain(directory);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('recalls the last coder deliverable and creates only the selected category in a new Chat', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'chat-bg-recall-'));
+    tempDirectories.push(root);
+    vi.stubEnv('WORKLITE_BG_TASKS_DIR', root);
+    try {
+      const { db, service } = await setup(0);
+      captureModules(db);
+      const workspaceId = WORKSPACE_ID;
+      const createdAt = new Date();
+      db.insert(chatConversationSessions).values(['previous', 'unrelated', 'mobile', 'aex_budget', 'later'].map(id => ({
+        id, workspaceId, instanceId: id === 'mobile' ? 'wechat' : 'cli', createdAt,
+      }))).run();
+      db.insert(agents).values(['coder', 'reviewer'].map(name => ({
+        id: name, name, workspaceId, kind: 'custom' as const, responsibility: name, model: 'model',
+      }))).run();
+      for (const [id, conversationId, agentId] of [
+        ['old', 'previous', 'coder'], ['match', 'previous', 'coder'], ['different-agent', 'unrelated', 'reviewer'],
+        ['different-channel', 'mobile', 'coder'], ['future', 'later', 'coder'],
+      ] as const) {
+        db.insert(agentExecutions).values({ id, conversationId, agentId, workspaceId, status: 'completed', createdAt,
+          displayMessages: [{ id: 'result', role: 'assistant', content: '/' + id + '/check.sh', createdAt: createdAt.toISOString() }],
+        }).run();
+        db.insert(auditLogs).values({ id: 'dispatch-' + id, workspaceId, action: 'chat_agent.dispatched', resource: id }).run();
+      }
+      const read = 'read_background_progress';
+      const prepare = 'prepare_bg_task_directory';
+      gateway.generateAgentStep
+        .mockResolvedValueOnce(step('load_progress', 'load_tool', { name: read }))
+        .mockResolvedValueOnce(step('current', read, {}))
+        .mockResolvedValueOnce(step('unknown', read, { previousAgent: 'absent' }))
+        .mockResolvedValueOnce(step('previous_task', read, { previousAgent: 'Coder' }))
+        .mockResolvedValueOnce(step('load_directory', 'load_tool', { name: prepare }))
+        .mockResolvedValueOnce(step('category', prepare, { category: 'status' }))
+        .mockResolvedValueOnce(done);
+      await advance(service);
+      await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'aex_budget')).get()?.status).toBe('completed'));
+      const calls = new Map(db.select().from(agentToolCalls).all().map(call => [call.toolCallId, call]));
+      for (const id of ['current', 'unknown']) expect(JSON.parse(calls.get(id)!.output).items).toEqual([]);
+      expect(JSON.parse(calls.get('previous_task')!.output)).toMatchObject({ conversationId: 'previous', items: [
+        { taskId: 'match', agentName: 'coder', finalReply: '/match/check.sh' },
+      ] });
+      expect(calls.get('category')?.status).toBe('completed');
+      expect(readdirSync(join(root, 'status'))).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
     }

@@ -17,8 +17,8 @@ const modelTool = (name: string, description: string, properties: Record<string,
 });
 
 export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
-  'Identify delegated tasks by Agent, request and execution status. Pass the exact taskId for current-turn progress, recent reports, artifacts, final reply or a pending question. This is a read-only query. Defaults to this conversation.',
-  { conversationId: identifier, taskId: identifier });
+  'Identify delegated tasks by Agent, request and execution status. Pass the exact taskId for current-turn progress, recent reports, artifacts, final reply or a pending question. For a reference like “上次 coder 的脚本”, pass previousAgent alone with the Agent name or ID to retrieve its latest task and deliverable in this Chat instance, including earlier conversations. With no arguments lists only the current conversation.',
+  { conversationId: identifier, taskId: identifier, previousAgent: { type: 'string', minLength: 1, maxLength: 128 } });
 
 export const ANSWER_BACKGROUND_QUESTION = modelTool('answer_background_question',
   'Submit the answer the user supplied for a pending question on a task in this conversation. First read the task with read_background_progress. Use the exact task and question IDs, and never infer an answer or approval from the task report.',

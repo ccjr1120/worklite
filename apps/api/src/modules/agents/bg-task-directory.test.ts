@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,15 @@ describe('background task categories', () => {
     expect(prepareBgTaskDirectory('监控', 'rex-hub', root)).toEqual(task);
     expect(readFileSync(join(task.directory, 'status.json'), 'utf8')).toBe('{"value":1}');
     expect(bgTaskCategories(root)).toEqual(['agents', '监控']);
+  });
+
+  it('persists a category choice without creating a placeholder task', () => {
+    const directory = join(root, 'status');
+    expect(prepareBgTaskDirectory('status', undefined, root).directory).toBe(directory);
+    expect(bgTaskCategories(root)).toContain('status');
+    expect(() => prepareBgTaskDirectory('status', 'status', root)).toThrow(/omit taskName/);
+    expect(readdirSync(directory)).toEqual([]);
+    expect(prepareBgTaskDirectory('status', 'rex-hub-workflow-monitor', root).directory).toBe(join(directory, 'rex-hub-workflow-monitor'));
   });
 
   it('rejects paths outside a category, catalog collisions and symbolic links', () => {

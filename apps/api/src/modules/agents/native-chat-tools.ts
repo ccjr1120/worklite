@@ -109,14 +109,14 @@ function compactPastReport(part: ToolResult): ToolResult {
   const boundary = text.indexOf('\n\n');
   if (boundary < 0) return part;
   try {
-    const progress: ChatBackgroundProgressResponse = JSON.parse(text.slice(boundary + 2));
+    const progress: ChatBackgroundProgressResponse & { conversationId?: string } = JSON.parse(text.slice(boundary + 2));
     const task = progress.items.length === 1 && progress.items[0];
     if (!task || task.status !== 'completed' || !task.taskId || task.pendingQuestion) return part;
     const report = task.reports?.filter((entry) => entry.format === 'result').at(-1);
     const conclusion = task.finalReply || report?.summary || report?.content;
     if (!conclusion) return part;
     const summary = conclusion.length > 600 ? conclusion.slice(0, 599) + '…' : conclusion;
-    const value = text.slice(0, boundary + 2) + JSON.stringify({ taskId: task.taskId, status: task.status, summary, detailTool: 'read_background_progress' });
+    const value = text.slice(0, boundary + 2) + JSON.stringify({ conversationId: progress.conversationId, taskId: task.taskId, status: task.status, summary, detailTool: 'read_background_progress' });
     return { ...part, output: { type: 'text', value } };
   } catch { return part; }
 }

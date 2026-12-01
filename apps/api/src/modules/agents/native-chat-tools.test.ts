@@ -37,7 +37,7 @@ describe('Chat tool schema selection', () => {
   it('retains the full task report through the active turn and condenses its replay after an answer', () => {
     const name = 'read_background_progress';
     const detail = 'Detailed evidence. '.repeat(120);
-    const payload = { items: [{ taskId: 'task', status: 'completed', reports: [{ format: 'result', content: detail, summary: 'Build passed.' }] }] };
+    const payload = { conversationId: 'earlier-chat', items: [{ taskId: 'task', status: 'completed', reports: [{ format: 'result', content: detail, summary: 'Build passed.' }] }] };
     const output = { type: 'text' as const, value: 'status=completed\nexitCode=none\n\n' + JSON.stringify(payload) };
     const report = results({ ...result('r', name), output });
     const active = [user, assistant(call('r', name, { taskId: 'task' })), report];
@@ -45,6 +45,7 @@ describe('Chat tool schema selection', () => {
     const settled = [...active, assistant({ type: 'text', text: 'Done' }), user];
     const replay = JSON.stringify(chatToolHistory(settled).history);
     expect(replay).toContain('Build passed.');
+    expect(replay).toContain('earlier-chat');
     expect(replay).toContain('task');
     expect(replay).not.toContain(detail);
     expect(JSON.stringify(settled)).toContain(detail);

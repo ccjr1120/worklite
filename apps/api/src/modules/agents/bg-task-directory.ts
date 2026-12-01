@@ -30,14 +30,18 @@ export function bgTaskCategories(root = bgTaskRoot()): string[] {
   return ['agents', ...categories.sort()];
 }
 
-export function prepareBgTaskDirectory(category: string, taskName: string, root = bgTaskRoot()) {
-  if (![category, taskName].every((name) => typeof name === 'string' && name === name.trim() && directoryName.test(name))) {
+export function prepareBgTaskDirectory(category: string, taskName?: string, root = bgTaskRoot()) {
+  const names = taskName === undefined ? [category] : [category, taskName];
+  if (!names.every((name) => typeof name === 'string' && name === name.trim() && directoryName.test(name))) {
     throw new BadRequestException('Use a single directory name for the category and task (letters, numbers, spaces, underscores or hyphens).');
   }
   if (/^agents?$/i.test(category)) throw new BadRequestException('Agent packages use the Agent catalog under agents/.');
+  if (taskName !== undefined && taskName.normalize().toLowerCase() === category.normalize().toLowerCase()) {
+    throw new BadRequestException('For a category choice alone omit taskName. Use the resolved task name when preparing its directory.');
+  }
   mkdirSync(root, { recursive: true, mode: 0o700 });
   let directory = root;
-  for (const name of [category, taskName]) {
+  for (const name of names) {
     directory = join(directory, name);
     try {
       mkdirSync(directory, { mode: 0o700 });

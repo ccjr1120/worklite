@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { and, desc, eq, inArray, isNotNull, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type ChatBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatBackgroundTaskProgress, type ChatProgressReport } from '@worklite/contracts';
-import { displayMessagesColumn, agentExecutions, agentToolCalls, agents, auditLogs, chatTaskProgress, type Database } from '@worklite/db';
+import { displayMessagesColumn, agentExecutions, agentToolCalls, agents, auditLogs, chatConversationSessions, chatTaskProgress, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
 type AgentTaskReader = Pick<Database, 'selectDistinct'>;
@@ -113,6 +113,23 @@ export function saveChatTaskProgress(tx: ProgressTransaction, workspaceId: strin
   const latest = { items: [...items.values()].slice(-100), updatedAt: now };
   tx.insert(chatTaskProgress).values({ workspaceId, executionId, ...latest })
     .onConflictDoUpdate({ target: chatTaskProgress.executionId, set: latest }).run();
+}
+
+export function readPreviousAgentProgress(db: Reader & AgentTaskReader, workspaceId: string, conversationId: string, agent: string) {
+  const sessions = chatConversationSessions;
+  const current = db.select({ instanceId: sessions.instanceId, createdAt: sessions.createdAt, rowid: sql<number>`${sessions}.rowid` })
+    .from(sessions).where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.id, conversationId))).get();
+  if (!current) return { items: [], hasMore: false };
+  const conversations = db.select({ id: sessions.id }).from(sessions).where(and(
+    eq(sessions.workspaceId, workspaceId), eq(sessions.instanceId, current.instanceId),
+    sql`(${sessions.createdAt}, ${sessions}.rowid) <= (${current.createdAt.getTime()}, ${current.rowid})`,
+  ));
+  const matchingAgents = db.select({ id: agents.id }).from(agents).where(and(eq(agents.workspaceId, workspaceId),
+    sql`(${agents.id} = ${agent} or ${agents.name} = ${agent} collate nocase)`));
+  const task = chatAgentTaskRows(db, workspaceId, inArray(agentConversationId, conversations), inArray(agentExecutions.agentId, matchingAgents))
+    .orderBy(desc(agentExecutions.createdAt), desc(agentRowId)).limit(1).get();
+  if (!task?.conversationId) return { items: [], hasMore: false };
+  return { conversationId: task.conversationId, ...readChatBackgroundProgress(db, workspaceId, task.conversationId, task.id) };
 }
 
 export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspaceId: string, conversationId: string, taskId?: string): ChatBackgroundProgressResponse {
