@@ -105,7 +105,7 @@ Agent 的 `runtime` 配置独立于 `providerId` 和 `model`。省略 `runtime` 
 - `POST /agents/:agentId/executions/:executionId/steer`：向执行中的 Codex 发送 `{ "message": "..." }`，返回 `{ "delivered": true | false }`。未送达时不自动排队；Claude 返回未送达。
 - `DELETE /agents/:agentId/executions/:executionId/session`：在运行时停止后关闭会话并清理 WorkLite 资源目录，后续工作需要新建会话。引擎原生历史仍保留。
 
-每个会话固定 Agent 指令、运行时、目录、模型和选定资源；草稿修改只影响新会话。后续执行传入原生 session/thread ID 和新增用户消息，不重发整段业务历史。资源目录默认为 `~/.worklite/agent-sessions`，可以通过 `WORKLITE_AGENT_RUNTIME_DIR` 修改；同一会话的资源路径跨轮保持稳定。
+每个会话固定 Agent 指令、运行时、目录、模型和选定资源；草稿修改只影响新会话。后续执行传入原生 session/thread ID 和新增用户消息，不重发整段业务历史。资源目录默认为 `~/.worklite/bg-tasks/sessions`，可以通过 `WORKLITE_BG_TASKS_DIR` 修改后台任务根目录；同一会话的资源路径跨轮保持稳定。
 
 `agent_runtime_sessions`、`agent_runtime_runs`、`agent_runtime_interactions` 和 `agent_runtime_events` 分别保存映射、执行状态、交互和必要事件。活动归档保留用户可见消息、工具名称、操作摘要与状态，不保存推理内容、原始 SDK 消息或完整工具输入输出。Agent 运行记录详情展示这些消息与执行过程，支持主 Agent 和子 Agent；事件过期后仍可查看已保存的最终回复。
 

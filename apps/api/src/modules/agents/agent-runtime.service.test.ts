@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { AgentEngine } from '@worklite/contracts';
@@ -23,7 +23,7 @@ afterEach(async () => {
 
 async function setup(execute: (request: ProjectExecutorRequest) => Promise<string>) {
   root = await mkdtemp(join(process.cwd(), '.runtime-test-'));
-  vi.stubEnv('WORKLITE_AGENT_RUNTIME_DIR', root);
+  vi.stubEnv('WORKLITE_BG_TASKS_DIR', root);
   db = createDb(':memory:');
   await initializeDatabase(db);
   db.insert(agents).values({ id: 'agt_runtime', workspaceId, name: 'Test', responsibility: '', model: '' }).run();
@@ -59,6 +59,8 @@ describe('AgentRuntimeService', () => {
     const [first, second] = executor.execute.mock.calls.map(([call]) => call);
     expect(first.runtimeSession?.resumeId).toBeUndefined();
     expect(second.runtimeSession?.resumeId).toBe('native-thread-1');
+    expect(first.resourceDirectory).toBeDefined();
+    expect(dirname(first.resourceDirectory!)).toBe(join(root, 'sessions'));
     expect(second.resourceDirectory).toBe(first.resourceDirectory);
     expect(second.input).toBe('second message');
     expect(executor.captureLaunch).toHaveBeenCalledTimes(2);

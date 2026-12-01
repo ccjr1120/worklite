@@ -3,7 +3,7 @@ import { validateAgentCapabilities } from './agent-capability-validation';
 import { BadRequestException, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { bgTaskRoot } from './bg-task-directory';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import { parseAgentRuntime, requireAntigravityModel } from './agent-runtime.configuration';
@@ -16,7 +16,7 @@ type AgentFileSkill = { id: string; name: string; instructions: string; version:
 type AgentFileEntry = { agent: AgentRow; directory: string; parentId: string | null; skills: AgentFileSkill[]; serverIds: string[] };
 const stores = new WeakMap<Database, AgentFileStore>();
 export const agentFiles = (db: Database) => stores.get(db);
-export function initializeAgentFiles(db: Database, root = process.env.WORKLITE_AGENTS_DIR || join(homedir(), '.worklite', 'agents')) {
+export function initializeAgentFiles(db: Database, root = join(bgTaskRoot(), 'agents')) {
   const store = new AgentFileStore(db, root);
   store.initialize();
   stores.set(db, store);

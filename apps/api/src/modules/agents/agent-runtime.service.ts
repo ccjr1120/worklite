@@ -2,7 +2,7 @@ import type { AgentEngine } from '@worklite/contracts';
 import { ConflictException, Inject, Injectable, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { bgTaskRoot } from './bg-task-directory';
 import { join } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import { agentExecutions, agentRuntimeEvents, agentRuntimeInteractions, agentRuntimeRuns, agentRuntimeSessions, type Database, type StoredAgentRuntimeEvent } from '@worklite/db';
@@ -134,7 +134,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
       : capturedLaunch;
     request.signal.throwIfAborted();
     if (!session) {
-      const root = process.env.WORKLITE_AGENT_RUNTIME_DIR ?? join(homedir(), '.worklite', 'agent-sessions');
+      const root = join(bgTaskRoot(), 'sessions');
       await mkdir(root, { recursive: true, mode: 0o700 });
       const resourceDirectory = await mkdtemp(join(root, 'session-'));
       try {

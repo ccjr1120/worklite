@@ -84,12 +84,18 @@ worklite chat --api-url http://127.0.0.1:23391/api -p "你好"
 
 CLI 回归测试：`pnpm test:cli`，包含 Node 子进程和 HTTP/SSE 测试，以及 OpenTUI 原生帧、键盘、中文/Emoji、多行粘贴、菜单、选择器、滚动、窗口缩放和资源清理测试。可用 `pnpm --filter @worklite/cli preview` 输出示例界面的原生渲染帧。
 
-## Agent 配置文件
+## 后台任务目录与 Agent 配置
 
-Agent 配置保存在 `~/.worklite/agents/`，可用 `WORKLITE_AGENTS_DIR` 指定其他绝对目录。配置目录独立于部署版本，启动时从该目录读取全部 Agent 配置。
+后台任务的本地文件统一放在 `~/.worklite/bg-tasks/`，可通过 `WORKLITE_BG_TASKS_DIR` 指定根目录。
+
+- `agents/<名称>/` 保存 Agent 配置、工具、记忆、子 Agent 和包内产物。启动时从这里加载 Agent。
+- `sessions/session-*/` 保存执行引擎恢复 Agent 会话所需的本地资源。
+- 其他需要本地文件的后台任务按类型使用同级目录，例如 `github-workflow/` 可存放部署监控脚本、配置和状态。
+
+任务执行记录和调度由 WorkLite 的共享数据库管理；被监控项目的工作目录独立指定。
 
 ```text
-~/.worklite/agents/qcoder/
+~/.worklite/bg-tasks/agents/qcoder/
 ├── AGENT.md
 ├── skills/<skill>/SKILL.md
 ├── tools/<tool>.yaml
@@ -120,8 +126,6 @@ collaboration:
 子 Agent 的归属来自 `subagents/` 目录，不在 frontmatter 中填写 `subAgentIds`。私有工具在 `tools/*.yaml` 中声明 `name`、`description`、`inputSchema`、`handler`；Skills 的 `SKILL.md`、脚本和参考文件放在自身的 `skills/` 下。共享 Skill 被选中时会复制到该 Agent，之后独立维护。MCP 配置只保存服务器 ID，凭据仍由平台管理。`tools/` 与 `subagents/` 只属于 native Agent；Codex/Claude 包不生成这些目录。创建或修改会严格校验暂存包和最终目录，最终配置与运行索引都可读取后才提交，失败时恢复文件及索引。
 
 平台列表和 Chat 的 `@` 入口只显示顶层 Agent。通过主 Agent 配置管理子 Agent；子 Agent API 使用 `/api/agents/:parentId/sub-agents/:childId`，不能从全局入口直接运行。配置页面的保存操作也写入这些文件；手工编辑文件在后续读取/调用时生效，正在执行的任务继续使用已捕获的配置。删除配置文件不会从数据库恢复旧定义；删除主 Agent 会一次级联删除其全部后代，不需要先清空子 Agent；删除操作保留历史执行数据并停用被删除 Agent 的定时任务。数据库 Agent 行仅为运行索引，不能再作为配置来源直接编辑。
-
-移动配置目录时只需调整 `WORKLITE_AGENTS_DIR`。
 
 ## Chat 会话生命周期
 

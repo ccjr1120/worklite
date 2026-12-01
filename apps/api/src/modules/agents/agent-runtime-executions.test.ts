@@ -40,7 +40,7 @@ afterEach(async () => {
 
 async function setup(execute: (request: ProjectExecutorRequest) => Promise<string>, runtimeKind: AgentEngine = 'codex', assignedTools = false) {
   root = await mkdtemp(join(process.cwd(), '.worklite-agent-test-'));
-  vi.stubEnv('WORKLITE_AGENT_RUNTIME_DIR', join(root, 'sessions'));
+  vi.stubEnv('WORKLITE_BG_TASKS_DIR', root);
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => [] })));
   db = createDb(':memory:');
   await initializeDatabase(db);
