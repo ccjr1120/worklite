@@ -1,7 +1,6 @@
 import type { WorkliteFixedNavigationTarget, WorkliteNavigationTarget } from '@worklite/contracts';
 
 const WORKLITE_NAVIGATION_ROUTES = {
-  home: '/agents',
   chat: '/chat',
   skills: '/skills',
   'mcp-servers': '/mcp-servers',

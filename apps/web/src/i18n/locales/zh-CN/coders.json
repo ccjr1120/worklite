@@ -125,13 +125,6 @@
     "title": "执行信息",
     "taskKey": "任务键"
   },
-  "switcher": {
-    "label": "选择 Coder",
-    "current": "当前",
-    "maxConcurrentRuns": "并发上限",
-    "activeRuns": "运行中",
-    "queuedRuns": "排队中"
-  },
   "focus": {
     "company_coder": "面向已有公司仓库",
     "quick_coder": "两步流程：计划与执行"
@@ -139,29 +132,18 @@
   "records": {
     "title": "执行记录",
     "description": "查看由 Chat 发起的执行记录及其进度。",
-    "empty": "暂无执行记录。",
     "openChat": "在 Chat 中发起任务",
     "finishedAt": "结束时间",
     "loadFailed": "无法加载工作记录",
-    "loading": "加载中…",
     "loadMore": "加载更多",
-    "total": "共 {{count}} 条",
     "filters": {
       "label": "筛选运行记录",
-      "keyword": "按标题搜索",
       "status": "按状态筛选",
-      "allStatuses": "全部状态",
-      "coder": "Coder",
-      "clearAll": "清空"
+      "allStatuses": "全部状态"
     },
-    "noMatch": "没有符合筛选条件的记录。",
     "coderName": "Coder",
     "expandNodes": "展开节点明细",
-    "collapseNodes": "收起节点明细",
-    "columns": {
-      "duration": "总时长",
-      "tokens": "总 Token"
-    }
+    "collapseNodes": "收起节点明细"
   },
   "tokens": {
     "source": {
@@ -179,18 +161,6 @@
     }
   },
   "nodes": {
-    "title": "节点明细",
-    "empty": "暂无节点。",
-    "noSteps": "该节点尚未上报步骤。",
-    "stepsOmitted": "更早的 {{count}} 个步骤未显示",
-    "attempt": "第 {{index}} 次尝试",
-    "columns": {
-      "node": "节点名 / 角色",
-      "status": "状态",
-      "duration": "耗时",
-      "tokens": "Token",
-      "action": "当前动作"
-    },
     "stepKind": {
       "step": "步骤",
       "activity": "活动",
@@ -200,51 +170,6 @@
   "config": {
     "title": "Coder 配置",
     "description": "查看 Coder 的基本信息、角色与记忆，修改 Coder 名称，并勾选角色使用的 Skill；其他配置修改在 Chat 中进行。",
-    "viewConfig": "查看配置",
-    "backToRecords": "返回记录",
-    "loadFailed": "无法加载 Coder 配置。",
-    "notSet": "未设置",
-    "overview": {
-      "title": "基本信息",
-      "name": "名称",
-      "description": "描述",
-      "processId": "流程 ID",
-      "processVersion": "流程版本",
-      "maxConcurrentRuns": "最大并发执行数",
-      "workingPractice": "工作惯例",
-      "createdAt": "创建时间",
-      "updatedAt": "更新时间",
-      "nameHint": "名称在未删除的 Coder 中唯一（不区分大小写），1-64 个字符；改名只影响之后发起的 Run。",
-      "editName": "修改名称",
-      "saveName": "保存名称",
-      "cancelName": "取消",
-      "nameSaved": "Coder 名称已保存，将用于之后发起的 Run。",
-      "nameSaveFailed": "无法保存 Coder 名称。",
-      "nameConflict": "已有同名 Coder，请换一个名称。",
-      "nameStale": "Coder 配置已被其他操作修改，请刷新后重试。",
-      "nameInvalid": "名称需为 1-64 个字符，且不能包含控制字符。"
-    },
-    "roles": {
-      "title": "角色",
-      "empty": "未配置角色。",
-      "model": "模型",
-      "executor": "执行引擎",
-      "entryPoints": "入口点",
-      "skills": "技能",
-      "saveSkills": "保存技能选择",
-      "cancelSkills": "取消",
-      "skillsSaved": "技能选择已保存，将在下一次 Run 生效。",
-      "skillsSaveFailed": "无法保存技能选择。",
-      "skillsApplyNextRun": "保存后在下一次 Run 生效。",
-      "mcpServers": "MCP 服务器",
-      "tools": "工具",
-      "showInstructions": "展开指令",
-      "hideInstructions": "收起指令"
-    },
-    "memories": {
-      "title": "Coder 记忆",
-      "empty": "暂无 Coder 记忆。",
-      "loadFailed": "无法加载 Coder 记忆。"
-    }
+    "loadFailed": "无法加载 Coder 配置。"
   }
 }

@@ -11,7 +11,6 @@ function snapshot(overrides: Partial<StoredAgentTeamVersionSnapshot> = {}): Stor
   return {
     processId: 'bmad', processVersion: '1', processFiles: [], recipeDefaults: { maxRepairRounds: 2 },
     coderName: 'Test Coder',
-    orchestrationVersion: 12,
     roles: [
       role({ role: 'planner', publicModelId: 'gpt-planner' }),
       role({ role: 'reviewer' }),

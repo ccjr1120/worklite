@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { artifacts, createDb, initializeDatabase, type Database } from '@worklite/db';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 import type { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { AgentCapabilitiesService } from './agent-capabilities.service';
 let db: Database;
@@ -10,7 +10,7 @@ async function setup() {
   db = createDb(':memory:'); await initializeDatabase(db);
   const generateImage = vi.fn(async () => ({ type: 'workflow_image', model: 'codex/gpt-image-2', mediaType: 'image/png', data: [{ b64Json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1cAAAAASUVORK5CYII=' }] }));
   const publish = vi.fn<WechatOfficialAccountService['execute']>(async () => ({ output: { status: 'draft_saved' } }));
-  const service = new AgentCapabilitiesService(db, { execute: publish } as unknown as WechatOfficialAccountService, { generateImage } as unknown as PortkeyGatewayService, { remove: async () => {}, writePng: async (id: string) => `artifacts/${id}.png` } as unknown as ArtifactStorageService);
+  const service = new AgentCapabilitiesService(db, { execute: publish } as unknown as WechatOfficialAccountService, { generateImage } as unknown as GatewayService, { remove: async () => {}, writePng: async (id: string) => `artifacts/${id}.png` } as unknown as ArtifactStorageService);
   return { service, generateImage, publish };
 }
 describe('standalone Agent capability tools', () => {

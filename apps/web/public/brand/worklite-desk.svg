@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <title>WorkLite</title>
+  <rect width="64" height="64" rx="14" fill="#263DAD"/>
+  <g fill="#FF925F">
+    <circle cx="22" cy="17.5" r="6.5"/>
+    <path d="M12 36a10 10 0 0 1 20 0Z"/>
+  </g>
+  <g fill="#FFF4DC">
+    <path d="M35 35l3-11a2 2 0 0 1 2-1.5h11a1.5 1.5 0 0 1 1.45 1.9L49.5 35Z"/>
+    <path d="M9 39h46v6h-4v10h-5V45H18v10h-5V45H9Z"/>
+  </g>
+</svg>

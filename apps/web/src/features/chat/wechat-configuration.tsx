@@ -1,6 +1,5 @@
 import { LoaderCircle, LogIn, Unplug } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/client';
 import { useChatChannelConfigurationQuery } from '@/api/queries';
@@ -28,9 +27,12 @@ export function WechatConfiguration() {
   useEffect(() => { setUserId(connection?.allowedUserId ?? ''); }, [connection?.allowedUserId]);
   useEffect(() => {
     setQr(''); setQrFailed(false);
-    if (!loginOpen || !login?.qrCodeUrl) return;
+    const qrCodeUrl = login?.qrCodeUrl;
+    if (!loginOpen || !qrCodeUrl) return;
     let cancelled = false;
-    void QRCode.toDataURL(login.qrCodeUrl).then((source) => { if (!cancelled) setQr(source); })
+    void import('qrcode')
+      .then(({ default: QRCode }) => { if (!cancelled) return QRCode.toDataURL(qrCodeUrl); })
+      .then((source) => { if (!cancelled && source) setQr(source); })
       .catch(() => { if (!cancelled) setQrFailed(true); });
     return () => { cancelled = true; };
   }, [loginOpen, login?.qrCodeUrl]);

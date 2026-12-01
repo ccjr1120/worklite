@@ -7,10 +7,6 @@ import { DATABASE } from '../../infrastructure/database.module';
 
 export const CHAT_MEMORY_CONTENT_MAX_CHARS = 2000;
 export const CHAT_MEMORY_MAX_COUNT = 100;
-// The prompt contains guidance only; memory contents and catalogs are retrieved on demand.
-export function buildChatMemoriesPrompt(_memories: Array<{ id: string; content: string; category: ChatMemoryCategory }> = []): string {
-  return 'For earlier facts or durable user preferences, load discover_tools groups:["memory"]. Use search_memories on demand; never list all memories at turn start or save transient task details.';
-}
 
 const toView = (row: ChatMemory): ChatMemoryView => ({
   id: row.id,

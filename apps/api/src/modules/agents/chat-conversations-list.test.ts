@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Request } from 'express';
 import { CHAT_AGENT_ID, type ChatConversation } from '@worklite/contracts';
-import { agentExecutions, chatSubmissions, createDb, externalChats, initializeDatabase, wechatEvents, type Database } from '@worklite/db';
+import { agentExecutions, chatConversationSessions, chatSubmissions, createDb, externalChats, initializeDatabase, wechatEvents, workspaces, type Database } from '@worklite/db';
 import type { WorkspaceService } from '../teams/teams.service';
 import type { WorkspaceResourcesService } from '../teams/team-resources.service';
 import type { AgentExecutionsService } from './agent-executions.service';
@@ -96,7 +96,21 @@ describe('ChatConversationsService.list paging', () => {
     expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['aex_004', 'AEX-005']));
     expect(items.map((item) => item.id)).not.toEqual(expect.arrayContaining(['oc_waiting', 'wechat:waiting']));
     await expect(service.get(request, 'oc_bound')).rejects.toThrow('not found');
-    await expect(service.recordPage(request, 'wechat:bound', 'receipts')).rejects.toThrow('not found');
+    await expect(service.records(request, 'wechat:bound')).rejects.toThrow('not found');
+  });
+
+  it('reads conversation state only from its own workspace and defaults legacy rows to active', async () => {
+    seed();
+    db.insert(workspaces).values({ id: 'other', slug: 'other', name: 'Other' }).run();
+    db.insert(chatConversationSessions).values([
+      { id: 'aex-138', workspaceId: WORKSPACE_ID, state: 'terminated' },
+      { id: 'Aex_139', workspaceId: 'other', state: 'terminated' },
+    ]).run();
+
+    const { items } = await service.list(request, {});
+    expect(items.find((item) => item.id === 'aex-138')?.state).toBe('terminated');
+    expect(items.find((item) => item.id === 'Aex_139')?.state).toBe('active');
+    expect(items.find((item) => item.id === 'AEX-137')?.state).toBe('active');
   });
 
   it('searches persisted content without searching unbound channel inboxes', async () => {

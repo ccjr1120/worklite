@@ -5,7 +5,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { agentExecutions, agentPendingActions, agents, auditLogs, chatSubmissions, externalChats, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { chatConversationSessions, agentExecutions, agentPendingActions, agents, auditLogs, chatSubmissions, externalChats, createDb, initializeDatabase, type Database } from '@worklite/db';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
 import { formatWechatReply } from '../connections/wechat/wechat-reply-format';
 import { ChatAttachmentsService } from './chat-attachments.service';
@@ -49,25 +49,28 @@ describe('Agent authorization delivery and browser entry', () => {
   it('uses the real official login browser instead of generating a custom login page', async () => {
     const result = await service.save('workspace_personal', 'execution', 'call', { ...pending(), type: 'wechat_login' });
     expect(result.scanUrl).toBe('https://mp.weixin.qq.com/');
-    expect(result.markdown).toContain('已在本机打开公众号官方登录浏览器');
+    expect(result.markdown).toContain(`已在本机打开公众号官方登录浏览器：\n\n${result.scanUrl}\n\n`);
     expect(result.markdown).not.toContain('/scan/');
     hasSession.mockReturnValue(false);
     const expired = await service.share('workspace_personal', 'apa_action');
     expect(expired.qrImage).toBeNull();
+    expect(expired.markdown).toContain(`公众号官方登录入口：\n\n${expired.scanUrl}\n\n`);
     expect(expired.markdown).toContain('重新发起登录');
     expect(expired.scanUrl).toBe('https://mp.weixin.qq.com/');
   });
 
-  it('queues the QR immediately to the task’s originating WeChat conversation without waiting for its model', async () => {
+  it('keeps a background authorization on its task even when its conversation is bound to WeChat', async () => {
     db.insert(agentExecutions).values({ id: 'conversation', workspaceId: 'workspace_personal', agentId: 'agent_chat', status: 'running' }).run();
     db.insert(externalChats).values({ id: 'wechat:origin', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'origin', userId: 'user', executionId: 'conversation' }).run();
+    db.insert(chatConversationSessions).values({ id: 'conversation', workspaceId: 'workspace_personal', instanceId: 'wechat' }).run();
     db.insert(externalChats).values({ id: 'wechat:other', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'other', userId: 'other', executionId: 'other-conversation' }).run();
     db.insert(auditLogs).values({ id: 'dispatch', workspaceId: 'workspace_personal', action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'conversation' } }).run();
     const result = await service.save('workspace_personal', 'execution', 'call', pending());
-    expect(result.channelDelivery).toBe('queued');
-    expect(db.select().from(chatSubmissions).all()).toMatchObject([{ chatId: 'wechat:origin', reference: { authorizationNotice: { actionId: 'apa_action', markdown: result.markdown, scanUrl: result.scanUrl } } }]);
+    expect(result.channelDelivery).toBeNull();
+    expect(result.markdown).toContain(result.scanUrl);
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
     await service.save('workspace_personal', 'execution', 'call', { ...pending(), expiresAt: new Date(result.expiresAt!) });
-    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+    expect(db.select().from(chatSubmissions).all()).toEqual([]);
   });
 
   it('hands the Agent the exact PNG as a native-image attachment plus a working LAN page', async () => {
@@ -75,6 +78,7 @@ describe('Agent authorization delivery and browser entry', () => {
     expect(result.status).toBe('pending');
     expect(result.qrCode).toBe(pending().qrCode);
     expect(await readFile(attachments.open('workspace_personal', result.qrImage!.id).path)).toEqual(png);
+    expect(result.markdown.split('\n').at(-1)).toBe(result.scanUrl);
     const parts = formatWechatReply(result.markdown);
     expect(parts).toContainEqual(expect.objectContaining({ kind: 'attachment', id: result.qrImage!.id }));
     expect(parts).toContainEqual(expect.objectContaining({ kind: 'text', text: expect.stringContaining(result.scanUrl) }));

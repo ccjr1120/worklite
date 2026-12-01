@@ -4,32 +4,27 @@ Each module file owns its script bodies, tool descriptions, input schemas and ru
 
 | Module | Package |
 | --- | --- |
-| Agent configuration, execution and authorization | `worklite-agents` |
+| Agent configuration, execution control and authorization | `worklite-agents` |
 | Local file/image artifacts | `worklite-artifacts` |
-| Workspace snapshot and bounded platform reads | `worklite-workspace` |
+| Workspace snapshot, bounded platform reads and failure/usage rules | `worklite-workspace` |
 | Shared Skills | `worklite-skills` |
 | MCP configuration | `worklite-mcp-servers` |
 | Model providers | `worklite-providers` |
 | Chat configuration, conversations and delivery | `worklite-chat` |
 | Local projects and aliases | `worklite-projects` |
-| Historical project tasks | `worklite-tasks` |
-| Gateway usage, logs and recovery | `worklite-diagnostics` |
 | WeChat drafts and illustrations | `worklite-publishing` |
 | Upgrades | `worklite-deployment` |
 | Appearance and navigation | `worklite-settings` |
 | Durable memories | `worklite-memory` |
-| Host command runtime and legacy page reader | `worklite-terminal` |
 
-`moduleFiles` generates `SKILL.md`, `scripts/tools.json` and `references/chat-rules/<topic>.md`. Rules retain their existing topic keys and source registry (`../chat-rules.ts`). Each package contains its own `scripts/lib.mjs`, so captured script execution does not depend on another installed package. Runtime entries remain non-script manifest keys; `inspect_agents` and `run_agent` remain native runtime handlers reached through `agent_skill`.
+`moduleFiles` generates `SKILL.md`, `scripts/tools.json` and `references/chat-rules/<topic>.md`. Rules retain their existing topic keys and source registry (`../chat-rules.ts`). Each package contains its own `scripts/lib.mjs`, so captured script execution does not depend on another installed package. Runtime entries remain non-script manifest keys; `inspect_agents` and `run_bg_task` remain native runtime handlers.
 
 ## Installation and loading
 
 `scripts/upgrade-runner.mjs` builds and starts the API; it does not directly write the Skills. API workspace reconciliation (`WorkspaceResourcesService.syncLocalSkills` → `ensurePlatformSkillPackage`) writes/updates the packages under `WORKLITE_PLATFORM_SKILLS_DIR`, defaulting to `~/.worklite/skills`. Resource reads and Agent execution acceptance trigger reconciliation. Do not hand-edit this generated directory.
 
-The scanner already supports multiple packages in both the user and platform roots. Reconciliation preserves the protected platform copies even if user-root packages have the same names. Chat automatically captures all protected module packages by value, reads each package's tool manifest and combines their rule references. `agent_skill` and `discover_tools` keep their existing schemas, operation names, discovery groups and results. Rules stay lazy; module instructions are not eagerly injected into the system prompt. Protected modules remain outside the user-selectable shared Skills list.
+The scanner already supports multiple packages in both the user and platform roots. Reconciliation preserves the protected platform copies even if user-root packages have the same names. Chat automatically captures all protected module packages by value, reads each package's tool manifest and combines their rule references. Chat lists platform modules and ungrouped tools in the `load_tool` definition. Opening a module adds its operations to the directory. An exact operation name loads that tool directly. Loaded tools and their parameter schemas stay available across model steps and later user turns in the same conversation. Use `read_skill` with an exact assigned workspace Skill ID to read its instructions. Protected modules remain outside the user-selectable shared Skills list.
 
-## Compatibility
+## Regression checks
 
-Modules are installed before the old `worklite-platform` directory is replaced with an inert `SKILL.md` marker. The marker preserves existing ID aliases without retaining aggregate scripts or manifests. Immutable historical snapshots, including `sk_worklite_platform`, continue using their captured files. Missing roots preserve cached packages; deletion audit markers are respected. `platformSkillPackageFiles()` remains an in-memory compatibility export for existing consumers and regression fixtures; installation uses `platformSkillPackages()` exclusively.
-
-The regression suite checks original tool-contract and script-content hashes, unique ownership, all rule paths, migration/idempotence, protected-root collisions, automatic capture, mixed-module discovery, Agent operation execution and the legacy snapshot path. When intentionally changing a contract, update the compatibility hash with the reviewed change.
+The regression suite checks original tool-contract and script-content hashes, unique ownership, all rule paths, idempotence, protected-root collisions, automatic capture, mixed-module discovery and Agent operation execution. When intentionally changing a contract, update the hash with the reviewed change.

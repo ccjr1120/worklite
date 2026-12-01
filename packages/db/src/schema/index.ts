@@ -1,4 +1,4 @@
-import type { ChatAgentMessage, ModelParameters } from '@worklite/contracts';
+import type { AgentEngine, AgentRuntimeConfiguration, ChatAgentMessage, ModelParameters } from '@worklite/contracts';
 import { packedJson, packedText, packedEventJson } from '../packed-json';
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -35,9 +35,7 @@ export type StoredChatTarget =
   | { kind: 'coder'; coderId: string; projectDirectory: string; role?: string }
   | { kind: 'workflow'; workflowId: string };
 export type StoredChatTaskReference =
-  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; dispatchNotice?: string; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
-  | { kind: 'coder'; coderId: string; runId: string }
-  | { kind: 'workflow'; runId: string; workflowVersionId: string }
+  | { kind: 'conversation'; executionId: string; afterMessageId: string | null; afterSequence: number; untilMessageId?: string | null; completionStatus?: string; completionError?: string | null; deliverAfter?: string; agentMessageSeq?: number; agentMessageId?: string; taskProgress?: { taskId: string; turnId: string | null; text: string }; authorizationNotice?: { actionId: string; markdown: string; scanUrl: string; expiresAt: string | null } }
   | { kind: 'upgrade'; jobId: string };
 
 // Channel-neutral external chat bindings. `channel + externalId` identifies
@@ -80,9 +78,7 @@ export const wechatEvents = sqliteTable('wechat_events', {
   createdAt: timestamp('created_at'),
 }, (table) => [index('wechat_events_chat_idx').on(table.chatId), index('wechat_events_chat_created_idx').on(table.chatId, table.createdAt), index('wechat_events_chat_event_idx').on(table.chatId, table.id)]);
 
-export type StoredAgentRuntimeConfiguration =
-  | { kind: 'native' }
-  | { kind: 'claude' | 'codex'; projectDirectory: string; approvalPolicy?: 'auto' | 'ask' };
+export type StoredAgentRuntimeConfiguration = AgentRuntimeConfiguration;
 
 export type StoredAgentCollaboration = {
   subAgentIds: string[];
@@ -99,11 +95,6 @@ export type StoredAgentCollaboration = {
 };
 
 // Migration marker only. Agent definitions live in the filesystem; rows below are a runtime index.
-export const agentFileCatalogMigrations = sqliteTable('agent_file_catalog_migrations', {
-  workspaceId: text('workspace_id').primaryKey().references(() => workspaces.id, { onDelete: 'cascade' }),
-  root: text('root').notNull(),
-  migratedAt: timestamp('migrated_at'),
-});
 
 export const agents = sqliteTable('agents', {
   modelParameters: text('model_parameters', { mode: 'json' }).$type<ModelParameters>(),
@@ -240,7 +231,7 @@ export const workflowEditRevisions = sqliteTable('workflow_edit_revisions', {
   workflowId: text('workflow_id').notNull().references(() => workflows.id, { onDelete: 'cascade' }),
   draftId: text('draft_id').notNull().references(() => workflowDrafts.id, { onDelete: 'cascade' }),
   parentRevisionId: text('parent_revision_id'),
-  source: text('source').$type<'manual' | 'assistant' | 'migration'>().notNull(),
+  source: text('source').$type<'manual' | 'assistant' | 'system'>().notNull(),
   sourceInstruction: text('source_instruction'),
   operations: text('operations', { mode: 'json' }).$type<StoredWorkflowEditOperation[]>().notNull().default([]),
   snapshot: text('snapshot', { mode: 'json' }).$type<StoredWorkflowDefinition>().notNull(),
@@ -384,15 +375,9 @@ export const skillFiles = sqliteTable('skill_files', {
 
 // Old published Workflow versions keep their original Skill ids. This table
 // resolves those immutable references after their Skills move into local roots.
-export const skillIdAliases = sqliteTable('skill_id_aliases', {
-  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  oldSkillId: text('old_skill_id').notNull(),
-  currentSkillId: text('current_skill_id').notNull(),
-  skillName: text('skill_name').notNull(),
-}, (table) => [primaryKey({ columns: [table.workspaceId, table.oldSkillId] })]);
 
 export type StoredAgentModelMessage =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; displayMessageId?: string; steering?: true; localChatClient?: boolean }
   | { role: 'assistant'; content: Array<{ type: 'text'; text: string } | { type: 'reasoning'; text: string; providerOptions?: Record<string, Record<string, unknown>> } | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }> }
   | { role: 'tool'; content: Array<{ type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'text' | 'error-text'; value: string } }> };
 
@@ -402,10 +387,8 @@ export type StoredAgentDisplayMessage = {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  replyDurationMs?: number;
   progressReport?: import('@worklite/contracts').ChatProgressReport;
-  // A summary divider marks where a /summarize compressed the model context; its content
-  // retains the generated summary so a later summarize can build on it.
-  kind?: 'summary_divider';
   /** The model's visible reasoning for the step that produced this assistant message. */
   reasoning?: string;
 };
@@ -417,42 +400,45 @@ export type StoredAgentPlanStep = {
 
 export type StoredAgentPendingQuestion = {
   chatMessageExecutionId?: string;
-  ownerExecutionId?: string;
   runtimeInteractionId?: string;
-  action?: 'new_conversation' | 'confirm_execution';
   id: string;
   question: string;
   options: string[];
   createdAt: string;
-  projectTaskId?: string;
-  shellCallId?: string;
   recovery?: { operationKey: string; commandExecutionId?: string };
 };
 
 export type StoredWorkliteScriptResult =
   | { type: 'resource'; resourceType: 'provider' | 'skill' | 'mcp-server' | 'workflow'; id: string; route: string }
-  | { type: 'navigation'; target: 'home' | 'chat' | 'skills' | 'mcp-servers' | 'model-providers' | 'logs' | 'agents' | 'settings-appearance' | 'settings-usage' | 'settings-audit-log' | `/agents/${string}`; route: string }
+  | { type: 'navigation'; target: 'chat' | 'skills' | 'mcp-servers' | 'model-providers' | 'logs' | 'agents' | 'settings-appearance' | 'settings-usage' | 'settings-audit-log' | `/agents/${string}`; route: string }
   | { type: 'dispatch'; submissionId: string; route: string }
   | { type: 'settings'; appearance: 'system' | 'light' | 'dark' }
   | { type: 'snapshot' };
 
 export type StoredProjectExecutor = 'codex' | 'claude';
 
+export type StoredAgentModelSelection = {
+  providerId: string | null;
+  model: string;
+  modelParameters?: ModelParameters;
+  publicModels?: string[];
+  modelParametersByModel?: Record<string, ModelParameters>;
+};
+
 export type StoredChatCapabilities = {
   revision: number;
+  modelSelection?: StoredAgentModelSelection;
   agent: { id: string; providerId: string | null; model: string; modelParameters?: ModelParameters; systemPrompt: string; runtime?: StoredAgentRuntimeConfiguration; collaboration?: StoredAgentCollaboration | null };
   skills: Array<{ id: string; name: string; instructions: string; files: Array<{ path: string; content: string }> }>;
   mcpServers: Array<{ id: string; name: string; endpoint: string; authSecret: string | null; allowedTools: string[] }>;
 };
 
+// The legacy runtime SQL column remains for compatibility; Chat has no runtime setting.
 export const chatConfigurations = sqliteTable('chat_bot_configurations', {
-  runtime: text('runtime', { mode: 'json' }).$type<StoredAgentRuntimeConfiguration>().notNull().default({ kind: 'native' }),
   modelParameters: text('model_parameters', { mode: 'json' }).$type<ModelParameters>(),
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
   revision: integer('revision').notNull(),
   extensionPrompt: text('extension_prompt').notNull().default(''),
-  // Custom /summarize prompt; an empty string falls back to the built-in default at summarize time.
-  summarizePrompt: text('summarize_prompt').notNull().default(''),
   // macOS host notification for a settled Chat conversation turn. An empty sound name delivers silently;
   // both are ignored on every non-darwin host.
   turnNotificationsEnabled: integer('turn_notifications_enabled', { mode: 'boolean' }).notNull().default(true),
@@ -476,15 +462,6 @@ export const chatMemories = sqliteTable('chat_memories', {
   createdAt: timestamp('created_at'),
   updatedAt: timestamp('updated_at'),
 }, (table) => [index('chat_memories_workspace_updated_idx').on(table.workspaceId, table.updatedAt)]);
-
-export type StoredChatExecutionAuthorization = {
-  id: string;
-  questionId: string;
-  proposal: string;
-  status: 'pending' | 'approved' | 'declined';
-  approvedAt: string | null;
-  createdAt: string;
-};
 
 // Running token totals of a native execution's own model requests, accumulated per step.
 // costUsd stays null until every counted request had a known price.
@@ -522,12 +499,21 @@ export const agentExecutions = sqliteTable('agent_executions', {
   definitionSnapshot: packedJson<StoredAgentDefinitionSnapshot[] | null>('definition_snapshot'),
   conversationId: text('conversation_id').references(() => chatConversationSessions.id),
   usage: text('usage', { mode: 'json' }).$type<StoredAgentExecutionUsage>().notNull().default({}),
-  queuedMessages: text('queued_messages', { mode: 'json' }).$type<Array<{ id: string; message: string; mode: 'steering' | 'follow_up'; createdAt: string }>>().notNull().default([]),
+  /** First user message of the active turn; steering stays in the turn, a new turn replaces it. */
+  turnUserMessageId: text('turn_user_message_id'),
+  queuedMessages: text('queued_messages', { mode: 'json' }).$type<Array<{ id: string; message: string; mode: 'steering' | 'follow_up'; createdAt: string; taskNotice?: { taskId: string; questionId?: string }; directResult?: { taskId: string; agentName: string; summary: string }; localChatClient?: true }>>().notNull().default([]),
   projectDirectory: text('project_directory'),
-  executionAuthorization: text('execution_authorization', { mode: 'json' }).$type<StoredChatExecutionAuthorization | null>(),
   capabilitySnapshot: packedJson<StoredChatCapabilities | null>('capability_snapshot'),
-  id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), status: text('status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>().notNull().default('running'), phase: text('phase').$type<'model' | 'skill' | 'recovery'>().notNull().default('model'), errorCode: text('error_code').$type<'provider' | 'provider_request' | 'invalid_request' | 'invalid_tool_request' | 'incomplete_tool_request' | 'missing_tool_results' | 'too_many_tool_calls' | 'skill' | 'mcp' | 'restarted' | 'internal'>(), modelMessages: text('model_messages', { mode: 'json' }).$type<StoredAgentModelMessage[]>().notNull().default([]), displayMessages: text('display_messages', { mode: 'json' }).$type<StoredAgentDisplayMessage[]>().notNull().default([]), plan: text('plan', { mode: 'json' }).$type<StoredAgentPlanStep[]>().notNull().default([]), pendingQuestion: text('pending_question', { mode: 'json' }).$type<StoredAgentPendingQuestion | null>(), contextDropped: integer('context_dropped').notNull().default(0), error: text('error'), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
+  id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), status: text('status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>().notNull().default('running'), phase: text('phase').$type<'model' | 'skill' | 'recovery'>().notNull().default('model'), errorCode: text('error_code').$type<'provider' | 'provider_request' | 'invalid_request' | 'invalid_tool_request' | 'incomplete_tool_request' | 'missing_tool_results' | 'too_many_tool_calls' | 'skill' | 'mcp' | 'restarted' | 'internal'>(), modelMessages: text('model_messages', { mode: 'json' }).$type<StoredAgentModelMessage[]>().notNull().default([]), displayMessages: text('display_messages', { mode: 'json' }).$type<StoredAgentDisplayMessage[]>().notNull().default([]), pendingQuestion: text('pending_question', { mode: 'json' }).$type<StoredAgentPendingQuestion | null>(), contextDropped: integer('context_dropped').notNull().default(0), error: text('error'), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
 }, (table) => [index('agent_executions_conversation_idx').on(table.conversationId), index('agent_executions_workspace_agent_updated_idx').on(table.workspaceId, table.agentId, table.updatedAt)]);
+
+/** Latest progress reported by a dispatched Agent execution. */
+export const chatTaskProgress = sqliteTable('chat_task_progress', {
+  executionId: text('execution_id').primaryKey().references(() => agentExecutions.id, { onDelete: 'cascade' }),
+  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  items: text('items', { mode: 'json' }).$type<import('@worklite/contracts').ChatProgressReport['items']>().notNull(),
+  updatedAt: timestamp('updated_at'),
+});
 
 export const agentExecutionEvents = sqliteTable('agent_execution_events', {
   executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),
@@ -548,15 +534,13 @@ export const agentSubSessions = sqliteTable('agent_sub_sessions', {
   updatedAt: timestamp('updated_at'),
 }, (table) => [index('agent_sub_sessions_workspace_updated_idx').on(table.workspaceId, table.updatedAt)]);
 
-export type StoredChatShellCall = {
-  command: string;
-  state: 'awaiting_confirmation' | 'authorized' | 'reserved' | 'uncertain' | 'settled';
-  authorizationId?: string;
-  approvedAt?: string;
+export type AgentDispatchReceipt = {
+  executionId: string; backgroundTaskId: string; runId: string; agentId: string; agentName: string;
+  status: 'running'; background: true; continued?: true; scheduleId?: string;
 };
 
 export const agentToolCalls = sqliteTable('agent_tool_calls', {
-  shell: text('shell', { mode: 'json' }).$type<StoredChatShellCall | null>(),
+  dispatchReceipt: text('dispatch_receipt', { mode: 'json' }).$type<AgentDispatchReceipt>(),
   id: text('id').primaryKey(), executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), toolCallId: text('tool_call_id').notNull(), toolName: text('tool_name').$type<'skill_script' | 'builtin' | 'mcp'>().notNull(), workingDirectory: text('working_directory').notNull(), skillId: text('skill_id'), skillName: text('skill_name'), scriptPath: text('script_path'), mcpServerId: text('mcp_server_id'), mcpToolName: text('mcp_tool_name'), arguments: text('arguments', { mode: 'json' }).$type<string[]>().notNull().default([]), input: text('input', { mode: 'json' }).$type<unknown>(), packageFiles: packedJson<Array<{ path: string; content: string }>>('package_files').notNull().default([]), commandExecutionId: text('command_execution_id').references(() => commandExecutions.id, { onDelete: 'set null' }), status: text('status').$type<'running' | 'completed' | 'failed' | 'cancelled'>().notNull().default('running'), output: packedText('output').notNull().default(''), result: text('result', { mode: 'json' }).$type<StoredWorkliteScriptResult>(), exitCode: integer('exit_code'), resultAppended: integer('result_appended', { mode: 'boolean' }).notNull().default(false), createdAt: timestamp('created_at'), finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
 }, (table) => [index('agent_tool_calls_execution_idx').on(table.executionId)]);
 
@@ -567,104 +551,28 @@ export const agentToolCalls = sqliteTable('agent_tool_calls', {
 // the task parameter, the Chat configuration's declared default for that executor, or the executor's own
 // local default.
 export type StoredProjectExecutorModelSource = 'task' | 'configuration' | 'executor';
+export type AntigravityLaunch = { executor: 'antigravity'; commandArguments: string[]; model: string | null };
+export type StoredAgentEngineLaunch = StoredProjectExecutorLaunch | AntigravityLaunch;
+
 export type StoredProjectExecutorLaunch =
   | { executor: 'codex'; commandArguments: string[]; model: string | null; configDirectory?: string; modelSource?: StoredProjectExecutorModelSource }
   | { executor: 'claude'; commandArguments: string[]; baseUrl: string; model: string | null; modelSource?: StoredProjectExecutorModelSource };
-
-export type StoredChatProjectTaskSnapshot = {
-  launch?: StoredProjectExecutorLaunch;
-  projectInstructions: Array<{ path: string; content: string }>;
-  capabilities: StoredChatCapabilities;
-  readOnly?: boolean;
-  // Chat attachment images the user sent with the request that dispatched this task. Only the
-  // reference is captured; the bytes stay in the attachment store and are materialized for the
-  // executor at each round, so an expired attachment degrades to running without that image.
-  inboundImages?: Array<{ attachmentId: string; description: string }>;
-  redeployAfterSuccess?: boolean;
-  redeployAuthorization?: { userMessageId: string };
-};
-
-// A user-submitted mid-task steer instruction. Codex may deliver it to the live turn through
-// turn/steer; Claude Code has no native mid-turn input, so its instructions queue here and are
-// handed to the task's next run as part of the goal, carrying the prior run's evidence.
-export type StoredProjectTaskSteerInstruction = {
-  id: string;
-  // Submission order within the task (1-based) and who wrote it. Absent on rows written before
-  // these fields existed; readers must tolerate that.
-  seq?: number;
-  source?: 'user';
-  text: string;
-  createdAt: string;
-  // 'delivered': Codex accepted it into the live turn through turn/steer; counts as applied.
-  // 'queued': waiting for the task's next round boundary (Claude Code, or a Codex turn that could not accept it).
-  // 'consumed': a queued instruction the next round has picked up and injected into its input.
-  status: 'delivered' | 'queued' | 'consumed';
-  // When and in which 1-based round of the task it was applied (delivered or consumed). Set once,
-  // together with the status change; an instruction with consumedAt is never injected again.
-  consumedAt?: string;
-  consumedTurn?: number;
-};
-
-// Table names keep their original codex prefix as persisted identifiers.
-export const chatProjectTasks = sqliteTable('chat_codex_tasks', {
-  id: text('id').primaryKey().references(() => agentToolCalls.id, { onDelete: 'cascade' }),
-  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  executionId: text('execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),
-  goal: text('goal').notNull(), projectDirectory: text('project_directory').notNull(), model: text('model').notNull(),
-  snapshot: packedJson<StoredChatProjectTaskSnapshot>('snapshot').notNull(),
-  status: text('status').$type<'running' | 'waiting_for_input' | 'waiting_for_recovery' | 'succeeded' | 'failed' | 'cancelled'>().notNull(),
-  answers: text('answers', { mode: 'json' }).$type<Array<{ question: string; answer: string }>>().notNull().default([]),
-  pendingQuestion: text('pending_question', { mode: 'json' }).$type<StoredAgentPendingQuestion | null>(),
-  activities: text('activities', { mode: 'json' }).$type<Array<Record<string, unknown>>>().notNull().default([]),
-  // Mid-run steer instructions the user submitted while this task was active, in submission order.
-  // A delivered or superseded entry is historical evidence; a queued entry is consumed by the next run.
-  steerQueue: text('steer_queue', { mode: 'json' }).$type<StoredProjectTaskSteerInstruction[]>().notNull().default([]),
-  result: text('result').notNull().default(''), error: text('error'),
-  // Set once the conversation has reported this background task's outcome or question.
-  reportedAt: integer('reported_at', { mode: 'timestamp_ms' }),
-  // Historical WorkLite-managed worktree evidence. New Chat project tasks let the executor
-  // choose per-project Git operations and leave these fields empty.
-  worktreePath: text('worktree_path'),
-  worktreeBranch: text('worktree_branch'),
-  baseBranch: text('base_branch'),
-  baseCommit: text('base_commit'),
-  mergeStatus: text('merge_status').$type<'not_attempted' | 'merging' | 'merged' | 'merged_cleanup_pending' | 'conflict' | 'skipped_not_git' | 'skipped_read_only'>().notNull().default('not_attempted'),
-  mergeError: text('merge_error'),
-  createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
-}, (table) => [index('chat_codex_tasks_execution_idx').on(table.executionId)]);
-
-// One-shot cross-conversation subscriptions to a project task's settlement report.
-export const chatProjectTaskSubscriptions = sqliteTable('chat_project_task_subscriptions', {
-  id: text('id').primaryKey(),
-  workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  taskId: text('task_id').notNull().references(() => chatProjectTasks.id, { onDelete: 'cascade' }),
-  subscriberExecutionId: text('subscriber_execution_id').notNull().references(() => agentExecutions.id, { onDelete: 'cascade' }),
-  createdAt: timestamp('created_at'),
-}, (table) => [uniqueIndex('chat_project_task_subscriptions_unique').on(table.taskId, table.subscriberExecutionId)]);
-
-// Operation journal of tasks recorded before executors used native tools; retained as read-only evidence.
-export const chatProjectOperations = sqliteTable('chat_codex_operations', {
-  key: text('key').primaryKey(), taskId: text('task_id').notNull().references(() => chatProjectTasks.id, { onDelete: 'cascade' }),
-  taskKey: text('task_key').notNull(), operationKey: text('operation_key').notNull(), toolName: text('tool_name').notNull(),
-  inputFingerprint: text('input_fingerprint').notNull(),
-  status: text('status').$type<'reserved' | 'completed' | 'uncertain' | 'failed'>().notNull(),
-  commandId: text('command_id').references(() => commandExecutions.id, { onDelete: 'set null' }),
-  result: text('result', { mode: 'json' }).$type<unknown>(), failureReason: text('failure_reason'),
-  createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
-}, (table) => [index('chat_codex_operations_task_idx').on(table.taskId)]);
 
 // Image files referenced from Chat messages and task results; bytes live under <data>/chat-attachments/<id>.
 // Conversation and task references are provenance only, so expiry rather than cascade owns removal.
 export const chatAttachments = sqliteTable('chat_attachments', {
   id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
   fileName: text('file_name').notNull(), mimeType: text('mime_type').notNull(), size: integer('size').notNull(),
-  conversationId: text('conversation_id'), projectTaskId: text('project_task_id'),
+  conversationId: text('conversation_id'),
   createdAt: timestamp('created_at'), expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => [index('chat_attachments_expires_idx').on(table.expiresAt)]);
 
 export const scheduledAgentTasks = sqliteTable('scheduled_agent_tasks', {
+  conversationId: text('conversation_id').references(() => chatConversationSessions.id, { onDelete: 'cascade' }),
+  projectDirectory: text('project_directory'),
+  onCompletion: text('on_completion').$type<'deliver' | 'follow_up' | 'silent'>().notNull().default('follow_up'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
-  id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), label: text('label').notNull(), prompt: text('prompt').notNull(), intervalSeconds: integer('interval_seconds').notNull(), nextRunAt: timestamp('next_run_at'), activeExecutionId: text('active_execution_id'), lastRunAt: timestamp('last_run_at'), lastStatus: text('last_status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>(), unread: integer('unread', { mode: 'boolean' }).notNull().default(false), running: integer('running', { mode: 'boolean' }).notNull().default(false), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
+  id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), agentId: text('agent_id').notNull().references(() => agents.id, { onDelete: 'cascade' }), label: text('label').notNull(), prompt: text('prompt').notNull(), intervalSeconds: integer('interval_seconds').notNull(), scheduleCron: text('schedule_cron'), scheduleTimezone: text('schedule_timezone'), nextRunAt: timestamp('next_run_at'), activeExecutionId: text('active_execution_id'), lastRunAt: timestamp('last_run_at'), lastStatus: text('last_status').$type<'running' | 'waiting_for_input' | 'completed' | 'failed' | 'cancelled'>(), unread: integer('unread', { mode: 'boolean' }).notNull().default(false), running: integer('running', { mode: 'boolean' }).notNull().default(false), createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
 }, (table) => [index('scheduled_agent_tasks_workspace_next_run_idx').on(table.workspaceId, table.nextRunAt)]);
 
 export const mcpServers = sqliteTable('mcp_servers', {
@@ -739,7 +647,6 @@ export type StoredAgentTeamVersionSnapshot = {
   processId: string;
   processVersion: string;
   projectExecutorLaunches: Record<string, StoredProjectExecutorLaunch>;
-  orchestrationVersion: 12;
   coderName: string;
   workingPractice?: string;
   projectGitPolicy?: string;
@@ -1000,9 +907,6 @@ export const coderOperations = sqliteTable('coder_operations', {
   unique().on(table.runId, table.taskKey, table.operationKey),
 ]);
 
-export const modelProviders = sqliteTable('model_providers', {
-  id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), name: text('name').notNull(), baseURL: text('base_url'), protocol: text('protocol').$type<'openai/chat' | 'openai/responses' | 'codex/responses' | 'anthropic/messages'>().notNull().default('openai/chat'), status: text('status').$type<'connected' | 'unconfigured' | 'invalid'>().notNull().default('unconfigured'), maskedKey: text('masked_key').notNull().default(''), models: text('models', { mode: 'json' }).$type<string[]>().notNull().default([]), apiKey: text('api_key'), headers: text('headers'), updatedAt: timestamp('updated_at'),
-});
 
 export const artifacts = sqliteTable('artifacts', {
   id: text('id').primaryKey(), workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }), workflowId: text('workflow_id').references(() => workflows.id, { onDelete: 'set null' }), runId: text('run_id').references(() => workflowRuns.id, { onDelete: 'set null' }), name: text('name').notNull(), format: text('format').$type<'json' | 'text' | 'markdown' | 'image' | 'unsupported'>().notNull(), size: text('size').notNull().default('0 B'), content: text('content').notNull().default(''), objectKey: text('object_key'), mimeType: text('mime_type'), width: integer('width'), height: integer('height'), sizeBytes: integer('size_bytes'), imageKey: text('image_key'), imagePosition: integer('image_position'), placement: text('placement').$type<'inline' | 'asset'>(), createdAt: timestamp('created_at'), supersededByNodeRunId: text('superseded_by_node_run_id'), supersededAt: integer('superseded_at', { mode: 'timestamp_ms' }),
@@ -1053,7 +957,6 @@ export type AgentSubSession = typeof agentSubSessions.$inferSelect;
 export type AgentToolCall = typeof agentToolCalls.$inferSelect;
 export type ScheduledAgentTask = typeof scheduledAgentTasks.$inferSelect;
 export type McpServer = typeof mcpServers.$inferSelect;
-export type ModelProvider = typeof modelProviders.$inferSelect;
 export type AgentTeam = typeof coders.$inferSelect;
 export type AgentTeamGroup = typeof coderGroups.$inferSelect;
 export type AgentTeamRepository = typeof coderRepositories.$inferSelect;
@@ -1076,9 +979,9 @@ export type ChatMemory = typeof chatMemories.$inferSelect;
 export const agentRuntimeSessions = sqliteTable('agent_runtime_sessions', {
   id: text('id').primaryKey().references(() => agentExecutions.id, { onDelete: 'cascade' }),
   workspaceId: text('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  runtime: text('runtime').$type<'claude' | 'codex'>().notNull(),
+  runtime: text('runtime').$type<AgentEngine>().notNull(),
   externalSessionId: text('external_session_id'),
-  launch: text('launch', { mode: 'json' }).$type<StoredProjectExecutorLaunch>().notNull(),
+  launch: text('launch', { mode: 'json' }).$type<StoredAgentEngineLaunch>().notNull(),
   resourceDirectory: text('resource_directory').notNull(),
   status: text('status').$type<'idle' | 'running' | 'interrupted' | 'closed'>().notNull().default('idle'),
   createdAt: timestamp('created_at'), updatedAt: timestamp('updated_at'),
@@ -1104,7 +1007,7 @@ export const agentRuntimeInteractions = sqliteTable('agent_runtime_interactions'
 export type StoredAgentRuntimeEvent =
   | { kind: 'text_delta'; delta: string }
   | { kind: 'message_stream'; messageId: string }
-  | { kind: 'activity'; phase: string; itemId?: string; itemType?: string; summary?: string; text?: string; status?: 'running' | 'completed' | 'failed'; usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null } }
+  | { kind: 'activity'; phase: string; itemId?: string; itemType?: string; summary?: string; text?: string; input?: string; output?: string; status?: 'running' | 'completed' | 'failed'; usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null } }
   | { kind: 'question'; interactionId: string }
   | { kind: 'settled'; status: string };
 

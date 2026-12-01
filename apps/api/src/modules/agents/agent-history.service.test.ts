@@ -1,3 +1,4 @@
+import { PENDING_TOOL_RESULT } from '@worklite/model-gateway';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentCapabilityResults, agentExecutions, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agents, agentToolCalls, artifacts, auditLogs, createDb, initializeDatabase, type Database } from '@worklite/db';
@@ -5,7 +6,7 @@ import type { AgentRunView } from '@worklite/contracts';
 import type { Request } from 'express';
 import type { WorkspaceService } from '../teams/teams.service';
 import { AgentHistoryService } from './agent-history.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 
 let db: Database;
 let service: AgentHistoryService;
@@ -24,6 +25,68 @@ beforeEach(async () => {
 afterEach(() => db.$client.close());
 
 describe('Agent history', () => {
+  it('orders native messages, reasoning and tools while excluding user messages', async () => {
+    db.update(agentExecutions).set({ displayMessages: [
+      { id: 'question', role: 'user', content: 'User instruction', createdAt: '2026-11-01T00:00:00Z' },
+      { id: 'step', role: 'assistant', content: 'Inspecting the component', reasoning: 'Check the data source', createdAt: '2026-11-01T00:00:01Z' },
+      { id: 'result', role: 'assistant', content: 'Verified', createdAt: '2026-11-01T00:00:03Z' },
+    ] }).where(eq(agentExecutions.id, 'execution')).run();
+    db.insert(agentToolCalls).values({ id: 'test', executionId: 'execution', workspaceId, agentId: 'lead', toolCallId: 'test', toolName: 'builtin', mcpToolName: 'bash', workingDirectory: '', input: { command: 'pnpm test' }, output: 'Tests passed', status: 'completed', createdAt: new Date('2026-11-01T00:00:02Z') }).run();
+    const { run } = await service.detail(request, 'lead', 'execution');
+    expect(run.activities).toEqual([
+      expect.objectContaining({ kind: 'reasoning', text: 'Check the data source' }),
+      expect.objectContaining({ kind: 'message', text: 'Inspecting the component' }),
+      expect.objectContaining({ kind: 'tool', toolName: 'bash', input: JSON.stringify({ command: 'pnpm test' }, null, 2), output: 'Tests passed' }),
+      expect.objectContaining({ kind: 'message', text: 'Verified' }),
+    ]);
+    expect(JSON.stringify(run.activities)).not.toContain('User instruction');
+  });
+
+  it('shows a pending recovery checkpoint as running, then uses the actual tool outcome', async () => {
+    record('root', 'lead');
+    const root = db.select().from(auditLogs).where(eq(auditLogs.id, 'root')).get()!;
+    db.update(auditLogs).set({ metadata: { ...root.metadata, status: 'running' } }).where(eq(auditLogs.id, 'root')).run();
+    db.insert(auditLogs).values({ id: 'root:state', workspaceId, resource: 'execution', action: 'agent.invocation_state', metadata: { messages: [
+      { role: 'assistant', content: [{ type: 'tool-call', toolName: 'run_sub_agent', toolCallId: 'model-call', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'model-call', output: { type: 'error-text', value: PENDING_TOOL_RESULT } }] },
+    ] } }).run();
+    const activity = async () => (await service.detail(request, 'lead', 'root')).run.activities?.[0];
+    expect(await activity()).toMatchObject({ toolName: 'run_sub_agent', status: 'running' });
+    db.insert(agentToolCalls).values({ id: 'call', workspaceId, executionId: 'execution', agentId: 'lead', toolCallId: 'model-call',
+      mcpToolName: 'run_sub_agent', toolName: 'builtin', workingDirectory: '', input: { __agentRunId: 'root' }, status: 'completed' }).run();
+    expect(await activity()).toMatchObject({ status: 'completed' });
+    db.update(agentToolCalls).set({ status: 'failed' }).where(eq(agentToolCalls.id, 'call')).run();
+    expect(await activity()).toMatchObject({ status: 'failed' });
+  });
+
+  it('reads every saved native invocation step from its own checkpoint', async () => {
+    record('root', 'lead'); record('selected', 'child', 'root');
+    db.insert(auditLogs).values({ id: 'selected:state', workspaceId, resource: 'execution', action: 'agent.invocation_state', metadata: { messages: [
+      { role: 'user', content: 'private user context' },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'Check the data source' }, { type: 'text', text: 'Reading the component' }, { type: 'tool-call', toolCallId: 'read', toolName: 'read_file', input: { path: 'component.tsx' } }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'read', output: { type: 'text', value: 'Source code' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'The component is verified' }] },
+    ] } }).run();
+    const { run } = await service.detail(request, 'child', 'selected');
+    expect(run.activities).toEqual([
+      expect.objectContaining({ kind: 'reasoning', text: 'Check the data source' }),
+      expect.objectContaining({ kind: 'message', text: 'Reading the component' }),
+      expect.objectContaining({ kind: 'tool', toolName: 'read_file', input: JSON.stringify({ path: 'component.tsx' }, null, 2), status: 'completed', output: 'Source code' }),
+      expect.objectContaining({ kind: 'message', text: 'The component is verified' }),
+    ]);
+    expect(JSON.stringify(run.activities)).not.toContain('private user context');
+  });
+
+  it('keeps native child tool evidence scoped to the selected invocation', async () => {
+    record('root', 'lead'); record('selected', 'child', 'root'); record('sibling-run', 'sibling', 'root');
+    for (const id of ['selected', 'sibling-run']) db.insert(agentToolCalls).values({ id, executionId: 'execution', workspaceId, agentId: 'lead', toolCallId: id, toolName: 'builtin', mcpToolName: 'read', workingDirectory: '', input: { __agentRunId: id, path: id }, output: `${id} output`, status: 'completed' }).run();
+    const { run } = await service.detail(request, 'child', 'selected');
+    expect(run.activities).toHaveLength(1);
+    expect(run.activities?.[0]).toMatchObject({ kind: 'tool', output: 'selected output' });
+    expect(JSON.stringify(run.activities)).not.toContain('sibling-run');
+    expect(JSON.stringify(run.activities)).not.toContain('__agentRunId');
+  });
+
   it.each(['codex', 'claude'] as const)('shows %s lead messages and active tools across resumed turns without leaking other executions', async (runtime) => {
     const launch = runtime === 'claude' ? { executor: 'claude' as const, commandArguments: [], baseUrl: 'http://127.0.0.1:23392', model: null } : { executor: 'codex' as const, commandArguments: [], model: null };
     db.insert(agentRuntimeSessions).values({ id: 'execution', workspaceId, runtime, launch, resourceDirectory: '/tmp/session' }).run();
@@ -38,7 +101,7 @@ describe('Agent history', () => {
       { id: 'finished-start', runId: 'current', sequence: 2, data: { kind: 'activity', phase: toolStart, itemId: 'finished-tool', itemType: toolType, summary: 'pnpm build' } },
       { id: 'finished-end', runId: 'current', sequence: 3, data: { kind: 'activity', phase: toolEnd, itemId: 'finished-tool', itemType: toolType, status: 'failed' } },
       { id: 'current-tool', runId: 'current', sequence: 4, data: { kind: 'activity', phase: toolStart, itemId: 'reused-id', itemType: toolType, summary: 'pnpm test' } },
-      { id: 'reasoning', runId: 'current', sequence: 5, data: { kind: 'activity', phase: 'codex.item_completed', itemType: 'reasoning', itemId: 'private', text: 'private reasoning' } },
+      { id: 'reasoning', runId: 'current', sequence: 5, data: { kind: 'activity', phase: 'codex.item_completed', itemType: 'reasoning', itemId: 'private', text: '检查测试覆盖范围' } },
     ]).run();
     db.insert(agentExecutions).values({ id: 'other-execution', workspaceId, agentId: 'sibling' }).run();
     db.insert(agentRuntimeSessions).values({ id: 'other-execution', workspaceId, runtime, launch, resourceDirectory: '/tmp/other' }).run();
@@ -53,16 +116,17 @@ describe('Agent history', () => {
       expect.objectContaining({ kind: 'message', text: '我正在检查测试结果' }),
       expect.objectContaining({ kind: 'tool', summary: 'pnpm build', status: 'failed' }),
       expect.objectContaining({ kind: 'tool', summary: 'pnpm test', status: 'running' }),
+      expect.objectContaining({ kind: 'reasoning', text: '检查测试覆盖范围' }),
     ]);
-    expect(new Set(detail.run.activities!.map((activity) => activity.id)).size).toBe(4);
+    expect(new Set(detail.run.activities!.map((activity) => activity.id)).size).toBe(5);
     expect(detail.invocations[0]).toEqual(detail.run);
-    expect(JSON.stringify(detail)).not.toContain('private reasoning');
+    expect(JSON.stringify(detail)).toContain('检查测试覆盖范围');
     expect(JSON.stringify(detail)).not.toContain('other execution reply');
     expect((await service.list(request, 'lead')).items[0].activities).toBeUndefined();
     db.update(agentExecutions).set({ status: 'cancelled' }).where(eq(agentExecutions.id, 'execution')).run();
     const cancelled = await service.detail(request, 'lead', 'execution');
     expect(cancelled.run.currentActivity).toBeNull();
-    expect(cancelled.run.activities?.at(-1)).toMatchObject({ status: 'interrupted' });
+    expect(cancelled.run.activities?.find((activity) => activity.kind === 'tool' && activity.summary === 'pnpm test')).toMatchObject({ status: 'interrupted' });
   });
 
   it('keeps saved replies available after runtime events expire', async () => {
@@ -86,7 +150,7 @@ describe('Agent history', () => {
     const detail = await service.detail(request, 'lead', 'execution');
     expect(detail.run.usage).toEqual(usage(150, 30, 120));
     expect(detail.gatewayUsage?.status).toBe('unavailable');
-    expect((await service.usage(request, 'execution')).invocations[0].usage?.totalTokens).toBe(180);
+    expect((await service.usage(workspaceId, 'execution')).invocations[0].usage?.totalTokens).toBe(180);
     expect((await service.list(request, 'lead')).items[0].usage?.totalTokens).toBe(180);
   });
 
@@ -94,7 +158,7 @@ describe('Agent history', () => {
     record('root', 'lead'); record('child-run', 'child', 'root'); record('sibling-run', 'sibling', 'root');
     const group = (agentRunId: string, totalTokens: number) => ({ key: agentRunId, agentRunId, agentExecutionId: 'execution', executor: agentRunId === 'root' ? null : 'codex', surface: 'agent', requests: 1, successful: 1, failed: 0, averageLatencyMs: 10, promptTokens: totalTokens, completionTokens: 0, cacheReadTokens: null, cacheCreationTokens: null, totalTokens, usageRequests: 1 });
     const stats = vi.fn(async () => ({ attribution: { groups: [group('root', 100), group('child-run', 200), group('sibling-run', 300)] } }));
-    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as PortkeyGatewayService);
+    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as GatewayService);
     const root = await service.detail(request, 'lead', 'execution');
     expect(root.run.id).toBe('root');
     expect(root.invocations).toHaveLength(3);
@@ -109,7 +173,7 @@ describe('Agent history', () => {
   it('keeps historical empty Gateway usage unknown and saved runtime usage readable during an outage', async () => {
     record('root', 'lead');
     const stats = vi.fn().mockResolvedValueOnce({ attribution: { groups: [] } }).mockRejectedValueOnce(new Error('unavailable'));
-    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as PortkeyGatewayService);
+    service = new AgentHistoryService(db, { getWorkspace: async () => ({ id: workspaceId }) } as unknown as WorkspaceService, { stats } as unknown as GatewayService);
     expect((await service.detail(request, 'lead', 'root')).gatewayUsage).toEqual({ status: 'available', summary: null, groups: [] });
     const detail = await service.detail(request, 'lead', 'root');
     expect(detail.gatewayUsage).toEqual({ status: 'unavailable', summary: null, groups: [] });
@@ -118,19 +182,19 @@ describe('Agent history', () => {
 
   it('resolves usage using only a run id, including a private child, without returning task output', async () => {
     record('root', 'lead'); record('child-run', 'child', 'root'); record('sibling-run', 'sibling', 'root');
-    expect((await service.usage(request, 'execution')).invocations).toHaveLength(3);
-    const child = await service.usage(request, 'child-run');
+    expect((await service.usage(workspaceId, 'execution')).invocations).toHaveLength(3);
+    const child = await service.usage(workspaceId, 'child-run');
     expect(child.invocations.map((run) => run.id)).toEqual(['child-run']);
     expect(child.run.usage?.totalTokens).toBe(120);
     expect(child.run).not.toHaveProperty('output');
-    await expect(service.usage(request, 'missing')).rejects.toThrow('Agent run not found');
+    await expect(service.usage(workspaceId, 'missing')).rejects.toThrow('Agent run not found');
     const otherWorkspace = new AgentHistoryService(db, { getWorkspace: async () => ({ id: 'other' }) } as unknown as WorkspaceService);
-    await expect(otherWorkspace.usage(request, 'root')).rejects.toThrow('Agent run not found');
+    await expect(otherWorkspace.usage('other', 'root')).rejects.toThrow('Agent run not found');
   });
 
   it('does not duplicate a background launch as a legacy Chat invocation', async () => {
     db.insert(agentExecutions).values({ id: 'chat', workspaceId, agentId: 'agt_system_helper_chat', status: 'completed' }).run();
-    db.insert(agentToolCalls).values({ id: 'launch', executionId: 'chat', workspaceId, agentId: 'agt_system_helper_chat', toolCallId: 'launch', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'lead', __backgroundExecutionId: 'execution' }, status: 'completed' }).run();
+    db.insert(agentToolCalls).values({ id: 'launch', executionId: 'chat', workspaceId, agentId: 'agt_system_helper_chat', toolCallId: 'launch', toolName: 'builtin', mcpToolName: 'run_bg_task', workingDirectory: '', input: { agentId: 'lead' }, dispatchReceipt: { agentId: 'lead', agentName: 'Lead', executionId: 'execution', runId: 'execution', backgroundTaskId: 'execution', background: true, status: 'running' }, status: 'completed' }).run();
     record('background-root', 'lead');
     expect((await service.list(request, 'lead')).items.map((item) => item.id)).toEqual(['background-root']);
   });
@@ -169,15 +233,13 @@ describe('Agent history', () => {
     expect(detail.run.currentActivity).toBeFalsy();
   });
 
-  it('shows historical Chat delegations with unknown usage and paginates the directory', async () => {
-    db.insert(agentToolCalls).values({ id: 'legacy', executionId: 'execution', workspaceId, agentId: 'lead', toolCallId: 'legacy', toolName: 'builtin', mcpToolName: 'run_agent', workingDirectory: '', input: { agentId: 'child', task: 'Old task' }, output: 'Old result', status: 'completed' }).run();
-    expect((await service.detail(request, 'child', 'legacy')).run).toMatchObject({ task: 'Old task', output: 'Old result', usage: null });
+  it('paginates the run directory', async () => {
     db.insert(agentExecutions).values({ id: 'new-execution', workspaceId, agentId: 'lead', status: 'completed' }).run();
     for (let i = 0; i < 22; i++) record(`run-${i}`, 'child', null, 'new-execution');
     const first = await service.list(request, 'child');
     const next = await service.list(request, 'child', 20);
     expect(first.items).toHaveLength(20); expect(first.hasMore).toBe(true);
-    expect(next.items).toHaveLength(3); expect(next.hasMore).toBe(false);
-    expect(new Set([...first.items, ...next.items].map((run) => run.id)).size).toBe(23);
+    expect(next.items).toHaveLength(2); expect(next.hasMore).toBe(false);
+    expect(new Set([...first.items, ...next.items].map((run) => run.id)).size).toBe(22);
   });
 });

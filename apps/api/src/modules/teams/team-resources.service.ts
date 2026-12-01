@@ -1,9 +1,10 @@
 import { agentFiles } from '../agents/agent-file-store';
+import { chatChannelManager } from '../connections/chat-channel-manager';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import type {
   ArtifactDetailView,
@@ -12,7 +13,6 @@ import type {
   AuditEventView,
   CreateMcpServerRequest,
   UpdateMcpServerRequest,
-  CreateModelProviderRequest,
   CreateSkillRequest,
   CommandExecutionView,
   DeleteMcpServerResult,
@@ -23,16 +23,14 @@ import type {
   McpServerTestResult,
   McpServerView,
   ModelProviderView,
-  ModelProviderProtocol,
   SkillView,
   SkillConflictView,
   SkillReferenceCleanup,
-  UpdateModelProviderRequest,
   UpdateWorkspaceSettingsRequest,
   UsageRow,
   WorkspaceSettingsView,
 } from '@worklite/contracts';
-import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, WORKLITE_PLATFORM_SKILL_NAME, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
+import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 import {
   agentExecutions,
   agentMcpServers,
@@ -44,12 +42,9 @@ import {
   auditLogs,
   chatConfigurations,
   mcpServers,
-  modelProviders,
   platformSkillPackages,
-  legacyPlatformSkillPackageFiles,
   skillFiles,
   skills,
-  skillIdAliases,
   workflowDrafts,
   workflowEditRevisions,
   workflowVersions,
@@ -68,7 +63,6 @@ import { WorkspaceService } from './teams.service';
 import { SkillScriptRunnerService } from '../skills/skill-script-runner.service';
 import {
   localSkillId,
-  localSkillRootDirectory,
   parseSkillFrontmatter,
   platformSkillRootDirectory,
   scanLocalSkillRoot,
@@ -83,21 +77,6 @@ import { getArtifactDetail, listArtifacts } from '../artifacts/artifacts-query';
 import { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { readArtifactFileContent } from '../artifacts/artifact-file-content';
 import { isWorkliteNavigationTarget, resolveWorkliteNavigationRoute } from './worklite-navigation';
-
-function maskSecret(value: string): string {
-  return value.length > 4 ? `****${value.slice(-4)}` : '****';
-}
-
-/**
- * The legacy API provider table stores only the protocols its own rows may hold.
- * Credential-forwarding protocols belong to the Gateway store, so this guard both
- * rejects them and narrows the value to what the column accepts.
- */
-type StoredModelProviderProtocol = typeof modelProviders.$inferSelect['protocol'];
-
-function isStoredProtocol(protocol: ModelProviderProtocol): protocol is StoredModelProviderProtocol {
-  return protocol === 'openai/chat' || protocol === 'openai/responses' || protocol === 'anthropic/messages' || protocol === 'codex/responses';
-}
 
 function encryptSecret(value: string): string {
   const key = createHash('sha256').update(process.env.SECRET_ENCRYPTION_KEY ?? 'worklite-development-secret').digest();
@@ -117,38 +96,8 @@ function decryptSecret(value: string): string {
   return Buffer.concat([decipher.update(Buffer.from(encryptedValue, 'base64url')), decipher.final()]).toString('utf8');
 }
 
-function normalizeHeaders(input: Record<string, string> | undefined): Record<string, string> | undefined {
-  if (input === undefined) return undefined;
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('Custom headers must be a JSON object.');
-  const headers: Record<string, string> = {};
-  for (const [rawName, value] of Object.entries(input)) {
-    const name = rawName.trim();
-    if (!name || typeof value !== 'string') throw new BadRequestException('Custom header names and values must be non-empty strings.');
-    headers[name] = value;
-  }
-  return headers;
-}
 
-function headerNames(value: string | null): string[] {
-  if (!value) return [];
-  try {
-    const parsed = JSON.parse(decryptSecret(value)) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.keys(parsed) : [];
-  } catch {
-    return [];
-  }
-}
 
-function storedSecret(value: string | null): string {
-  if (!value) return '';
-  // A rotated SECRET_ENCRYPTION_KEY leaves rows this process cannot decrypt.
-  // Reading one must not fail the response, matching the Gateway registry.
-  try { return decryptSecret(value); } catch { return ''; }
-}
-
-function providerView(row: typeof modelProviders.$inferSelect): ModelProviderView {
-  return { id: row.id, name: row.name, baseURL: row.baseURL, protocol: row.protocol, status: row.status, apiKey: storedSecret(row.apiKey), maskedKey: row.maskedKey, models: row.models ?? [], headerNames: headerNames(row.headers) };
-}
 
 function mcpServerView(row: typeof mcpServers.$inferSelect, workspaceSlug: string): McpServerView {
   return { id: row.id, workspaceSlug, name: row.name, endpoint: row.endpoint, connection: row.connection, connectionError: row.connectionError ?? null, transport: 'Streamable HTTP', allowedTools: row.allowedTools, allowedToolNames: row.allowedToolNames ?? [], version: row.version, updatedAt: row.updatedAt.toISOString() };
@@ -186,8 +135,7 @@ const MAX_SKILL_FILE_BYTES = 256 * 1_024;
 const MAX_SKILL_PACKAGE_BYTES = 1 * 1_024 * 1_024;
 
 const GATEWAY_PROVIDER_ID = 'gateway-provider';
-const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
-const GATEWAY_ATTRIBUTION_FILTERS = ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'projectTaskId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'] as const;
+const GATEWAY_PORT = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
 function validatePackageFiles(input: unknown): PackageFile[] {
@@ -254,25 +202,6 @@ function samePackageFiles(left: PackageFile[], right: PackageFile[]): boolean {
   return left.length === right.length && left.every((file, index) => file.path === right[index]?.path && file.content === right[index]?.content);
 }
 
-function isSafePackagePath(path: string): boolean {
-  const allowedRoot = path === 'SKILL.md' || path.startsWith('scripts/') || path.startsWith('references/');
-  const segments = path.split('/');
-  return Boolean(path) && path.length <= 240 && !path.startsWith('/') && !path.includes('\\') && !path.includes('\0')
-    && segments.every((segment) => Boolean(segment) && segment !== '.' && segment !== '..') && allowedRoot;
-}
-
-function storedPackageFiles(files: PackageFile[], row: typeof skills.$inferSelect): PackageFile[] {
-  const byPath = new Map<string, PackageFile>();
-  for (const file of files) {
-    if (!isSafePackagePath(file.path)) throw new Error(`Legacy Skill ${row.name} contains unsupported path ${file.path}.`);
-    byPath.set(file.path, { path: file.path, content: file.content });
-  }
-  if (!byPath.has('SKILL.md')) byPath.set('SKILL.md', { path: 'SKILL.md', content: row.instructions || `# ${row.name}\n` });
-  const result = [...byPath.values()].sort((left, right) => left.path.localeCompare(right.path));
-  const bytes = result.reduce((total, file) => total + Buffer.byteLength(file.content, 'utf8'), 0);
-  if (result.length > MAX_SKILL_FILES || bytes > MAX_SKILL_PACKAGE_BYTES) throw new Error(`Legacy Skill ${row.name} exceeds the Skill package limits.`);
-  return result;
-}
 
 function suffixDirectory(base: string, index: number): string {
   if (index === 1) return base;
@@ -335,11 +264,6 @@ function sameStringList(left: readonly string[], right: readonly string[]): bool
 
 function skillNameKey(name: string): string {
   return name.trim().toLocaleLowerCase('en-US');
-}
-
-function previousLocalSkillId(workspaceId: string, directory: string): string {
-  const digest = createHash('sha256').update(workspaceId).update('\0').update(directory).digest('hex');
-  return `sk_local_${digest.slice(0, 24)}`;
 }
 
 function rewriteRoleSkillIds(
@@ -431,8 +355,6 @@ function samePlatformSkillFiles(current: PackageFile[], desired: PackageFile[]):
   return desired.every((file) => byPath.get(file.path) === file.content);
 }
 
-const CHAT_AGENT_ID = 'agt_system_helper_chat';
-
 type SkillSyncResult = {
   conflicts: Map<string, SkillConflictView>;
 };
@@ -455,25 +377,6 @@ export class WorkspaceResourcesService {
     await this.syncLocalSkills(workspaceId);
   }
 
-  async resolveSkillIds(workspaceId: string, skillIds: readonly string[]): Promise<string[]> {
-    await this.syncLocalSkills(workspaceId);
-    if (skillIds.length === 0) return [];
-    const aliases = await this.db.select({ oldSkillId: skillIdAliases.oldSkillId, currentSkillId: skillIdAliases.currentSkillId })
-      .from(skillIdAliases).where(eq(skillIdAliases.workspaceId, workspaceId));
-    const mapping = new Map(aliases.map((alias) => [alias.oldSkillId, alias.currentSkillId]));
-    return [...new Set(skillIds.map((skillId) => {
-      let current = skillId;
-      const visited = new Set<string>();
-      while (mapping.has(current) && !visited.has(current)) {
-        visited.add(current);
-        const next = mapping.get(current)!;
-        if (next === current) break;
-        current = next;
-      }
-      return current;
-    }))];
-  }
-
   private async syncLocalSkills(workspaceId: string): Promise<SkillSyncResult> {
     const inFlight = this.localSkillSyncs.get(workspaceId);
     if (inFlight) return inFlight;
@@ -493,7 +396,6 @@ export class WorkspaceResourcesService {
     // disconnected volume). It would make the next scan falsely confirm deletion of its Skills.
     const preservePlatformRoot = platformMissing && Boolean(cachedPlatform);
     if (!preservePlatformRoot) await this.ensurePlatformSkillPackage(workspaceId);
-    const legacyMigrations = preservePlatformRoot ? new Map<string, { currentId: string; name: string }>() : await this.migrateLegacySkills(workspaceId);
     const scan = await scanLocalSkillRoots();
     const unavailableAfterMigration = scan.roots.find((root) => !root.available && !root.rootMissing);
     if (unavailableAfterMigration) throw new ServiceUnavailableException(unavailableAfterMigration.unavailableReason ?? `Skill root ${unavailableAfterMigration.root} is unavailable.`);
@@ -555,7 +457,7 @@ export class WorkspaceResourcesService {
               updatedAt: skillPackage.updatedAt,
             }).run();
             transaction.insert(skillFiles).values(skillPackage.files.map((file) => ({ skillId: id, ...file }))).run();
-          });
+          }, { behavior: 'immediate' });
         } else if (changed) {
           await this.db.transaction((transaction) => {
             transaction.update(skills).set({
@@ -571,7 +473,7 @@ export class WorkspaceResourcesService {
             }).where(and(eq(skills.id, id), eq(skills.workspaceId, workspaceId))).run();
             transaction.delete(skillFiles).where(eq(skillFiles.skillId, id)).run();
             transaction.insert(skillFiles).values(skillPackage.files.map((file) => ({ skillId: id, ...file }))).run();
-          });
+          }, { behavior: 'immediate' });
         }
       } else {
         const reason = item.invalidReason ?? 'The Skill package is invalid.';
@@ -608,70 +510,13 @@ export class WorkspaceResourcesService {
               updatedAt: new Date(),
             }).where(and(eq(skills.id, id), eq(skills.workspaceId, workspaceId))).run();
             transaction.delete(skillFiles).where(eq(skillFiles.skillId, id)).run();
-          });
+          }, { behavior: 'immediate' });
         }
       }
     }
 
     const desiredIds = new Set([...desired.values()].map((item) => localSkillId(workspaceId, item.directory, item.root)));
-    const idByName = new Map<string, string>();
-    for (const skillPackage of scan.packages) {
-      const key = skillNameKey(skillPackage.name);
-      if (key && !idByName.has(key)) idByName.set(key, localSkillId(workspaceId, skillPackage.directory, skillPackage.root));
-    }
-
-    const mapping = new Map<string, string>();
-    const aliasNames = new Map<string, string>();
-    const deleteIds = new Set<string>();
-    for (const [oldId, migration] of legacyMigrations) {
-      const currentId = oldId === 'sk_worklite_platform'
-        ? localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform')
-        : idByName.get(skillNameKey(migration.name)) ?? migration.currentId;
-      mapping.set(oldId, currentId);
-      aliasNames.set(oldId, migration.name);
-      deleteIds.add(oldId);
-    }
-    for (const row of existingRows) {
-      if (row.source !== 'local' || !readableRoots.has(row.root) || desiredIds.has(row.id)) continue;
-      const sameDirectoryId = localSkillId(workspaceId, row.directory, row.root);
-      const currentId = row.root === 'platform' && row.directory === skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME)
-        ? localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform')
-        : row.id === previousLocalSkillId(workspaceId, row.directory) && desiredIds.has(sameDirectoryId)
-          ? sameDirectoryId
-          : idByName.get(skillNameKey(row.name));
-      if (!currentId || currentId === row.id) continue;
-      mapping.set(row.id, currentId);
-      aliasNames.set(row.id, row.name);
-      deleteIds.add(row.id);
-    }
-
-    const previousAliases = await this.db.select().from(skillIdAliases).where(eq(skillIdAliases.workspaceId, workspaceId));
-    const previousAliasById = new Map(previousAliases.map((alias) => [alias.oldSkillId, alias]));
-    const aliasUpdates = new Map<string, { currentSkillId: string; skillName: string }>();
-    for (const alias of previousAliases) {
-      const current = existingById.get(alias.currentSkillId);
-      if (current && !readableRoots.has(current.root)) continue;
-      const isPlatformCore = skillNameKey(alias.skillName) === skillNameKey(WORKLITE_PLATFORM_SKILL_NAME);
-      const platformCoreId = localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform');
-      const currentId = (isPlatformCore && desiredIds.has(platformCoreId) ? platformCoreId : undefined)
-        ?? idByName.get(skillNameKey(alias.skillName))
-        ?? (desiredIds.has(alias.currentSkillId) ? alias.currentSkillId : undefined);
-      if (!currentId) continue;
-      if (currentId === alias.oldSkillId) continue;
-      mapping.set(alias.oldSkillId, currentId);
-      aliasNames.set(alias.oldSkillId, alias.skillName);
-      if (currentId !== alias.currentSkillId) aliasUpdates.set(alias.oldSkillId, { currentSkillId: currentId, skillName: alias.skillName });
-      if (existingById.has(alias.oldSkillId) && !desiredIds.has(alias.oldSkillId)) deleteIds.add(alias.oldSkillId);
-    }
-    for (const [oldId, currentId] of mapping) {
-      const skillName = aliasNames.get(oldId);
-      if (!skillName || oldId === currentId || previousAliasById.get(oldId)?.currentSkillId === currentId) continue;
-      aliasUpdates.set(oldId, { currentSkillId: currentId, skillName });
-    }
-
-    await this.applySkillIdMigrations(workspaceId, mapping, aliasUpdates, deleteIds);
-
-    const obsolete = existingRows.filter((row) => readableRoots.has(row.root) && !desiredIds.has(row.id) && !deleteIds.has(row.id));
+    const obsolete = existingRows.filter((row) => readableRoots.has(row.root) && !desiredIds.has(row.id));
     if (obsolete.length > 0) {
       const cleanup = await this.removeSkillReferences(workspaceId, new Set(obsolete.map((row) => row.id)), 'disk_removed');
       await this.db.delete(skills).where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, obsolete.map((row) => row.id))));
@@ -690,14 +535,9 @@ export class WorkspaceResourcesService {
   }
 
   private async ensurePlatformSkillPackage(workspaceId: string): Promise<void> {
-    const coreSkillId = localSkillId(workspaceId, skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME), 'platform');
-    const [deleted] = await this.db.select({ id: auditLogs.id }).from(auditLogs)
-      .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted'), eq(auditLogs.resource, coreSkillId))).limit(1);
-    if (deleted) return;
     const platformRoot = platformSkillRootDirectory();
     const current = await scanLocalSkillRoot(platformRoot, 'platform');
-    // Install modules before replacing the old aggregate with an inert compatibility marker.
-    const packages = [...platformSkillPackages(), { name: WORKLITE_PLATFORM_SKILL_NAME, files: legacyPlatformSkillPackageFiles() }];
+    const packages = platformSkillPackages();
     const deletedIds = new Set((await this.db.select({ id: auditLogs.resource }).from(auditLogs)
       .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted')))).map((row) => row.id));
     for (const pkg of packages) {
@@ -708,139 +548,6 @@ export class WorkspaceResourcesService {
       const written = await writeSkillDirectory(platformRoot, directory, pkg.files);
       if (written !== 'created') await replaceSkillDirectory(platformRoot, directory, pkg.files);
     }
-  }
-
-  private async migrateLegacySkills(workspaceId: string): Promise<Map<string, { currentId: string; name: string }>> {
-    const existingRows = await this.db.select().from(skills)
-      .where(and(eq(skills.workspaceId, workspaceId), sql`${skills.source} <> 'local'`))
-      .orderBy(asc(skills.name), asc(skills.id));
-    const rows = existingRows;
-    const coreSeeds = rows.filter((row) => row.id === 'sk_worklite_platform');
-    const coreDirectory = skillDirectoryName(WORKLITE_PLATFORM_SKILL_NAME);
-    const coreSkillId = localSkillId(workspaceId, coreDirectory, 'platform');
-    const [coreWasDeleted] = await this.db.select({ id: auditLogs.id }).from(auditLogs)
-      .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'skill.deleted'), eq(auditLogs.resource, coreSkillId))).limit(1);
-    const mapping = new Map<string, { currentId: string; name: string }>();
-    for (const row of coreSeeds) {
-      if (coreWasDeleted) {
-        await this.removeSkillReferences(workspaceId, new Set([row.id]), 'user_deleted');
-        await this.db.delete(skills).where(and(eq(skills.workspaceId, workspaceId), eq(skills.id, row.id)));
-      } else {
-        mapping.set(row.id, { currentId: coreSkillId, name: WORKLITE_PLATFORM_SKILL_NAME });
-      }
-    }
-    if (coreSeeds.length === 0 && !coreWasDeleted) {
-      mapping.set('sk_worklite_platform', { currentId: coreSkillId, name: WORKLITE_PLATFORM_SKILL_NAME });
-    }
-    const legacyRows = rows.filter((row) => row.id !== 'sk_worklite_platform');
-    if (legacyRows.length === 0) return mapping;
-    const files = await this.db.select().from(skillFiles).where(inArray(skillFiles.skillId, legacyRows.map((row) => row.id))).orderBy(asc(skillFiles.path));
-    const platformRoot = platformSkillRootDirectory();
-    await mkdir(platformRoot, { recursive: true });
-    const platformScan = await scanLocalSkillRoot(platformRoot, 'platform');
-    const agentsScan = await scanLocalSkillRoot(localSkillRootDirectory(), 'agents');
-    const packages = new Map(platformScan.packages.map((skillPackage) => [skillPackage.directory, skillPackage]));
-    const takenDirectories = new Set([
-      ...platformScan.packages.map((skillPackage) => skillPackage.directory),
-      ...platformScan.skipped.map((skillPackage) => skillPackage.directory),
-      ...agentsScan.packages.map((skillPackage) => skillPackage.directory),
-      ...agentsScan.skipped.map((skillPackage) => skillPackage.directory),
-    ]);
-    for (const row of legacyRows) {
-      const packageFiles = storedPackageFiles(files.filter((file) => file.skillId === row.id).map(({ path, content }) => ({ path, content })), row);
-      const base = skillDirectoryName(row.name || row.id);
-      let directory: string | undefined;
-      for (let index = 1; index <= 1000; index += 1) {
-        const candidate = suffixDirectory(base, index);
-        const existingPackage = packages.get(candidate);
-        if (existingPackage && samePackageFiles(existingPackage.files, packageFiles)) {
-          directory = candidate;
-          break;
-        }
-        if (takenDirectories.has(candidate)) continue;
-        const written = await writeSkillDirectory(platformRoot, candidate, packageFiles);
-        takenDirectories.add(candidate);
-        if (written === 'created') {
-          packages.set(candidate, {
-            root: 'platform', rootPath: platformRoot, directory: candidate, name: row.name,
-            description: '', metadata: {}, version: row.version, instructions: packageFiles.find((file) => file.path === 'SKILL.md')?.content ?? '',
-            files: packageFiles, updatedAt: new Date(),
-          });
-          directory = candidate;
-          break;
-        }
-      }
-      if (!directory) throw new Error(`Could not allocate a platform Skill directory for ${row.name}.`);
-      mapping.set(row.id, { currentId: localSkillId(workspaceId, directory, 'platform'), name: row.name });
-    }
-    if (mapping.size > 0) this.logger.log(`Migrated ${mapping.size} legacy Skill(s) into ${platformRoot}.`);
-    return mapping;
-  }
-
-  private async applySkillIdMigrations(
-    workspaceId: string,
-    mapping: ReadonlyMap<string, string>,
-    aliases: ReadonlyMap<string, { currentSkillId: string; skillName: string }>,
-    deleteIds: ReadonlySet<string>,
-  ): Promise<void> {
-    await this.db.transaction((transaction) => {
-      const oldIds = [...mapping.keys()];
-      const assignments = oldIds.length > 0
-        ? transaction.select().from(agentSkills).where(inArray(agentSkills.skillId, oldIds)).all()
-        : [];
-      for (const assignment of assignments) {
-        const nextId = mapping.get(assignment.skillId);
-        if (!nextId || nextId === assignment.skillId) continue;
-        transaction.delete(agentSkills).where(and(eq(agentSkills.agentId, assignment.agentId), eq(agentSkills.skillId, assignment.skillId))).run();
-        transaction.insert(agentSkills).values({ agentId: assignment.agentId, skillId: nextId }).onConflictDoNothing().run();
-      }
-
-      const [configuration] = transaction.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspaceId)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
-      const currentSkills = transaction.select({ id: skills.id, name: skills.name, instructions: skills.instructions, root: skills.root, directory: skills.directory }).from(skills).where(eq(skills.workspaceId, workspaceId)).all();
-      const platformIds = new Set(currentSkills.filter((skill) => skill.root === 'platform' && WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.directory)).map((skill) => skill.id));
-      if (configuration) {
-        const skillIds = mapSkillIds(configuration.skillIds, mapping).filter((id) => id !== 'sk_worklite_platform' && !platformIds.has(id));
-        if (!sameStringList(skillIds, configuration.skillIds)) transaction.update(chatConfigurations).set({ skillIds }).where(and(eq(chatConfigurations.workspaceId, workspaceId), eq(chatConfigurations.revision, configuration.revision))).run();
-      }
-
-      const drafts = transaction.select().from(workflowDrafts).where(eq(workflowDrafts.workspaceId, workspaceId)).all();
-      for (const draft of drafts) {
-        const definition = rewriteWorkflowSkillIds(draft.definition, mapping);
-        if (definition) transaction.update(workflowDrafts).set({ definition, updatedAt: new Date() }).where(eq(workflowDrafts.id, draft.id)).run();
-      }
-
-      const currentFiles = currentSkills.length === 0 ? [] : transaction.select().from(skillFiles).where(inArray(skillFiles.skillId, currentSkills.map((skill) => skill.id))).orderBy(asc(skillFiles.path)).all();
-      const currentSnapshots = new Map<string, StoredAgentTeamSkillSnapshot>();
-      for (const skill of currentSkills) currentSnapshots.set(skill.id, {
-        id: skill.id,
-        name: skill.name,
-        instructions: skill.instructions,
-        files: currentFiles.filter((file) => file.skillId === skill.id).map(({ path, content }) => ({ path, content })),
-      });
-      const teams = transaction.select().from(coders).where(eq(coders.workspaceId, workspaceId)).all();
-      for (const team of teams) {
-        let changed = false;
-        const roles = team.roles.map((role) => {
-          const next = rewriteRoleSkillIds(role, mapping, false, currentSnapshots);
-          if (next) changed = true;
-          return next ?? role;
-        });
-        if (changed) transaction.update(coders).set({ roles, updatedAt: new Date() }).where(eq(coders.id, team.id)).run();
-      }
-
-      for (const [oldSkillId, alias] of aliases) {
-        transaction.insert(skillIdAliases).values({ workspaceId, oldSkillId, currentSkillId: alias.currentSkillId, skillName: alias.skillName })
-          .onConflictDoUpdate({ target: [skillIdAliases.workspaceId, skillIdAliases.oldSkillId], set: { currentSkillId: alias.currentSkillId, skillName: alias.skillName } }).run();
-        transaction.insert(auditLogs).values({
-          id: `audit_${randomUUID()}`,
-          workspaceId,
-          action: 'skill.migrated',
-          resource: oldSkillId,
-          metadata: { oldSkillId, currentSkillId: alias.currentSkillId, skillName: alias.skillName },
-        }).run();
-      }
-      if (deleteIds.size > 0) transaction.delete(skills).where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, [...deleteIds]))).run();
-    });
   }
 
   private async removeSkillReferences(workspaceId: string, skillIds: ReadonlySet<string>, reason: 'disk_removed' | 'user_deleted'): Promise<SkillReferenceCleanup> {
@@ -894,7 +601,7 @@ export class WorkspaceResourcesService {
         resource: skillId,
         metadata: { skillId, reason, cleaned: cleanup },
       }).run();
-    });
+    }, { behavior: 'immediate' });
     return cleanup;
   }
 
@@ -981,25 +688,10 @@ export class WorkspaceResourcesService {
     const [existing] = await this.db.select().from(skills).where(and(eq(skills.id, skillId), eq(skills.workspaceId, team.id))).limit(1);
     if (!existing) throw new NotFoundException('Skill not found');
     const directoryPath = skillDirectoryPath(existing.root, existing.directory);
-    const roots = await scanLocalSkillRoots();
-    const fallback = roots.roots.flatMap((root) => root.kind === existing.root ? [] : root.packages)
-      .find((skillPackage) => skillNameKey(skillPackage.name) === skillNameKey(existing.name));
-    const fallbackId = fallback ? localSkillId(team.id, fallback.directory, fallback.root) : undefined;
     const cleanup = await this.removeSkillReferences(team.id, new Set([skillId]), 'user_deleted');
     await rm(directoryPath, { recursive: true, force: true });
     await this.db.transaction((transaction) => {
       transaction.delete(skills).where(and(eq(skills.id, skillId), eq(skills.workspaceId, team.id))).run();
-      if (fallback && fallbackId) {
-        transaction.insert(skillIdAliases).values({ workspaceId: team.id, oldSkillId: skillId, currentSkillId: fallbackId, skillName: fallback.name })
-          .onConflictDoUpdate({ target: [skillIdAliases.workspaceId, skillIdAliases.oldSkillId], set: { currentSkillId: fallbackId, skillName: fallback.name } }).run();
-        transaction.insert(auditLogs).values({
-          id: `audit_${randomUUID()}`,
-          workspaceId: team.id,
-          action: 'skill.historical_alias_created',
-          resource: skillId,
-          metadata: { oldSkillId: skillId, currentSkillId: fallbackId, skillName: fallback.name },
-        }).run();
-      }
       transaction.insert(auditLogs).values({
         id: `audit_${randomUUID()}`,
         workspaceId: team.id,
@@ -1089,9 +781,9 @@ export class WorkspaceResourcesService {
     try {
       gatewayResponse = await fetch(GATEWAY_PROVIDER_URL);
     } catch {
-      throw new ServiceUnavailableException('Portkey Gateway is unavailable.');
+      throw new ServiceUnavailableException('WorkLite Gateway is unavailable.');
     }
-    if (!gatewayResponse.ok) throw new ServiceUnavailableException('Portkey Gateway is unavailable.');
+    if (!gatewayResponse.ok) throw new ServiceUnavailableException('WorkLite Gateway is unavailable.');
     const providers = await gatewayResponse.json() as Array<Pick<ModelProviderView, 'id' | 'name' | 'protocol' | 'models'>>;
     const provider = providers.find((candidate) => candidate.name === providerName);
     if (!provider) throw new NotFoundException(`Model provider ${providerName} was not found.`);
@@ -1143,7 +835,7 @@ export class WorkspaceResourcesService {
           const next = removeMcpServerFromWorkflowDefinition(draft.definition, serverId);
           if (!next) continue;
           const revisionId = `wfr_${randomUUID()}`;
-          transaction.insert(workflowEditRevisions).values({ id: revisionId, workspaceId: team.id, workflowId: draft.workflowId, draftId: draft.id, parentRevisionId: draft.currentRevisionId, source: 'migration', sourceInstruction: `Removed the deleted MCP server ${serverId} from Agent node references.`, operations: [], snapshot: next }).run();
+          transaction.insert(workflowEditRevisions).values({ id: revisionId, workspaceId: team.id, workflowId: draft.workflowId, draftId: draft.id, parentRevisionId: draft.currentRevisionId, source: 'system', sourceInstruction: `Removed the deleted MCP server ${serverId} from Agent node references.`, operations: [], snapshot: next }).run();
           transaction.update(workflowDrafts).set({ currentRevisionId: revisionId, definition: next, updatedAt: new Date() }).where(eq(workflowDrafts.id, draft.id)).run();
           workflowDraftCount += 1;
         }
@@ -1163,14 +855,12 @@ export class WorkspaceResourcesService {
     return { deleted: serverId, force: options.force === true, cleaned };
   }
 
-  // Every reference a deletion decision reports, with concrete locations. Legacy
-  // Chat MCP assignments are ignored and removed by the cascading foreign key, so
-  // only non-Chat Agent assignments appear here.
+  // Every reference a deletion decision reports, with concrete locations.
   private async collectMcpServerReferences(workspaceId: string, serverId: string): Promise<McpServerReferenceReport> {
     const [agentRows, draftRows, versionRows, teamRows, teamVersionRows] = await Promise.all([
       this.db.select({ agentId: agentMcpServers.agentId, agentName: agents.name }).from(agentMcpServers)
         .innerJoin(agents, eq(agentMcpServers.agentId, agents.id))
-        .where(and(eq(agentMcpServers.mcpServerId, serverId), ne(agentMcpServers.agentId, CHAT_AGENT_ID))),
+        .where(eq(agentMcpServers.mcpServerId, serverId)),
       this.db.select({ draft: workflowDrafts, workflowName: workflows.name }).from(workflowDrafts)
         .innerJoin(workflows, eq(workflowDrafts.workflowId, workflows.id))
         .where(eq(workflowDrafts.workspaceId, workspaceId)),
@@ -1320,23 +1010,18 @@ export class WorkspaceResourcesService {
         troubleshooting: {
           evidenceOwner: 'Chat',
           repairOwner: 'Coder Run dispatched by Chat',
-          chatHostTools: ['run_host_command'],
-          chatDirectTools: ['update_plan', 'ask_user', 'run_host_command'],
-          chatProjectTaskDispatch: 'Chat creates no project tasks; project work goes through dispatch_task to a Coder, and historical Chat project tasks stay readable',
-          chatPlatformTools: 'one typed tool per protected module Skill script, declared in scripts/tools.json, plus the runtime run_host_command terminal tool',
+          chatDirectTools: ['ask_question'],
+          chatPlatformTools: 'named tools listed with short descriptions. load_tool supplies the selected parameters for the next model step',
           chatCustomSkillsAndMcp: 'not selectable; neither the Chat model loop nor its project executors receive custom Skills or MCP servers',
-          repairDispatchTool: 'dispatch_task',
-          repairDispatchRoute: 'POST /chat/dispatch',
-          repairDispatch: 'Chat dispatch_task creates a Coder group chat and binds its first role task to a Run; choose a Coder by its current configuration and the task',
+          repairDispatchTool: 'run_bg_task',
+          repairDispatch: 'Use inspect_agents to identify an appropriate top-level Agent, then run_bg_task to delegate the original request.',
           inspectionAuthorizesRepair: false,
           gatewayLogs: {
-            statistics: { tool: 'inspect_gateway_stats', route: 'GET /portkey-gateway/stats', retention: 'GATEWAY_STATS_RETENTION_DAYS, default 90 days; 0 keeps statistics indefinitely', filters: ['from', 'to', 'groupBy', ...GATEWAY_ATTRIBUTION_FILTERS] },
-            list: { tool: 'inspect_gateway_request_logs', route: 'GET /portkey-gateway/request-logs', filters: ['from', 'to', 'provider', 'model', 'statusClass', ...GATEWAY_ATTRIBUTION_FILTERS, 'limit', 'cursor'] },
-            detail: { tool: 'inspect_gateway_request_log', route: 'GET /portkey-gateway/request-logs/:requestLogId', capture: 'complete stored request and response' },
+            reader: 'investigate_chat: a read-only sub-agent reads statistics, request logs and run usage and returns a short summary; Chat never reads them directly',
             timeRange: 'explicit absolute from/to ISO-8601 instants',
             requestRetentionHours: 'GATEWAY_REQUEST_LOG_RETENTION_HOURS, default 12; 0 keeps details indefinitely',
             retentionMetadata: ['from', 'to', 'retainedFrom', 'retentionHours'],
-            correlation: ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'projectTaskId', 'executor', 'workflowId', 'workflowRunId', 'nodeRunId', 'coderId', 'teamRunId', 'teamRole', 'teamTaskAttemptId', 'teamOperationKey'],
+            correlation: ['surface', 'conversationId', 'agentRunId', 'agentExecutionId', 'executor', 'workflowId', 'workflowRunId', 'nodeRunId', 'coderId', 'teamRunId', 'teamRole', 'teamTaskAttemptId', 'teamOperationKey'],
             usageAttribution: {
               surfaces: [...GATEWAY_SURFACES],
               groupBy: [...GATEWAY_STATS_GROUP_BYS],
@@ -1344,7 +1029,7 @@ export class WorkspaceResourcesService {
               scope: 'conversation, executor, coder, workflow and team_run groupings count only requests carrying that identifier; node_run covers Run and Workflow traffic and reports a Run\'s traffic recorded before node attribution as one row with a null nodeRunId; surface covers every request',
               nodeAttribution: 'nodeRunId is one Coder role task attempt or one Workflow node run; retries are separate nodes',
               idLists: 'teamRunId, nodeRunId and agentRunId accept a comma-separated list of ids',
-              agentAttribution: 'agentExecutionId selects the owning execution tree; agentRunId selects exact invocations; agent_run groups by invocation and executor. GET /agents/run-usage/:runId and inspect_agent_run(runId) resolve ownership without an agentId and expose saved runtime usage and separate overlapping Gateway-only usage. Historical untagged requests remain unknown, not zero.',
+              agentAttribution: 'agentExecutionId selects the owning execution tree; agentRunId selects exact invocations; agent_run groups by invocation and executor. investigate_chat resolves full IDs or unique UUID prefixes to Chat conversations or Agent execution/invocation trees. Chat conversations use conversationId, and linked background Agents use agentExecutionId/agentRunId. Saved runtime usage overlaps Gateway usage. Untagged requests have unknown ownership.',
               persistence: 'attribution is written to statistics (default 90 days) as well as request details (default 12 hours), both configurable',
               coverage: 'only traffic that passes through the Gateway; native Codex configuration may use a direct provider and then only runtime-reported usage is available. Native Providers in the configured config.toml pointing at the local Gateway carry attribution headers. Gateway and runtime totals overlap and must not be added.',
             },
@@ -1368,35 +1053,19 @@ export class WorkspaceResourcesService {
           },
         },
         localFiles: { tool: 'upload_local_files', register: 'POST /artifacts/local-files with files:[{path}]', limits: '1-8 regular files, 20 MiB each, 40 MiB total; WorkLite budgets, not verified iLink server limits', reference: '[filename](/api/artifacts/art_…/content?download=true)', wechat: 'encrypted CDN upload and native file_item, in reply order; a readable notice replaces failed media, never an internal link', storage: 'persistent opaque Artifact, download-only; existing inline text/markdown/json Artifacts support the same content route' },
-        chatAttachments: { upload: 'POST /chat/attachments (raw image body; image/png, image/jpeg, image/gif or image/webp; at most 10 MB; optional fileName, conversationId, projectTaskId query)', read: 'GET /chat/attachments/:id', delete: 'DELETE /chat/attachments/:id', reference: '![description](/api/chat/attachments/att_…)', storage: '.data/deployment/chat-attachments', retention: 'CHAT_ATTACHMENT_RETENTION_HOURS, default 12 hours like Gateway request logs', producers: 'project executors receive attachmentUploadUrl in task input; the Web composer uploads pasted images without a projectTaskId', modelInput: 'a Chat turn inlines live attachments uploaded by the reader (no projectTaskId) as image content blocks, at most 8 images, 3.5 MiB each and 10 MB per request, on the anthropic/messages, openai/chat, openai/responses, codex/responses protocols; an executor report image stays a Markdown reference' },
-        chatShell: {
-          available: true,
-          tool: 'run_host_command',
-          runtime: '/bin/zsh -lc',
-          commandPolicy: 'arbitrary local shell commands; no command allow-list',
-          cwd: 'optional absolute existing directory, canonicalized; defaults to WORKLITE_CHAT_HOST_COMMAND_DEFAULT_CWD or the user home',
-          stdin: 'closed; interactive prompts fail or time out',
-          environment: 'minimal inherited environment for PATH, HOME, user, temporary-directory and locale settings; WorkLite credentials, provider secrets and service settings are excluded',
-          concurrency: 'serial within the API process',
-          bounds: { defaultTimeoutMs: 'WORKLITE_CHAT_HOST_COMMAND_TIMEOUT_MS, default 120000', maxTimeoutMs: 'WORKLITE_CHAT_HOST_COMMAND_MAX_TIMEOUT_MS, default and hard maximum 900000', outputChars: 'WORKLITE_CHAT_HOST_COMMAND_OUTPUT_CHARS, default 20000', streamChars: 'WORKLITE_CHAT_HOST_COMMAND_STREAM_CHARS, default 40000' },
-          evidence: 'agent_tool_calls records the complete argv/command, canonical cwd, status, exit code, duration and bounded stdout/stderr tails; audit metadata excludes environment values',
-          safety: 'no tool-level command allow-list; commands run as the API process user with the minimal child environment',
-          historicalEvidence: 'legacy Chat Shell records remain readable',
-          uncertainRecovery: ['adopt_command', 'mark_failed'],
-          automaticReplay: false,
-        },
-        projectExecutors: { tool: 'Executor project-executor roles', executors: { codex: { builtIn: true, transport: 'App Server stdio JSON-RPC', launch: 'Built-in codex command through the operator login shell; CODEX_HOME or ~/.codex supplies local defaults. Gateway models receive a per-run Responses Provider. No plugin configuration.', minimumVersion: '0.157.1', modelProtocols: 'a native Codex model needs no Gateway protocol; a declared Gateway public model requires openai/responses or codex/responses and is served through the Gateway', skills: 'skills/extraRoots/set', mcp: '-c mcp_servers with enabled_tools and env bearer token' }, claude: { transport: '@anthropic-ai/claude-agent-sdk query(), streaming input, no WorkLite-run binary or CLI configuration', configuration: 'WorkLite-owned ~/.worklite/claude (CLAUDE_CONFIG_DIR) for native defaults, never the operator ~/.claude; a per-task settings.env override for a declared Gateway model', modelProtocols: ['anthropic/messages'], skills: 'SDK plugins option (local plugin directory)', mcp: 'SDK mcpServers option plus disallowedTools for tools outside the captured allowlist', questions: 'AskUserQuestion kept live for Chat project tasks and Coder task attempts: the SDK session stays open while the user answers and receives the answer in place; an API restart fails the waiting task without replay' } }, defaultExecutor: 'Coder developer role executor; claude when none is named', defaultModels: "precedence is the task or executor role model, then the executor local default; a Claude Code model must be a Gateway public model on an anthropic/messages Provider, while a Codex model may be a native model or a Gateway public model on openai/responses or codex/responses", gateway: 'both executors use the WorkLite Gateway for a declared Gateway model; a native Codex model uses its local configuration', nativeTools: true, worklitePlatformToolsForCoders: false, localConfiguration: 'complete operator configuration', approvals: 'none; executors run without approvals', operationJournal: false, uncertainRecovery: false, interruption: 'task fails without replay; inspect the project state', evidence: 'Coder event stream activity, public reply text and process Command', progressText: 'latest complete public executor message; retained after cancellation or failure', chatTaskPrompt: 'task-specific prompt plus immutable user extension; pinned project instructions; previous evidence only on later attempts; active scope changes ask continue unchanged or cancel/create, never steer; replacement waits for persisted cancelled status', capturedLaunch: true, olderSnapshots: 'new task or Run required', readRoute: 'GET /chat/project-tasks/:id', listRoute: 'GET /chat/project-tasks (workspace-wide, across conversations)', subscribeRoute: 'POST /chat/project-tasks/:id/subscribe (one-shot settlement report into the subscribing conversation)', answerRoute: 'POST /chat/project-tasks/:id/answer', cancelRoute: 'POST /chat/project-tasks/:id/cancel', historicalOperationRoute: 'GET /chat/project-tasks/:id?operationKey=:operationKey', inspectTool: 'inspect_project_task', crossConversationTools: ['list_project_tasks', 'subscribe_project_task', 'wait_project_task'], taskOwner: 'Chat conversation', execution: 'background dispatch-and-return; the turn settles at dispatch and settlement or a task question triggers one automatic report turn when the conversation idles', concurrency: 'unlimited parallel tasks per workspace when dispatched separately; each model response may contain at most one project_task call; each new task starts at its workspace root and the executor chooses a Git strategy per project; WorkLite does not create worktrees, merge branches or clean up executor-managed Git state; historical tasks retain their captured worktree behavior', worktree: 'new tasks may use a project-specific worktree when the executor chooses it; no worktree or merge is required; historical WorkLite-managed worktrees keep their captured merge behavior', controlTools: ['answer_project_task', 'cancel_project_task'], taskQuestions: 'read-only on the task card; user answers in Chat through answer_project_task', taskCardSummary: ['goal', 'elapsed duration', 'current progress or terminal status'], taskCardCancellation: 'explicit confirmation with local busy and error feedback', taskScopeChanges: 'ask_user to continue captured task unchanged or cancel-and-create; verify cancelled before replacement dispatch', chatSteering: false, independentOfTeam: true, authorization: 'direct execution; no WorkLite proposal confirmation or command grants', automaticReplay: false, cancellation: 'Chat turn cancellation also cancels the conversation active background tasks' },
+        chatAttachments: { upload: 'POST /chat/attachments (raw image body; image/png, image/jpeg, image/gif or image/webp; at most 10 MB; optional fileName, conversationId, projectTaskId query)', read: 'GET /chat/attachments/:id', delete: 'DELETE /chat/attachments/:id', reference: '![description](/api/chat/attachments/att_…)', storage: '.data/deployment/chat-attachments', retention: 'CHAT_ATTACHMENT_RETENTION_HOURS, default 12 hours like Gateway request logs', producers: 'project executors receive attachmentUploadUrl in task input; the Web composer uploads pasted images without a projectTaskId', modelInput: 'a Chat turn inlines live attachments uploaded by the reader (no projectTaskId) as image content blocks, at most 8 images, 3.5 MiB each and 10 MB per request, on the anthropic/messages, openai/chat, openai/responses, cli/responses protocols; an executor report image stays a Markdown reference' },
+        projectExecutors: { tool: 'Executor project-executor roles', executors: { codex: { builtIn: true, transport: 'App Server stdio JSON-RPC', launch: 'Built-in codex command through the operator login shell; CODEX_HOME or ~/.codex supplies local defaults. Gateway models receive a per-run Responses Provider. No plugin configuration.', minimumVersion: '0.157.1', modelProtocols: 'a native Codex model needs no Gateway protocol; a declared Gateway public model requires openai/responses or cli/responses and is served through the Gateway', skills: 'skills/extraRoots/set', mcp: '-c mcp_servers with enabled_tools and env bearer token' }, claude: { transport: '@anthropic-ai/claude-agent-sdk query(), streaming input, no WorkLite-run binary or CLI configuration', configuration: 'WorkLite-owned ~/.worklite/claude (CLAUDE_CONFIG_DIR) for native defaults, never the operator ~/.claude; a per-task settings.env override for a declared Gateway model', modelProtocols: ['anthropic/messages'], skills: 'SDK plugins option (local plugin directory)', mcp: 'SDK mcpServers option plus disallowedTools for tools outside the captured allowlist', questions: 'AskUserQuestion kept live for Chat project tasks and Coder task attempts: the SDK session stays open while the user answers and receives the answer in place; an API restart fails the waiting task without replay' } }, defaultExecutor: 'Coder developer role executor; claude when none is named', defaultModels: "precedence is the task or executor role model, then the executor local default; a Claude Code model must be a Gateway public model on an anthropic/messages Provider, while a Codex model may be a native model or a Gateway public model on openai/responses or cli/responses", gateway: 'both executors use the WorkLite Gateway for a declared Gateway model; a native Codex model uses its local configuration', nativeTools: true, worklitePlatformToolsForCoders: false, localConfiguration: 'complete operator configuration', approvals: 'none; executors run without approvals', operationJournal: false, uncertainRecovery: false, interruption: 'task fails without replay; inspect the project state', evidence: 'Coder event stream activity, public reply text and process Command', progressText: 'latest complete public executor message; retained after cancellation or failure', chatTaskPrompt: 'task-specific prompt plus immutable user extension; pinned project instructions; previous evidence only on later attempts; active scope changes ask continue unchanged or cancel/create, never steer; replacement waits for persisted cancelled status', capturedLaunch: true, olderSnapshots: 'new task or Run required', readRoute: 'GET /chat/project-tasks/:id', listRoute: 'GET /chat/project-tasks (workspace-wide, across conversations)', subscribeRoute: 'POST /chat/project-tasks/:id/subscribe (one-shot settlement report into the subscribing conversation)', answerRoute: 'POST /chat/project-tasks/:id/answer', cancelRoute: 'POST /chat/project-tasks/:id/cancel', historicalOperationRoute: 'GET /chat/project-tasks/:id?operationKey=:operationKey', inspectTool: 'inspect_project_task', crossConversationTools: ['list_project_tasks', 'subscribe_project_task', 'wait_project_task'], taskOwner: 'Chat conversation', execution: 'background dispatch-and-return; the turn settles at dispatch and settlement or a task question triggers one automatic report turn when the conversation idles', concurrency: 'unlimited parallel tasks per workspace when dispatched separately; each model response may contain at most one project_task call; each new task starts at its workspace root and the executor chooses a Git strategy per project; WorkLite does not create worktrees, merge branches or clean up executor-managed Git state; historical tasks retain their captured worktree behavior', worktree: 'new tasks may use a project-specific worktree when the executor chooses it; no worktree or merge is required; historical WorkLite-managed worktrees keep their captured merge behavior', controlTools: ['answer_project_task', 'cancel_project_task'], taskQuestions: 'read-only on the task card; user answers in Chat through answer_project_task', taskCardSummary: ['goal', 'elapsed duration', 'current progress or terminal status'], taskCardCancellation: 'explicit confirmation with local busy and error feedback', taskScopeChanges: 'ask_user to continue captured task unchanged or cancel-and-create; verify cancelled before replacement dispatch', chatSteering: false, independentOfTeam: true, authorization: 'direct execution; no WorkLite proposal confirmation or command grants', automaticReplay: false, cancellation: 'Chat turn cancellation also cancels the conversation active background tasks' },
         chatCapabilities: {
           cancellation: { route: 'POST /agents/agt_system_helper_chat/executions/:executionId/cancel', states: ['running', 'waiting_for_input'], retained: ['messages', 'draft', 'execution evidence'], uncertainEffects: 'structured recovery; no automatic replay' },
           orchestration: {
-            directHostTools: 'run_host_command provides arbitrary local terminal execution with no command allow-list',
+            directHostTools: 'none; Chat has no local command tool',
             customSkillExecution: false,
             directMcpCalls: false,
-            platformTools: 'typed protected module Skill tools plus the runtime run_host_command terminal tool',
-            coderCapabilities: 'Chat receives selected Skill instructions and files in its turn snapshot; worklite-terminal enables run_host_command. Arbitrary Skill scripts and direct user MCP calls stay unavailable. Project executors use native tools, receive no Skills from Chat, and Claude Code tasks receive the MCP servers declared in Chat configuration.',
-            codingTarget: 'dispatch_task to a Coder (QuickCoder by default)',
-            localCommandTarget: 'run_host_command for everyday installs, system/version/CLI queries, ordinary file management and short local scripts; dispatch_task to a Coder for writing or changing code, repository-wide investigation, cross-file changes, validation/build/test and deployment',
-            collaborationTarget: 'Chat-dispatched Coder Run operated from its Chat task card',
+            platformTools: 'typed protected module Skill tools',
+            coderCapabilities: 'Chat receives selected Skill instructions and files in its turn snapshot. Arbitrary Skill scripts and direct user MCP calls stay unavailable. Project executors use native tools, receive no Skills from Chat, and Claude Code tasks receive the MCP servers declared in Chat configuration.',
+            codingTarget: 'run_bg_task to the selected execution Agent',
+            localCommandTarget: 'run_bg_task to a suitable execution Agent for local machine queries, installs, file management, writing or changing code, repository-wide investigation, cross-file changes, validation/build/test and deployment',
+            collaborationTarget: 'A delegated Agent owns its background execution and private sub-Agents',
             automationTarget: 'published Workflow',
           },
           localProjects: {
@@ -1408,19 +1077,18 @@ export class WorkspaceResourcesService {
             refresh: 'lazy first bounded scan, TTL background refresh, explicit refresh request',
             aliases: { file: 'local-project-aliases.json next to the index cache; WORKLITE_LOCAL_PROJECTS_ALIASES_PATH overrides', tools: ['list_local_project_aliases', 'set_local_project_alias', 'remove_local_project_alias'], precedence: 'exact alias (2000) above every metadata field (exact metadata 1000); fuzzy aliases above every metadata field', scope: 'existing directories inside the local project root; tools write only the alias dictionary and never touch project code or Git state' },
           },
-          newConversation: { intentOwner: 'Chat', presentation: { web: 'contextual button', wechat: 'exact text command: 新对话' }, action: 'ask_user action new_conversation', submitRoute: 'POST /chat/dispatch', retainsHistory: true, cancelsDomainTasks: false },
+          newConversation: { intentOwner: 'Chat', presentation: { web: 'contextual button', wechat: 'exact text command: 新对话' }, action: 'web /new or wechat text command 新对话', submitRoute: 'POST /chat/conversations', retainsHistory: true, cancelsDomainTasks: false },
           configuration: 'revisioned user extensions',
           turnSnapshot: true,
           updatesApply: 'next user turn',
           configureRoute: 'PATCH /agents/agt_system_helper_chat',
           memory: { store: 'workspace-level chat_memories rows with content, category, source conversation and timestamps', categories: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], categoryMetadata: '@worklite/contracts CHAT_MEMORY_CATEGORY_META declares all categories as on-demand', tools: ['search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory'], routes: ['GET /chat/memories', 'GET /chat/memories/:id', 'POST /chat/memories', 'PATCH /chat/memories/:id', 'DELETE /chat/memories/:id'], injection: 'no automatic content or catalog injection; search_memories retrieves matching entries by query and optional category, list_memories reads known entries or explicitly lists memories', bounds: { contentChars: 2000, entries: 100, defaultSearchResults: 20 }, management: 'Web Chat settings dialog, grouped and filterable by category' },
         },
-        upgrades: { operatorDeploymentVersion: { command: 'pnpm deploy:local', source: 'apps/web/package.json', bump: 'patch before compilation on every invocation', initialBaseline: 'builds in the project root before starting managed services', laterDeployment: 'installs dependencies and builds in the project root while current services keep running; after success, verifies port ownership, then restarts API, Web and Gateway from project-root build outputs', legacyTakeover: 'reads old current.json release fields and verifies the recorded process paths, groups and target listeners before stopping them', unknownListeners: 'left untouched; deployment fails', failedAttempt: 'consumes source version; build failure leaves current processes untouched; startup failure leaves current.json at the last successful deployment and does not restore the stopped program or data', webVersion: 'version from the last successful deployment', gitMutations: false, databaseBackups: false, automaticRollback: false, releaseSnapshots: false }, proposeRoute: 'POST /upgrades', redeployRoute: 'POST /upgrades/redeploy', redeployTool: 'redeploy', inspectRoute: 'GET /upgrades/:id', authorization: 'explicit current Chat user request; no second confirmation', authorizationBinding: 'persisted user message and immutable release', combinedRepairRedeploy: 'dispatch the change to QuickCoder, then Chat calls redeploy after the Run reports success', deduplication: 'one job per execution and user message', profile: 'current managed runtime only; no model override', progress: 'original conversation; automatic observation after reconnect', requiresManagedBaseline: true, projectRoot: process.env.WORKLITE_PROJECT_ROOT ?? null, phases: ['proposed', 'authorized', 'preflighting', 'draining', 'frozen', 'switching', 'recovering', 'succeeded', 'rolled_back', 'failed'], uninterruptedIngress: false, interruptionPolicy: 'cancel active Agent, Coder, Workflow and Command work after isolated preflight; never automatically resume' },
-        chat: { workspaceRoute: '/chat', channelsRoute: 'GET /chat/channels', conversationsRoute: 'GET /chat/conversations', conversationRoute: 'GET /chat/conversations/:id', recordsRoute: 'GET /chat/conversations/:id/records', recordsSnapshots: 'latest snapshot plus all non-snapshot events', maxSkillScriptOutputChars: 60000, diagnosticTool: { name: 'inspect_chat_conversation', records: 'current evidence and status/receipt metadata; repeated snapshots and cards referenced', fullToolOutputInput: 'toolCallId', completeEvidence: 'fullRecordsRoute', inferenceHistory: 'raw replay snapshots replaced with explicit retained-evidence references; original history unchanged' }, channels: [{ id: 'web', builtIn: true, presentation: ['streaming', 'markdown', 'questions'] }, { id: 'wechat', builtIn: false, presentation: ['text messages', 'QR images', 'Chat attachment images'] }], histories: 'server-persisted; unrelated conversations remain separate', backgroundConversations: { start: 'start_chat_conversation', monitor: ['wait_chat_conversation', 'inspect_chat_conversation'], reply: 'message_chat_conversation', userActivation: false, origin: 'first user message names the starting conversation', messaging: 'only conversations started from the current conversation', nesting: false, recoveryQuestions: 'user only' }, masterAgentId: 'agt_system_helper_chat', dispatchRoute: 'POST /chat/dispatch', taskFeedback: 'task state is independent of Chat turn; Coder questions, failures and failed dispatches remain visible', coderDispatch: { owner: 'Chat Agent', recordsRoute: 'GET /coders/:coderId/runs', groupRoute: 'current read-only transcript at /coder-groups/:groupId', runRoute: 'read-only evidence at /coder-runs/:runId', requires: ['coderId', 'goal', 'absolute existing projectDirectory'], initialRole: 'Router for every new Run; a user-named role remains a Router request', nameSnapshot: 'the Run captures the Coder name at dispatch', submissionReference: ['groupId', 'runId'], entry: 'dispatch_task creates a hidden persistent group and bound Run; Chat owns the task card and all follow-up actions', controls: ['answer', 'cancel', 'stop_task', 'continue_task', 'reexecute'], roleControl: 'Chat cancels a whole Run or stops and continues one exact Router task; reexecution creates a new group message and Run', commandAuthorization: 'none; every Coder role executes its commands directly on any channel through its configured tool surface, and WorkLite records command text, exit code, output and Command references as evidence', contextIsolation: ['Router coordinates the Run', 'selected repositories', 'working practice and full Coder memory projection go to Router; assigned roles receive a bounded memory index', 'project Git policy goes to every engine-backed role'], assignments: 'Router assigns tasks with summaries; roles return results to Router and read immutable document references on demand', busyCoder: 'queue the bound Run when maxConcurrentRuns is reached; start queued Runs FIFO when an active slot opens' }, targets: ['conversation', 'coder', 'workflow'], workflowVersions: 'published only', mergeHistories: false, webAccess: 'inspect and continue selected persisted conversation', wechat: { channelId: 'wechat', protocol: 'Tencent iLink bot long-poll', login: { startRoute: 'POST /chat/channels/wechat/login', cancelRoute: 'DELETE /chat/channels/wechat/login', mechanism: 'QR scan; scanning user becomes the allowed user', credentialStorage: 'encrypted bot token in the Chat channel row' }, privateChat: true, groupChat: false, inbound: ['text'], outbound: ['whole text replies', 'conversation question prompts', 'task status notifications', 'Workflow QR images', 'Chat attachment images'], streaming: false, cards: false, media: 'images outbound only', defaultTarget: 'conversation', questionAnswers: 'plain text answers to Chat pending questions; Chat Agent handles Coder actions', disconnectRoute: 'POST /chat/channels/wechat/disconnect', configurationRoute: '/chat?view=channels', staleToken: 'status error; user re-logins by QR' } },
+        upgrades: { operatorDeploymentVersion: { command: 'pnpm deploy:local', source: 'apps/web/package.json', bump: 'patch before compilation on every invocation', initialBaseline: 'builds in the project root before starting managed services', laterDeployment: 'installs dependencies and builds in the project root while current services keep running; after success, verifies port ownership, then restarts API, Web and Gateway from project-root build outputs', legacyTakeover: 'reads old current.json release fields and verifies the recorded process paths, groups and target listeners before stopping them', unknownListeners: 'left untouched; deployment fails', failedAttempt: 'consumes source version; build failure leaves current processes untouched; startup failure leaves current.json at the last successful deployment and does not restore the stopped program or data', webVersion: 'version from the last successful deployment', gitMutations: false, databaseBackups: false, automaticRollback: false, releaseSnapshots: false }, proposeRoute: 'POST /upgrades', redeployRoute: 'POST /upgrades/redeploy', redeployTool: 'redeploy', inspectRoute: 'GET /upgrades/:id', authorization: 'explicit current Chat user request; no second confirmation', authorizationBinding: 'persisted user message and immutable release', combinedRepairRedeploy: 'dispatch the change to the selected coding Agent with onCompletion=follow_up, then Chat calls redeploy after the Run reports success', deduplication: 'one job per execution and user message', profile: 'current managed runtime only; no model override', progress: 'original conversation; automatic observation after reconnect', requiresManagedBaseline: true, projectRoot: process.env.WORKLITE_PROJECT_ROOT ?? null, phases: ['proposed', 'authorized', 'preflighting', 'draining', 'frozen', 'switching', 'succeeded', 'failed'], uninterruptedIngress: false, interruptionPolicy: 'cancel active Agent, Coder, Workflow and Command work after isolated preflight; never automatically resume' },
+        chat: { workspaceRoute: '/chat', channelsRoute: 'GET /chat/channels', conversationsRoute: 'GET /chat/conversations', conversationRoute: 'GET /chat/conversations/:id', recordsRoute: 'GET /chat/conversations/:id/records', recordsSnapshots: 'latest snapshot plus all non-snapshot events', maxSkillScriptOutputChars: 60000, diagnosticTool: { name: 'inspect_chat_conversation', records: 'current evidence and status/receipt metadata; repeated snapshots and cards referenced', fullToolOutputInput: 'toolCallId', completeEvidence: 'fullRecordsRoute', inferenceHistory: 'raw replay snapshots replaced with explicit retained-evidence references; original history unchanged' }, channels: chatChannelManager.list().map(({ id, builtIn, presentation }) => ({ id, builtIn, presentation })), histories: 'server-persisted; unrelated conversations remain separate', backgroundConversations: { start: 'start_chat_conversation', monitor: ['wait_chat_conversation', 'inspect_chat_conversation'], reply: 'message_chat_conversation', userActivation: false, origin: 'first user message names the starting conversation', messaging: 'only conversations started from the current conversation', nesting: false, recoveryQuestions: 'user only' }, masterAgentId: 'agt_system_helper_chat', dispatchRoute: 'POST /chat/dispatch', taskFeedback: 'task state is independent of Chat turn; Coder questions, failures and failed dispatches remain visible', agentDispatch: { tool: 'run_bg_task', select: 'inspect_agents', modes: ['new', 'continue', 'message'], receipt: ['executionId', 'agentId', 'agentName', 'runId'], readProgress: 'read_background_progress', answerQuestion: 'answer_background_question', setReporting: 'set_background_reporting', onCompletion: ['deliver', 'follow_up', 'silent'] }, targets: ['conversation'], mergeHistories: false, webAccess: 'inspect and continue selected persisted conversation', wechat: { channelId: 'wechat', protocol: 'Tencent iLink bot long-poll', login: { startRoute: 'POST /chat/channels/wechat/login', cancelRoute: 'DELETE /chat/channels/wechat/login', mechanism: 'QR scan; scanning user becomes the allowed user', credentialStorage: 'encrypted bot token in the Chat channel row' }, privateChat: true, groupChat: false, inbound: ['text'], outbound: ['whole text replies', 'conversation question prompts', 'coalesced Agent progress', 'task results', 'authorization QR images', 'Chat attachment images'], streaming: false, cards: false, media: 'images outbound only', defaultTarget: 'conversation', questionAnswers: 'plain text answers to Chat pending questions; Chat Agent handles Coder actions', disconnectRoute: 'POST /chat/channels/wechat/disconnect', configurationRoute: '/chat?view=channels', staleToken: 'status error; user re-logins by QR' } },
         supportedResourceOperations: [
           'inspect Gateway statistics and request logs',
           'delegate independent project work to a Coder whose roles run on the Codex or Claude Code execution engine',
-          'install or manage Skills and perform ordinary local terminal work through the general run_host_command tool',
           'inspect Chat project task activity',
           'dispatch repair to a Coder',
           'inspect Chat conversations and full saved records',
@@ -1428,7 +1096,7 @@ export class WorkspaceResourcesService {
           'inspect and update Chat capabilities',
           'save, update, list and delete workspace long-term memories',
           'propose and inspect managed upgrades',
-          'redeploy WorkLite on explicit user request, directly or after a successful QuickCoder Run',
+          'redeploy WorkLite on explicit user request, directly or after the selected Agent reports success',
           'inspect workspace resources',
           'read one Workflow draft graph, published versions, schedule and recent Runs directly with inspect_workflow',
           'read other platform records through the bounded read-only query_platform tool',
@@ -1437,8 +1105,8 @@ export class WorkspaceResourcesService {
           'inspect, rename and configure Coders by stable id',
           'inspect Coder Run records, current group transcripts and documents',
           'manage Coder/repository-scoped memories and working practice through Chat',
-          'answer Coder questions, cancel Runs, and stop or continue exact Router tasks from Chat',
-          'dispatch Chat-owned Coder Runs and published Workflow tasks',
+          'answer a pending background question, cancel an execution, or continue the exact Agent task',
+          'dispatch independent Agent tasks with run_bg_task',
           'navigate to known WorkLite pages and a Workflow editor by name or id',
           'create non-secret model Provider draft',
           'create Skill package',
@@ -1453,10 +1121,10 @@ export class WorkspaceResourcesService {
           'change language',
         ],
         modelProviderProxy: {
-          protocols: ['openai/chat', 'openai/responses', 'anthropic/messages', 'codex/responses', 'typesafe/systemone'],
+          protocols: ['openai/chat', 'openai/responses', 'anthropic/messages', 'cli/responses', 'typesafe/systemone'],
           requiresExplicitProtocol: true,
           typesafeSystemOne: {
-            route: '/api/portkey-gateway/v1/systemone',
+            route: '/api/gateway/v1/systemone',
             requestShape: 'state and typed questions',
             responseShape: 'typed answers plus preserved JSON state fields',
             modelCatalog: 'manual',
@@ -1475,7 +1143,7 @@ export class WorkspaceResourcesService {
             connectionTest: 'typed input and output; failures include the upstream reason and request-log id',
           },
           imageGeneration: {
-            route: '/api/portkey-gateway/v1/images/generations',
+            route: '/api/gateway/v1/images/generations',
             modelFormat: '<providerName>/<modelId>',
             supportedRequestFields: ['prompt', 'model', 'n', 'background', 'quality', 'size'],
             responseContent: 'data[].b64_json',
@@ -1485,7 +1153,7 @@ export class WorkspaceResourcesService {
             imageEdits: false,
           },
         },
-        agents: { continuation: { tool: 'run_agent with the original executionId', resumableNativeStates: ['completed', 'failed', 'cancelled'], retained: ['model history', 'tool evidence', 'result references'], modelChange: 'inspect configuration, update_agent and verify saved model configuration, then continue the same executionId; native continuation reads latest configuration, engine-backed sessions may retain captured runtime', blocked: ['running or still settling', 'waiting_for_input until the pending question is answered'], uncertainEffects: 'inspect effects before retrying; do not blindly replay tools' }, progress: { listRoute: 'GET /agents/:agentId/history', detailRoute: 'GET /agents/:agentId/history/:runId', fields: ['run.currentActivity', 'invocations', 'run.output'], behavior: 'on-demand status checks are allowed; no repeated polling; partial output is not final', ui: 'run detail refreshes every two seconds and expands active sub-Agent records' }, execution: 'lead Agent dynamically selects sub-Agents and capabilities', tools: ['inspect_agents', 'run_agent', 'run_sub_agent', 'run_sub_agents', 'use_capability'], visibility: 'Agent lists and dispatch targets contain only top-level Agents. Private children are visible only in their owning Agent scope; Chat may manage them through parent-scoped routes. Deletion cascades through every owned descendant.', configurationRoutes: ['GET /agents', 'POST /agents', 'GET /agents/:agentId', 'PATCH /agents/:agentId', 'DELETE /agents/:agentId', 'GET /agents/:parentId/sub-agents', 'POST /agents/:parentId/sub-agents', 'GET /agents/:parentId/sub-agents/:childId', 'PATCH /agents/:parentId/sub-agents/:childId', 'DELETE /agents/:parentId/sub-agents/:childId'], supportedCapabilities: listWorkflowNodeCapabilities().filter((item) => !['worklite/agent', 'worklite/map', 'worklite/input', 'worklite/timer', 'worklite/join', 'worklite/branch', 'worklite/dashboard'].includes(item.id)), wechatOfficialAccounts: officialAccountRows, wechatOfficialAccountConfiguration: { route: '/agents/:agentId/wechat-official-account', actions: ['GET', 'POST login', 'POST disconnect'], capability: 'wechat-official-account/publish', accountScope: 'workspace shared', privateAgentScope: 'parentId query parameter' } },
+        agents: { continuation: { tool: 'run_bg_task with the original executionId', resumableNativeStates: ['completed', 'failed', 'cancelled'], retained: ['model history', 'tool evidence', 'result references'], modelChange: 'inspect configuration, update_agent and verify saved model configuration, then continue the same executionId; native continuation reads latest configuration, engine-backed sessions may retain captured runtime', blocked: ['running or still settling', 'waiting_for_input until the pending question is answered'], uncertainEffects: 'inspect effects before retrying; do not blindly replay tools' }, progress: { listRoute: 'GET /agents/:agentId/history', detailRoute: 'GET /agents/:agentId/history/:runId', fields: ['run.currentActivity', 'invocations', 'run.output'], behavior: 'on-demand status checks are allowed; no repeated polling; partial output is not final', ui: 'run detail refreshes every two seconds and expands active sub-Agent records' }, execution: 'lead Agent dynamically selects sub-Agents and capabilities', tools: ['inspect_agents', 'run_bg_task', 'run_sub_agent', 'run_sub_agents', 'use_capability'], visibility: 'Agent lists and dispatch targets contain only top-level Agents. Private children are visible only in their owning Agent scope; Chat may manage them through parent-scoped routes. Deletion cascades through every owned descendant.', configurationRoutes: ['GET /agents', 'POST /agents', 'GET /agents/:agentId', 'PATCH /agents/:agentId', 'DELETE /agents/:agentId', 'GET /agents/:parentId/sub-agents', 'POST /agents/:parentId/sub-agents', 'GET /agents/:parentId/sub-agents/:childId', 'PATCH /agents/:parentId/sub-agents/:childId', 'DELETE /agents/:parentId/sub-agents/:childId'], supportedCapabilities: listWorkflowNodeCapabilities().filter((item) => !['worklite/agent', 'worklite/map', 'worklite/input', 'worklite/timer', 'worklite/join', 'worklite/branch', 'worklite/dashboard'].includes(item.id)), wechatOfficialAccounts: officialAccountRows, wechatOfficialAccountConfiguration: { route: '/agents/:agentId/wechat-official-account', actions: ['GET', 'POST login', 'POST disconnect'], capability: 'wechat-official-account/publish', accountScope: 'workspace shared', privateAgentScope: 'parentId query parameter' } },
         requiresExplicitConfirmation: true,
         mcpToolNamesAvailable: false,
         mcpToolDataNote: 'Only the allowed-tool count is persisted. Do not invent or infer MCP tool names.',
@@ -1526,8 +1194,8 @@ export class WorkspaceResourcesService {
       settings: settingsRows[0] ? { appearance: settingsRows[0].appearance } : null,
     };
     snapshot.capabilities.projectExecutors.executors.codex.launch = 'Built-in codex command; local defaults from CODEX_HOME or ~/.codex. Explicit Gateway models receive a per-run Responses Provider. No plugin configuration. Existing sessions retain their captured launch.';
-    snapshot.capabilities.projectExecutors.executors.codex.modelProtocols = 'Without a selected model, Codex uses its local default; a selected Gateway model requires openai/responses or codex/responses and is served through the Gateway.';
-    snapshot.capabilities.projectExecutors.defaultModels = "Precedence is task model, Chat configuration default, then executor local default. A selected Codex model is a Gateway public model on openai/responses or codex/responses; without a selected model Codex uses its local default.";
+    snapshot.capabilities.projectExecutors.executors.codex.modelProtocols = 'Without a selected model, Codex uses its local default; a selected Gateway model requires openai/responses or cli/responses and is served through the Gateway.';
+    snapshot.capabilities.projectExecutors.defaultModels = "Precedence is task model, Chat configuration default, then executor local default. A selected Codex model is a Gateway public model on openai/responses or cli/responses; without a selected model Codex uses its local default.";
     snapshot.capabilities.projectExecutors.gateway = 'Claude Code and selected Codex models use the WorkLite Gateway; an unmodeled Codex task uses its local configuration.';
     snapshot.capabilities.troubleshooting.chatCustomSkillsAndMcp = 'Chat can select Skills from the shared workspace pool; selected instructions are captured into each Chat turn. Only protected tools provisioned for the selected Skills are callable; custom Skill scripts and user-assigned MCP servers remain unavailable to Chat or its project executors.';
     return snapshot;
@@ -1575,73 +1243,6 @@ export class WorkspaceResourcesService {
     return { type: 'navigation' as const, target, route };
   }
 
-  async upsertProvider(request: Request, workspaceSlug: string, input: CreateModelProviderRequest): Promise<ModelProviderView> {
-    const team = await this.workspaces.getWorkspace(request, workspaceSlug);
-    const name = input.name.trim();
-    if (!name) throw new BadRequestException('Provider name is required.');
-    const protocol = input.protocol;
-    if (!isStoredProtocol(protocol)) throw new BadRequestException('Unsupported model provider protocol.');
-    const headers = normalizeHeaders(input.headers);
-    const serializedHeaders = headers === undefined ? undefined : encryptSecret(JSON.stringify(headers));
-    const baseURL = input.baseURL?.trim() || null;
-    if (!baseURL) throw new BadRequestException('Base URL is required.');
-    const models = input.models?.map((model) => model.trim()).filter(Boolean);
-    const [existing] = await this.db.select().from(modelProviders).where(and(eq(modelProviders.workspaceId, team.id), eq(modelProviders.name, name))).limit(1);
-    if (existing?.id === GATEWAY_PROVIDER_ID) throw new BadRequestException('The protected Gateway Provider cannot be changed.');
-    const apiKey = input.apiKey?.trim();
-    const [row] = existing
-      ? await this.db.update(modelProviders).set({ protocol, baseURL, ...(apiKey ? { apiKey: encryptSecret(apiKey), maskedKey: maskSecret(apiKey), status: 'connected' as const } : {}), ...(models ? { models } : {}), ...(serializedHeaders !== undefined ? { headers: serializedHeaders } : {}), updatedAt: new Date() }).where(eq(modelProviders.id, existing.id)).returning()
-      : await this.db.insert(modelProviders).values({ id: `prov_${randomUUID()}`, workspaceId: team.id, name, protocol, baseURL, apiKey: apiKey ? encryptSecret(apiKey) : null, maskedKey: apiKey ? maskSecret(apiKey) : '', status: apiKey ? 'connected' : 'unconfigured', models: models ?? [], headers: serializedHeaders ?? null }).returning();
-    if (!row) throw new NotFoundException('Model provider could not be saved');
-    if (models) {
-      const boundAgents = await this.db.select({ id: agents.id, model: agents.model }).from(agents).where(eq(agents.providerId, row.id));
-      const fallbackModel = models[0] ?? '';
-      agentFiles(this.db)?.updateModels(team.id, row.id, fallbackModel, models);
-      for (const agent of boundAgents) {
-        if (agent.model && models.includes(agent.model)) continue;
-        await this.db.update(agents).set({ model: fallbackModel, updatedAt: new Date() }).where(eq(agents.id, agent.id));
-      }
-    }
-    return providerView(row);
-  }
-
-  async updateProvider(request: Request, workspaceSlug: string, providerId: string, input: UpdateModelProviderRequest): Promise<ModelProviderView> {
-    if (providerId === GATEWAY_PROVIDER_ID) throw new BadRequestException('The protected Gateway Provider cannot be changed.');
-    const team = await this.workspaces.getWorkspace(request, workspaceSlug);
-    const [existing] = await this.db.select().from(modelProviders).where(and(eq(modelProviders.id, providerId), eq(modelProviders.workspaceId, team.id))).limit(1);
-    if (!existing) throw new NotFoundException('Model provider not found');
-    const name = input.name === undefined ? existing.name : input.name.trim();
-    if (!name) throw new BadRequestException('Provider name is required.');
-    const protocol = input.protocol ?? existing.protocol;
-    if (!isStoredProtocol(protocol)) throw new BadRequestException('Unsupported model provider protocol.');
-    const baseURL = input.baseURL === undefined ? existing.baseURL : input.baseURL.trim() || null;
-    if (!baseURL) throw new BadRequestException('Base URL is required.');
-    const headers = normalizeHeaders(input.headers);
-    const serializedHeaders = headers === undefined ? undefined : encryptSecret(JSON.stringify(headers));
-    const models = input.models === undefined ? undefined : input.models.map((model) => model.trim()).filter(Boolean);
-    const apiKey = input.apiKey?.trim();
-    const [row] = await this.db.update(modelProviders).set({
-      name,
-      protocol,
-      baseURL,
-      ...(apiKey ? { apiKey: encryptSecret(apiKey), maskedKey: maskSecret(apiKey), status: 'connected' as const } : {}),
-      ...(models === undefined ? {} : { models }),
-      ...(serializedHeaders === undefined ? {} : { headers: serializedHeaders }),
-      updatedAt: new Date(),
-    }).where(and(eq(modelProviders.id, providerId), eq(modelProviders.workspaceId, team.id))).returning();
-    if (!row) throw new NotFoundException('Model provider could not be saved');
-    if (models !== undefined) {
-      const boundAgents = await this.db.select({ id: agents.id, model: agents.model }).from(agents).where(eq(agents.providerId, row.id));
-      const fallbackModel = models[0] ?? '';
-      agentFiles(this.db)?.updateModels(team.id, row.id, fallbackModel, models);
-      for (const agent of boundAgents) {
-        if (agent.model && models.includes(agent.model)) continue;
-        await this.db.update(agents).set({ model: fallbackModel, updatedAt: new Date() }).where(eq(agents.id, agent.id));
-      }
-    }
-    return providerView(row);
-  }
-
   async providerRuntime(
     request: Request,
     workspaceSlug: string,
@@ -1653,7 +1254,7 @@ export class WorkspaceResourcesService {
     try {
       gatewayResponse = await fetch(`${GATEWAY_PROVIDER_URL}/${encodeURIComponent(providerId)}`);
     } catch {
-      throw new ServiceUnavailableException('Portkey Gateway is unavailable.');
+      throw new ServiceUnavailableException('WorkLite Gateway is unavailable.');
     }
     if (!gatewayResponse.ok) throw new NotFoundException('Model provider not found');
     const gatewayProvider = await gatewayResponse.json() as { name: string; protocol: ModelProviderView['protocol']; models: string[] };
@@ -1663,25 +1264,12 @@ export class WorkspaceResourcesService {
     if (selectedModel && !configuredModels.includes(model)) throw new BadRequestException('The selected model is not configured for this provider.');
     const provider = gatewayProvider.protocol === 'anthropic/messages'
       ? { id: GATEWAY_PROVIDER_ID, adapter: 'anthropic' as const, apiKey: 'worklite-gateway', gatewayProviderName: gatewayProvider.name, operation: 'messages' as const }
-      : gatewayProvider.protocol === 'codex/responses'
-      ? { id: GATEWAY_PROVIDER_ID, adapter: 'codex' as const, apiKey: 'worklite-gateway', gatewayProviderName: gatewayProvider.name, operation: 'responses' as const }
-      : gatewayProvider.protocol === 'openai/responses'
+      : gatewayProvider.protocol === 'openai/responses' || gatewayProvider.protocol === 'cli/responses'
       ? { id: GATEWAY_PROVIDER_ID, adapter: 'openai' as const, apiKey: 'worklite-gateway', gatewayProviderName: gatewayProvider.name, operation: 'responses' as const }
       : gatewayProvider.protocol === 'openai/chat'
       ? { id: GATEWAY_PROVIDER_ID, adapter: 'openai' as const, apiKey: 'worklite-gateway', gatewayProviderName: gatewayProvider.name, operation: 'chat/completions' as const }
       : (() => { throw new BadRequestException('Unsupported model provider protocol.'); })();
     return { provider, model, protocol: gatewayProvider.protocol };
-  }
-
-  async deleteProvider(request: Request, workspaceSlug: string, providerId: string): Promise<void> {
-    if (providerId === GATEWAY_PROVIDER_ID) throw new BadRequestException('The protected Gateway Provider cannot be deleted.');
-    const team = await this.workspaces.getWorkspace(request, workspaceSlug);
-    agentFiles(this.db)?.updateModels(team.id, providerId, '');
-    await this.db.update(agents).set({ providerId: null, model: '', updatedAt: new Date() }).where(and(eq(agents.workspaceId, team.id), eq(agents.providerId, providerId)));
-    const [row] = await this.db.delete(modelProviders)
-      .where(and(eq(modelProviders.id, providerId), eq(modelProviders.workspaceId, team.id)))
-      .returning({ id: modelProviders.id });
-    if (!row) throw new NotFoundException('Model provider not found');
   }
 
   async artifactsList(request: Request, workspaceSlug: string, query: ArtifactListQuery = {}): Promise<ArtifactListPageView> {

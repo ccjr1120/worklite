@@ -1,19 +1,29 @@
+import type { AgentEngine } from '@worklite/contracts';
 import { ConflictException, Inject, Injectable, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { bgTaskRoot } from './bg-task-directory';
 import { join } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import { agentExecutions, agentRuntimeEvents, agentRuntimeInteractions, agentRuntimeRuns, agentRuntimeSessions, type Database, type StoredAgentRuntimeEvent } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
+import { sumRuntimeUsage } from './agent-runtime-activity';
 import { ProjectExecutorService } from './project-executor.service';
 import type { ChatRuntimeQuestion } from './chat-runtime-mcp';
-import type { ProjectExecutorRequest, ProjectExecutorSteerPort } from './project-executor.types';
+import { EmptyExecutorResultError, type ProjectExecutorActivity, type ProjectExecutorRequest, type ProjectExecutorSteerPort } from './project-executor.types';
+
+// Sent once per run when a turn ends with no text and no delivered report_background_task result,
+// but the session can be resumed (an external session id exists). Gives the model a chance to
+// deliver what it actually did instead of the turn failing or reporting a false empty result.
+const DELIVERY_NUDGE_MESSAGE = 'Your last turn ended without any text output and without calling report_background_task to deliver a result. '
+  + 'If the task is already done, call report_background_task now (format: result) summarizing exactly what you did. '
+  + 'If it is not done, continue the work and call report_background_task with the result once it is. '
+  + 'Do not end this turn again without delivering a result.';
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type RuntimeTurnRequest = Omit<ProjectExecutorRequest, 'launch' | 'runtimeSession' | 'resourceDirectory' | 'onQuestion' | 'onApproval' | 'owner'> & {
   sessionId: string;
-  runtime: 'claude' | 'codex';
+  runtime: AgentEngine;
   messageId?: string;
   onInteraction: (id: string, question: string, details?: ChatRuntimeQuestion) => Promise<void>;
 };
@@ -30,7 +40,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     private readonly executors: ProjectExecutorService,
   ) {}
 
-  capabilities(runtime: 'claude' | 'codex') { return this.executors.capabilities(runtime); }
+  capabilities(runtime: AgentEngine) { return this.executors.capabilities(runtime); }
 
   async onModuleInit(): Promise<void> {
     // A native history can be resumed later, but a lost in-flight callback cannot be recovered.
@@ -112,11 +122,19 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     let session = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, request.sessionId), eq(agentRuntimeSessions.workspaceId, request.workspaceId))).get();
     if (session?.status === 'closed') throw new ConflictException('This Agent session is closed. Start a new conversation.');
     if (session && session.runtime !== request.runtime) throw new ConflictException('A conversation cannot switch runtimes. Start a new conversation.');
+    if (session && !session.externalSessionId && this.db.select({ id: agentRuntimeRuns.id }).from(agentRuntimeRuns).where(eq(agentRuntimeRuns.sessionId, session.id)).get()) {
+      throw new ConflictException('The original engine session was not saved. Continuation cannot resume its context.');
+    }
+    if (session?.launch.model && !request.model) throw new ConflictException('Configure an explicit model to continue this engine session.');
+    if (request.model) await this.executors.requireModel(request.workspaceId, request.runtime, request.model);
+    const capturedLaunch = await this.executors.captureLaunch(request.runtime, request.model);
+    // A saved CLI session may require the original executable or configuration directory.
+    const launch = session?.launch.executor === 'codex' || session?.launch.executor === 'antigravity'
+      ? { ...session.launch, model: capturedLaunch.model }
+      : capturedLaunch;
+    request.signal.throwIfAborted();
     if (!session) {
-      if (request.model) await this.executors.requireModel(request.workspaceId, request.runtime, request.model);
-      const launch = await this.executors.captureLaunch(request.runtime, request.model);
-      request.signal.throwIfAborted();
-      const root = process.env.WORKLITE_AGENT_RUNTIME_DIR ?? join(homedir(), '.worklite', 'agent-sessions');
+      const root = join(bgTaskRoot(), '.runtime', 'sessions');
       await mkdir(root, { recursive: true, mode: 0o700 });
       const resourceDirectory = await mkdtemp(join(root, 'session-'));
       try {
@@ -128,14 +146,16 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
     } else if (!(await stat(session.resourceDirectory).catch(() => null))?.isDirectory()) {
       throw new ConflictException('Agent session resources are missing. Start a new conversation.');
     }
+    request.signal.throwIfAborted();
     const runId = `arun_${randomUUID()}`;
     this.db.transaction((tx) => {
-      const acquired = tx.update(agentRuntimeSessions).set({ status: 'running', updatedAt: new Date() }).where(and(eq(agentRuntimeSessions.id, session!.id), inArray(agentRuntimeSessions.status, ['idle', 'interrupted']))).run();
+      const acquired = tx.update(agentRuntimeSessions).set({ status: 'running', launch, updatedAt: new Date() }).where(and(eq(agentRuntimeSessions.id, session!.id), inArray(agentRuntimeSessions.status, ['idle', 'interrupted']))).run();
       if (!acquired.changes) throw new ConflictException('This Agent session is unavailable.');
       tx.insert(agentRuntimeRuns).values({ id: runId, sessionId: session!.id, status: 'running' }).run();
     });
     let externalSessionId = session.externalSessionId;
     let sequence = 0;
+    let antigravityUsage: ProjectExecutorActivity['usage'];
     const event = (data: StoredAgentRuntimeEvent) => {
       this.db.insert(agentRuntimeEvents).values({ id: `are_${randomUUID()}`, runId, sequence: ++sequence, data }).run();
     };
@@ -144,7 +164,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
       // Link to the owning execution's canonical text stream without duplicating its chunks.
       if (request.messageId) event({ kind: 'message_stream', messageId: request.messageId });
       const execute = (input: string) => this.executors.execute({
-        ...request, model: session.launch.model, owner: 'agent', launch: session.launch, resourceDirectory: session.resourceDirectory,
+        ...request, owner: 'agent', launch, resourceDirectory: session.resourceDirectory,
         input,
         mcpServers: request.mcpServers,
         runtimeSession: {
@@ -158,17 +178,32 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
         // The owning execution stores the canonical text replay. Avoid a second copy.
         onTextDelta: async (delta) => { if (request.onTextDelta) await request.onTextDelta(delta); else event({ kind: 'text_delta', delta }); },
         onEvent: async (activity) => {
-            event({ kind: 'activity', phase: activity.phase, ...(activity.usage ? { usage: activity.usage } : {}), ...(activity.itemId ? { itemId: activity.itemId } : {}), ...(activity.itemType ? { itemType: activity.itemType } : {}),
-              ...(activity.summary ? { summary: activity.summary } : {}), ...(activity.text ? { text: activity.text } : {}), ...(activity.status ? { status: activity.status } : {}) });
+            let usage = activity.usage;
+            if (request.runtime === 'antigravity' && usage) {
+              usage = antigravityUsage = sumRuntimeUsage(antigravityUsage, usage);
+            }
+            event({ kind: 'activity', phase: activity.phase, ...(usage ? { usage } : {}), ...(activity.itemId ? { itemId: activity.itemId } : {}), ...(activity.itemType ? { itemType: activity.itemType } : {}),
+              ...(activity.summary ? { summary: activity.summary } : {}), ...(activity.text ? { text: activity.text } : {}), ...(request.runtime === 'antigravity' ? { input: activity.input, output: activity.output } : {}), ...(activity.status ? { status: activity.status } : {}) });
           await request.onEvent?.(activity);
         },
-        onQuestion: (question) => this.ask(request, runId, question, event),
+        onQuestion: (question, options) => this.ask(request, runId, question, event, 'question', { options: options ?? [] }),
         onApproval: async (description) => {
           const answer = await this.ask(request, runId, `${description}\nReply approve / 同意 to allow this operation, or decline / 拒绝 to deny it.`, event, 'approval');
           return ['approve', 'yes', '同意', '确认', '允许'].includes(answer.trim().toLowerCase());
         },
       });
-      let output = await execute(request.input);
+      let output: string;
+      try {
+        output = await execute(request.input);
+      } catch (error) {
+        // A resumable session that ended with nothing delivered gets one nudge to actually
+        // deliver before this is treated as a real failure. An unresumable session (no
+        // external id captured yet) cannot be nudged and fails immediately as before.
+        if (!(error instanceof EmptyExecutorResultError) || !externalSessionId) throw error;
+        request.signal.throwIfAborted();
+        event({ kind: 'activity', phase: 'runtime.delivery_nudge' });
+        output = await execute(DELIVERY_NUDGE_MESSAGE);
+      }
       // Some engines end the native turn while an asynchronous MCP question is still open.
       // Keep WorkLite's waiter alive, then send only the answer into the same native history.
       // Settling here would cancel the interaction and leave the owning execution unanswerable.

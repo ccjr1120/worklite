@@ -1,440 +1,382 @@
-import type { ComponentProps } from 'react';
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ComponentProps, ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chatSuggestionContext, type AgentExecutionView, type AgentToolCallView, type AgentView, type ChatConversation, type ChatSuggestionResponse } from '@worklite/contracts';
+import type { AgentExecutionView, AgentToolCallView, AgentView, ChatCoder, ChatConversation, ModelProviderView } from '@worklite/contracts';
 import '@/i18n/config';
 import { api } from '@/api/client';
 import { LocaleProvider } from '@/components/locale-provider';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { chatConversationsQueryKey } from '@/api/queries';
 import { queryClient } from '@/lib/query-client';
 import { ChatWorkspace } from './index';
 
-const { navigate, search } = vi.hoisted(() => ({ navigate: vi.fn(), search: {} }));
+const { navigate, search } = vi.hoisted(() => ({ navigate: vi.fn(), search: {} as Record<string, unknown> }));
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
   useRouterState: ({ select }: { select: (state: unknown) => unknown }) => select({ location: { search } }),
-  Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
+  Link: ({ children }: { children: ReactNode }) => <a href="/">{children}</a>,
 }));
 vi.mock('@/components/theme-provider', () => ({ useTheme: () => ({ applyAppearancePreference: vi.fn() }) }));
-vi.mock('@/components/workspace/workspace-chrome', () => ({ WorkspaceChrome: () => null }));
 vi.mock('@/components/ai-elements/conversation', () => ({
-  Conversation: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Conversation: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConversationContent: (props: ComponentProps<'div'>) => <div {...props} />,
 }));
 
-const earlier: ChatConversation = { id: 'earlier', executionId: null, title: '较早的会话', status: 'completed', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T01:00:00Z' };
-const latest: ChatConversation = { ...earlier, id: 'latest', title: '最近的会话', status: 'failed', updatedAt: '2026-11-02T01:00:00Z' };
+const createdAt = '2026-11-10T00:00:00.000Z';
+const session: ChatConversation = { id: 'cnv_1', executionId: 'cnv_1', title: 'Earlier work', status: 'completed', createdAt, updatedAt: createdAt };
+const other: ChatConversation = { ...session, id: 'cnv_2', executionId: 'cnv_2', title: 'Other work' };
+const chatAgent = { providerId: 'openai', providerName: 'OpenAI', model: 'gpt-5', runtime: { kind: 'native' }, chatConfiguration: { revision: 3 } } as unknown as AgentView;
 
-beforeEach(() => {
-  window.localStorage.clear();
-  window.sessionStorage.clear();
-  queryClient.clear();
-  vi.spyOn(api, 'agent').mockResolvedValue({ providerId: 'provider', model: 'model' } as AgentView);
-  vi.spyOn(api, 'agents').mockResolvedValue([]);
-  vi.spyOn(api, 'modelProviders').mockResolvedValue([]);
-  vi.spyOn(api, 'skills').mockResolvedValue([]);
-  vi.spyOn(api, 'chatChannels').mockResolvedValue([]);
-  vi.spyOn(api, 'chatConversations').mockResolvedValue({ items: [earlier, latest], nextCursor: null });
-  vi.spyOn(api, 'chatConversation').mockImplementation(async (id) => ({ conversation: id === earlier.id ? earlier : latest, execution: null, submissions: [], pendingReceipts: [] }));
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  Element.prototype.scrollIntoView = vi.fn();
-});
+function execution(overrides: Partial<AgentExecutionView> = {}): AgentExecutionView {
+  return {
+    id: 'cnv_1', agentId: 'agt_system_helper_chat', status: 'completed', phase: 'model', errorCode: null, pendingQuestion: null, error: null, contextDropped: 0,
+    createdAt, updatedAt: createdAt, toolCalls: [], messages: [], ...overrides,
+  };
+}
 
-let suggestionConversation = 0;
-class SuggestionEvents {
-  static latest: SuggestionEvents;
+function coder(overrides: Partial<ChatCoder> = {}): ChatCoder {
+  return { id: 'run_1', kind: 'execution', agentId: 'agt_coder', name: 'coder', task: 'Fix login', status: 'running', conversationId: 'cnv_1', conversationTitle: 'Earlier work', createdAt, updatedAt: createdAt, ...overrides };
+}
+
+class Events {
+  static latest: Events;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  constructor() { SuggestionEvents.latest = this; }
+  constructor() { Events.latest = this; }
   close() {}
 }
 
-async function mountSuggestedChat(deferred?: Promise<ChatSuggestionResponse>) {
-  const id = `suggestion-${++suggestionConversation}`;
-  const execution: AgentExecutionView = {
-    id, agentId: 'agt_system_helper_chat', status: 'completed', conversationStatus: 'running', phase: 'model', errorCode: null,
-    executionAuthorization: null, messages: [], pendingQuestion: null, plan: [], error: null, contextDropped: 0,
-    createdAt: '2026-11-10T00:00:00Z', updatedAt: '2026-11-10T00:00:00Z',
-    toolCalls: [{ id: 'dispatch', status: 'completed', createdAt: '2026-11-10T00:00:00Z', finishedAt: '2026-11-10T00:00:00Z', arguments: [], output: '', result: null,
-      workingDirectory: '', skillId: null, skillName: null, scriptPath: null, mcpServerId: null, mcpToolName: 'run_agent', exitCode: 0, commandExecutionId: null,
-      agentInvocation: { agentId: 'coder', agentName: 'coder', runId: 'run', task: '调查输入框', status: 'running', phase: 'model' },
-    } as AgentToolCallView],
-  };
-  const summary = { ...earlier, id, executionId: id, title: '推荐问题测试', status: 'running' as const };
-  vi.stubGlobal('EventSource', SuggestionEvents);
-  vi.mocked(api.chatConversations).mockResolvedValue({ items: [summary, latest], nextCursor: null });
-  vi.mocked(api.chatConversation).mockImplementation(async (selected) => ({ conversation: selected === id ? summary : latest,
-    execution: selected === id ? execution : null, submissions: [], pendingReceipts: [] }));
-  const suggest = vi.spyOn(api, 'chatSuggestions').mockImplementation(async (_id, contextVersion) => deferred ?? ({ contextVersion, suggestion: chatSuggestionContext(execution).candidates[0]!, source: 'jev' }));
-  const dispatch = vi.spyOn(api, 'dispatchChat');
-  window.localStorage.setItem('worklite.chat.selected', id);
-  const sidebar = mount();
-  const input = await screen.findByRole('combobox', { name: '向 Chat 发送消息' }) as HTMLTextAreaElement;
-  await waitFor(() => expect(suggest).toHaveBeenCalled());
-  let sequence = 0;
-  function snapshot(next: AgentExecutionView) {
-    act(() => SuggestionEvents.latest.onmessage?.({ data: JSON.stringify({ executionId: id, sequence: ++sequence, createdAt: '2026-11-10T00:00:01Z', data: { kind: 'snapshot', execution: { ...next, updatedAt: '2026-11-10T00:00:01Z' } } }) }));
-  }
-  return { input, execution, sidebar, suggest, dispatch, snapshot };
-}
-
-describe('Chat placeholder suggestions', () => {
-  it('offers an opening prompt in a new conversation without calling the conversation API', async () => {
-    const suggest = vi.spyOn(api, 'chatSuggestions');
-    const dispatch = vi.spyOn(api, 'dispatchChat');
-    const sidebar = mount();
-    fireEvent.click(within(sidebar).getByRole('button', { name: '新对话' }));
-    const input = await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '帮我梳理目标，并拆成可以执行的任务。'));
-    fireEvent.keyDown(input, { key: 'Tab' });
-    expect(input).toHaveValue('帮我梳理目标，并拆成可以执行的任务。');
-    expect(suggest).not.toHaveBeenCalled();
-    expect(dispatch).not.toHaveBeenCalled();
-    fireEvent.change(input, { target: { value: '' } });
-    fireEvent.click(within(sidebar).getByRole('button', { name: '较早的会话' }));
-    await waitFor(() => expect(api.chatConversation).toHaveBeenCalledWith(earlier.id));
-    fireEvent.click(within(sidebar).getByRole('button', { name: '新对话' }));
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveAttribute('placeholder', '帮我梳理目标，并拆成可以执行的任务。'));
-  });
-  it('fills an editable draft on Tab without sending and preserves normal Tab afterwards', async () => {
-    const { input, dispatch } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    input.focus();
-    const tab = createEvent.keyDown(input, { key: 'Tab' });
-    fireEvent(input, tab);
-    expect(tab.defaultPrevented).toBe(true);
-    expect(input).toHaveValue('这个任务目前进展如何？');
-    expect(input).toHaveFocus();
-    expect(dispatch).not.toHaveBeenCalled();
-    const nextTab = createEvent.keyDown(input, { key: 'Tab' });
-    fireEvent(input, nextTab);
-    expect(nextTab.defaultPrevented).toBe(false);
-    fireEvent.change(input, { target: { value: '补充：只看当前进度' } });
-    expect(input).toHaveValue('补充：只看当前进度');
-    fireEvent.change(input, { target: { value: '' } });
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-  });
-  it('ignores on Escape across equal snapshots and returning to the same conversation', async () => {
-    const { input, sidebar, execution, snapshot } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    fireEvent.keyDown(input, { key: 'Escape' });
-    snapshot(execution);
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    fireEvent.click(within(sidebar).getByRole('button', { name: '最近的会话 失败' }));
-    fireEvent.click(within(sidebar).getByRole('button', { name: /推荐问题测试/ }));
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toBeVisible());
-    expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-  });
-  it('sends the accepted draft only after the user presses Enter', async () => {
-    const { input, dispatch, execution } = await mountSuggestedChat();
-    dispatch.mockResolvedValue({ reference: { kind: 'conversation', executionId: execution.id } } as never);
-    vi.spyOn(api, 'agentExecution').mockResolvedValue(execution);
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    fireEvent.keyDown(input, { key: 'Tab' });
-    expect(dispatch).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
-    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ message: '这个任务目前进展如何？', target: { kind: 'conversation' }, executionId: execution.id });
-    await waitFor(() => expect(input).toHaveValue(''));
-  });
-  it('keeps the suggestion available while Chat replies and does not rerank each text delta', async () => {
-    const { input, execution, snapshot, suggest } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    snapshot({ ...execution, status: 'running', messages: [
-      { id: 'u', role: 'user', content: '看看任务', createdAt: '' },
-      { id: 'stream', role: 'assistant', content: '正在', createdAt: '' },
-    ] });
-    await waitFor(() => expect(suggest).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    act(() => SuggestionEvents.latest.onmessage?.({ data: JSON.stringify({ executionId: execution.id, sequence: 2, createdAt: '', data: { kind: 'message_delta', messageId: 'stream', delta: '检查状态' } }) }));
-    expect(suggest).toHaveBeenCalledTimes(2);
-    expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？');
-  });
-  it.each(['button', 'enter'])('sends a new direction immediately while Chat is running through %s', async (method) => {
-    const { input, execution, snapshot, dispatch } = await mountSuggestedChat();
-    const queue = vi.spyOn(api, 'queueAgentMessage');
-    const running = { ...execution, status: 'running' as const };
-    queue.mockResolvedValue(running);
-    vi.spyOn(api, 'agentExecution').mockResolvedValue(running);
-    snapshot(running);
-    await waitFor(() => expect(screen.getByRole('button', { name: '取消当前执行' })).toBeVisible());
-    fireEvent.change(input, { target: { value: '改为只检查测试' } });
-    if (method === 'button') fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
-    else fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
-    expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', execution.id, '改为只检查测试', 'steering', expect.any(String));
-    expect(dispatch).not.toHaveBeenCalled();
-    await waitFor(() => expect(input).toHaveValue(''));
-  });
-  it('does not intercept Shift+Tab, IME composition, or Tab without a suggestion', async () => {
-    const { input } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    for (const init of [{ key: 'Tab', shiftKey: true }, { key: 'Tab', isComposing: true }, { key: 'Tab', keyCode: 229 }]) {
-      const event = createEvent.keyDown(input, init);
-      fireEvent(input, event);
-      expect(event.defaultPrevented).toBe(false);
-      expect(input).toHaveValue('');
-    }
-    fireEvent.compositionStart(input);
-    const composing = createEvent.keyDown(input, { key: 'Tab' });
-    fireEvent(input, composing);
-    expect(composing.defaultPrevented).toBe(false);
-    fireEvent.compositionEnd(input);
-    fireEvent.change(input, { target: { value: '自己的问题' } });
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    const typing = createEvent.keyDown(input, { key: 'Tab' });
-    fireEvent(input, typing);
-    expect(typing.defaultPrevented).toBe(false);
-  });
-  it('suspends for slash/mention menus, the switcher and Chat clarification', async () => {
-    const { input, execution, snapshot } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    for (const value of ['/', '@coder']) {
-      fireEvent.change(input, { target: { value } });
-      expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    }
-    fireEvent.change(input, { target: { value: '' } });
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    fireEvent.keyDown(input, { key: 'ArrowLeft' });
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    fireEvent.keyDown(input, { key: 'Escape' });
-    snapshot({ ...execution, status: 'waiting_for_input', pendingQuestion: { id: 'q', question: '确认输入方式？', options: [], createdAt: '' } });
-    expect(input).toHaveAttribute('placeholder', '回答澄清问题...');
-  });
-  it('replaces progress with a result follow-up as soon as the task settles', async () => {
-    const { input, execution, snapshot } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    snapshot({ ...execution, conversationStatus: 'completed', toolCalls: execution.toolCalls.map((call) => ({ ...call, agentInvocation: { ...call.agentInvocation!, status: 'completed' } })) });
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '帮我检查这个任务的结果，还有哪些需要验证或跟进？'));
-    const tab = createEvent.keyDown(input, { key: 'Tab' });
-    fireEvent(input, tab);
-    expect(tab.defaultPrevented).toBe(true);
-    expect(input).toHaveValue('帮我检查这个任务的结果，还有哪些需要验证或跟进？');
-  });
-  it('keeps an overview when multiple tasks finish or have different statuses', async () => {
-    const { input, execution, snapshot } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    const first = { ...execution.toolCalls[0]!, agentInvocation: { ...execution.toolCalls[0]!.agentInvocation!, status: 'completed' as const } };
-    const second = { ...first, id: 'second', agentInvocation: { ...first.agentInvocation, runId: 'second', task: '验证接口', status: 'running' as const } };
-    snapshot({ ...execution, toolCalls: [first, second] });
-    const overview = '帮我汇总这些任务的结果和进展，并列出接下来需要跟进的事项。';
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', overview));
-    fireEvent.keyDown(input, { key: 'Escape' });
-    expect(input).not.toHaveAttribute('placeholder', overview);
-    snapshot({ ...execution, conversationStatus: 'completed', toolCalls: [first, { ...second, agentInvocation: { ...second.agentInvocation, status: 'completed' } }] });
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', overview));
-    fireEvent.keyDown(input, { key: 'Tab' });
-    expect(input).toHaveValue(overview);
-  });
-  it('suspends after choosing an Agent even when the mention text has been cleared', async () => {
-    vi.mocked(api.agents).mockResolvedValue([{ id: 'coder', name: 'coder', kind: 'custom' } as AgentView]);
-    const { input } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    fireEvent.change(input, { target: { value: '@coder' } });
-    await screen.findByRole('option', { name: 'coder' });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(input).toHaveValue('');
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    const tab = createEvent.keyDown(input, { key: 'Tab' });
-    fireEvent(input, tab);
-    expect(tab.defaultPrevented).toBe(false);
-  });
-  it('does not apply a decision that returns after switching conversations', async () => {
-    let resolve!: (result: ChatSuggestionResponse) => void;
-    const deferred = new Promise<ChatSuggestionResponse>((done) => { resolve = done; });
-    const { execution, sidebar } = await mountSuggestedChat(deferred);
-    fireEvent.click(within(sidebar).getByRole('button', { name: '最近的会话 失败' }));
-    const context = chatSuggestionContext(execution);
-    await act(async () => resolve({ contextVersion: context.contextVersion, suggestion: context.candidates[0]!, source: 'jev' }));
-    const input = await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    expect(input).toHaveValue('');
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-  });
-  it('drops a late decision when typing starts or the conversation changes', async () => {
-    let resolve!: (result: ChatSuggestionResponse) => void;
-    const deferred = new Promise<ChatSuggestionResponse>((done) => { resolve = done; });
-    const { input, execution, sidebar } = await mountSuggestedChat(deferred);
-    fireEvent.change(input, { target: { value: '我自己的问题' } });
-    const context = chatSuggestionContext(execution);
-    await act(async () => resolve({ contextVersion: context.contextVersion, suggestion: context.candidates[0]!, source: 'jev' }));
-    expect(input).toHaveValue('我自己的问题');
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-    fireEvent.click(within(sidebar).getByRole('button', { name: '最近的会话 失败' }));
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveValue(''));
-    expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-  });
-  it('falls back on request failure and respects a successful Jev decision to show nothing', async () => {
-    const { input, suggest, execution, snapshot } = await mountSuggestedChat();
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    suggest.mockRejectedValue(new Error('offline'));
-    snapshot({ ...execution, messages: [{ id: 'u', role: 'user', content: '看一下任务', createdAt: '' }] });
-    await waitFor(() => expect(input).toHaveAttribute('placeholder', '这个任务目前进展如何？'));
-    expect(suggest).toHaveBeenCalledTimes(2);
-    suggest.mockImplementation(async (_id, contextVersion) => ({ contextVersion, suggestion: null, source: 'jev' }));
-    snapshot({ ...execution, messages: [{ id: 'u2', role: 'user', content: '已了解进度', createdAt: '' }] });
-    await waitFor(() => expect(suggest).toHaveBeenCalledTimes(3));
-    expect(input).not.toHaveAttribute('placeholder', '这个任务目前进展如何？');
-  });
-});
-
-afterEach(() => {
-  cleanup();
-  queryClient.clear();
+let width = 1400;
+beforeEach(() => {
+  width = 1400;
+  for (const key of Object.keys(search)) delete search[key];
   window.localStorage.clear();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  navigate.mockClear();
+  queryClient.clear();
+  navigate.mockReset();
+  vi.spyOn(api, 'agent').mockResolvedValue(chatAgent);
+  vi.spyOn(api, 'agents').mockResolvedValue([]);
+  vi.spyOn(api, 'chatCoders').mockResolvedValue({ items: [] });
+  vi.spyOn(api, 'agentRun').mockResolvedValue({ run: { status: 'running', output: '', error: null, activities: [] }, invocations: [], artifacts: [] } as never);
+  vi.spyOn(api, 'chatConversations').mockResolvedValue({ items: [session, other], nextCursor: null });
+  vi.spyOn(api, 'chatConversation').mockImplementation(async (id) => ({ conversation: id === other.id ? other : session, execution: execution({ id }), submissions: [], pendingReceipts: [] }));
+  vi.stubGlobal('EventSource', Events);
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe() { this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
+  Element.prototype.scrollIntoView = vi.fn();
 });
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function mount() {
   render(<QueryClientProvider client={queryClient}><LocaleProvider><TooltipProvider><ChatWorkspace /></TooltipProvider></LocaleProvider></QueryClientProvider>);
-  return screen.getByRole('complementary', { name: '会话' });
 }
 
-describe('Chat conversation sidebar', () => {
-  it('shows titles and statuses in update order and preserves drafts when switching', async () => {
-    window.localStorage.setItem('worklite.chat.selected', earlier.id);
-    const sidebar = mount();
-    await within(sidebar).findByRole('button', { name: '最近的会话 失败' });
-    expect(within(sidebar).getAllByRole('button').map((button) => button.textContent)).toEqual(['新对话', '最近的会话', '较早的会话']);
-    expect(within(sidebar).queryByText('已完成')).not.toBeInTheDocument();
-    expect(within(sidebar).queryByText('Web')).not.toBeInTheDocument();
-    expect(sidebar.querySelector('time')).toBeNull();
-    expect(within(sidebar).queryByRole('heading', { name: /今天|更早/ })).not.toBeInTheDocument();
-    expect(within(sidebar).getByRole('button', { name: '较早的会话' })).toHaveAttribute('aria-current', 'true');
-    const composer = await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    fireEvent.change(composer, { target: { value: '保留这份草稿' } });
-    fireEvent.click(within(sidebar).getByRole('button', { name: '较早的会话' }));
-    expect(screen.getByRole('region', { name: 'Chat' })).toHaveTextContent('较早的会话');
-    expect(composer).toHaveValue('保留这份草稿');
-    fireEvent.click(within(sidebar).getByRole('button', { name: '最近的会话 失败' }));
-    await waitFor(() => expect(api.chatConversation).toHaveBeenLastCalledWith(latest.id));
-    expect(within(sidebar).getByRole('button', { name: '最近的会话 失败' })).toHaveAttribute('aria-current', 'true');
-    expect(window.localStorage.getItem('worklite.chat.selected')).toBe(latest.id);
-    fireEvent.click(within(sidebar).getByRole('button', { name: '较早的会话' }));
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveValue('保留这份草稿'));
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: earlier.id } });
+const input = (side = 'Upper') => within(screen.getByRole('region', { name: `${side} chat` })).getByRole('combobox');
+const type = (text: string, side?: string) => fireEvent.change(input(side), { target: { value: text } });
+const press = (key: string, options: Partial<KeyboardEventInit> = {}, side?: string) => fireEvent.keyDown(input(side), { key, ...options });
+const enter = (text: string, side?: string) => { type(text, side); press('Enter', {}, side); };
+
+describe('work surface', () => {
+  it('opens on the composer with recent work and model details on demand', async () => {
+    mount();
+    expect(await screen.findByText('model OpenAI/gpt-5 · Runtime native · Chat tokens 0 (in 0 · out 0)')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /今天想.*推进什么/ })).toBeInTheDocument();
+    expect(input()).toHaveAttribute('placeholder', '描述你想完成的事…');
+    fireEvent.click(await screen.findByRole('button', { name: 'Earlier work' }));
+    expect(navigate).toHaveBeenCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_1' } });
   });
 
-  it('keeps /new and the composer-anchored /resume switcher in sync with the sidebar', async () => {
-    window.localStorage.setItem('worklite.chat.selected', earlier.id);
-    const sidebar = mount();
-    const composer = await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    fireEvent.change(composer, { target: { value: '/new' } });
-    fireEvent.keyDown(composer, { key: 'Enter' });
-    expect(within(sidebar).getByRole('button', { name: '新对话' })).toHaveAttribute('aria-current', 'true');
-    expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveValue('');
-    expect(window.localStorage.getItem('worklite.chat.selected')).toBeNull();
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: undefined } });
-    await waitFor(() => expect(composer).toHaveFocus());
-
-    fireEvent.change(composer, { target: { value: '/resume' } });
-    fireEvent.keyDown(composer, { key: 'Enter' });
-    const switcher = await screen.findByRole('dialog', { name: '会话' });
-    expect(switcher.closest('[data-side]')).toHaveAttribute('data-side', 'top');
-    await within(switcher).findByRole('button', { name: /最近的会话/ });
-    expect(within(switcher).queryByRole('button', { name: '新对话' })).not.toBeInTheDocument();
-    expect(within(switcher).getByText('已完成')).toBeVisible();
-    expect(switcher).toContainElement(document.activeElement as HTMLElement);
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
-    expect(within(switcher).getByRole('button', { name: /最近的会话/ })).toHaveFocus();
-    fireEvent.keyDown(document.activeElement!, { key: 'End' });
-    expect(within(switcher).getByRole('button', { name: /较早的会话/ })).toHaveFocus();
-    const headingIds = Array.from(document.querySelectorAll('h3[id]')).map((heading) => heading.id);
-    expect(new Set(headingIds).size).toBe(headingIds.length);
-
-    fireEvent.click(within(switcher).getByRole('button', { name: /最近的会话/ }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '会话' })).not.toBeInTheDocument());
-    expect(within(sidebar).getByRole('button', { name: '最近的会话 失败' })).toHaveAttribute('aria-current', 'true');
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveValue(''));
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: latest.id } });
+  it('opens task progress and fetches detailed activity only after selection', async () => {
+    vi.mocked(api.chatCoders).mockResolvedValue({ items: [
+      coder({ progress: 'Reading auth.ts', model: 'gpt-5', totalTokens: 1200 }),
+      coder({ id: 'run_2', name: 'reviewer', task: 'Review', status: 'failed', error: 'Timed out', updatedAt: '2026-11-10T01:00:00Z' }),
+      coder({ id: 'run_3', name: 'writer', task: 'Docs', status: 'completed' }),
+    ] });
+    vi.mocked(api.agentRun).mockResolvedValue({ run: { status: 'running', output: '', error: null, activities: [{ id: 'a1', kind: 'tool', toolName: 'Read', summary: 'src/auth.ts', status: 'completed' }] }, invocations: [], artifacts: [] } as never);
+    mount();
+    expect(api.agentRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '后台任务' }));
+    const sidebar = await screen.findByRole('dialog', { name: '后台任务' });
+    fireEvent.click(await within(sidebar).findByRole('button', { name: /coder: Fix login/ }));
+    expect(within(sidebar).getByText('coder: Fix login')).toBeInTheDocument();
+    expect(within(sidebar).getAllByText('Reading auth.ts')[0]).toBeInTheDocument();
+    expect(within(sidebar).getByText(/^已用时 /)).toBeInTheDocument();
+    const completed = within(sidebar).getByRole('region', { name: '最近结束' });
+    expect(completed).toHaveTextContent('Timed out');
+    expect(completed).toHaveTextContent('writer: Docs');
+    expect(await within(sidebar).findByText('● Read · Completed')).toBeInTheDocument();
+    expect(within(sidebar).getByText('src/auth.ts')).toBeInTheDocument();
   });
 
-  it('updates the sidebar without taking focus from the composer', async () => {
-    const sidebar = mount();
-    const composer = await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    composer.focus();
-    await within(sidebar).findByRole('button', { name: '最近的会话 失败' });
-    expect(composer).toHaveFocus();
-    vi.mocked(api.chatConversations).mockResolvedValue({ items: [{ ...earlier, status: 'running', updatedAt: '2026-11-03T00:00:00Z' }, latest], nextCursor: null });
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: chatConversationsQueryKey }); });
-    await waitFor(() => expect(within(sidebar).getAllByRole('button').map((button) => button.textContent)).toEqual(['新对话', '较早的会话', '最近的会话']));
-    expect(within(sidebar).getByRole('img', { name: '执行中' })).toBeVisible();
-    expect(composer).toHaveFocus();
-  });
-
-  it('shows the new conversation before any messages and restores its draft after switching', async () => {
-    const sidebar = mount();
-    const newConversation = within(sidebar).getByRole('button', { name: '新对话' });
-    expect(newConversation).toHaveAttribute('aria-current', 'true');
-    const composer = await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    fireEvent.change(composer, { target: { value: '还没发送的新对话草稿' } });
-    fireEvent.click(newConversation);
-    expect(composer).toHaveValue('还没发送的新对话草稿');
-    fireEvent.click(await within(sidebar).findByRole('button', { name: '最近的会话 失败' }));
-    await waitFor(() => expect(api.chatConversation).toHaveBeenLastCalledWith(latest.id));
-    expect(newConversation).not.toHaveAttribute('aria-current');
-    fireEvent.click(newConversation);
-    expect(newConversation).toHaveAttribute('aria-current', 'true');
-    expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveValue('还没发送的新对话草稿');
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: undefined } });
-    fireEvent.change(screen.getByRole('combobox', { name: '向 Chat 发送消息' }), { target: { value: '/new' } });
-    fireEvent.keyDown(screen.getByRole('combobox', { name: '向 Chat 发送消息' }), { key: 'Enter' });
-    expect(screen.getByRole('combobox', { name: '向 Chat 发送消息' })).toHaveValue('');
-    expect(newConversation).toHaveAttribute('aria-current', 'true');
-  });
-
-  it('uses colored dots without status text and leaves completed conversations with only a title', async () => {
-    vi.mocked(api.chatConversations).mockResolvedValue({ items: [], nextCursor: null });
-    const sidebar = mount();
-    await screen.findByRole('combobox', { name: '向 Chat 发送消息' });
-    expect(within(sidebar).getByRole('button', { name: '新对话' })).toBeVisible();
-    expect(within(sidebar).queryByText('暂无会话，直接发送消息开始。')).not.toBeInTheDocument();
-    queryClient.setQueryData(chatConversationsQueryKey, {
-      pages: [{ items: ['running', 'waiting_for_input', 'failed', 'cancelled', 'queued', 'completed'].map((status) => ({ ...earlier, id: status, title: status, status })), nextCursor: null }], pageParams: [undefined],
-    });
-    await within(sidebar).findByRole('button', { name: 'waiting_for_input 等待你的回答' });
-    for (const [status, label, color] of [
-      ['running', '执行中', 'bg-brand'],
-      ['waiting_for_input', '等待你的回答', 'bg-warning'],
-      ['failed', '失败', 'bg-danger'],
-      ['cancelled', '已中断', 'bg-muted-foreground'],
-      ['queued', '已排队', 'bg-info'],
-    ]) {
-      const row = within(sidebar).getByRole('button', { name: `${status} ${label}` });
-      expect(row).toHaveTextContent(new RegExp(`^${status}$`));
-      expect(within(row).getByRole('img', { name: label })).toHaveClass(color);
-      expect(within(sidebar).queryByText(label)).not.toBeInTheDocument();
-    }
-    const completedRow = within(sidebar).getByRole('button', { name: 'completed' });
-    expect(completedRow).toHaveTextContent(/^completed$/);
-    expect(within(completedRow).queryByRole('img')).not.toBeInTheDocument();
-    expect(within(sidebar).queryByText('已完成')).not.toBeInTheDocument();
+  it('returns to the conversation that needs a reply from a narrow window', async () => {
+    width = 600;
+    vi.mocked(api.chatCoders).mockResolvedValue({ items: [coder({ status: 'waiting_for_input' })] });
+    mount();
+    await screen.findByText(/Chat tokens/);
+    await waitFor(() => expect(api.chatCoders).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('button', { name: '待我答复' }));
+    expect(navigate).toHaveBeenCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_1' } });
   });
 });
 
-describe('Chat stream recovery controls', () => {
-  it('stops and manually resumes reconnecting without submitting another Agent turn', async () => {
-    const { dispatch } = await mountSuggestedChat();
-    const previous = SuggestionEvents.latest;
-    act(() => previous.onerror?.());
-    fireEvent.click(await screen.findByRole('button', { name: '停止重连' }));
-    expect(screen.getAllByText('已停止重连').length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
-    await waitFor(() => expect(SuggestionEvents.latest).not.toBe(previous));
-    expect(dispatch).not.toHaveBeenCalled();
+describe('transcript', () => {
+  it('renders user lines, replies, grouped tools with dispatches and reply durations', async () => {
+    const call = (id: string, at: string, extra: Partial<AgentToolCallView> = {}) => ({ id, status: 'completed', createdAt: at, finishedAt: at, arguments: [], output: '', result: null, workingDirectory: '', skillId: null, skillName: null, scriptPath: null, mcpServerId: null, mcpToolName: 'search', exitCode: 0, commandExecutionId: null, ...extra }) as AgentToolCallView;
+    vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, submissions: [], pendingReceipts: [], execution: execution({
+      messages: [
+        { id: 'u1', role: 'user', content: 'Fix the login page', createdAt: '2026-11-10T00:00:01.000Z' },
+        { id: 'a1', role: 'assistant', content: 'Started a coder.', createdAt: '2026-11-10T00:00:05.000Z', replyDurationMs: 4200 },
+        { id: 'p1', role: 'assistant', content: 'progress', createdAt: '2026-11-10T00:00:06.000Z', progressReport: { items: [] } as never },
+      ],
+      toolCalls: [
+        call('t1', '2026-11-10T00:00:02.100Z'),
+        call('t2', '2026-11-10T00:00:03.100Z', { mcpToolName: 'run_bg_task', agentInvocation: { agentId: 'agt_coder', agentName: 'coder', runId: 'run_1', task: 'Fix login', status: 'running', progress: 'Testing redirects' } }),
+      ],
+    }) });
+    window.localStorage.setItem('worklite.chat.selected', session.id);
+    mount();
+    const pane = await screen.findByRole('region', { name: 'Upper chat' });
+    expect(await within(pane).findByText('Fix the login page')).toBeInTheDocument();
+    expect(within(pane).getByText('● run_bg_task · Accepted')).toBeInTheDocument();
+    expect(within(pane).getByText('2 tools')).toBeInTheDocument();
+    expect(within(pane).getByText('@coder: Fix login · Running · Testing redirects')).toBeInTheDocument();
+    expect(within(pane).getByText('Took 4.2 s')).toBeInTheDocument();
+    expect(within(pane).queryByText('progress')).toBeNull();
+    const text = pane.textContent!;
+    expect(text.indexOf('Fix the login page')).toBeLessThan(text.indexOf('run_bg_task'));
+    expect(text.indexOf('run_bg_task')).toBeLessThan(text.indexOf('Took 4.2 s'));
   });
-  it('renders a full snapshot reply once when an older text delta is replayed after it', async () => {
-    const { execution, snapshot } = await mountSuggestedChat();
-    const message = { id: 'persisted-reply', role: 'assistant' as const, content: '已保存的完整回复', createdAt: '2026-11-10T00:00:01Z' };
-    snapshot({ ...execution, messages: [message] });
-    act(() => SuggestionEvents.latest.onmessage?.({ data: JSON.stringify({ executionId: execution.id, sequence: 2, createdAt: '2026-11-10T00:00:01Z', data: { kind: 'message_delta', messageId: message.id, delta: message.content } }) }));
-    expect(await screen.findByText(message.content)).toBeInTheDocument();
-    expect(screen.getAllByText(message.content)).toHaveLength(1);
-    expect(screen.queryByText(message.content + message.content)).toBeNull();
+});
+
+describe('commands', () => {
+  it('opens the slash menu, completes with Tab and prints /help', async () => {
+    mount();
+    await screen.findByText(/Chat tokens/);
+    type('/he');
+    const menu = screen.getByRole('listbox', { name: 'Commands' });
+    expect(within(menu).getByRole('option', { selected: true })).toHaveTextContent('/help');
+    press('Tab');
+    expect(input()).toHaveValue('/help ');
+    press('Enter');
+    expect(await screen.findByText(/\/sessions\s+List or search sessions/)).toBeInTheDocument();
+    expect(input()).toHaveValue('');
+  });
+
+  it('reports unknown commands and /status', async () => {
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/nope');
+    expect(await screen.findByText('Error: Unknown command /nope. Run /help for commands.')).toBeInTheDocument();
+    enter('/status');
+    expect(await screen.findByText('New session')).toBeInTheDocument();
+  });
+
+  it('picks a session from /sessions and resumes it', async () => {
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/sessions');
+    const menu = await screen.findByRole('listbox', { name: 'Sessions' });
+    expect(input()).toHaveAttribute('placeholder', 'Search sessions…');
+    type('other');
+    expect(within(menu).getAllByRole('option')).toHaveLength(1);
+    press('Enter');
+    expect(await screen.findByText('Session resumed.')).toBeInTheDocument();
+    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_2' } });
+    expect(input()).toHaveValue('');
+  });
+
+  it('resumes by index after /sessions and starts over with /new', async () => {
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/sessions');
+    await screen.findByRole('listbox', { name: 'Sessions' });
+    press('Escape');
+    enter('/resume 1');
+    expect(await screen.findByText('Session resumed.')).toBeInTheDocument();
+    await waitFor(() => expect(api.chatConversation).toHaveBeenCalledWith('cnv_1'));
+    enter('/new');
+    expect(await screen.findByText('Started a new session. Previous sessions remain in history.')).toBeInTheDocument();
+    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: undefined } });
+  });
+
+  it('switches the Chat model through /model', async () => {
+    vi.spyOn(api, 'modelProviders').mockResolvedValue([
+      { id: 'openai', name: 'OpenAI', status: 'connected', models: ['gpt-5', 'gpt-5-mini'] },
+      { id: 'off', name: 'Off', status: 'invalid', models: ['x'] },
+    ] as ModelProviderView[]);
+    const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...chatAgent, model: 'gpt-5-mini' });
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/model');
+    const menu = await screen.findByRole('listbox', { name: 'Chat Model' });
+    expect(within(menu).getAllByRole('option').map((option) => option.textContent)).toEqual(['OpenAI/gpt-5 (current)', 'OpenAI/gpt-5-mini']);
+    press('ArrowDown');
+    press('Enter');
+    expect(await screen.findByText('Chat model switched to OpenAI/gpt-5-mini (applies next turn).')).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith('personal', 'agt_system_helper_chat', { providerId: 'openai', model: 'gpt-5-mini', modelParameters: {}, expectedConfigurationRevision: 3 });
+  });
+
+  it('lists coders and transfers one into the current session', async () => {
+    vi.mocked(api.chatCoders).mockResolvedValue({ items: [coder({ conversationId: 'cnv_9', conversationTitle: 'Elsewhere' })] });
+    const transfer = vi.spyOn(api, 'transferChatCoder').mockResolvedValue({ conversationId: 'cnv_1' });
+    window.localStorage.setItem('worklite.chat.selected', session.id);
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/coders');
+    expect(await screen.findByText(/1\. run_1 coder · Running · Fix login/)).toBeInTheDocument();
+    enter('/transfer 1 here');
+    expect(await screen.findByText('Transferred run_1 → cnv_1')).toBeInTheDocument();
+    expect(transfer).toHaveBeenCalledWith('run_1', { kind: 'execution', conversationId: 'cnv_1', expectedConversationId: 'cnv_9' });
+  });
+
+  it('opens Chat settings with /settings', async () => {
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/settings');
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ to: '/chat' }));
+    const searchUpdate = navigate.mock.calls.at(-1)![0].search as (previous: Record<string, unknown>) => Record<string, unknown>;
+    expect(searchUpdate({ conversation: 'cnv_1' })).toEqual({ conversation: 'cnv_1', view: 'configuration' });
+  });
+});
+
+describe('messages', () => {
+  it('keeps an unfinished request when selecting an Agent by responsibility', async () => {
+    vi.mocked(api.agents).mockResolvedValue([{ id: 'author', name: 'Writer', kind: 'custom', responsibility: '撰写报告' }] as AgentView[]);
+    mount();
+    await screen.findByText(/Chat tokens/);
+    type('整理调研结果');
+    fireEvent.click(screen.getByRole('button', { name: '选择 Agent' }));
+    type('报告');
+    fireEvent.click(await screen.findByRole('option', { name: 'Writer' }));
+    expect(input()).toHaveValue('整理调研结果');
+    expect(screen.getByRole('button', { name: '移除 Writer' })).toBeInTheDocument();
+    expect(api.chatConversation).not.toHaveBeenCalled();
+  });
+
+  it('starts a fresh addressed draft from the Agent directory', async () => {
+    localStorage.setItem('worklite.chat.selected', 'old');
+    search.agentId = 'author';
+    vi.mocked(api.agents).mockResolvedValue([{ id: 'author', name: 'Writer', kind: 'custom' }] as AgentView[]);
+    mount();
+    expect(await screen.findByRole('button', { name: '移除 Writer' })).toBeInTheDocument();
+    expect(api.chatConversation).not.toHaveBeenCalledWith('old');
+    const dispatch = vi.spyOn(api, 'dispatchChat').mockResolvedValue({ reference: { kind: 'conversation', executionId: 'new' } } as never);
+    vi.spyOn(api, 'agentExecution').mockResolvedValue(execution({ id: 'new' }));
+    enter('拟定提纲');
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      executionId: null, message: expect.stringMatching(/^\[@Writer\]\(\/agents\/author\?runId=air_[^)]+\) 拟定提纲$/),
+    })));
+  });
+
+  it.each(['keyboard', 'button'])('sends a new session message via %s and keeps input history', async (source) => {
+    const dispatch = vi.spyOn(api, 'dispatchChat').mockResolvedValue({ reference: { kind: 'conversation', executionId: 'cnv_new' } } as never);
+    vi.spyOn(api, 'agentExecution').mockResolvedValue(execution({ id: 'cnv_new', status: 'running', messages: [{ id: 'u', role: 'user', content: 'hello', createdAt }] }));
+    mount();
+    await screen.findByText(/Chat tokens/);
+    const send = screen.getByRole('button', { name: 'Send message' });
+    expect(send).toBeDisabled();
+    type('hello');
+    if (source === 'button') fireEvent.click(send);
+    else press('Enter');
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ message: 'hello', executionId: null, target: { kind: 'conversation' } })));
+    expect(await screen.findByText('Thinking…', { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /今天想.*推进什么/ })).toBeNull();
+    expect(navigate).toHaveBeenLastCalledWith({ to: '/chat', search: { view: 'conversation', conversation: 'cnv_new' } });
+    press('ArrowUp');
+    expect(input()).toHaveValue('hello');
+  });
+
+  it('recalls stored input history from earlier conversations', async () => {
+    window.localStorage.setItem('worklite.chat.input-history', JSON.stringify(['latest', 'older']));
+    mount();
+    await screen.findByText(/Chat tokens/);
+    press('ArrowUp');
+    expect(input()).toHaveValue('latest');
+    press('ArrowUp');
+    expect(input()).toHaveValue('older');
+    press('ArrowDown');
+    press('ArrowDown');
+    expect(input()).toHaveValue('');
+  });
+
+  it('queues a message during a run and Esc takes the latest one back into the input', async () => {
+    const running = execution({ status: 'running' });
+    vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, execution: running, submissions: [], pendingReceipts: [] });
+    const queuedView = { ...running, queuedMessages: [{ id: 'q1', message: 'then add tests', mode: 'follow_up' as const, createdAt }] };
+    const queue = vi.spyOn(api, 'queueAgentMessage').mockResolvedValue(queuedView);
+    const remove = vi.spyOn(api, 'removeQueuedAgentMessage').mockResolvedValue(running);
+    window.localStorage.setItem('worklite.chat.selected', session.id);
+    mount();
+    await screen.findByText('Thinking…', { exact: false });
+    enter('then add tests');
+    await waitFor(() => expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', 'cnv_1', 'then add tests', 'follow_up', expect.any(String)));
+    expect(await screen.findByLabelText('Queue')).toHaveTextContent('[queued] then add tests');
+    press('Escape');
+    await waitFor(() => expect(remove).toHaveBeenCalledWith('agt_system_helper_chat', 'cnv_1', 'q1'));
+    await waitFor(() => expect(input()).toHaveValue('then add tests'));
+  });
+
+  it('answers a pending question from the Select Answer menu', async () => {
+    const waiting = execution({ status: 'waiting_for_input', pendingQuestion: { id: 'q', question: 'Which branch?', options: ['main', 'dev'], createdAt } });
+    vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, execution: waiting, submissions: [], pendingReceipts: [] });
+    const dispatch = vi.spyOn(api, 'dispatchChat').mockResolvedValue({ reference: { kind: 'conversation', executionId: 'cnv_1' } } as never);
+    vi.spyOn(api, 'agentExecution').mockResolvedValue(execution());
+    window.localStorage.setItem('worklite.chat.selected', session.id);
+    mount();
+    const menu = await screen.findByRole('listbox', { name: 'Select Answer' });
+    expect(screen.getByText('Which branch?')).toBeInTheDocument();
+    expect(input()).toHaveAttribute('placeholder', 'Answer question…');
+    press('ArrowDown');
+    expect(within(menu).getByRole('option', { selected: true })).toHaveTextContent('dev');
+    press('Enter');
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ message: 'dev', executionId: 'cnv_1', questionId: 'q' })));
+  });
+
+  it('Ctrl+C clears the draft first, then stops the run', async () => {
+    const running = execution({ status: 'running' });
+    vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, execution: running, submissions: [], pendingReceipts: [] });
+    const cancel = vi.spyOn(api, 'cancelAgentExecution').mockResolvedValue(execution({ status: 'cancelled' }));
+    window.localStorage.setItem('worklite.chat.selected', session.id);
+    mount();
+    await screen.findByText('Thinking…', { exact: false });
+    type('draft');
+    press('c', { ctrlKey: true });
+    expect(input()).toHaveValue('');
+    expect(cancel).not.toHaveBeenCalled();
+    press('c', { ctrlKey: true });
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith('personal', 'agt_system_helper_chat', 'cnv_1'));
+    expect(screen.getByText('Stopping…')).toBeInTheDocument();
+  });
+});
+
+describe('split panes', () => {
+  it('opens a lower pane with /split, refuses the same session twice, and /unsplit returns to one pane', async () => {
+    window.localStorage.setItem('worklite.chat.selected', session.id);
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/split');
+    const lower = await screen.findByRole('region', { name: 'Lower chat' });
+    expect(screen.getByText('› Lower · New session')).toBeInTheDocument();
+    expect(screen.getByText('Upper · cnv_1')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /今天想.*推进什么/ })).toBeNull();
+    enter('/resume cnv_1', 'Lower');
+    expect(await within(lower).findByText('Error: This session is already open in the other chat pane.')).toBeInTheDocument();
+    enter('/unsplit', 'Lower');
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Lower chat' }).parentElement).toHaveClass('hidden'));
+    expect(screen.getByRole('region', { name: 'Upper chat' }).parentElement).not.toHaveClass('hidden');
+  });
+
+  it('F6 moves focus between panes', async () => {
+    mount();
+    await screen.findByText(/Chat tokens/);
+    enter('/split');
+    await screen.findByText('› Lower · New session');
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' })); });
+    expect(screen.getByText('› Upper · New session')).toBeInTheDocument();
   });
 });

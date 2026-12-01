@@ -62,9 +62,13 @@ export class AgentActionsService implements OnModuleDestroy {
     const browserLogin = action.type === 'wechat_login';
     const browserOpen = browserLogin && live && this.wechat.hasLoginBrowser(actionId);
     const scanUrl = browserLogin ? 'https://mp.weixin.qq.com/' : await this.scanUrl(action);
+    const linkLabel = browserOpen ? '已在本机打开公众号官方登录浏览器' : browserLogin ? '公众号官方登录入口' : '公众号授权页面';
+    const loginInstructions = browserLogin
+      ? browserOpen ? '请在该窗口完成登录，随后继续保存草稿。' : '登录窗口已失效，请在对话中重新发起登录。'
+      : undefined;
     return { id: action.id, type: action.type, title: action.title, description: action.description, status, expiresAt: action.expiresAt?.toISOString() ?? null,
       qrCode: qr?.dataUrl ?? null, qrImage, scanUrl,
-      markdown: [qrImage?.markdown, browserLogin ? browserOpen ? `已在本机打开公众号官方登录浏览器：${scanUrl}。请在该窗口完成登录，随后继续保存草稿。` : `公众号官方登录入口：${scanUrl}。登录窗口已失效，请在对话中重新发起登录。` : `公众号授权页面：${scanUrl}`].filter(Boolean).join('\n\n') };
+      markdown: [qrImage?.markdown, `${linkLabel}：`, scanUrl, loginInstructions].filter(Boolean).join('\n\n') };
   }
 
   async refresh(workspaceId: string, actionId: string) {

@@ -1,13 +1,19 @@
+import { chatStatusPanelInput } from '../status-panels/status-panel-config';
 import { decryptSecret } from '../connections/connection-secrets';
 import { ChatMessageChannelService } from './chat-message-channel.service';
+import { appendAttachmentBlock, attachmentImagesInTask } from './chat-attachment-paths';
 import { chatDeliveryPolicy } from './chat-delivery-policy';
-import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
+import { REPORT_BACKGROUND_TASK_TOOL } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import { platformInputIssues } from './platform-failure';
-import { encodeMessageState, patchExecutionMessages, executionUpdates, agentExecutionColumns, normalizeAgentModelMessages, agentCapabilityResults, artifacts, auditLogs, agentExecutions, mcpServers, agentMcpServers, agentPendingActions, agents, agentSkills, agentToolCalls, skillFiles, skills, type Database, type StoredAgentDefinitionSnapshot } from '@worklite/db';
+import { encodeMessageState, patchExecutionMessages, executionUpdates, agentExecutionColumns, normalizeAgentModelMessages, agentCapabilityResults, artifacts, auditLogs, agentExecutions, mcpServers, agentMcpServers, agentPendingActions, agents, agentSkills, agentToolCalls, skillFiles, skills, type Database, type StoredAgentDefinitionSnapshot, type StoredAgentModelSelection } from '@worklite/db';
 
 import { AgentActionsService } from './agent-actions.service';
+import { READ_TASK_EVIDENCE, readTaskEvidence } from './task-evidence';
 import { agentFiles } from './agent-file-store';
+import { agentModelSelection, currentAgentModelSelection } from './agent-model-selection';
+import { requireAntigravityModel } from './agent-runtime.configuration';
+import { isGatewayPublicModel } from './project-executor.types';
 import { SubAgentInstance } from './sub-agent-instance';
 import { delegationOverrides, delegationOverridesSchema, DelegationFailure, TASK_OWNERSHIP_PROMPT, type DelegationOverrides } from './agent-delegation';
 import { BuiltinAgentToolsService } from './builtin-agent-tools.service';
@@ -30,14 +36,27 @@ import { IsolatedAgentInvocationService } from './isolated-agent-invocation.serv
 import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities } from './agent-runtime-activity';
 import type { ProjectExecutorActivity } from './project-executor.types';
 
+const scheduleTimingProperties = {
+  intervalSeconds: { type: 'integer', minimum: 1, maximum: 2147483647, description: 'Fixed interval: seconds between the end of one run and the start of the next.' },
+  cron: { type: 'string', description: '5-field cron expression (minute hour day-of-month month day-of-week) evaluated in timezone, e.g. "0 9 * * *" for every day at 09:00. Use instead of intervalSeconds.' },
+  dailyAt: { type: 'string', description: '24-hour HH:MM time of day, e.g. "09:00" for every day at nine. Use instead of intervalSeconds or cron.' },
+  weekdays: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 }, description: 'With dailyAt only: restrict to these days, 0=Sunday to 6=Saturday.' },
+  timezone: { type: 'string', description: 'IANA time zone for cron/dailyAt, e.g. "Asia/Shanghai". Defaults to the server time zone.' },
+};
 const invocationSchema = { type: 'object', additionalProperties: false, required: ['agentId', 'task'], properties: { agentId: { type: 'string' }, task: { description: 'The complete task and relevant context, or {$result: resultRef, path?: "$.field"}.' } } };
 export const CHAT_AGENT_TOOLS: GatewayToolDefinition[] = [
+  {
+    name: 'prepare_bg_task_directory', description: 'With category alone, create or reuse only the chosen category. Add taskName only for an identified non-Agent task when its files need a directory. Never use the category as a placeholder task name. This does not dispatch or schedule work.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['category'], properties: { category: { type: 'string', description: 'Category directory chosen by the user.' }, taskName: { type: 'string', description: 'Descriptive directory name for this task.' } } },
+  },
   { name: 'inspect_agents', description: 'List the user-facing Agents and their responsibilities. Only top-level Agents are listed and counted. Sub-Agents are private implementation details of their owning Agent; do not enumerate them or classify Agents as built-in or Teams.', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
-  { name: 'run_agent', description: 'Delegate the original user request and explicit constraints; the selected Agent decides how to fulfill the goal. Do not add extra research requirements or deliverables. Start or continue actual work, never a status/explanation query. To pause, resume or cancel a child, use mode=message with the exact owning executionId and the user request; the owning Agent controls its own children. This queues a message without interrupting the lead or siblings. A queued receipt is not control completion. To stop an entire execution use cancel_agent_execution. mode=new starts an independent task with only necessary context. mode=continue appends new requirements to the exact same task; supply executionId and continuationReason. Same Agent, same project or an instance mention alone does not imply continuation. Read saved records to answer progress/failure questions; use cancellation APIs to stop. Cancelled tasks require an explicit user request to resume and resumeCancelled=true. For an explicit new direction on a running task, mode=continue interrupts the current turn and resumes the same session. Answer pending-input tasks through their question API. Inspect failed/uncertain external effects before retrying. A launch receipt is not completion; results are reported automatically.', inputSchema: { ...invocationSchema, required: ['agentId', 'task', 'mode'], properties: { ...invocationSchema.properties, mode: { type: 'string', enum: ['new', 'continue', 'message'] }, continuationReason: { type: 'string', description: 'For continue: identify the same task and the new requirement or supplied information. Do not use for status queries or unrelated goals.' }, resumeCancelled: { type: 'boolean', description: 'True only when the user explicitly asks to resume a cancelled task.' }, executionId: { type: 'string', description: 'Exact existing task for mode=continue or mode=message.' }, projectDirectory: { type: 'string', description: 'Absolute existing project directory; resolve names with search_local_projects.' } } } },
+  { name: 'manage_agent_schedule', description: 'List active recurring background schedules owned by this conversation, change the timing of one by exact scheduleId, or stop future runs. A currently running task can finish. update takes intervalSeconds or a calendar rule (cron or dailyAt) and replaces the previous timing.', inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: { action: { type: 'string', enum: ['list', 'update', 'stop'] }, scheduleId: { type: 'string' }, ...scheduleTimingProperties } } },
+  { name: 'run_bg_task', description: 'For a GitHub Actions monitor use kind=status, mode=new, panel and intervalSeconds; omit Agent fields. For Agent work: delegate the original user request and explicit constraints; the selected Agent decides how to fulfill the goal. Do not add extra research requirements or deliverables. Start or continue actual work, never a status/explanation query. To pause, resume or cancel a child, use mode=message with the exact owning executionId and the user request; the owning Agent controls its own children. This queues a message without interrupting the lead or siblings. A queued receipt is not control completion. To stop an entire execution use cancel_agent_execution. mode=new starts an independent task with only necessary context. For a script monitor, delegate only authoring and a one-shot test after user agreement. Give the coder no installation, scheduling or reporting configuration work. For work requiring an Agent on every run, mode=new accepts intervalSeconds (starts now, then repeats after each run settles) or a calendar rule, cron or dailyAt with optional weekdays/timezone (first run at the next matching time, not now). mode=continue appends new requirements to the exact same task; supply executionId and continuationReason. Same Agent, same project or an instance mention alone does not imply continuation. Read saved records to answer progress/failure questions; use cancellation APIs to stop. Cancelled tasks require an explicit user request to resume and resumeCancelled=true. For an explicit new direction on a running task, mode=continue interrupts the current turn and resumes the same session. Answer pending-input tasks through their question API. Inspect failed/uncertain external effects before retrying. A launch receipt confirms dispatch. Read task reports with read_background_progress and its taskId.', inputSchema: { ...invocationSchema, required: ['mode'], properties: { ...invocationSchema.properties, panel: chatStatusPanelInput, kind: { type: 'string', enum: ['agent', 'status', 'noop'], description: 'status schedules a native GitHub Actions panel (30–86400 seconds, default 60). Defaults to agent, which delegates to the selected Agent. noop completes immediately with no effect and cannot be scheduled.' }, ...scheduleTimingProperties, onCompletion: { type: 'string', enum: ['deliver', 'follow_up', 'silent'], description: 'Choose deliver for a standalone result to show the user directly. Choose follow_up when Chat must act, combine results, or make a decision afterwards. Choose silent to keep every report on the task without notifying Chat. Applies to new and continue.' }, mode: { type: 'string', enum: ['new', 'continue', 'message'] }, continuationReason: { type: 'string', description: 'For continue: identify the same task and the new requirement or supplied information. Do not use for status queries or unrelated goals.' }, resumeCancelled: { type: 'boolean', description: 'True only when the user explicitly asks to resume a cancelled task.' }, executionId: { type: 'string', description: 'Exact existing task for mode=continue or mode=message.' }, projectDirectory: { type: 'string', description: 'Absolute existing project directory; resolve names with search_local_projects.' } } } },
 ];
-const subInvocationSchema = { ...invocationSchema, properties: { ...invocationSchema.properties, runId: { type: 'string', description: 'Continue this exact completed or failed directly owned invocation with its saved context. Never replace it with a new instance.' }, overrides: delegationOverridesSchema, background: { type: 'boolean', description: 'Return the instance runId immediately so you can pause/resume it; collect its result with wait_sub_agent.' } } };
+const subInvocationSchema = { ...invocationSchema, properties: { ...invocationSchema.properties, runId: { type: 'string', description: 'Continue this exact completed or failed directly owned invocation with its saved context. Never replace it with a new instance.' }, projectDirectory: { type: 'string', minLength: 1, maxLength: 4096, description: 'Absolute existing working directory for this sub-Agent, such as a prepared worktree. If omitted, uses the saved session directory, the owning Agent’s working directory or the sub-Agent’s configured directory.' }, overrides: delegationOverridesSchema, background: { type: 'boolean', description: 'Return the instance runId immediately so you can pause/resume it; collect its result with wait_sub_agent.' } } };
+const SUB_AGENT_DIRECTORY_POLICY = 'Before delegating repository or file work, resolve the target directory from explicit user input or verified project context. If you cannot identify the intended directory, record a pending question with report_background_task: {"format":"question","payload":{"question":"Which project directory should I use?"}} and wait for the answer before calling run_sub_agent or run_sub_agents. Never launch a sub-Agent to guess or verify a missing directory. Pass the prepared working directory in the projectDirectory field; a path mentioned only in task text is not a working directory.';
 const RESULT_TOOLS: GatewayToolDefinition[] = [
-  { name: 'read_result', description: 'Read a saved result, including failed specialist raw output and tool evidence. Use path to focus on a field. For large values use offset and maxChars to read serialized text in pages. References are scoped to this task.', inputSchema: { type: 'object', additionalProperties: false, required: ['resultRef'], properties: { resultRef: { type: 'string' }, path: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 12000 } } } },
+  { name: 'read_result', description: 'Read a saved result, including failed specialist raw output and tool evidence. Use path to focus on a field. For large values use offset and maxChars to read serialized text in pages. Only acr_ references from this task are valid. For a background execution ID use read_task_evidence.', inputSchema: { type: 'object', additionalProperties: false, required: ['resultRef'], properties: { resultRef: { type: 'string' }, path: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 12000 } } } },
   { name: 'store_result', description: 'Save your own work or a repaired specialist result for subsequent tools. This only stores data; it does not publish, execute or verify its factual accuracy.', inputSchema: { type: 'object', additionalProperties: false, required: ['value'], properties: { value: {} } } },
 ];
 const instanceSchema = { type: 'object', additionalProperties: false, required: ['runId'], properties: { runId: { type: 'string', description: 'Exact instance runId returned by a background sub-Agent launch.' } } };
@@ -62,7 +81,9 @@ function assignedSubAgentTools(ids: string[]): GatewayToolDefinition[] {
 }
 const CAPABILITY_TOOL: GatewayToolDefinition = { name: 'use_capability', description: 'Call one configured capability with its declared input ports. A WeChat publish capability also accepts independent article operations in input: {operation:"list"}; {operation:"inspect"|"verify",runId,draftId}; {operation:"render_image",runId,draftId,key,html,width?,height?}; {operation:"revise",runId,draftId,requestKey,title?,imageReplacements?:{imageKey:artifactId}}; {operation:"publish",mode:"draft"|"publish",runId?,draftId?,article?,metadata?,images?,coverImage?,imageReplacements?}. List identifies saved articles; inspect reads their text and images; publish can reuse a recorded article and replace selected images. Only call the operations needed for the user task. Supply {$result: resultRef, path?: "$.field"} anywhere in input to pass a previous result without copying large images or text. To resume a user action, supply resumeCallId from the prior result with the same capabilityId; do not create a fresh publication.', inputSchema: { type: 'object', additionalProperties: false, required: ['capabilityId'], properties: { capabilityId: { type: 'string' }, input: {}, resumeCallId: { type: 'string' } } } };
 
-type InvocationState = { messages?: GatewayAgentMessage[]; resumeId?: string };
+type InvocationState = { messages?: GatewayAgentMessage[]; resumeId?: string; engineModel?: string | null };
+type InvocationDirectory = { requested?: string; inherited?: string };
+type RecordedInvocation = AgentRunView & { requestedProjectDirectory: string | null; projectDirectory: string | null };
 
 type AgentSnapshot = StoredAgentDefinitionSnapshot;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -173,7 +194,7 @@ export class AgentCollaborationService {
     return [...directory.values()];
   }
 
-  async run(workspaceId: string, executionId: string, agentId: string, task: unknown, signal: AbortSignal, onTextDelta?: (delta: string) => void | Promise<void>, projectDirectory?: string, rootToolCallId?: string, preferredRootRunId?: string): Promise<string> {
+  async run(workspaceId: string, executionId: string, agentId: string, task: unknown, signal: AbortSignal, onTextDelta?: (delta: string) => void | Promise<void>, projectDirectory?: string, rootToolCallId?: string, preferredRootRunId?: string, deliverEngineQuestions = false): Promise<string> {
     const owner = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).get();
     if (!owner) throw new NotFoundException('Agent execution not found.');
     const cleaned = normalizeAgentModelMessages(owner.modelMessages);
@@ -188,7 +209,6 @@ export class AgentCollaborationService {
       owner.modelMessages = messages;
     }
     let persistedOwnerState = encodeMessageState(owner.modelMessages);
-    const catalog = agentFiles(this.db);
     const captured = owner.definitionSnapshot ?? this.captureDefinitions(workspaceId, agentId);
     if (!owner.definitionSnapshot) this.db.update(agentExecutions).set({ definitionSnapshot: captured }).where(eq(agentExecutions.id, executionId)).run();
     const directory = new Map(captured.map((snapshot) => [snapshot.agent.id, snapshot]));
@@ -230,13 +250,13 @@ export class AgentCollaborationService {
       return Object.fromEntries(Object.entries(input).map(([key, item]) => [key, resolve(item)]));
     };
     // Audit records retain the actual invocation tree independently of later Agent edits.
-    const invoke = async (id: string, context: unknown, ancestors: string[], parentRunId: string | null = null, overrides: DelegationOverrides = {}, invocationSignal: AbortSignal = signal, instanceRunId?: string, continuationRunId?: string): Promise<unknown> => {
+    const invoke = async (id: string, context: unknown, ancestors: string[], parentRunId: string | null = null, overrides: DelegationOverrides = {}, invocationSignal: AbortSignal = signal, instanceRunId?: string, continuationRunId?: string, invocationDirectory: InvocationDirectory = {}): Promise<unknown> => {
       const lastUser = [...owner.displayMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
       const mention = /\[@[^\]\n]+\]\(\/agents\/([^?/)]+)\?runId=(air_[A-Za-z0-9-]+)\)/.exec(lastUser);
       const requestedRunId = parentRunId === null ? preferredRootRunId ?? (mention && decodeURIComponent(mention[1]!) === id ? mention[2] : undefined) : undefined;
       const previousId = continuationRunId ?? (parentRunId === null ? preferredRootRunId : undefined);
       const previous = previousId ? this.db.select().from(auditLogs).where(and(eq(auditLogs.id, previousId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'))).get() : undefined;
-      const savedRun = previous?.metadata as AgentRunView | undefined;
+      const savedRun = previous?.metadata as RecordedInvocation | undefined;
       if (continuationRunId && !savedRun) throw new BadRequestException('The original sub-Agent invocation is unavailable.');
       if (savedRun && (savedRun.agentId !== id || savedRun.parentRunId !== parentRunId)) throw new BadRequestException('Only the owning Agent can continue this exact invocation.');
       if (continuationRunId && !['completed', 'failed', 'cancelled'].includes(savedRun!.status)) throw new BadRequestException('The sub-Agent invocation must settle before a follow-up.');
@@ -244,15 +264,21 @@ export class AgentCollaborationService {
       const stateId = `${runId}:state`;
       const savedState = this.db.select().from(auditLogs).where(and(eq(auditLogs.id, stateId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation_state'))).get();
       const state = (savedState?.metadata ?? {}) as InvocationState;
-      if (continuationRunId) {
-        if (directory.get(id)!.agent.runtime.kind === 'native') {
-          if (!state.messages?.length) throw new BadRequestException('The original model context was not saved; do not silently start replacement research.');
-          state.messages = [...state.messages, { role: 'user', content: JSON.stringify(resolve(context)) }];
-        } else if (!state.resumeId) throw new BadRequestException('The original engine session was not saved; do not silently start replacement research.');
+      let modelSelection = parentRunId === null && owner.agentId === id ? owner.capabilitySnapshot?.modelSelection : undefined;
+      if (savedRun && savedRun.runtime !== 'native' && !state.resumeId) throw new BadRequestException('The original engine session was not saved; continuation cannot resume its context.');
+      if (continuationRunId && savedRun?.runtime === 'native') {
+        if (!state.messages?.length) throw new BadRequestException('The original model context was not saved; do not silently start replacement research.');
+        state.messages = [...state.messages, { role: 'user', content: JSON.stringify(resolve(context)) }];
       }
       const saveState = () => this.db.insert(auditLogs).values({ id: stateId, workspaceId, action: 'agent.invocation_state', resource: executionId, metadata: state }).onConflictDoUpdate({ target: auditLogs.id, set: { metadata: state } }).run();
-      const run: AgentRunView = { id: runId, executionId, agentId: id, agentName: directory.get(id)?.agent.name ?? id, parentRunId,
-        runtime: savedRun?.runtime ?? directory.get(id)!.agent.runtime.kind,
+      const runtime = directory.get(id)!.agent.runtime;
+      const requestedProjectDirectory = invocationDirectory.requested;
+      const taskDirectory = requestedProjectDirectory ?? (parentRunId ? savedRun?.projectDirectory : undefined) ?? invocationDirectory.inherited;
+      const selectedDirectory = taskDirectory ?? (runtime.kind !== 'native' ? runtime.projectDirectory : undefined);
+      const run: RecordedInvocation = { id: runId, executionId, agentId: id, agentName: directory.get(id)?.agent.name ?? id, parentRunId,
+        runtime: savedRun?.runtime ?? runtime.kind,
+        requestedProjectDirectory: requestedProjectDirectory ?? null, projectDirectory: savedRun?.projectDirectory ?? null,
+        ...(savedRun?.model ? { model: savedRun.model } : {}),
         ...(savedRun?.commandExecutionId ? { commandExecutionId: savedRun.commandExecutionId } : {}),
         ...(savedRun?.activities ? { activities: settleRuntimeActivities(savedRun.activities) } : {}),
         task: savedRun?.task ?? invocationTask(context), currentActivity: { phase: 'model' }, status: 'running', usage: savedRun?.usage ?? null, output: '', error: null, createdAt: savedRun?.createdAt ?? new Date().toISOString(), finishedAt: null };
@@ -269,11 +295,27 @@ export class AgentCollaborationService {
       this.activeInvocations.set(runId, { controller, done: new Promise<void>((resolve) => { stopped = resolve; }) });
       try {
         invocationSignal.throwIfAborted();
-        const execute = (attemptSignal: AbortSignal) => {
+        if (!selectedDirectory && runtime.kind !== 'native') {
+          throw new BadRequestException(`An existing projectDirectory is required for Agent ${run.agentName}. Ask the user if the intended directory is unknown, then pass it as projectDirectory.`);
+        }
+        const execute = async (attemptSignal: AbortSignal) => {
+          let workingDirectory: string | undefined;
+          if (selectedDirectory) {
+            if (!isAbsolute(selectedDirectory)) throw new BadRequestException('An absolute projectDirectory is required.');
+            workingDirectory = await realpath(selectedDirectory).catch(() => undefined);
+            if (!workingDirectory || !(await stat(workingDirectory)).isDirectory()) throw new BadRequestException('projectDirectory must be an existing directory.');
+            if (state.resumeId && savedRun?.projectDirectory && workingDirectory !== savedRun.projectDirectory) {
+              throw new BadRequestException('A saved engine session must continue in its original projectDirectory.');
+            }
+          }
+          run.projectDirectory = workingDirectory ?? null;
+          persist();
           const activityPrefix = randomUUID();
           if (run.activities) run.activities = settleRuntimeActivities(run.activities);
-          return perform(id, context, ancestors, runId, overrides, (usage, cumulative = false, commandExecutionId) => {
+          return perform(id, context, ancestors, runId, overrides, (usage, cumulative = false, commandExecutionId, model) => {
+            if (model) run.model = model;
             if (!usage) {
+              if (model) persist();
               if (commandExecutionId && run.commandExecutionId !== commandExecutionId) { run.commandExecutionId = commandExecutionId; persist(); }
               return;
             }
@@ -298,10 +340,10 @@ export class AgentCollaborationService {
             } else run.currentActivity = activity;
             if (output !== undefined) run.output = output;
             persist();
-          });
+          }, modelSelection, workingDirectory, taskDirectory ? workingDirectory : undefined);
         };
         let result: unknown;
-        if (parentRunId && directory.get(id)!.agent.runtime.kind !== 'native') {
+        if (parentRunId && runtime.kind !== 'native') {
           // Defer execution until the instance has been registered for session callbacks.
           const instance = new SubAgentInstance(workspaceId, executionId, parentRunId, id, runId, invocationSignal, async (attemptSignal) => { await Promise.resolve(); return execute(attemptSignal); }, (status) => { run.status = status; run.currentActivity = status === 'paused' ? null : { phase: 'model' }; persist(); });
           this.instances.set(runId, instance);
@@ -334,6 +376,7 @@ export class AgentCollaborationService {
             leadMessages = [...(state.messages ?? owner.modelMessages as GatewayAgentMessage[]), { role: 'user', content: JSON.stringify(context) }];
             state.messages = leadMessages;
             saveState();
+            modelSelection = currentAgentModelSelection(this.db, workspaceId, id);
             result = await execute(invocationSignal);
           }
         }
@@ -352,7 +395,7 @@ export class AgentCollaborationService {
         stopped();
       }
     };
-    const perform = async (id: string, context: unknown, ancestors: string[], runId: string, overrides: DelegationOverrides, onUsage: (usage: AgentRunView['usage'], cumulative?: boolean, commandExecutionId?: string) => void, parentSignal: AbortSignal, state: InvocationState, saveState: () => unknown, report: (activity: AgentRunView['currentActivity'], output?: string, event?: ProjectExecutorActivity) => void): Promise<unknown> => {
+    const perform = async (id: string, context: unknown, ancestors: string[], runId: string, overrides: DelegationOverrides, onUsage: (usage: AgentRunView['usage'], cumulative?: boolean, commandExecutionId?: string, model?: string) => void, parentSignal: AbortSignal, state: InvocationState, saveState: () => unknown, report: (activity: AgentRunView['currentActivity'], output?: string, event?: ProjectExecutorActivity) => void, modelSelection?: StoredAgentModelSelection, workingDirectory?: string, taskDirectory?: string): Promise<unknown> => {
       const signal = overrides.timeoutMs ? AbortSignal.any([parentSignal, AbortSignal.timeout(overrides.timeoutMs)]) : parentSignal;
       signal.throwIfAborted();
       if (remainingCalls <= (ancestors.length ? finishReserve : 0) || ancestors.length >= 8 || ancestors.includes(id)) throw new BadRequestException('Agent collaboration limit reached.');
@@ -372,21 +415,16 @@ export class AgentCollaborationService {
       const config = { ...agent.collaboration, ...(overrides.outputFormat !== undefined ? { outputFormat: overrides.outputFormat } : {}), ...(overrides.outputContract !== undefined ? { outputContract: overrides.outputContract } : {}), ...(overrides.allowEmptyOutputKeys !== undefined ? { allowEmptyOutputKeys: overrides.allowEmptyOutputKeys } : {}), limits: { ...agent.collaboration?.limits, ...overrides.limits } };
       const instructions = overrides.instructions ?? agent.systemPrompt;
       if (config.outputFormat === 'text') { config.outputContract = []; config.allowEmptyOutputKeys = []; }
-      let models = config?.publicModels ?? [];
-      if (agent.providerId) {
-        const runtime = await this.resources.providerRuntime({} as Request, 'personal', agent.providerId, agent.model);
+      const selection = modelSelection ?? agentModelSelection(agent);
+      if (agent.runtime.kind === 'antigravity') requireAntigravityModel(selection.model || null, selection.providerId, selection.publicModels);
+      let models = selection.publicModels ?? [];
+      if (selection.providerId) {
+        const runtime = await this.resources.providerRuntime({} as Request, 'personal', selection.providerId, selection.model);
         models = [`${runtime.provider.gatewayProviderName}/${runtime.model}`];
       }
       if (overrides.model) {
         if (!models.includes(overrides.model)) throw new BadRequestException('The requested model is not assigned to this specialist.');
         models = [overrides.model];
-      }
-      const requestedDirectory = projectDirectory || owner.projectDirectory || (agent.runtime.kind !== 'native' ? agent.runtime.projectDirectory : undefined);
-      let workingDirectory: string | undefined;
-      if (requestedDirectory) {
-        if (!isAbsolute(requestedDirectory)) throw new BadRequestException('An absolute projectDirectory is required.');
-        workingDirectory = await realpath(requestedDirectory).catch(() => undefined);
-        if (!workingDirectory || !(await stat(workingDirectory)).isDirectory()) throw new BadRequestException('projectDirectory must be an existing directory.');
       }
       const validateOutput = (text: string): unknown => {
         try {
@@ -403,9 +441,10 @@ export class AgentCollaborationService {
       const children = config?.subAgentIds ?? [];
       const capabilityList = config?.capabilities ?? [];
       const skillCalls: SkillScriptCallRecord[] = [];
-      const requiredSkills = catalog ? requiredSkillIds : await this.resources.resolveSkillIds(workspaceId, requiredSkillIds);
+      const requiredSkills = requiredSkillIds;
       const privateTools = config?.privateTools ?? [];
-      const tools = [SEND_CHAT_MESSAGE_TOOL, ...RESULT_TOOLS, ...privateTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ...(children.length ? assignedSubAgentTools(children) : []), ...(capabilityList.length ? [CAPABILITY_TOOL] : [])];
+      const canReadTaskEvidence = !!owner.conversationId && ancestors.length === 0;
+      const tools = [REPORT_BACKGROUND_TASK_TOOL, ...RESULT_TOOLS, ...(canReadTaskEvidence ? [READ_TASK_EVIDENCE] : []), ...privateTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ...(children.length ? assignedSubAgentTools(children) : []), ...(capabilityList.length ? [CAPABILITY_TOOL] : [])];
       if (requiredSkills.some((skillId) => !invocationSkills.some((skill) => skill.id === skillId))) throw new BadRequestException('A required Skill is not assigned to this Agent.');
       let text: string;
       signal.throwIfAborted();
@@ -415,10 +454,12 @@ export class AgentCollaborationService {
       const evidence = () => [...toolActivities, ... this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all().filter((call) => object(call.input).__agentRunId === runId).map((call) => ({ callId: call.id, toolName: call.mcpToolName, status: call.status, output: call.output, commandExecutionId: call.commandExecutionId }))];
       let lastOutputAt = 0;
       const thinking = () => report({ phase: 'model' });
-      const delivery = this.chatMessages.forTurn({ workspaceId, executionId, agentName: agent.name }, signal);
-      const executeManagedTool = async (call: { toolName: string; input: unknown }): Promise<string> => {
+      const bridgeLifetime = new AbortController();
+      const toolSignal = AbortSignal.any([signal, bridgeLifetime.signal]);
+      const delivery = this.chatMessages.forTurn({ workspaceId, executionId, agentName: agent.name }, toolSignal);
+      const executeManagedTool = async (call: { toolName: string; input: unknown; toolCallId?: string }): Promise<string> => {
           signal.throwIfAborted();
-          if (call.toolName === 'send_chat_message') return delivery.execute(call.input);
+          if (call.toolName === REPORT_BACKGROUND_TASK_TOOL.name) return delivery.execute(call.input);
           report({ phase: 'tool', toolName: call.toolName });
           const privateTool = privateTools.find((item) => item.name === call.toolName);
           const privateHandler = privateTool?.handler;
@@ -427,10 +468,12 @@ export class AgentCollaborationService {
             ? { capabilityId: privateHandler.capabilityId, input: originalInput.input, resumeCallId: originalInput.resumeCallId }
             : originalInput;
           const callId = `atc_${randomUUID()}`;
-          this.db.insert(agentToolCalls).values({ id: callId, executionId, workspaceId, agentId: owner.agentId, toolCallId: callId, toolName: 'builtin', mcpToolName: call.toolName, input: { ...input, __agentRunId: runId, __toolAgentId: id }, workingDirectory: '', status: 'running', resultAppended: true }).run();
+          this.db.insert(agentToolCalls).values({ id: callId, executionId, workspaceId, agentId: owner.agentId, toolCallId: call.toolCallId ?? callId, toolName: 'builtin', mcpToolName: call.toolName, input: { ...input, __agentRunId: runId, __toolAgentId: id }, workingDirectory: '', status: 'running', resultAppended: true }).run();
           try {
             let output: unknown;
-            if (call.toolName === 'read_result') {
+            if (call.toolName === READ_TASK_EVIDENCE.name && canReadTaskEvidence) {
+              output = readTaskEvidence(this.db, workspaceId, owner.conversationId!, required(input.executionId, 'executionId'));
+            } else if (call.toolName === 'read_result') {
               output = resolve({ $result: required(input.resultRef, 'resultRef'), ...(input.path !== undefined ? { path: input.path } : {}) });
               if (input.offset !== undefined || input.maxChars !== undefined) {
                 const offset = input.offset ?? 0;
@@ -475,14 +518,35 @@ export class AgentCollaborationService {
                 output = completed.output;
               } finally { signal.removeEventListener('abort', cancel); }
             } else if (call.toolName === 'pause_sub_agent' || call.toolName === 'resume_sub_agent' || call.toolName === 'cancel_sub_agent') {
-              output = await this.controlInstance(workspaceId, executionId, required(input.runId, 'runId'), call.toolName === 'pause_sub_agent' ? 'pause' : call.toolName === 'resume_sub_agent' ? 'resume' : 'cancel', runId);
+              const controlledRunId = required(input.runId, 'runId');
+              // After the lead is resumed its local work map is empty and its root runId may differ; the execution-scoped checks still bind the child to this execution.
+              output = await this.controlInstance(workspaceId, executionId, controlledRunId, call.toolName === 'pause_sub_agent' ? 'pause' : call.toolName === 'resume_sub_agent' ? 'resume' : 'cancel', backgroundWork.has(controlledRunId) ? runId : undefined);
             } else if (call.toolName === 'wait_sub_agent') {
               const childRunId = required(input.runId, 'runId');
               const child = backgroundWork.get(childRunId);
-              if (!child || child.parentRunId !== runId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
-              const settled = ancestors.length === 0 ? await waitForWork(child.work) : { interrupted: false as const, result: await child.work };
-              output = settled.interrupted ? { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' } : { runId: childRunId, agentId: child.agentId, status: 'completed', result: settled.result };
+              if (child && child.parentRunId !== runId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
+              if (!child) {
+                // The lead was resumed after an interruption, so its in-memory work map is gone. Recover from the persisted invocation.
+                const recorded = () => this.db.select().from(auditLogs).where(and(eq(auditLogs.id, childRunId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'))).get()?.metadata as AgentRunView | undefined;
+                const first = recorded();
+                if (!first?.parentRunId) throw new NotFoundException('Directly owned sub-Agent invocation not found.');
+                const live = this.activeInvocations.get(childRunId);
+                const settled = live ? await waitForWork(live.done) : { interrupted: false as const };
+                if (settled.interrupted) {
+                  output = { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' };
+                } else {
+                  const saved = recorded() ?? first;
+                  output = saved.status === 'completed' ? { runId: childRunId, agentId: saved.agentId, status: 'completed', result: saved.output }
+                    : saved.status === 'failed' || saved.status === 'cancelled' ? { runId: childRunId, agentId: saved.agentId, status: saved.status, error: saved.error ?? 'Sub-Agent did not complete.', ...(saved.output ? { rawOutput: saved.output } : {}) }
+                    : { runId: childRunId, agentId: saved.agentId, status: saved.status, recovered: true, message: 'The sub-Agent is not live in this process. Call run_sub_agent with this runId to continue its saved session.' };
+                }
+              } else {
+                const settled = ancestors.length === 0 ? await waitForWork(child.work) : { interrupted: false as const, result: await child.work };
+                output = settled.interrupted ? { runId: childRunId, status: 'waiting', message: 'New instructions from Chat; the child continues unchanged. Handle the instructions, then wait again.' } : { runId: childRunId, agentId: child.agentId, status: 'completed', result: settled.result };
+              }
             } else if (call.toolName === 'run_sub_agent' || call.toolName === 'run_sub_agents') {
+              // The user's images reach every sub-Agent through the paths listed in this Agent's own task.
+              const inheritedImages = attachmentImagesInTask(context);
               const tasks = call.toolName === 'run_sub_agent' ? [input] : input.tasks;
               if (!Array.isArray(tasks) || !tasks.length || tasks.length > 4) throw new BadRequestException('Provide one to four sub-Agent tasks.');
               const values = await Promise.all(tasks.map(async (item: unknown) => {
@@ -496,7 +560,8 @@ export class AgentCollaborationService {
                   const followUpRunId = request.runId === undefined ? undefined : required(request.runId, 'runId');
                   childRunId = followUpRunId ?? `air_${randomUUID()}`;
                   const previousInvocation = this.activeInvocations.get(childRunId);
-                  const work = invoke(child, request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId);
+                  const childDirectory = request.projectDirectory === undefined ? undefined : required(request.projectDirectory, 'projectDirectory');
+                  const work = invoke(child, typeof request.task === 'string' ? appendAttachmentBlock(request.task, inheritedImages) : request.task, [...ancestors, id], runId, delegationOverrides(request.overrides), signal, childRunId, followUpRunId, { requested: childDirectory, inherited: taskDirectory });
                   // Rejected continuations must not replace the original live child's work.
                   if (this.activeInvocations.get(childRunId) === previousInvocation) await work;
                   backgroundWork.set(childRunId, { parentRunId: runId, agentId: child, work });
@@ -553,13 +618,18 @@ export class AgentCollaborationService {
             return JSON.stringify({ status: 'failed', callId, error: error instanceof Error ? error.message : 'Agent tool failed.' });
           } finally { thinking(); }
       };
-      const systemPrompt = [instructions, chatDeliveryPolicy(invocationSkills), TASK_OWNERSHIP_PROMPT, `Effective output requirements: ${JSON.stringify({ outputFormat: config.outputFormat ?? 'text', outputContract: config.outputContract ?? [], allowEmptyOutputKeys: config.allowEmptyOutputKeys ?? [], requiredSkillIds: requiredSkills })}. These are the authoritative requirements for this invocation.`, privateTools.length ? 'Private tools belong only to this Agent. Capability tools accept {input: <capability arguments>, resumeCallId?: <previous callId>}; command tools receive their arguments as base64 JSON in WORKLITE_TOOL_INPUT_BASE64. Use actual tool results as evidence.' : '', children.length ? `Assigned sub-Agents: ${JSON.stringify(children.map((child) => ({ id: child, name: directory.get(child)!.agent.name, responsibility: directory.get(child)!.agent.responsibility, instructions: directory.get(child)!.agent.systemPrompt, outputFormat: directory.get(child)!.agent.collaboration?.outputFormat ?? 'text', outputContract: directory.get(child)!.agent.collaboration?.outputContract ?? [], allowEmptyOutputKeys: directory.get(child)!.agent.collaboration?.allowEmptyOutputKeys ?? [], requiredSkillIds: directory.get(child)!.agent.collaboration?.requiredSkillIds ?? [], models: directory.get(child)!.agent.collaboration?.publicModels ?? [], limits: directory.get(child)!.agent.collaboration?.limits, skills: directory.get(child)!.skills.map((skill) => ({ id: skill.id, name: skill.name })), mcpServerIds: directory.get(child)!.serverIds, builtinToolNames: directory.get(child)!.agent.collaboration?.builtinToolNames ?? [] })))}` : '', capabilityList.length ? `Available capabilities (input ports describe the tool input; saved config is applied automatically; WeChat publishing capabilities also accept input.operation list, inspect, render_image, revise, verify or publish with runId/draftId and operation-specific fields, independently of any pipeline): ${JSON.stringify(capabilityList.map((item) => ({ ...item, inputPorts: resolveWorkflowNodeCapability(item.type, item.typeVersion)?.inputs })))}` : '', 'Select each next action from actual results. A waiting_for_input result is not success: if channelDelivery is queued, the QR image and scanUrl are already queued to the originating conversation; otherwise deliver its markdown (QR attachment and scanUrl) verbatim and state expiresAt. Do not wait for the user inside a model loop or resend a queued QR. Keep its callId, and resume that exact operation after the user completes it. Do not repeat a failed or uncertain publication automatically.'].filter(Boolean).join('\n\n');
+      const systemPrompt = [instructions, chatDeliveryPolicy(invocationSkills), TASK_OWNERSHIP_PROMPT, children.length ? SUB_AGENT_DIRECTORY_POLICY : '', `Effective output requirements: ${JSON.stringify({ outputFormat: config.outputFormat ?? 'text', outputContract: config.outputContract ?? [], allowEmptyOutputKeys: config.allowEmptyOutputKeys ?? [], requiredSkillIds: requiredSkills })}. These are the authoritative requirements for this invocation.`, privateTools.length ? 'Private tools belong only to this Agent. Capability tools accept {input: <capability arguments>, resumeCallId?: <previous callId>}; command tools receive their arguments as base64 JSON in WORKLITE_TOOL_INPUT_BASE64. Use actual tool results as evidence.' : '', children.length ? `Assigned sub-Agents: ${JSON.stringify(children.map((child) => ({ id: child, name: directory.get(child)!.agent.name, responsibility: directory.get(child)!.agent.responsibility, instructions: directory.get(child)!.agent.systemPrompt, outputFormat: directory.get(child)!.agent.collaboration?.outputFormat ?? 'text', outputContract: directory.get(child)!.agent.collaboration?.outputContract ?? [], allowEmptyOutputKeys: directory.get(child)!.agent.collaboration?.allowEmptyOutputKeys ?? [], requiredSkillIds: directory.get(child)!.agent.collaboration?.requiredSkillIds ?? [], models: directory.get(child)!.agent.collaboration?.publicModels ?? [], limits: directory.get(child)!.agent.collaboration?.limits, skills: directory.get(child)!.skills.map((skill) => ({ id: skill.id, name: skill.name })), mcpServerIds: directory.get(child)!.serverIds, builtinToolNames: directory.get(child)!.agent.collaboration?.builtinToolNames ?? [] })))}` : '', capabilityList.length ? `Available capabilities (input ports describe the tool input; saved config is applied automatically; WeChat publishing capabilities also accept input.operation list, inspect, render_image, revise, verify or publish with runId/draftId and operation-specific fields, independently of any pipeline): ${JSON.stringify(capabilityList.map((item) => ({ ...item, inputPorts: resolveWorkflowNodeCapability(item.type, item.typeVersion)?.inputs })))}` : '', 'Select each next action from actual results. A waiting_for_input result is not success: if channelDelivery is queued, the QR image and scanUrl are already queued to the originating conversation; otherwise deliver its markdown (QR attachment and scanUrl) verbatim and state expiresAt. Do not wait for the user inside a model loop or resend a queued QR. Keep its callId, and resume that exact operation after the user completes it. Do not repeat a failed or uncertain publication automatically.'].filter(Boolean).join('\n\n');
       if (agent.runtime.kind !== 'native') {
         if (!workingDirectory) throw new BadRequestException(`An existing projectDirectory is required for Agent ${agent.name}.`);
         if (!this.executors) throw new BadRequestException('The execution engine is unavailable.');
-        const model = models[0] || agent.model || null;
+        const model = models[0] || selection.model || null;
+        const previousModel = state.engineModel === undefined ? (agent.providerId || agent.collaboration?.publicModels?.[0] || agent.model) : state.engineModel;
+        if (state.resumeId && previousModel && !model) throw new BadRequestException('Configure an explicit model to continue this engine session.');
+        if (models.length && !isGatewayPublicModel(models[0])) throw new BadRequestException('The selected Gateway model must use the provider/model format.');
+        if (model && isGatewayPublicModel(model)) await this.executors.requireModel(workspaceId, agent.runtime.kind, model);
         const launch = await this.executors.captureLaunch(agent.runtime.kind, model);
         const instance = this.instances.get(runId);
+        const resumeId = instance?.resumeId ?? state.resumeId;
         const bridge = tools.length ? await openChatRuntimeMcp({ definitions: tools, execute: async (name, input) => {
           const definition = tools.find((tool) => tool.name === name);
           if (!definition || platformInputIssues(input, definition.inputSchema).length) throw new BadRequestException('Invalid assigned Agent tool input.');
@@ -569,17 +639,35 @@ export class AgentCollaborationService {
         } }, async () => { throw new BadRequestException('Return missing information to the owning Chat conversation.'); }) : undefined;
         try {
         signal.throwIfAborted();
-        const result = await this.executors.execute({ owner: 'agent', workspaceId, hasDeliveredResult: ancestors.length === 0 && config.outputFormat !== 'json' ? delivery.hasDeliveredResult : undefined, model, modelParameters: config.modelParameters?.[model ?? ''] ?? agent.modelParameters ?? undefined, launch,
-          runtimeSession: { resumeId: instance?.resumeId ?? state.resumeId, onSession: async (sessionId: string) => { state.resumeId = sessionId; saveState(); if (instance) instance.resumeId = sessionId; } }, projectDirectory: workingDirectory, systemPrompt: `${systemPrompt}\n\nUse the worklite_agent_tools MCP server for assigned sub-Agents and capabilities. Native sub-Agent tools do not grant access to other WorkLite Agents.`, input: instance?.resumeId ? 'Continue the interrupted task from the saved session. Inspect the current files and tool evidence before retrying any interrupted action; do not repeat uncertain external effects.' : JSON.stringify(resolve(context)), skills: invocationSkills, mcpServers: [...await runtimes(snapshot, serverIds), ...(bridge ? [{ ...bridge.runtime, id: 'agent_tools', name: 'Assigned Agent tools' }] : [])], signal, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId }, approvalPolicy: agent.runtime.approvalPolicy ?? 'auto', onTextDelta: ancestors.length === 0 ? onTextDelta : undefined,
+        const input = instance?.resumeId
+          ? 'Continue the interrupted task from the saved session. Inspect the current files and tool evidence before retrying any interrupted action; do not repeat uncertain external effects.'
+          : JSON.stringify(resolve(context));
+        const direction = resumeId && ancestors.length === 0
+          ? `Continue the saved session. Treat prior exchanges as context only, follow the latest direction, and inspect saved effects before repeating any action.\n${input}`
+          : input;
+        const acceptsDeliveredResult = config.outputFormat !== 'json';
+        const result = await this.executors.execute({ owner: 'agent', workspaceId, hasDeliveredResult: acceptsDeliveredResult ? delivery.hasDeliveredResult : undefined,
+          onQuestion: ancestors.length === 0 && deliverEngineQuestions ? delivery.ask : undefined, model, modelParameters: selection.modelParametersByModel?.[model ?? ''] ?? selection.modelParameters, launch,
+          runtimeSession: { resumeId, onSession: async (sessionId: string) => {
+            if (resumeId && resumeId !== sessionId) throw new BadRequestException('The backend returned a different session. Continuation stopped.');
+            state.resumeId = sessionId;
+            state.engineModel = model;
+            saveState();
+            if (instance) instance.resumeId = sessionId;
+            if (model) onUsage(null, false, undefined, model);
+          } }, projectDirectory: workingDirectory, systemPrompt: `${systemPrompt}\n\nUse the worklite_agent_tools MCP server for assigned sub-Agents and capabilities. Native sub-Agent tools do not grant access to other WorkLite Agents.`, input: direction, skills: invocationSkills, mcpServers: [...await runtimes(snapshot, serverIds), ...(bridge ? [{ ...bridge.runtime, id: 'agent_tools', name: 'Assigned Agent tools' }] : [])], signal, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId }, approvalPolicy: agent.runtime.approvalPolicy ?? 'auto', onTextDelta: ancestors.length === 0 ? onTextDelta : undefined,
           // Bind the command as soon as Codex starts, including failures before any
           // usage arrives. Later cumulative snapshots replace this invocation's usage.
           onEvent: (event) => {
-            if (event.usage || event.commandExecutionId) onUsage(event.usage ?? null, true, event.commandExecutionId);
+            if (event.usage || event.commandExecutionId) onUsage(event.usage ?? null, agent.runtime.kind !== 'antigravity', event.commandExecutionId);
             if (!event.usage) report(undefined, undefined, event);
           } });
         signal.throwIfAborted();
-        return validateOutput(result);
-        } finally { await bridge?.close(); }
+        return validateOutput(acceptsDeliveredResult && !result.trim() ? delivery.deliveredResultText() : result);
+        } finally {
+          bridgeLifetime.abort(new Error('Owning Agent runtime turn ended.'));
+          await bridge?.close();
+        }
       }
       if (builtinToolNames.length > 0 && !workingDirectory) throw new BadRequestException(`An existing projectDirectory is required for Agent ${agent.name}.`);
       if (!models.length) throw new BadRequestException(`Configure a model for Agent ${agent.name}.`);
@@ -611,7 +699,7 @@ export class AgentCollaborationService {
           report({ phase: 'tool', toolName: call.toolName });
           return undefined;
         },
-        workspaceId, publicModelId: models, modelParameters: agent.modelParameters ?? undefined, modelParametersByModel: config.modelParameters, context: workingDirectory ? { task: resolve(context), projectDirectory: workingDirectory } : resolve(context), skills: invocationSkills,
+        workspaceId, publicModelId: models, modelParameters: selection.modelParameters, modelParametersByModel: selection.modelParametersByModel, context: workingDirectory ? { task: resolve(context), projectDirectory: workingDirectory } : resolve(context), skills: invocationSkills,
         mcpRuntimes: await runtimes(snapshot, serverIds), builtinToolNames, projectDirectory: workingDirectory, signal,
         systemPrompt,
         managedTools: tools, jsonOutput: config?.outputFormat === 'json', limits: { maxToolRounds: ancestors.length ? 20 : 40, maxToolCalls: ancestors.length ? 32 : 64, ...config.limits, budgetReminderAtRound: Math.max(1, Math.floor((config.limits.maxToolRounds ?? (ancestors.length ? 20 : 40)) * 0.7)) }, correlation: { surface: 'agent', agentRunId: runId, agentExecutionId: executionId },
@@ -620,7 +708,7 @@ export class AgentCollaborationService {
           if (Date.now() - lastOutputAt >= 1000) { report({ phase: 'model' }, rawOutput); lastOutputAt = Date.now(); }
           if (ancestors.length === 0) await onTextDelta?.(delta);
         },
-        onModelRound: (round) => { thinking(); if (round.usage) onUsage(round.usage); },
+        onModelRound: (round) => { thinking(); onUsage(round.usage ?? null, false, undefined, round.model); },
         onSkillScript: (call) => { skillCalls.push(call); thinking(); },
         onMcpCall: (activity) => { toolActivities.push(activity); thinking(); },
         onBuiltinTool: (activity) => { toolActivities.push(activity); thinking(); },
@@ -644,7 +732,7 @@ export class AgentCollaborationService {
     const executionSignal = AbortSignal.any([signal, lifetime.signal]);
     this.leadInboxes.set(executionId, inbox);
     try {
-      const result = await invoke(agentId, task, [], null, {}, executionSignal);
+      const result = await invoke(agentId, task, [], null, {}, executionSignal, undefined, undefined, { requested: projectDirectory, inherited: owner.projectDirectory ?? undefined });
       // A launch receipt cannot finish a task while its background specialists are active.
       await Promise.allSettled([...backgroundWork.values()].map((entry) => entry.work));
       return typeof result === 'string' ? result : JSON.stringify(result);

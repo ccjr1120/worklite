@@ -21,7 +21,7 @@ import { eq } from 'drizzle-orm';
 import type { WorkspaceService } from '../teams/teams.service';
 import type { AgentExecutionsService } from '../agents/agent-executions.service';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
-import type { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
+import type { GatewayService } from '../model-providers/gateway.service';
 import type { ArtifactStorageService } from '../artifacts/artifact-storage.service';
 import { getArtifactDetail, listArtifacts } from '../artifacts/artifacts-query';
 import { RunsService } from './runs.service';
@@ -44,7 +44,6 @@ beforeEach(async () => {
   const agentExecutions = {
     assertPublicAgentModel,
     executeWorkflowAgent,
-    resolveWorkflowSkillIds: vi.fn(async (_workspaceId: string, ids: string[]) => ids),
   } as unknown as AgentExecutionsService;
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal', name: 'Personal' }) } as unknown as WorkspaceService;
   service = new RunsService(
@@ -52,7 +51,7 @@ beforeEach(async () => {
     workspaces,
     agentExecutions,
     { subscribe: () => () => undefined } as unknown as WechatOfficialAccountService,
-    {} as PortkeyGatewayService,
+    {} as GatewayService,
     {} as ArtifactStorageService,
   );
 });
@@ -295,7 +294,7 @@ describe('RunsService node rerun', () => {
     expect(await db.select().from(workflowNodeRuns)).toHaveLength(3);
   });
 
-  it('preserves the legacy in-place failed-node retry behavior', async () => {
+  it('retries a failed node in place', async () => {
     seedFixture({ workflowDefinition: definition([agentNode()]), runStatus: 'failed', targetStatus: 'failed' });
     const result = await service.retryNode(request, 'personal', RUN_ID, 'nr_target');
     expect(result.nodeRuns).toHaveLength(1);

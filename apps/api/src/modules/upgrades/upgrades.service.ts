@@ -14,7 +14,6 @@ import { AgentExecutionsService } from '../agents/agent-executions.service';
 import { CommandsService } from '../commands/commands.service';
 import type { WechatService } from '../connections/wechat/wechat.service';
 import type { Request } from 'express';
-import { WORKLITE_PLATFORM_SKILL_NAME } from '@worklite/contracts';
 
 type UpgradeJob = {
   id: string; releaseHash: string; gatewayHash?: string; releaseDirectory: string; summary: string; phase: string;
@@ -40,7 +39,7 @@ export class UpgradesService implements OnModuleInit {
     if (existsSync(join(directory, 'active.json'))) {
       const { jobId } = this.readFile<{ jobId: string }>(join(directory, 'active.json'));
       const job = this.load(jobId);
-      if (job.interruptionPolicy === 'cancel_active_work_without_resume' && ['switching', 'recovering'].includes(job.phase)) {
+      if (job.interruptionPolicy === 'cancel_active_work_without_resume' && job.phase === 'switching') {
         await this.interruptActiveWork(jobId);
       }
     }
@@ -48,7 +47,7 @@ export class UpgradesService implements OnModuleInit {
       if (!existsSync(join(directory, 'active.json'))) return;
       const { jobId } = this.readFile<{ jobId: string }>(join(directory, 'active.json'));
       const job = this.load(jobId);
-      if (job.confirmedAt && !['succeeded', 'rolled_back', 'failed'].includes(job.phase) && !alive(job.runnerPid)) this.launch(job);
+      if (job.confirmedAt && !['succeeded', 'failed'].includes(job.phase) && !alive(job.runnerPid)) this.launch(job);
     }, 5_000);
     this.recoveryTimer.unref();
   }
@@ -90,7 +89,7 @@ export class UpgradesService implements OnModuleInit {
     const currentTurn = execution ? execution.modelMessages.slice(execution.modelMessages.map((message) => message.role).lastIndexOf('user')) : [];
     const currentCall = currentTurn.some((message) => message.role === 'assistant' && message.content.some((part) => part.type === 'tool-call' && part.toolCallId === call?.toolCallId));
     if (!execution || execution.status !== 'running' || !userMessage || userMessage.id !== input.userMessageId || !input.summary?.trim()
-      || call?.status !== 'running' || ![WORKLITE_PLATFORM_SKILL_NAME, 'worklite-deployment'].includes(call.skillName ?? '') || call.scriptPath !== 'scripts/redeploy.mjs' || !currentCall) {
+      || call?.status !== 'running' || call.skillName !== 'worklite-deployment' || call.scriptPath !== 'scripts/redeploy.mjs' || !currentCall) {
       throw new BadRequestException('Redeployment requires the current server-bound Chat user request.');
     }
     const [chat] = await this.db.select({ id: externalChats.id }).from(externalChats).where(eq(externalChats.executionId, execution.id)).limit(1);
@@ -124,7 +123,7 @@ export class UpgradesService implements OnModuleInit {
     if (existsSync(join(directory, 'active.json'))) {
       const { jobId } = this.readFile<{ jobId: string }>(join(directory, 'active.json'));
       const active = this.load(jobId);
-      if (!['succeeded', 'rolled_back', 'failed'].includes(active.phase)) throw new BadRequestException('Another upgrade is active.');
+      if (!['succeeded', 'failed'].includes(active.phase)) throw new BadRequestException('Another upgrade is active.');
     }
   }
 
@@ -143,6 +142,13 @@ export class UpgradesService implements OnModuleInit {
   async complete(id: string) {
     const job = this.load(id);
     if (job.phase !== 'succeeded') throw new BadRequestException('Upgrade has not succeeded.');
+    // The new API refreshes the CLI once the cutover has succeeded.
+    try { await this.refreshCli(); }
+    catch (error) {
+      const notice = `服务已部署，但 CLI 刷新失败：${error instanceof Error ? error.message : String(error)}`;
+      this.save({ ...this.load(id), error: notice });
+      this.logger.warn(notice);
+    }
     // A WeChat reconnect failure must not fail the upgrade completion itself; the monitor
     // also self-heals after a freeze, so this is a best-effort immediate reconnect.
     const wechat = this.modules.get<WechatService | undefined>('WECHAT_UPGRADE_TRANSPORT', { strict: false });
@@ -155,6 +161,20 @@ export class UpgradesService implements OnModuleInit {
       }
     }
     return { connected: true };
+  }
+
+  private async refreshCli() {
+    const runtime = this.readFile<{ projectRoot: string }>(join(this.directory(), 'current.json'));
+    const log = openSync(join(this.directory(), 'upgrades', 'cli-refresh.log'), 'a', 0o600);
+    try {
+      await new Promise<void>((done, fail) => {
+        const child = spawn(process.execPath, [join(process.env.WORKLITE_RELEASE_ROOT!, 'scripts/refresh-cli.mjs'), runtime.projectRoot], {
+          cwd: runtime.projectRoot, stdio: ['ignore', log, log], env: process.env,
+        });
+        child.once('error', fail);
+        child.once('exit', (code) => code === 0 ? done() : fail(new Error('See upgrades/cli-refresh.log')));
+      });
+    } finally { closeSync(log); }
   }
 
   private async interruptActiveWork(id: string) {

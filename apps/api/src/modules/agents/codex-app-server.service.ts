@@ -1,4 +1,4 @@
-import { validateModelParameters } from '@worklite/contracts';
+import { validateModelParameters, type CommandExecutionView } from '@worklite/contracts';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,11 +8,16 @@ import type { StoredProjectExecutorLaunch } from '@worklite/db';
 import { gatewayAttributionHeaders } from '@worklite/model-gateway';
 import { CommandsService, type CommandStdioProcess } from '../commands/commands.service';
 import { settleRuntimeInterruption } from './runtime-interruption';
-import { requireSafeCommandWord, isGatewayPublicModel, localGatewayBaseUrl, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
+import { requireSafeCommandWord, isGatewayPublicModel, localGatewayBaseUrl, EmptyExecutorResultError, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
 
 type CodexLaunch = Extract<StoredProjectExecutorLaunch, { executor: 'codex' }>;
 
 export class CodexAppServerError extends Error {}
+
+function appServerExitError(message: string, commandId: string, { exitCode, signal }: CommandExecutionView) {
+  const reason = signal ? `signal ${signal}` : `exit code ${exitCode ?? 'unknown'}`;
+  return new CodexAppServerError(`${message} Check stderr for command ${commandId} (${reason}).`);
+}
 
 // Codex app-server JSON-RPC payloads are not schema-typed; field access is guarded at each use.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -81,8 +86,9 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
         },
       );
       session.attach(process);
-      void process.completion.then(() => {
-        if (!closing) session.fail(new Error('Codex App Server stopped before completing its task.'));
+      const commandId = process.executionId;
+      void process.completion.then((execution) => {
+        if (!closing) session.fail(appServerExitError('Codex App Server stopped before completing its task.', commandId, execution));
       }, (error) => session.fail(error));
       request.signal.addEventListener('abort', cancel, { once: true });
       if (request.signal.aborted) { cancel(); request.signal.throwIfAborted(); }
@@ -104,6 +110,10 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
         ...(!request.runtimeSession?.resumeId ? { ephemeral: !request.runtimeSession } : {}),
         developerInstructions: prepared.systemPrompt,
       });
+      if (request.owner === 'agent' && request.runtimeSession?.resumeId && gatewayModel
+        && (started.model !== model || started.modelProvider !== GATEWAY_MODEL_PROVIDER)) {
+        throw new BadRequestException('Codex did not apply the configured Gateway model to the saved session.');
+      }
       session.threadId = started.thread.id;
       await request.runtimeSession?.onSession(started.thread.id);
       await session.activity('codex.thread_started');
@@ -121,7 +131,7 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
       closing = true;
       await process.close();
       const execution = await process.completion;
-      if (execution.status !== 'succeeded') throw new Error('Codex App Server did not shut down successfully.');
+      if (execution.status !== 'succeeded') throw appServerExitError('Codex App Server did not shut down successfully.', commandId, execution);
       await session.activity('codex.completed');
       completed = true;
       return output;
@@ -135,7 +145,7 @@ export class CodexAppServerService implements AgentRuntimeAdapter {
       try {
         if (process && !completed) {
           await this.commands.cancel(process.executionId);
-          await process.completion;
+          await process.completion.catch(() => undefined);
         }
       } finally {
         // A failed/interrupted turn can arrive in the same stdout chunk as its last
@@ -238,12 +248,15 @@ class CodexAppServerSession {
     await Promise.race([this.requestQueue, this.failure]);
     await Promise.race([this.eventQueue, this.failure]);
     if (this.failed) throw this.failed;
-    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new Error('Codex App Server returned an empty task result.');
+    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
     return text.trim();
   }
 
   activity(phase: string, item?: Record<string, CodexJson>): Promise<void> {
     const summary = item ? codexItemSummary(item) : undefined;
+    const input = item?.type === 'commandExecution' ? item.command : item?.type === 'fileChange' ? item.changes : item?.arguments;
+    const output = item?.aggregatedOutput ?? item?.result ?? item?.contentItems ?? item?.error;
+    const reasoning = item?.type === 'reasoning' && Array.isArray(item.summary) ? item.summary.filter((part: unknown): part is string => typeof part === 'string').join('\n') : undefined;
     const activity: ProjectExecutorActivity = {
       phase,
       commandExecutionId: this.transport!.executionId,
@@ -252,6 +265,9 @@ class CodexAppServerSession {
       ...(typeof item?.id === 'string' ? { itemId: item.id } : {}),
       ...(typeof item?.type === 'string' ? { itemType: item.type } : {}),
       ...(summary ? { summary } : {}),
+      ...(input !== undefined ? { input: typeof input === 'string' ? input : JSON.stringify(input, null, 2) } : {}),
+      ...(output !== undefined ? { output: typeof output === 'string' ? output : JSON.stringify(output, null, 2) } : {}),
+      ...(reasoning ? { text: reasoning } : {}),
       ...(phase === 'codex.item_completed' ? { status: item?.status === 'failed' || item?.status === 'declined' || (typeof item?.exitCode === 'number' && item.exitCode !== 0) ? 'failed' as const : 'completed' as const } : {}),
       ...(phase === 'codex.item_completed' && item?.type === 'agentMessage' && typeof item.text === 'string' ? { text: item.text } : {}),
     };
@@ -347,8 +363,7 @@ class CodexAppServerSession {
         const answers: Record<string, { answers: string[] }> = {};
         for (const question of params.questions as Array<{ id: string; question: string; options?: Array<{ label: string }> }>) {
           if (typeof question.id !== 'string' || typeof question.question !== 'string') throw new Error('Codex returned an invalid user question.');
-          const choices = question.options?.map((option) => option.label).join(', ');
-          const answer = await this.request.onQuestion(choices ? `${question.question}\n${choices}` : question.question);
+          const answer = await this.request.onQuestion(question.question, question.options?.map((option) => option.label));
           this.request.signal.throwIfAborted();
           if (answer === undefined) throw new Error('The Codex question was cancelled.');
           answers[question.id] = { answers: [answer] };
@@ -392,7 +407,7 @@ function codexTokenUsage(total: Record<string, unknown>): ProjectExecutorActivit
  */
 function attributionHeaders(request: ProjectExecutorRequest): Record<string, string> {
   const correlation = request.correlation
-    ?? { surface: request.owner === 'agent' ? 'agent' as const : request.owner === 'coder' ? 'coder_project_task' as const : 'chat_project_task' as const };
+    ?? { surface: request.owner === 'agent' ? 'agent' as const : 'coder_project_task' as const };
   return gatewayAttributionHeaders({ ...correlation, executor: 'codex' });
 }
 
@@ -461,7 +476,7 @@ async function nativeGatewayHeaderConfig(launch: CodexLaunch, headers: Record<st
     if (typeof base !== 'string') continue;
     let url: URL;
     try { url = new URL(base); } catch { continue; }
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ![23390, 23391, Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392)].includes(Number(url.port))) continue;
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ![23390, 23391, Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392)].includes(Number(url.port))) continue;
     // Codex's -c key paths use dot-separated map keys, not quoted TOML paths.
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new BadRequestException('Native Gateway Provider attribution requires a provider id containing only letters, digits, underscores or hyphens.');
     for (const [name, header] of Object.entries(headers)) result[`model_providers.${id}.http_headers.${name}`] = header;

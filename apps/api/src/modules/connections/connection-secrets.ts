@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 
 export const WECHAT_OFFICIAL_ACCOUNT_ID = 'wechat_official_account_personal' as const;
 
-// Keep the existing encryption format so channel and account credentials survive migration.
+// AES-256-GCM with a random IV; encoded as iv.tag.ciphertext in base64url.
 export function encryptSecret(value: string): string {
   const key = createHash('sha256').update(process.env.SECRET_ENCRYPTION_KEY ?? 'worklite-development-secret').digest();
   const iv = randomBytes(12);

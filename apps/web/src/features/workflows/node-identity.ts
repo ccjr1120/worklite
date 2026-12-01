@@ -6,8 +6,7 @@ type WorkflowNodeIdentity = {
 
 /**
  * Reads the optional author-facing identity from a node config. A missing or
- * blank label falls back to the node type name, so legacy definitions keep
- * rendering exactly as before.
+ * blank label falls back to the node type name.
  */
 export function readNodeIdentity(config: Record<string, unknown> | null | undefined, fallbackLabel: string): WorkflowNodeIdentity {
   const label = typeof config?.label === 'string' ? config.label.trim() : '';

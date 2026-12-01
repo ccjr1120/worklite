@@ -48,3 +48,16 @@ describe('resource mutation clients', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/mcp-servers/mcp_1', expect.objectContaining({ body: JSON.stringify({ authToken: '' }) }));
   });
 });
+
+describe('status panel reads', () => {
+  it('reads the list and encodes the panel id', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ panels: [], invalid: [] })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api.statusPanels()).resolves.toEqual({ panels: [], invalid: [] });
+    await api.statusPanel('a/b');
+
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(['/api/status-panels', '/api/status-panels/a%2Fb']);
+    expect(fetchMock.mock.calls.every((call) => !call[1]?.method || call[1].method === 'GET')).toBe(true);
+  });
+});

@@ -5,28 +5,15 @@ import type { StoredAgentModelMessage } from './schema';
 const toolResult = (toolCallId: string, value = 'result'): StoredAgentToolResult => ({
   type: 'tool-result',
   toolCallId,
-  toolName: 'inspect_workspace',
+  toolName: 'query_platform',
   output: { type: 'text', value },
 });
 
 describe('agent model message helpers', () => {
-  it('removes duplicate generated evidence snapshots and preserves merged user requirements', () => {
-    const evidence = '[Saved instance tool evidence] [{"callId":"old"}]\nContinue this instance with the saved results and resultRef references.';
-    const messages = [
-      { role: 'user', content: 'original' },
-      { role: 'user', content: evidence },
-      { role: 'user', content: [{ type: 'text', text: evidence }, { type: 'text', text: 'new requirement' }, { type: 'text', text: evidence }] },
-    ] as unknown as StoredAgentModelMessage[];
-    const cleaned = normalizeAgentModelMessages(messages);
-    expect(cleaned).toEqual([{ role: 'user', content: 'original' }, { role: 'user', content: [{ type: 'text', text: 'new requirement' }] }]);
-    expect(normalizeAgentModelMessages(cleaned)).toEqual(cleaned);
-    expect(messages).toHaveLength(3);
-  });
-
   it('inserts results directly after their originating assistant message', () => {
     const messages: StoredAgentModelMessage[] = [
       { role: 'user', content: 'request' },
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'inspect_workspace', input: {} }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'query_platform', input: { path: '/skills' } }] },
       { role: 'user', content: 'follow-up' },
     ];
 
@@ -43,8 +30,8 @@ describe('agent model message helpers', () => {
     const second = toolResult('call-2', 'second');
     const messages: StoredAgentModelMessage[] = [
       { role: 'assistant', content: [
-        { type: 'tool-call', toolCallId: 'call-1', toolName: 'inspect_workspace', input: {} },
-        { type: 'tool-call', toolCallId: 'call-2', toolName: 'inspect_workspace', input: {} },
+        { type: 'tool-call', toolCallId: 'call-1', toolName: 'query_platform', input: { path: '/skills' } },
+        { type: 'tool-call', toolCallId: 'call-2', toolName: 'query_platform', input: { path: '/skills' } },
       ] },
       { role: 'tool', content: [first] },
     ];
@@ -58,7 +45,7 @@ describe('agent model message helpers', () => {
   it('moves a late tool result before the intervening user message', () => {
     const late = toolResult('call-1');
     const messages: StoredAgentModelMessage[] = [
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'inspect_workspace', input: {} }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'query_platform', input: { path: '/skills' } }] },
       { role: 'user', content: 'follow-up' },
       { role: 'tool', content: [late] },
     ];
@@ -72,7 +59,7 @@ describe('agent model message helpers', () => {
 
   it('synthesizes an error result for a missing tool call result', () => {
     const messages: StoredAgentModelMessage[] = [
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'inspect_workspace', input: {} }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'query_platform', input: { path: '/skills' } }] },
     ];
     const normalized = normalizeAgentModelMessages(messages);
 
@@ -83,7 +70,7 @@ describe('agent model message helpers', () => {
         content: [{
           type: 'tool-result',
           toolCallId: 'call-1',
-          toolName: 'inspect_workspace',
+          toolName: 'query_platform',
           output: {
             type: 'error-text',
             value: 'The previous tool attempt did not complete and its result was missing from stored history.',

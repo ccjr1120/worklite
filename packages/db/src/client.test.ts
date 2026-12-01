@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDb, initializeDatabase, platformSkillPackageFiles } from './client';
 import { CHAT_ROLE_PROMPT, CHAT_RULES } from './chat-rules';
 import * as schema from './schema';
+import { agentExecutionColumns } from './stored-arrays';
 import type { Database } from './client';
 
 let db: Database | undefined;
@@ -37,7 +38,6 @@ describe('initializeDatabase restart recovery', () => {
     const chat = db.select().from(schema.agents).where(eq(schema.agents.id, 'agt_system_helper_chat')).get()!;
     expect(chat.systemPrompt).toBe('My single Chat prompt.');
     expect(chat.systemPrompt.length).toBeLessThan(100);
-    expect(platformFile('SKILL.md').content).toContain('discover_tools');
     for (const [topic, rule] of Object.entries(CHAT_RULES)) {
       expect(platformFile(`references/chat-rules/${topic}.md`).content).toBe(rule.content);
       expect(chat.systemPrompt).not.toContain(rule.content);
@@ -66,7 +66,7 @@ describe('initializeDatabase restart recovery', () => {
       expect(text).toContain('Use each returned markdown verbatim');
       expect(text).toContain('10 MB each and 40 MB total');
       expect(text).toContain('never invent URLs');
-      expect(text).toContain('Reply format: produce one channel-independent reply');
+      expect(text).toContain("Reply format: write Chat's final reply directly as channel-independent Markdown text");
       expect(text).toContain('Channel bindings, formatting, transport byte limits');
       expect(text).toContain('do not generate another launch acknowledgement');
       expect(text).not.toContain('When the current delivery channel is wechat');
@@ -200,10 +200,9 @@ describe('initializeDatabase restart recovery', () => {
       workspaceId: 'workspace_personal',
       agentId: 'agt_system_helper_chat',
       modelMessages: [
-        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'inspect_workspace', input: {} }] },
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'read_background_progress', input: {} }] },
       ],
       displayMessages: [],
-      plan: [],
     }).run();
     db.insert(schema.agentToolCalls).values({
       id: 'acall_restart_test',
@@ -212,7 +211,7 @@ describe('initializeDatabase restart recovery', () => {
       agentId: 'agt_system_helper_chat',
       toolCallId: 'call_restart_test',
       toolName: 'builtin',
-      mcpToolName: 'inspect_workspace',
+      mcpToolName: 'read_background_progress',
       workingDirectory: '/',
       arguments: [],
       packageFiles: [],
@@ -231,75 +230,40 @@ describe('initializeDatabase restart recovery', () => {
     expect(recoveredCall.resultAppended).toBe(true);
     expect(recoveredCall.output).toBe('The API restarted before this Agent tool execution completed.');
     expect(recoveredExecution.modelMessages).toEqual([
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'inspect_workspace', input: {} }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_restart_test', toolName: 'read_background_progress', input: {} }] },
       {
         role: 'tool',
         content: [{
           type: 'tool-result',
           toolCallId: 'call_restart_test',
-          toolName: 'inspect_workspace',
+          toolName: 'read_background_progress',
           output: { type: 'error-text', value: 'The API restarted before this Agent tool execution completed. Outcome unknown; inspect effects before retrying.' },
         }],
       },
     ]);
   });
 
-  it('interrupts a Claude project task left waiting_for_input, since its SDK session cannot survive a restart', async () => {
+  it('recovers every unappended result in a mixed parallel batch without replaying calls', async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
-
-    const executionId = 'aex_claude_wait_restart';
-    const taskId = 'acall_claude_wait_restart';
-    db.insert(schema.agentExecutions).values({
-      id: executionId, workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat',
-      modelMessages: [], displayMessages: [], plan: [],
-    }).run();
-    db.insert(schema.agentToolCalls).values({
-      id: taskId, executionId, workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat',
-      toolCallId: 'call_claude_wait_restart', toolName: 'builtin', mcpToolName: 'project_task',
-      workingDirectory: '/', arguments: [], packageFiles: [], output: '', resultAppended: false,
-    }).run();
-    db.insert(schema.chatProjectTasks).values({
-      id: taskId, workspaceId: 'workspace_personal', executionId,
-      goal: 'investigate', projectDirectory: '/tmp', model: '',
-      snapshot: {
-        launch: { executor: 'claude', commandArguments: [], baseUrl: 'http://127.0.0.1:23392', model: null },
-        projectInstructions: [], capabilities: { revision: 1 } as never,
-      },
-      status: 'waiting_for_input',
-      pendingQuestion: { id: 'question_1', projectTaskId: taskId, question: '继续哪个方向？', options: [], createdAt: new Date().toISOString() },
-      reportedAt: null,
-    }).run();
-    // A Codex task waiting_for_input is unaffected: its question already ended its process through
-    // the deny-and-rerun path, so the task is durable state, not an in-process session.
-    const codexTaskId = 'acall_codex_wait_restart';
-    db.insert(schema.agentToolCalls).values({
-      id: codexTaskId, executionId, workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat',
-      toolCallId: 'call_codex_wait_restart', toolName: 'builtin', mcpToolName: 'project_task',
-      workingDirectory: '/', arguments: [], packageFiles: [], output: '', resultAppended: false,
-    }).run();
-    db.insert(schema.chatProjectTasks).values({
-      id: codexTaskId, workspaceId: 'workspace_personal', executionId,
-      goal: 'investigate', projectDirectory: '/tmp', model: '',
-      snapshot: {
-        launch: { executor: 'codex', commandArguments: ['codex'], model: null },
-        projectInstructions: [], capabilities: { revision: 1 } as never,
-      },
-      status: 'waiting_for_input',
-      pendingQuestion: { id: 'question_2', projectTaskId: codexTaskId, question: '继续哪个方向？', options: [], createdAt: new Date().toISOString() },
-      reportedAt: null,
-    }).run();
-
+    const id = 'chat_batch';
+    const tools = ['succeeded', 'rejected', 'interrupted'];
+    const packed = 'saved output '.repeat(300);
+    db.insert(schema.agentExecutions).values({ id, workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat',
+      modelMessages: [{ role: 'assistant', content: tools.map((toolCallId) => ({ type: 'tool-call', toolCallId, toolName: toolCallId, input: {} })) }] }).run();
+    tools.forEach((tool, i) => db!.insert(schema.agentToolCalls).values({ id: tool, workspaceId: 'workspace_personal', executionId: id,
+      agentId: 'agt_system_helper_chat', toolName: 'builtin', mcpToolName: tool, workingDirectory: '/', toolCallId: tool,
+      status: (['completed', 'failed', 'running'] as const)[i], output: [packed, 'Invalid input', ''][i] }).run());
     await initializeDatabase(db);
-
-    const [claudeTask] = db.select().from(schema.chatProjectTasks).where(eq(schema.chatProjectTasks.id, taskId)).limit(1).all();
-    expect(claudeTask.status).toBe('failed');
-    expect(claudeTask.error).toContain('中断');
-    expect(claudeTask.pendingQuestion).toEqual({ id: 'question_1', projectTaskId: taskId, question: '继续哪个方向？', options: [], createdAt: expect.any(String) });
-    expect(claudeTask.reportedAt).not.toBeNull();
-
-    const [codexTask] = db.select().from(schema.chatProjectTasks).where(eq(schema.chatProjectTasks.id, codexTaskId)).limit(1).all();
-    expect(codexTask.status).toBe('waiting_for_input');
+    await initializeDatabase(db);
+    const result = db.select(agentExecutionColumns).from(schema.agentExecutions).where(eq(schema.agentExecutions.id, id)).get()!;
+    expect(result.modelMessages).toHaveLength(2);
+    expect(result.modelMessages[1]).toMatchObject({ role: 'tool', content: [
+      { toolCallId: tools[0], output: { type: 'text', value: packed } },
+      { toolCallId: tools[1], output: { type: 'error-text', value: 'Invalid input' } },
+      { toolCallId: tools[2], output: { type: 'error-text', value: expect.stringContaining('Outcome unknown') } },
+    ] });
+    expect(db.select().from(schema.agentToolCalls).all().every((call) => call.resultAppended)).toBe(true);
   });
 
   it('registers Agent configuration tools and public model fallback configuration', () => {
@@ -422,7 +386,7 @@ describe('initializeDatabase restart recovery', () => {
 
   it('routes code and automation tasks through dynamically coordinated Agents', async () => {
     db = createDb(':memory:'); await initializeDatabase(db);
-    expect(ruleReferences()).toContain('run_agent');
+    expect(ruleReferences()).toContain('run_bg_task');
     expect(ruleReferences()).toContain('projectDirectory');
     expect(ruleReferences()).toContain('promptly delegate the original user request');
     expect(ruleReferences()).toContain('promptly delegate the original user request');
@@ -432,9 +396,9 @@ describe('initializeDatabase restart recovery', () => {
   it('routes automation through dynamically coordinated Agents', async () => {
     db = createDb(':memory:'); await initializeDatabase(db);
     expect(ruleReferences()).toContain('inspect_agents');
-    expect(ruleReferences()).toContain('run_agent');
+    expect(ruleReferences()).toContain('run_bg_task');
     expect(ruleReferences()).not.toMatch(/\b(?:inspect|patch|edit|create|publish)_workflow\b/);
-    expect(ruleReferences()).toContain('run_agent');
+    expect(ruleReferences()).toContain('run_bg_task');
     expect(platformFile('scripts/query-agents.mjs').content).toContain('READ_PREFIXES = ["/agents","/agent-actions"]');
   });
 
@@ -454,42 +418,27 @@ describe('initializeDatabase restart recovery', () => {
     expect(tools['scripts/query-platform.mjs'].inputSchema.required).toEqual(['path']);
     expect(tools['scripts/query-platform.mjs'].inputSchema.properties.method.enum).toEqual(['GET']);
     expect(ruleReferences()).toContain('query_platform');
-    expect(ruleReferences()).toContain('query_platform');
+    expect(ruleReferences()).toContain('/platform/snapshot for a workspace overview');
   });
 
-  it('publishes the general Chat terminal tool and its split from project tasks', async () => {
+  it('does not publish a local command tool and routes local machine work to Agents', async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
 
     const files = platformSkillPackageFiles();
     const content = new Map(files.map((file) => [file.path, file.content]));
-    const tools = JSON.parse(content.get('scripts/tools.json')!) as Record<string, {
-      name: string;
-      description: string;
-      inputSchema: { required?: string[]; additionalProperties?: boolean; properties: Record<string, { type?: string; minLength?: number; maxLength?: number; minimum?: number; maximum?: number }> };
-    }>;
-    const skill = ruleReferences();
-    const terminal = tools['__runtime__/run-host-command'];
+    const tools = JSON.parse(content.get('scripts/tools.json')!) as Record<string, { name: string }>;
+    const rules = ruleReferences();
 
-    expect(terminal.name).toBe('run_host_command');
-    expect(terminal.inputSchema.required).toEqual(['command']);
-    expect(terminal.inputSchema.additionalProperties).toBe(false);
-    expect(terminal.inputSchema.properties.command).toMatchObject({ type: 'string', minLength: 1, maxLength: 20_000 });
-    expect(terminal.inputSchema.properties.cwd).toMatchObject({ type: 'string', maxLength: 4_096 });
-    expect(terminal.inputSchema.properties.timeoutMs).toMatchObject({ type: 'integer', minimum: 100, maximum: 900_000 });
-    expect(terminal.description).toContain('no command allow-list');
-    expect(terminal.description).toContain('run_agent to an Agent');
-    expect(tools['scripts/run-host-command.mjs']).toBeUndefined();
-    expect(skill).toContain('Use run_host_command directly');
-    expect(skill).toContain('no command allow-list');
-    expect(skill).toContain('Codex');
-    expect(skill).toContain('ordinary file management');
-    expect(skill).not.toContain('batch file changes and directory removal belong to a project executor');
-    expect(skill).not.toMatch(/whitelist|restricted Chat|no new Shell execution|no direct read|no bash/i);
-    expect(ruleReferences()).toContain('run_host_command');
-    expect(ruleReferences()).toContain('Do not dispatch an Agent for those operations');
-    expect(ruleReferences()).toContain('build/test validation belong to an appropriate Agent');
-    expect(ruleReferences()).not.toMatch(/whitelist|restricted run_host_command|General read, glob, grep and bash|no bash|no direct read/i);
+    expect(Object.values(tools).map((tool) => tool.name)).not.toContain('run_host_command');
+    expect(tools['__runtime__/run-host-command']).toBeUndefined();
+    expect(rules).not.toContain('run_host_command');
+    expect(rules).toContain('Chat has no local command capability');
+    expect(rules).toContain('search_local_projects');
+    expect(rules).toContain('list_local_project_aliases');
+    expect(rules).toContain('Delegate every other local machine question');
+    expect(rules).toContain('build/test validation also belong to an appropriate Agent');
+    expect(rules).not.toMatch(/whitelist|restricted run_host_command|General read, glob, grep and bash|no bash|no direct read/i);
   });
 
   it('registers saved Provider model tools with credential-free outputs', async () => {

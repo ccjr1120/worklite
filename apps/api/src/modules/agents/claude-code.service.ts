@@ -8,7 +8,7 @@ import type { StoredProjectExecutorLaunch } from '@worklite/db';
 import { gatewayAttributionHeaders } from '@worklite/model-gateway';
 import { McpClientService } from '../mcp-servers/mcp-client.service';
 import { settleRuntimeInterruption } from './runtime-interruption';
-import { requireGatewayUrl, isGatewayPublicModel, localGatewayBaseUrl, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
+import { requireGatewayUrl, isGatewayPublicModel, localGatewayBaseUrl, EmptyExecutorResultError, type AgentRuntimeAdapter, type PreparedProjectExecution, type ProjectExecutorActivity, type ProjectExecutorRequest } from './project-executor.types';
 
 type ClaudeLaunch = Extract<StoredProjectExecutorLaunch, { executor: 'claude' }>;
 
@@ -53,7 +53,6 @@ export class ClaudeCodeService implements AgentRuntimeAdapter {
       { endpoint: server.endpoint, ...(server.authToken ? { authToken: server.authToken } : {}) },
       request.signal,
     ));
-    if (request.owner === 'chat' && request.runtimeSession && prepared.mcpServers.some((server) => server.id === 'chat') && !mcpServers.config?.worklite_chat) throw new ClaudeCodeError('The Chat platform MCP server is unavailable.');
     const session = new ClaudeCodeSession(request);
     const sdkQuery = query({
       prompt: session.inputStream(),
@@ -77,9 +76,9 @@ export class ClaudeCodeService implements AgentRuntimeAdapter {
         env: await isolatedEnvironment(model, launch),
         permissionMode: request.approvalPolicy === 'ask' ? 'default' : 'bypassPermissions',
         allowDangerouslySkipPermissions: request.approvalPolicy !== 'ask',
-        ...(request.owner === 'chat' && request.runtimeSession ? {} : { canUseTool: session.canUseTool }),
+        canUseTool: session.canUseTool,
         ...(mcpServers.config ? { mcpServers: mcpServers.config } : {}),
-        ...((mcpServers.disallowedTools.length || (request.owner === 'chat' && Boolean(request.runtimeSession))) ? { disallowedTools: [...mcpServers.disallowedTools, ...((request.owner === 'chat' && Boolean(request.runtimeSession)) ? ['Agent', 'Task', 'TodoWrite', 'AskUserQuestion'] : [])] } : {}),
+        ...(mcpServers.disallowedTools.length ? { disallowedTools: mcpServers.disallowedTools } : {}),
         ...(prepared.pluginDirectory ? { plugins: [{ type: 'local', path: prepared.pluginDirectory }] } : {}),
       } satisfies Options,
     });
@@ -175,7 +174,7 @@ export async function resolveClaudeMcpServers(
  */
 function correlationHeaders(request: ProjectExecutorRequest): string {
   const correlation = request.correlation
-    ?? { surface: request.owner === 'agent' ? 'agent' as const : request.owner === 'coder' ? 'coder_project_task' as const : 'chat_project_task' as const };
+    ?? { surface: request.owner === 'agent' ? 'agent' as const : 'coder_project_task' as const };
   return Object.entries(gatewayAttributionHeaders({ ...correlation, executor: 'claude' })).map(([name, value]) => `${name}: ${value}`).join('\n');
 }
 
@@ -337,7 +336,7 @@ class ClaudeCodeSession {
     let text: string;
     try { text = await this.finished; }
     finally { await this.eventQueue; }
-    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new Error('Claude Code returned an empty task result.');
+    if (!text.trim() && !this.request.hasDeliveredResult?.()) throw new EmptyExecutorResultError('Claude Code returned an empty task result.');
     return text.trim();
   }
 
@@ -351,6 +350,10 @@ class ClaudeCodeSession {
 
   private async receive(message: SDKMessage): Promise<void> {
     if (message.type === 'system' && message.subtype === 'init') {
+      const model = this.request.model ?? this.request.launch.model;
+      if (this.request.owner === 'agent' && this.request.runtimeSession?.resumeId && isGatewayPublicModel(model) && message.model !== model) {
+        throw new BadRequestException('Claude Code did not apply the configured Gateway model to the saved session.');
+      }
       await this.request.runtimeSession?.onSession(message.session_id);
       this.queueActivity('claude.session_started', { sessionId: message.session_id });
       return;
@@ -370,10 +373,13 @@ class ClaudeCodeSession {
           this.text = block.text;
           this.queueActivity('claude.agent_message', { itemId: `${message.uuid}:${message.message.content.indexOf(block)}`, itemType: 'agent_message', text: block.text });
         }
+        if (block.type === 'thinking' && topLevel && typeof block.thinking === 'string') {
+          this.queueActivity('claude.reasoning', { itemId: `${message.uuid}:${message.message.content.indexOf(block)}`, itemType: 'reasoning', text: block.thinking });
+        }
         if (block.type === 'tool_use' && typeof block.id === 'string') {
           this.toolNames.set(block.id, String(block.name));
           const summary = toolSummary(String(block.name), block.input);
-          this.queueActivity('claude.tool_started', { itemId: block.id, itemType: String(block.name), ...(summary ? { summary } : {}) });
+          this.queueActivity('claude.tool_started', { itemId: block.id, itemType: String(block.name), input: JSON.stringify(block.input, null, 2), ...(summary ? { summary } : {}) });
         }
       }
       return;
@@ -381,10 +387,10 @@ class ClaudeCodeSession {
     if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
         if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'tool_result') continue;
-        const result = block as { tool_use_id?: unknown; is_error?: unknown };
+        const result = block as { tool_use_id?: unknown; is_error?: unknown; content?: unknown };
         if (typeof result.tool_use_id !== 'string') continue;
         const itemType = this.toolNames.get(result.tool_use_id);
-        this.queueActivity('claude.tool_completed', { itemId: result.tool_use_id, ...(itemType ? { itemType } : {}), status: result.is_error ? 'failed' : 'completed' });
+        this.queueActivity('claude.tool_completed', { itemId: result.tool_use_id, ...(itemType ? { itemType } : {}), status: result.is_error ? 'failed' : 'completed', ...(result.content !== undefined ? { output: typeof result.content === 'string' ? result.content : JSON.stringify(result.content, null, 2) } : {}) });
       }
       return;
     }

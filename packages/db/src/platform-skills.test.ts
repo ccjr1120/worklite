@@ -2,30 +2,27 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { WORKLITE_MODULE_SKILL_NAMES } from '@worklite/contracts';
 import { CHAT_RULES } from './chat-rules';
-import { legacyPlatformSkillPackageFiles, platformSkillPackages } from './platform-skills';
+import { platformSkillPackages } from './platform-skills';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 describe('module platform Skills', () => {
-  it('preserves every pre-split tool contract and script byte without duplicate ownership', () => {
+  it('preserves tool contracts and script bytes without duplicate ownership', () => {
     const packages = platformSkillPackages();
     expect(packages.map((pkg) => pkg.name)).toEqual(WORKLITE_MODULE_SKILL_NAMES);
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
-    // Captured from main 01d6e2a before extraction. Includes names, descriptions, schemas,
-    // script bodies and return envelopes; update only for an intentional contract change.
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('36c9a352318392b83a4e955e68aee29e8bc73910ebecdf3415bc2caed698a70f');
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('70b28ed2ac0cb75c5db1029345dd4eb2d4afbd250ff215d3a5cf2bca09d1c5c8');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);
       else if (scripts.has(file.path)) expect(file).toEqual(scripts.get(file.path));
       scripts.set(file.path, file);
     }
-    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('fd65128889ea7d4bd63523392b61dc8aaafba59e04cce2448747afda575b9fb5');
+    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('49d4b8a5707794ebf6dd4962c1e72f39ef1f779126afa727211a3f4d18f83673');
     const agents = packages.find((pkg) => pkg.name === 'worklite-agents')!;
     expect(agents.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(packages.filter((pkg) => pkg.files.some((file) => file.path === 'scripts/delete-agent.mjs'))).toHaveLength(1);
-    expect(legacyPlatformSkillPackageFiles().map((file) => file.path)).toEqual(['SKILL.md']);
   });
 
   it('retains every lazy rule path and makes every package independently runnable', () => {
@@ -44,5 +41,15 @@ describe('module platform Skills', () => {
         for (const match of file.content.matchAll(/from ['"]\.\/([^'"]+)['"]/g)) expect(paths.has(`scripts/${match[1]}`)).toBe(true);
       }
     }
+  });
+
+  it('treats an explicit deploy request as authorization without routine questions', () => {
+    const rule = CHAT_RULES.deployment.content;
+    expect(rule).toContain('is the authorization: call redeploy directly');
+    expect(rule).toContain('do not ask the user for confirmation, environment, version, branch, project, merge strategy');
+    expect(rule).toContain('merge to main and deploy');
+    expect(rule).toContain('never use it as a confirmation step before a requested deployment');
+    expect(rule).toContain('force push or data deletion');
+    expect(rule).not.toContain('For upgrades use propose_upgrade, redeploy and inspect_upgrade.');
   });
 });

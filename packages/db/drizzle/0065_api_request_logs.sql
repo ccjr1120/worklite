@@ -16,10 +16,6 @@ CREATE INDEX `api_request_logs_route_created_idx` ON `api_request_logs` (`route`
 --> statement-breakpoint
 CREATE INDEX `api_request_logs_duration_idx` ON `api_request_logs` (`duration_ms`);
 --> statement-breakpoint
-CREATE INDEX `feishu_events_chat_created_idx` ON `feishu_events` (`chat_id`, `created_at`);
---> statement-breakpoint
-CREATE INDEX `feishu_events_chat_event_idx` ON `feishu_events` (`chat_id`, `id`);
---> statement-breakpoint
 CREATE INDEX `wechat_events_chat_created_idx` ON `wechat_events` (`chat_id`, `created_at`);
 --> statement-breakpoint
 CREATE INDEX `wechat_events_chat_event_idx` ON `wechat_events` (`chat_id`, `id`);

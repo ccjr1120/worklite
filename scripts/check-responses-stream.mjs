@@ -15,7 +15,7 @@ const model = process.env.RESPONSES_MODEL ?? DEFAULT_MODEL;
 const prompt = process.env.RESPONSES_PROMPT ?? DEFAULT_PROMPT;
 const apiKey = process.env.RESPONSES_API_KEY;
 const timeoutMs = parsePositiveInteger(process.env.RESPONSES_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
-const hasCustomPortkeyConfig = Boolean(process.env.RESPONSES_PORTKEY_CONFIG);
+const gatewayModel = process.env.RESPONSES_GATEWAY_MODEL;
 const requireWorkspaceDependency = createRequire(new URL('../packages/model-gateway/package.json', import.meta.url));
 
 if (options.help) {
@@ -29,17 +29,10 @@ if (!apiKey && !options.skipProvider) {
   process.exit(2);
 }
 
-if (!apiKey && !hasCustomPortkeyConfig && (!options.skipGateway || !options.skipSdk)) {
-  console.error('Set RESPONSES_API_KEY or RESPONSES_PORTKEY_CONFIG for Gateway/SDK checks.');
-  console.error('Use --help to see all options.');
+if (!gatewayModel?.includes('/') && (!options.skipGateway || !options.skipSdk)) {
+  console.error('Set RESPONSES_GATEWAY_MODEL to a saved provider/model for Gateway and SDK checks.');
   process.exit(2);
 }
-
-const portkeyConfig = process.env.RESPONSES_PORTKEY_CONFIG ?? JSON.stringify({
-  provider: 'openai',
-  api_key: apiKey ?? '',
-  custom_host: providerUrl,
-});
 
 console.log(`Model: ${model}`);
 console.log(`Prompt: ${prompt}`);
@@ -53,18 +46,17 @@ const results = [];
 if (!options.skipProvider) {
   results.push(await checkEndpoint('provider', providerUrl, {
     Authorization: `Bearer ${apiKey}`,
-  }));
+  }, model));
 }
 
 if (!options.skipGateway) {
   results.push(await checkEndpoint('gateway', gatewayUrl, {
-    'x-portkey-config': portkeyConfig,
-    'x-portkey-trace-id': `diagnose-${Date.now()}`,
-  }));
+    Authorization: 'Bearer diagnostic',
+  }, gatewayModel));
 }
 
 if (!options.skipSdk) {
-  results.push(await checkSdk(gatewayUrl, portkeyConfig));
+  results.push(await checkSdk(gatewayUrl, gatewayModel));
 }
 
 const failed = results.filter((result) => !result.ok);
@@ -72,12 +64,12 @@ console.log('');
 console.log(failed.length === 0 ? 'Diagnostic completed without detected failures.' : `${failed.length} check(s) failed.`);
 process.exitCode = failed.length === 0 ? 0 : 1;
 
-async function checkEndpoint(label, baseUrl, headers) {
+async function checkEndpoint(label, baseUrl, headers, model) {
   console.log(`== ${label} ==`);
-  const nonStreaming = await requestJson(`${baseUrl}/responses`, headers, false);
+  const nonStreaming = await requestJson(`${baseUrl}/responses`, headers, false, model);
   printJsonResult('non-stream', nonStreaming);
 
-  const streaming = await requestStream(`${baseUrl}/responses`, headers);
+  const streaming = await requestStream(`${baseUrl}/responses`, headers, model);
   printStreamResult('stream', streaming);
 
   return {
@@ -88,7 +80,7 @@ async function checkEndpoint(label, baseUrl, headers) {
   };
 }
 
-async function requestJson(url, headers, stream) {
+async function requestJson(url, headers, stream, model) {
   const startedAt = Date.now();
   try {
     const response = await fetchWithTimeout(url, {
@@ -125,7 +117,7 @@ async function requestJson(url, headers, stream) {
   }
 }
 
-async function requestStream(url, headers) {
+async function requestStream(url, headers, model) {
   const startedAt = Date.now();
   try {
     const response = await fetchWithTimeout(url, {
@@ -189,7 +181,7 @@ async function requestStream(url, headers) {
   }
 }
 
-async function checkSdk(baseUrl, config) {
+async function checkSdk(baseUrl, model) {
   console.log('== ai-sdk ==');
   const startedAt = Date.now();
   let sdkResult;
@@ -199,7 +191,6 @@ async function checkSdk(baseUrl, config) {
     const openai = createOpenAI({
       apiKey: 'diagnostic',
       baseURL: baseUrl,
-      headers: { 'x-portkey-config': config },
     });
     sdkResult = streamText({
       model: openai.responses(model),
@@ -302,10 +293,10 @@ function printHelp() {
   console.log(`Usage: pnpm diagnose:responses [options]
 
 Environment:
-  RESPONSES_API_KEY          Provider API key (required for provider/gateway checks)
+  RESPONSES_API_KEY          API key for the direct provider check
   RESPONSES_PROVIDER_URL     Provider base URL (default: ${DEFAULT_PROVIDER_URL})
   RESPONSES_GATEWAY_URL      Gateway base URL (default: ${DEFAULT_GATEWAY_URL})
-  RESPONSES_PORTKEY_CONFIG   Full x-portkey-config JSON (optional)
+  RESPONSES_GATEWAY_MODEL    Saved WorkLite provider/model for Gateway/SDK checks
   RESPONSES_MODEL             Model id (default: ${DEFAULT_MODEL})
   RESPONSES_PROMPT            Input text (default: ${DEFAULT_PROMPT})
   RESPONSES_TIMEOUT_MS        Request timeout (default: ${DEFAULT_TIMEOUT_MS})

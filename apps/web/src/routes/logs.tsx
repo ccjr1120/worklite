@@ -28,7 +28,6 @@ type LogsSearch = {
   groupBy?: GatewayStatsGroupBy;
   surface?: GatewaySurface;
   conversationId?: string;
-  projectTaskId?: string;
   executor?: string;
   coderId?: string;
   teamRunId?: string;
@@ -82,7 +81,6 @@ export const Route = createFileRoute('/logs')({
       // grouping and would otherwise inherit a filter the reader cannot see there.
       surface: tab === 'requests' && GATEWAY_SURFACES.includes(search.surface as GatewaySurface) ? search.surface as GatewaySurface : undefined,
       conversationId: tab === 'requests' ? optionalSearchText(search.conversationId) : undefined,
-      projectTaskId: tab === 'requests' ? optionalSearchText(search.projectTaskId) : undefined,
       executor: tab === 'requests' ? optionalSearchText(search.executor) : undefined,
       coderId: tab === 'requests' ? optionalSearchText(search.coderId) : undefined,
       teamRunId: tab === 'requests' ? optionalSearchText(search.teamRunId) : undefined,
@@ -137,7 +135,6 @@ function LogsPage() {
         statusClass: next.statusClass,
         surface: next.surface,
         conversationId: next.conversationId,
-        projectTaskId: next.projectTaskId,
         executor: next.executor,
         coderId: next.coderId,
         teamRunId: next.teamRunId,
@@ -213,7 +210,6 @@ function LogsPage() {
               statusClass: search.statusClass,
               surface: search.surface,
               conversationId: search.conversationId,
-              projectTaskId: search.projectTaskId,
               executor: search.executor,
               coderId: search.coderId,
               teamRunId: search.teamRunId,

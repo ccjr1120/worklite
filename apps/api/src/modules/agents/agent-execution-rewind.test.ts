@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentExecutionColumns, agentExecutions, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
-import type { ChatProjectTasksService } from './chat-project-tasks.service';
 import type { HostNotificationsService } from '../notifications/host-notifications.service';
 
-const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn(), streamText: vi.fn() }));
+const gateway = vi.hoisted(() => ({ generateAgentStep: vi.fn() }));
 vi.mock('@worklite/model-gateway', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@worklite/model-gateway')>()),
-  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep, streamText: gateway.streamText }),
+  createModelGateway: () => ({ generateAgentStep: gateway.generateAgentStep }),
 }));
 
 const WORKSPACE_ID = 'workspace_personal';
@@ -27,11 +26,11 @@ async function setup() {
     id: 'aex_rewind', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, status: 'completed', phase: 'model',
     capabilitySnapshot: { agent: { id: CHAT_AGENT_ID, providerId: 'provider', model: 'model', systemPrompt: 'You are Chat.' }, skills: [] } as never,
     modelMessages: [
-      { role: 'user', content: 'First question' },
+      { role: 'user', content: 'First question', displayMessageId: 'msg_1' },
       { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] },
-      { role: 'user', content: 'Second question' },
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tc1', toolName: 'run_host_command', input: {} }] },
-      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc1', toolName: 'run_host_command', output: { type: 'text', value: 'ok' } }] },
+      { role: 'user', content: 'Second question', displayMessageId: 'msg_3' },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tc1', toolName: 'inspect_agents', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc1', toolName: 'inspect_agents', output: { type: 'text', value: 'ok' } }] },
       { role: 'assistant', content: [{ type: 'text', text: 'Second answer' }] },
     ] as never,
     displayMessages: [
@@ -43,16 +42,15 @@ async function setup() {
   }).run();
   db.insert(agentToolCalls).values({
     id: 'acall_tc1', executionId: 'aex_rewind', workspaceId: WORKSPACE_ID, agentId: CHAT_AGENT_ID, toolCallId: 'tc1',
-    toolName: 'builtin', mcpToolName: 'run_host_command', workingDirectory: '/tmp', status: 'completed', resultAppended: true,
+    toolName: 'builtin', mcpToolName: 'inspect_agents', workingDirectory: '/tmp', status: 'completed', resultAppended: true,
   }).run();
   const workspaces = { getWorkspace: async () => ({ id: WORKSPACE_ID, slug: 'personal' }) };
   const resources = { providerRuntime: async () => ({ provider: { id: 'provider', adapter: 'openai', apiKey: 'key' }, model: 'model', protocol: 'openai/responses' }) };
-  const projectTasks = { subscriptionsFor: () => [], list: () => [], activeForExecution: () => [] } as unknown as ChatProjectTasksService;
   const attachments = { describe: () => undefined, load: () => undefined };
   const hostNotifications = { notify: () => {} } as unknown as HostNotificationsService;
   const mcpRuntime = { discover: async () => [] };
   const unused = {} as never;
-  const service = new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, projectTasks, attachments as never, unused, hostNotifications, unused);
+  const service = new AgentExecutionsService(db, workspaces as never, resources as never, unused, mcpRuntime as never, unused, unused, unused, attachments as never, hostNotifications, unused);
   return { db, service };
 }
 
@@ -65,9 +63,9 @@ describe('AgentExecutionsService.rewind', () => {
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed'));
     const settled = db.select(agentExecutionColumns).from(agentExecutions).get()!;
     expect(settled.modelMessages).toEqual([
-      { role: 'user', content: 'First question' },
+      { role: 'user', content: 'First question', displayMessageId: 'msg_1' },
       { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] },
-      { role: 'user', content: 'Edited second question' },
+      { role: 'user', content: 'Edited second question', displayMessageId: view.messages.at(-1)?.id },
       { role: 'assistant', content: [{ type: 'text', text: 'New answer.' }] },
     ]);
     expect(settled.displayMessages.map((message) => message.content)).toEqual(['First question', 'First answer', 'Edited second question', 'New answer.']);
@@ -81,18 +79,9 @@ describe('AgentExecutionsService.rewind', () => {
     await service.rewind({} as never, 'personal', CHAT_AGENT_ID, 'aex_rewind', { messageId: 'msg_4' });
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed'));
     const settled = db.select(agentExecutionColumns).from(agentExecutions).get()!;
-    expect(settled.modelMessages.at(-2)).toEqual({ role: 'user', content: 'Second question' });
+    expect(settled.modelMessages.at(-2)).toMatchObject({ role: 'user', content: 'Second question' });
     expect(settled.modelMessages.at(-1)).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'Regenerated answer.' }] });
     expect(settled.displayMessages.map((message) => message.content)).toEqual(['First question', 'First answer', 'Second question', 'Regenerated answer.']);
-  });
-
-  it('rejects editing while the conversation has an unresolved project task', async () => {
-    const { service } = await setup();
-    await expect((async () => {
-      const original = (service as unknown as { projectTasks: { activeForExecution(): unknown[] } }).projectTasks;
-      original.activeForExecution = () => [{ id: 'task' }];
-      return service.rewind({} as never, 'personal', CHAT_AGENT_ID, 'aex_rewind', { messageId: 'msg_1', message: 'x' });
-    })()).rejects.toThrow('project task still in progress');
   });
 
   it('rejects an unknown messageId', async () => {

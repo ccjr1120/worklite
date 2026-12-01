@@ -4,7 +4,7 @@ import { MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES, inlineUserAttachmentImages, 
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
-type StoredImage = { mimeType?: string; size?: number; projectTaskId?: string | null; body?: Buffer };
+type StoredImage = { mimeType?: string; size?: number; body?: Buffer };
 
 function store(images: Record<string, StoredImage>): ChatAttachmentImageStore & { loads: string[] } {
   const loads: string[] = [];
@@ -13,7 +13,7 @@ function store(images: Record<string, StoredImage>): ChatAttachmentImageStore & 
     describe: (id) => {
       const image = images[id];
       if (!image) return null;
-      return { mimeType: image.mimeType ?? 'image/png', size: image.size ?? (image.body ?? PNG).length, projectTaskId: image.projectTaskId ?? null };
+      return { mimeType: image.mimeType ?? 'image/png', size: image.size ?? (image.body ?? PNG).length };
     },
     load: async (id) => {
       const image = images[id];
@@ -37,7 +37,7 @@ describe('protocolAcceptsImageInput', () => {
     expect(protocolAcceptsImageInput('anthropic/messages')).toBe(true);
     expect(protocolAcceptsImageInput('openai/chat')).toBe(true);
     expect(protocolAcceptsImageInput('openai/responses')).toBe(true);
-    expect(protocolAcceptsImageInput('codex/responses')).toBe(true);
+    expect(protocolAcceptsImageInput('cli/responses')).toBe(true);
     expect(protocolAcceptsImageInput('typesafe/systemone')).toBe(false);
   });
 });
@@ -58,14 +58,6 @@ describe('inlineUserAttachmentImages', () => {
   it('sends an image-only message as a single image part', async () => {
     const result = await inlineUserAttachmentImages([userMessage(reference('att_1'))], { protocol, store: store({ att_1: {} }) });
     expect(result.messages).toEqual([{ role: 'user', content: [{ type: 'image', image: PNG.toString('base64'), mediaType: 'image/png' }] }]);
-  });
-
-  it('leaves an executor report image as a Markdown reference', async () => {
-    const message = userMessage(`任务完成\n\n${reference('att_report')}`);
-    const images = store({ att_report: { projectTaskId: 'acall_task' } });
-    const result = await inlineUserAttachmentImages([message], { protocol, store: images });
-    expect(result).toEqual({ messages: [message], inlined: 0, skipped: [] });
-    expect(images.loads).toEqual([]);
   });
 
   it('leaves a reference whose attachment expired untouched and reports no skip', async () => {
@@ -102,16 +94,16 @@ describe('inlineUserAttachmentImages', () => {
     ]);
   });
 
-  it('attaches a clarification answer image as a user message after the ask_user result', async () => {
+  it('attaches a clarification answer image as a user message after the ask_question result', async () => {
     const messages: GatewayAgentMessage[] = [
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tc_1', toolName: 'ask_user', input: {} }] },
-      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc_1', toolName: 'ask_user', output: { type: 'text', value: `就是这个按钮\n\n${reference('att_1')}` } }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'tc_1', toolName: 'ask_question', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc_1', toolName: 'ask_question', output: { type: 'text', value: `就是这个按钮\n\n${reference('att_1')}` } }] },
     ];
     const result = await inlineUserAttachmentImages(messages, { protocol, store: store({ att_1: {} }) });
     expect(result.inlined).toBe(1);
     expect(result.messages).toEqual([
       messages[0],
-      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc_1', toolName: 'ask_user', output: { type: 'text', value: '就是这个按钮' } }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'tc_1', toolName: 'ask_question', output: { type: 'text', value: '就是这个按钮' } }] },
       { role: 'user', content: [{ type: 'text', text: '以下是用户随上一条回答附带的图片。' }, { type: 'image', image: PNG.toString('base64'), mediaType: 'image/png' }] },
     ]);
   });

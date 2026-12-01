@@ -65,22 +65,6 @@ const STATUS_CONFIG: Record<StatusKey, StatusMeta> = {
   gateway_running: { tone: 'success', icon: CheckCircle2, live: true },
 };
 
-const TONE_TEXT: Record<StatusTone, string> = {
-  neutral: 'text-muted-foreground',
-  brand: 'text-brand',
-  success: 'text-success',
-  warning: 'text-warning',
-  danger: 'text-danger',
-  info: 'text-info',
-};
-
-const LIVE_STATUSES = new Set<string>(['running', 'waiting_for_input', 'queued', 'paused', 'starting', 'stopping', 'stop_requested', 'pending', 'qr_pending', 'cancelling', 'reserved', 'waiting_for_recovery']);
-
-/** Whether a status represents work that is still in progress (not settled). */
-function isLiveStatus(status: string | null | undefined): boolean {
-  return Boolean(status && LIVE_STATUSES.has(status));
-}
-
 /** Maps domain-specific statuses onto the shared presentation keys. */
 function toStatusKey(status: string): StatusKey {
   if (status === 'succeeded') return 'completed';
@@ -94,22 +78,6 @@ function toStatusKey(status: string): StatusKey {
   return 'idle';
 }
 
-/**
- * A compact status mark without a label: a breathing dot for live work and a still
- * icon for settled work. Use it where a label already sits nearby (list rows, nodes).
- */
-function StatusDot({ status, label, className }: { status: StatusKey; label?: string; className?: string }) {
-  const config = STATUS_CONFIG[status];
-  const Icon = config.icon;
-  const tone = TONE_TEXT[config.tone];
-  return (
-    <span className={cn('inline-flex size-4 shrink-0 items-center justify-center', tone, className)} role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
-      {config.live
-        ? <span className={cn('wl-live', status === 'waiting_for_input' || status === 'qr_pending' ? 'wl-breathe' : undefined)} />
-        : <Icon className={cn('size-4', config.spin && 'motion-safe:animate-spin', config.pop && 'wl-check-pop')} strokeWidth={2.25} />}
-    </span>
-  );
-}
 
 type StatusBadgeProps = {
   status: StatusKey;
@@ -133,5 +101,4 @@ function StatusBadge({ status, label, className }: StatusBadgeProps) {
   );
 }
 
-export { isLiveStatus, StatusBadge, StatusDot, toStatusKey };
-export type { StatusKey };
+export { StatusBadge, toStatusKey };

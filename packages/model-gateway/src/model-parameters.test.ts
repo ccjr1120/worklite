@@ -19,14 +19,14 @@ async function step(candidate: ModelCandidate) {
 }
 
 describe('parameters selected at each model use site', () => {
-  it.each(['openai', 'codex'] as const)('sends Responses effort and fast for %s without changing another invocation', async (adapter) => {
+  it('sends Responses effort and fast without changing another invocation', async () => {
     const bodies = capture();
-    const provider = { id: 'shared', adapter, operation: 'responses' as const, apiKey: 'key' };
+    const provider = { id: 'shared', adapter: 'openai' as const, operation: 'responses' as const, apiKey: 'key' };
     await step({ provider, model: 'model', modelParameters: parameters });
     const count = bodies.length;
     expect(count).toBeGreaterThan(0);
-    expect(bodies[0]).toMatchObject({ model: 'model', reasoning: { effort: 'high' }, service_tier: adapter === 'codex' ? 'priority' : 'fast', temperature: 0.2 });
-    if (adapter === 'codex') expect(bodies[0]).toMatchObject({ store: false, include: ['reasoning.encrypted_content'] });
+    expect(bodies[0]).toMatchObject({ model: 'model', reasoning: { effort: 'high' }, service_tier: 'fast', temperature: 0.2 });
+    expect(bodies[0]).toMatchObject({ store: false, include: ['reasoning.encrypted_content'] });
     await step({ provider, model: 'model' });
     expect(bodies[count]).not.toHaveProperty('service_tier');
     expect(bodies[count]).not.toHaveProperty('reasoning');
@@ -47,15 +47,11 @@ describe('parameters selected at each model use site', () => {
     expect(bodies[0]).not.toHaveProperty('service_tier');
   });
 
-  it('also applies parameters to summaries and the managed tool loop', async () => {
+  it('also applies parameters to the managed tool loop', async () => {
     const bodies = capture();
     const candidate: ModelCandidate = { provider: { id: 'p', adapter: 'openai', operation: 'responses', apiKey: 'key' }, model: 'model', modelParameters: parameters };
-    const stream = createModelGateway().streamText({ candidates: [candidate], systemPrompt: 'Summarize.', messages: [{ role: 'user', content: 'Conversation' }] });
-    await stream.result.catch(() => undefined);
-    expect(bodies[0]).toMatchObject({ reasoning: { effort: 'high' }, service_tier: 'fast' });
-    const count = bodies.length;
     await createModelGateway().runWorkflowAgent({ candidates: [candidate], systemPrompt: 'Help.', initialUserContent: 'Hello', skillScripts: [], mcpTools: [], maxToolRounds: 0, executeTool: async () => ({ type: 'text', value: '' }) }).catch(() => undefined);
-    expect(bodies[count]).toMatchObject({ reasoning: { effort: 'high' }, service_tier: 'fast' });
+    expect(bodies[0]).toMatchObject({ reasoning: { effort: 'high' }, service_tier: 'fast' });
   });
 
   it('preserves arbitrary System One parameters and rejects transport overrides', () => {

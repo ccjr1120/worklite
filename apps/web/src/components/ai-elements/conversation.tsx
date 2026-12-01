@@ -15,7 +15,7 @@ type ConversationProps = ComponentProps<'div'> & { scrollToEndLabel: string; scr
 // soon as they scroll away. `use-stick-to-bottom` owns the resize observation, so
 // streamed tokens extend the content without the container fighting the reader.
 function Conversation({ className, children, scrollToEndLabel, scrollToBottomKey, ...props }: ConversationProps) {
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({ initial: 'instant', resize: 'smooth' });
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({ initial: 'instant', resize: 'instant' });
   useEffect(() => {
     if (scrollToBottomKey !== undefined) void scrollToBottom('instant');
   }, [scrollToBottomKey, scrollToBottom]);

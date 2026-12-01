@@ -7,7 +7,7 @@ export function conversationState(db: Reader, workspaceId: string, conversationI
   return db.select().from(chatConversationSessions).where(and(eq(chatConversationSessions.id, conversationId), eq(chatConversationSessions.workspaceId, workspaceId))).get()?.state ?? 'active';
 }
 
-/** Missing lifecycle rows are legacy conversations, adopted when first mutated. */
+/** A conversation without a lifecycle row has not been mutated yet and is active. */
 export function assertConversationActive(db: Reader, workspaceId: string, executionId: string): void {
   const execution = db.select({ conversationId: agentExecutions.conversationId, agentId: agentExecutions.agentId }).from(agentExecutions)
     .where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).get();

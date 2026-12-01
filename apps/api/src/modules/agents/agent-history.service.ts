@@ -1,4 +1,3 @@
-import { getTableColumns } from 'drizzle-orm';
 import { agentExecutionColumns, agentCapabilityResults, agentExecutionEvents, agentExecutions, agentRuntimeEvents, agentRuntimeRuns, agentRuntimeSessions, agents, agentToolCalls, artifacts, auditLogs, type Database } from '@worklite/db';
 import { agentFiles } from './agent-file-store';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -8,19 +7,20 @@ import type { AgentExecutionEventData, AgentRunDetailView, AgentRunListView, Age
 
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
-import { PortkeyGatewayService } from '../model-providers/portkey-gateway.service';
-import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities } from './agent-runtime-activity';
+import { GatewayService } from '../model-providers/gateway.service';
+import { nativeRunActivities } from './native-run-activity';
+import { appendRuntimeActivity, runtimeCurrentActivity, settleRuntimeActivities, sumRuntimeUsage } from './agent-runtime-activity';
 
 @Injectable()
 export class AgentHistoryService {
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly workspaces: WorkspaceService, private readonly gateway?: PortkeyGatewayService) {}
+  constructor(@Inject(DATABASE) private readonly db: Database, private readonly workspaces: WorkspaceService, private readonly gateway?: GatewayService) {}
 
-  async usage(request: Request, runId: string) {
-    const { id: workspaceId } = await this.workspaces.getWorkspace(request, 'personal');
+  /** Invocation-tree token usage, read by Chat's investigator. */
+  async usage(workspaceId: string, runId: string) {
     const invocation = this.db.select().from(auditLogs).where(and(eq(auditLogs.id, runId), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'agent.invocation'))).get();
     const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions).where(and(eq(agentExecutions.id, invocation?.resource ?? runId), eq(agentExecutions.workspaceId, workspaceId))).get();
     if (!owner) throw new NotFoundException('Agent run not found.');
-    const detail = await this.detail(request, owner.agentId, runId);
+    const detail = await this.detailInWorkspace(workspaceId, owner.agentId, runId);
     const usage = ({ id, executionId, agentId, agentName, parentRunId, status, runtime, usage, commandExecutionId }: AgentRunView) => ({ id, executionId, agentId, agentName, parentRunId, status, runtime, usage, commandExecutionId });
     return { run: usage(detail.run), invocations: detail.invocations.map(usage), gatewayUsage: detail.gatewayUsage };
   }
@@ -37,17 +37,10 @@ export class AgentHistoryService {
           WHERE workspace_id = ? AND agent_id = ? AND NOT EXISTS (
             SELECT 1 FROM audit_logs a WHERE a.workspace_id = e.workspace_id AND a.action = 'agent.invocation'
               AND a.resource = e.id AND json_extract(a.metadata, '$.agentId') = ?)
-        UNION ALL
-        SELECT id, created_at, 'legacy' AS source FROM agent_tool_calls c
-          WHERE workspace_id = ? AND mcp_tool_name = 'run_agent'
-            AND json_extract(input, '$.__backgroundExecutionId') IS NULL AND json_extract(input, '$.agentId') = ?
-            AND NOT EXISTS (SELECT 1 FROM audit_logs a WHERE a.workspace_id = c.workspace_id
-              AND a.action = 'agent.invocation' AND a.resource = c.execution_id AND json_extract(a.metadata, '$.agentId') = ?)
       ORDER BY created_at DESC, id DESC LIMIT 21 OFFSET ?
-    `).all(workspaceId, agentId, workspaceId, agentId, agentId, workspaceId, agentId, agentId, Math.max(0, Math.floor(offset))) as Array<{ id: string; source: string }>;
+    `).all(workspaceId, agentId, workspaceId, agentId, agentId, Math.max(0, Math.floor(offset))) as Array<{ id: string; source: string }>;
     const items = candidates.slice(0, 20).map(({ id, source }) => {
       if (source === 'record') return { ...this.record(this.db.select().from(auditLogs).where(eq(auditLogs.id, id)).get()!), output: '', activities: undefined };
-      if (source === 'legacy') return { ...this.legacy(this.db.select({ ...getTableColumns(agentToolCalls), packageFiles: sql<string>`'[]'`.mapWith(() => []), output: sql<string>`''` }).from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!, agentId, agent.name), output: '' };
       const row = this.db.select({
         id: agentExecutions.id, agentId: agentExecutions.agentId, workspaceId: agentExecutions.workspaceId,
         status: agentExecutions.status, error: agentExecutions.error, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
@@ -61,6 +54,10 @@ export class AgentHistoryService {
 
   async detail(request: Request, agentId: string, runId: string): Promise<AgentRunDetailView> {
     const { id: workspaceId } = await this.workspaces.getWorkspace(request, 'personal');
+    return this.detailInWorkspace(workspaceId, agentId, runId);
+  }
+
+  private async detailInWorkspace(workspaceId: string, agentId: string, runId: string): Promise<AgentRunDetailView> {
     const agent = this.agent(workspaceId, agentId);
     // An execution id resolves to its recorded root, including the child invocation tree.
     const row = this.db.select().from(auditLogs).where(and(
@@ -82,12 +79,11 @@ export class AgentHistoryService {
       invocations = all.filter((item) => ids.has(item.id));
     } else {
       const execution = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, runId), eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.agentId, agentId))).get();
-      const legacy = execution ? undefined : this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.id, runId), eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.mcpToolName, 'run_agent'), sql`json_extract(${agentToolCalls.input}, '$.agentId') = ${agentId}`)).get();
-      if (!execution && !legacy) throw new NotFoundException('Agent run not found.');
-      run = execution ? this.execution(execution, agent.name) : this.legacy(legacy!, agentId, agent.name);
+      if (!execution) throw new NotFoundException('Agent run not found.');
+      run = this.execution(execution, agent.name);
       invocations = [run];
     }
-    const calls = this.db.select({ output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).all();
+    const calls = this.db.select({ id: agentToolCalls.id, toolCallId: agentToolCalls.toolCallId, createdAt: agentToolCalls.createdAt, scriptPath: agentToolCalls.scriptPath, output: agentToolCalls.output, input: agentToolCalls.input, status: agentToolCalls.status, toolName: agentToolCalls.mcpToolName }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, run.executionId))).orderBy(agentToolCalls.createdAt, sql`${agentToolCalls}.rowid`).all();
     const invocationIds = new Set(invocations.map((item) => item.id));
     const refs = calls.flatMap((call) => {
       const input = call.input as { __agentRunId?: string } | null;
@@ -105,7 +101,7 @@ export class AgentHistoryService {
     }
     const outputs = artifactIds.size ? this.db.select({ id: artifacts.id, name: artifacts.name }).from(artifacts).where(and(eq(artifacts.workspaceId, workspaceId), inArray(artifacts.id, [...artifactIds]))).all() : [];
     const withActivity = (item: AgentRunView): AgentRunView => {
-      if (item.runtime === 'claude' || item.runtime === 'codex') {
+      if (item.runtime && item.runtime !== 'native') {
         const activities = item.activities ?? [];
         // Direct engine sessions own runtime events; delegated invocations save their summaries in the audit record.
         if (!row) {
@@ -142,6 +138,29 @@ export class AgentHistoryService {
         const active = ['running', 'waiting_for_input'].includes(item.status);
         return { ...item, activities: active ? activities : settleRuntimeActivities(activities), currentActivity: active ? runtimeCurrentActivity(activities) : null };
       }
+      if (row) {
+        const checkpoint = this.db.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.id, `${item.id}:state`), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, item.executionId), eq(auditLogs.action, 'agent.invocation_state'))).get();
+        const statuses = new Map(calls.filter((call) => (call.input as { __agentRunId?: string } | null)?.__agentRunId === item.id)
+          .map((call) => [call.toolCallId, call.status]));
+        const activities = nativeRunActivities(checkpoint?.metadata.messages, item.id, ['running', 'waiting_for_input', 'paused'].includes(item.status), statuses);
+        if (activities.length) return { ...item, activities };
+      }
+      const timeline: Array<{ at: number; activity: NonNullable<AgentRunView['activities']>[number] }> = [];
+      if (!row) {
+        const messages = this.db.select({ messages: agentExecutions.displayMessages }).from(agentExecutions).where(and(eq(agentExecutions.id, item.executionId), eq(agentExecutions.workspaceId, workspaceId))).get()?.messages ?? [];
+        for (const message of messages) {
+          if (message.role !== 'assistant' || message.agentMessage) continue;
+          if (message.reasoning) timeline.push({ at: Date.parse(message.createdAt), activity: { id: `${message.id}:reasoning`, kind: 'reasoning', text: message.reasoning } });
+          if (message.content) timeline.push({ at: Date.parse(message.createdAt), activity: { id: message.id, kind: 'message', text: message.content } });
+        }
+      }
+      for (const call of calls) {
+        if (!row && (call.input as { __agentRunId?: string } | null)?.__agentRunId) continue;
+        if (row && (call.input as { __agentRunId?: string } | null)?.__agentRunId !== item.id) continue;
+        const input = Object.fromEntries(Object.entries(call.input ?? {}).filter(([key]) => !key.startsWith('__')));
+        timeline.push({ at: call.createdAt.getTime(), activity: { id: call.id, kind: 'tool', toolName: call.toolName ?? call.scriptPath ?? 'tool', status: call.status === 'cancelled' ? 'interrupted' : call.status, input: JSON.stringify(input, null, 2), ...(call.output ? { output: call.output } : {}) } });
+      }
+      item = { ...item, activities: timeline.sort((a, b) => a.at - b.at).map(({ activity }) => activity) };
       if (item.status !== 'running' || item.currentActivity) return item;
       const active = calls.filter((call) => call.status === 'running' && (!row || (call.input as { __agentRunId?: string } | null)?.__agentRunId === item.id));
       return { ...item, currentActivity: active.length ? { phase: 'tool', toolName: active.map((call) => call.toolName ?? 'tool').join(', ') } : { phase: 'model' } };
@@ -197,11 +216,6 @@ export class AgentHistoryService {
     return owner && ['failed', 'cancelled'].includes(owner.status) ? { ...run, status: owner.status, error: owner.error, currentActivity: null } : run;
   }
 
-  private legacy(row: typeof agentToolCalls.$inferSelect, agentId: string, name: string): AgentRunView {
-    const input = row.input as { task?: unknown } | null;
-    return { id: row.id, executionId: row.executionId, agentId, agentName: name, parentRunId: null, task: typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task) ?? '',
-      status: row.status, usage: null, output: row.status === 'completed' ? row.output : '', error: row.status === 'failed' ? row.output : null, createdAt: row.createdAt.toISOString(), finishedAt: row.finishedAt?.toISOString() ?? null };
-  }
 
   private runtimeUsage(workspaceId: string, executionId: string): AgentRunView['usage'] {
     const session = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, executionId), eq(agentRuntimeSessions.workspaceId, workspaceId))).get();
@@ -213,9 +227,7 @@ export class AgentHistoryService {
     const usages = [...byRun.values()];
     if (session.runtime === 'codex') return usages.at(-1) ?? null;
     if (!usages.length) return null;
-    return usages.reduce((sum, usage) => ({ inputTokens: sum.inputTokens === null || usage.inputTokens === null ? null : sum.inputTokens + usage.inputTokens, outputTokens: sum.outputTokens === null || usage.outputTokens === null ? null : sum.outputTokens + usage.outputTokens, totalTokens: sum.totalTokens === null || usage.totalTokens === null ? null : sum.totalTokens + usage.totalTokens,
-      cacheReadTokens: sum.cacheReadTokens == null || usage.cacheReadTokens == null ? null : sum.cacheReadTokens + usage.cacheReadTokens,
-      cacheCreationTokens: sum.cacheCreationTokens == null || usage.cacheCreationTokens == null ? null : sum.cacheCreationTokens + usage.cacheCreationTokens }));
+    return usages.reduce(sumRuntimeUsage);
   }
 
   private execution(row: typeof agentExecutions.$inferSelect, name: string): AgentRunView {

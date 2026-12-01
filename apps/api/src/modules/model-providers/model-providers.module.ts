@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ProviderProxyController } from './provider-proxy.controller';
-import { PortkeyGatewayController } from './portkey-gateway.controller';
-import { PortkeyGatewayService } from './portkey-gateway.service';
+import { GatewayController } from './gateway.controller';
+import { GatewayService } from './gateway.service';
+import { LocalClaudeProxyService } from './local-claude-proxy.service';
 
-@Module({ controllers: [ProviderProxyController, PortkeyGatewayController], providers: [PortkeyGatewayService], exports: [PortkeyGatewayService] })
+@Module({ controllers: [ProviderProxyController, GatewayController], providers: [GatewayService, LocalClaudeProxyService], exports: [GatewayService, LocalClaudeProxyService] })
 export class ModelProvidersModule {}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveUnifiedModel, UnifiedProxyError } from '../apps/portkey-gateway/src/worklite/unified-proxy.ts';
+import { resolveUnifiedModel, UnifiedProxyError } from '../apps/gateway/src/worklite/unified-proxy.ts';
 
 const providers = [
   { id: 'p_anthropic', name: 'anthropic-main', protocol: 'anthropic/messages', models: ['claude-sonnet-4-5'] },

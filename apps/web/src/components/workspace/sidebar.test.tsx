@@ -59,7 +59,7 @@ function renderSidebar(
 }
 
 describe('Sidebar', () => {
-  it('shows the app version at the bottom of the expanded sidebar', () => {
+  it('shows the app version in the expanded sidebar', () => {
     renderSidebar(false);
 
     const version = screen.getByText('v9.9.9');
@@ -73,7 +73,7 @@ describe('Sidebar', () => {
     expect(screen.getByText('v9.9.9')).toBeVisible();
   });
 
-  it('reloads the page from the brand and version footer', () => {
+  it('reloads the page from the brand and version control', () => {
     renderSidebar(false);
 
     fireEvent.click(screen.getByRole('button', { name: /v9\.9\.9/ }));
@@ -98,7 +98,7 @@ describe('Sidebar', () => {
     expect(screen.queryByRole('link', { name: '插件' })).not.toBeInTheDocument();
   });
 
-  it('toggles the sidebar from the labeled control at the top', () => {
+  it('toggles the sidebar from the labeled control', () => {
     const onToggleCollapsed = vi.fn();
     renderSidebar(false, onToggleCollapsed);
 

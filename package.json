@@ -14,12 +14,12 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "deploy:local": "node ./scripts/bump-deployment-version.mjs && node ./scripts/upgrade-runner.mjs deploy deployment && node ./scripts/install-command.mjs",
-    "diagnose:codex": "node ./scripts/test-codex-proxy.mjs",
     "diagnose:responses": "node ./scripts/check-responses-stream.mjs",
     "typecheck": "turbo typecheck",
     "lint": "eslint . --max-warnings=0",
     "knip": "knip",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:cli": "node --test scripts/cli/*.test.mjs && pnpm --filter @worklite/cli test"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",

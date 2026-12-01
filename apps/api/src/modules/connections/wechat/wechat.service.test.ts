@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createCanvas } from '@napi-rs/canvas';
-import { createDecipheriv } from 'node:crypto';
+import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { NotFoundException } from '@nestjs/common';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDb, initializeDatabase, agentExecutions, agentPendingActions, agents, artifacts, externalChats, chatSubmissions, wechatEvents, type Database } from '@worklite/db';
+import { createDb, initializeDatabase, chatConversationSessions, agentExecutions, agentPendingActions, agents, artifacts, externalChats, chatSubmissions, wechatEvents, type Database } from '@worklite/db';
 import { eq } from 'drizzle-orm';
 import type { AgentExecutionView } from '@worklite/contracts';
 import { isWechatNewConversationCommand, monitorFailureState, WECHAT_CONNECT_FAILURE_ESCALATION_MS, WECHAT_NEW_CONVERSATION_REPLY, WechatService } from './wechat.service';
@@ -61,7 +61,7 @@ describe('monitorFailureState', () => {
   });
 });
 
-describe('WeChat Agent dispatch notice delivery', () => {
+describe('WeChat conversation window delivery', () => {
   let db: Database;
   let instance: WechatService;
   let attempts: Array<{ msg: { client_id: string; context_token: string; item_list: Array<{ type: number; text_item: { text: string } }> } }>;
@@ -71,7 +71,7 @@ describe('WeChat Agent dispatch notice delivery', () => {
   let executionView: Partial<AgentExecutionView> | null;
 
   const restart = () => {
-    const executions = { get: async () => { if (executionView) return executionView; throw new Error('Launch notices must not read the live Chat turn'); } };
+    const executions = { get: async () => { if (executionView) return executionView; throw new Error('No live Chat turn is available'); } };
     const configuration = { updateWechat: async (update: unknown) => { updates.push(update); } };
     const service = new WechatService(db, configuration as never, {} as never, executions as never, {} as never, {} as never, {} as never);
     const fetchImpl: FetchLike = async (input, init) => {
@@ -94,7 +94,8 @@ describe('WeChat Agent dispatch notice delivery', () => {
     attempts = []; updates = []; failureCode = 0; networkFailure = false; executionView = null;
     db.insert(agentExecutions).values({ id: 'chat-launch', workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat', status: 'running' }).run();
     db.insert(externalChats).values({ id: 'wechat:launch', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'chat-launch', contextToken: 'ctx-launch' }).run();
-    db.insert(chatSubmissions).values({ id: 'dispatch_call', workspaceId: 'workspace_personal', chatId: 'wechat:launch', executionId: 'chat-launch', message: '', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId: 'chat-launch', afterMessageId: null, afterSequence: 0, completionStatus: 'completed', dispatchNotice: '已派 @codex：修复问题，正在执行' } }).run();
+    db.insert(chatConversationSessions).values({ id: 'chat-launch', workspaceId: 'workspace_personal', instanceId: 'wechat' }).run();
+    db.insert(chatSubmissions).values({ id: 'dispatch_call', workspaceId: 'workspace_personal', chatId: 'wechat:launch', executionId: 'chat-launch', message: '', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId: 'chat-launch', afterMessageId: null, afterSequence: 0 } }).run();
     instance = restart();
   });
   afterEach(() => db.$client.close());
@@ -129,57 +130,6 @@ describe('WeChat Agent dispatch notice delivery', () => {
     expect(attempts[0].msg.client_id).toBe(attempts[1].msg.client_id);
   });
 
-  it('delivers a text-only closed window while Chat runs and stays settled after restart', async () => {
-    await work();
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0].msg).toMatchObject({ context_token: 'ctx-launch', item_list: [{ type: 1, text_item: { text: '已派 @codex：修复问题，正在执行' } }] });
-    expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
-    instance = restart();
-    await work();
-    expect(attempts).toHaveLength(1);
-  });
-
-  it.each(['network', 'stale-login'] as const)('retries %s failures after restart with the same client id', async (failure) => {
-    networkFailure = failure === 'network'; failureCode = failure === 'stale-login' ? -14 : 0;
-    await work();
-    expect(db.select().from(chatSubmissions).get()!.settled).toBe(false);
-    if (failure === 'stale-login') expect(updates).toContainEqual({ wechatStatus: 'error', wechatLastError: '微信登录已过期，请重新扫码登录。' });
-    expect(db.select().from(wechatEvents).all().some((event) => event.status === 'failed')).toBe(true);
-    networkFailure = false; failureCode = 0;
-    instance = restart();
-    await work();
-    expect(attempts).toHaveLength(2);
-    expect(attempts[0].msg.client_id).toBe(attempts[1].msg.client_id);
-    expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
-  });
-
-  it('uses the persisted part receipt after interruption before the window settled', async () => {
-    await work();
-    db.update(chatSubmissions).set({ settled: false, deliveryFingerprint: null }).run();
-    instance = restart();
-    await work();
-    expect(attempts).toHaveLength(1);
-    expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
-  });
-
-  it('does not interpret a notice as an attachment or replay later assistant messages', async () => {
-    const row = db.select().from(chatSubmissions).get()!;
-    if (row.reference?.kind !== 'conversation') throw new Error('Missing notice');
-    const dispatchNotice = '已派 @codex：读取 [报告](/api/artifacts/art_report/content?download=true)，正在执行';
-    db.update(chatSubmissions).set({ reference: { ...row.reference, dispatchNotice } }).run();
-    await work();
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0].msg.item_list).toEqual([{ type: 1, text_item: { text: dispatchNotice } }]);
-  });
-
-  it('settles an empty notice quietly without sending broken content', async () => {
-    const row = db.select().from(chatSubmissions).get()!;
-    if (row.reference?.kind !== 'conversation') throw new Error('Missing notice');
-    db.update(chatSubmissions).set({ reference: { ...row.reference, dispatchNotice: '' } }).run();
-    await work();
-    expect(attempts).toEqual([]);
-    expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
-  });
 });
 
 // Receipt lookups must stay empty; only externalChats returns the configured conversation.
@@ -252,44 +202,6 @@ describe('WechatService#deliver typing indicator', () => {
     expect(endpoints.indexOf('sendtyping')).toBeGreaterThanOrEqual(0);
     expect(endpoints.indexOf('sendtyping')).toBeLessThan(endpoints.indexOf('sendmessage'));
     expect(calls[endpoints.indexOf('sendtyping')].body.status).toBe(2);
-  });
-
-  it('uses the exact text command when a new-conversation question is delivered', async () => {
-    const sentTexts: string[] = [];
-    const fetchImpl: FetchLike = async (input, init) => {
-      const endpoint = String(input).split('/ilink/bot/')[1];
-      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
-      if (endpoint === 'getconfig') return { ok: true, status: 200, text: async () => '{"ret":0,"typing_ticket":"ticket-xyz"}' };
-      if (endpoint === 'sendmessage') {
-        sentTexts.push(body.msg.item_list[0].text_item.text);
-        return { ok: true, status: 200, text: async () => '{"ret":0,"message_id":"m-new-conversation"}' };
-      }
-      return { ok: true, status: 200, text: async () => '{}' };
-    };
-    const update = () => {
-      const query = { set: () => query, where: () => Promise.resolve(undefined) };
-      return query;
-    };
-    const insert = () => {
-      const query = { values: () => query, onConflictDoUpdate: () => Promise.resolve(undefined) };
-      return query;
-    };
-    const db = { select: selectFrom([chatRow]), update, insert };
-    const executions = {
-      get: async () => ({ status: 'waiting_for_input', error: null, messages: [], pendingQuestion: { id: 'q-new', question: 'Click the button to begin a new conversation.', options: [], action: 'new_conversation' } }),
-    };
-    const service = new WechatService(db as never, {} as never, {} as never, executions as never, {} as never, {} as never, {} as never);
-    (service as unknown as { fetchImpl: FetchLike; baseUrl: string; token: string }).fetchImpl = fetchImpl;
-    (service as unknown as { baseUrl: string; token: string }).baseUrl = 'https://ilink.example';
-    (service as unknown as { token: string }).token = 'tok';
-    const submission = {
-      ...baseSubmission,
-      reference: { kind: 'conversation' as const, executionId: 'aex_1', afterMessageId: null, afterSequence: 0 },
-    };
-
-    await (service as unknown as { deliver: (s: typeof submission) => Promise<void> }).deliver(submission);
-
-    expect(sentTexts).toEqual(['请回复「新对话」开始新对话。']);
   });
 
   it('sends a synthesized summary when a terminal window has no assistant text', async () => {
@@ -390,6 +302,8 @@ describe('WechatService "新对话" command', () => {
   beforeEach(async () => {
     db = createDb(':memory:');
     await initializeDatabase(db); // Already seeds workspace_personal; inserting it again violates the slug unique index.
+    // WeChat conversations carry their channel on the lifecycle row created with them.
+    for (const id of ['aex_1', 'aex_new', 'aex_after', 'aex_older', 'aex_previous']) db.insert(chatConversationSessions).values({ id, workspaceId: WORKSPACE_ID, instanceId: 'wechat' }).run();
   });
 
   afterEach(() => {
@@ -449,56 +363,12 @@ describe('WechatService "新对话" command', () => {
     expect(dispatched).toHaveLength(1);
   });
 
-  it('retires legacy pending deliveries on reconnect without closing newer windows', async () => {
-    db.insert(externalChats).values([
-      { id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER },
-      { id: 'wechat:other', workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: 'other', userId: 'other' },
-    ]).run();
-    db.insert(chatSubmissions).values([
-      { id: 'before-reset', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '', target: { kind: 'conversation' }, createdAt: new Date(1000) },
-      { id: 'after-reset', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '', target: { kind: 'conversation' }, createdAt: new Date(3000) },
-      { id: 'other-channel', workspaceId: WORKSPACE_ID, chatId: 'wechat:other', message: '', target: { kind: 'conversation' }, createdAt: new Date(1000) },
-    ]).run();
-    db.insert(wechatEvents).values({ id: 'old-queued', chatId: CHAT_ID, payload: { text: '旧请求' }, status: 'queued' }).run();
-    db.insert(wechatEvents).values({ id: 'legacy-reset', chatId: CHAT_ID, payload: { command: 'new_conversation' }, status: 'done', createdAt: new Date(2000) }).run();
-    const { instance } = service();
-    await (instance as unknown as { retireSupersededQueues: () => Promise<void> }).retireSupersededQueues();
-    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'before-reset')).get()?.settled).toBe(true);
-    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'after-reset')).get()?.settled).toBe(false);
-    expect(db.select().from(chatSubmissions).where(eq(chatSubmissions.id, 'other-channel')).get()?.settled).toBe(false);
-    expect(db.select().from(wechatEvents).where(eq(wechatEvents.id, 'old-queued')).get()?.status).toBe('done');
-  });
-
-  it('keeps a newer window open across reconnect even when it shares the reset timestamp', async () => {
-    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER }).run();
-    const { instance } = service();
-    await receive(instance, rawMessage('reset-same-second', '新对话'));
-    const reset = db.select().from(wechatEvents).get()!;
-    db.insert(chatSubmissions).values({ id: 'fresh-after-reset', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '新请求', target: { kind: 'conversation' }, createdAt: new Date(Math.floor(reset.createdAt.getTime() / 1000) * 1000) }).run();
-    await (instance as unknown as { retireSupersededQueues: () => Promise<void> }).retireSupersededQueues();
-    expect(db.select().from(chatSubmissions).get()?.settled).toBe(false);
-  });
-
   it('does not send a late old-execution delivery into the new binding', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_new' }).run();
     const { instance, sends } = service({ transport: true });
     const late = db.insert(chatSubmissions).values({ id: 'late-old', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_previous', message: '', target: { kind: 'conversation' }, error: '旧通知' }).returning().get();
     await (instance as unknown as { deliver: (value: typeof late) => Promise<void> }).deliver(late);
     expect(sends).toHaveLength(0);
-  });
-
-  it('retires legacy tool-start chatter while preserving task and result delivery windows', async () => {
-    db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER }).run();
-    db.insert(chatSubmissions).values(['toolstart_old-call', 'toolprogress_old-call', 'dispatch_actual-task', 'report_actual-result'].map((id) => ({
-      id, workspaceId: WORKSPACE_ID, chatId: CHAT_ID, message: '', target: { kind: 'conversation' as const },
-    }))).run();
-    const { instance } = service();
-    await (instance as unknown as { retireSupersededQueues: () => Promise<void> }).retireSupersededQueues();
-    const rows = db.select().from(chatSubmissions).all();
-    expect(rows.find((row) => row.id === 'toolstart_old-call')?.settled).toBe(true);
-    expect(rows.find((row) => row.id === 'toolprogress_old-call')?.settled).toBe(true);
-    expect(rows.find((row) => row.id === 'dispatch_actual-task')?.settled).toBe(false);
-    expect(rows.find((row) => row.id === 'report_actual-result')?.settled).toBe(false);
   });
 
   it('stops remaining reply parts when a reset arrives during a send', async () => {
@@ -576,6 +446,75 @@ describe('WechatService "新对话" command', () => {
     expect(dispatched).toHaveLength(0); // receiveMessage only persists; work() dispatches separately.
   });
 
+  describe('inbound images', () => {
+    const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('fake png body')]);
+    const KEY = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+    const encrypt = (body: Buffer) => { const cipher = createCipheriv('aes-128-ecb', KEY, null); return Buffer.concat([cipher.update(body), cipher.final()]); };
+    const imageMessage = (messageId: string, text: string, image: Record<string, unknown>) => ({
+      message_type: 1, message_id: messageId, from_user_id: ALLOWED_USER,
+      item_list: [...(text ? [{ type: 1, text_item: { text } }] : []), { type: 2, image_item: image }],
+    });
+
+    function withCdn(download: (url: string) => { status: number; body: Buffer }) {
+      db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER }).onConflictDoNothing().run();
+      const harness = service({ execution: { status: 'completed', pendingQuestion: null } });
+      const urls: string[] = [];
+      const stored: Array<{ mimeType: string; body: Buffer }> = [];
+      Object.assign(harness.instance, {
+        fetchImpl: (async (url: string) => {
+          urls.push(url);
+          const result = download(url);
+          return { ok: result.status === 200, status: result.status, text: async () => '', arrayBuffer: async () => result.body.buffer.slice(result.body.byteOffset, result.body.byteOffset + result.body.length) };
+        }) as FetchLike,
+        attachments: { create: async (_workspace: string, input: { mimeType: string; body: Buffer }) => { stored.push(input); return { markdown: `![微信图片](/api/chat/attachments/att_${stored.length})` }; } },
+      });
+      return { ...harness, urls, stored };
+    }
+
+    it('downloads and decrypts the image into the attachment store and submits it as a Chat image reference', async () => {
+      const { instance, urls, stored } = withCdn(() => ({ status: 200, body: encrypt(PNG) }));
+      await receive(instance, imageMessage('img-1', '照这个做', { media: { encrypt_query_param: 'a b+c', aes_key: Buffer.from(KEY.toString('hex')).toString('base64') } }));
+      expect(urls).toEqual(['https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=a%20b%2Bc']);
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ mimeType: 'image/png' });
+      expect(stored[0]!.body).toEqual(PNG);
+      const [submission] = db.select().from(chatSubmissions).all() as Array<{ message: string }>;
+      expect(submission!.message).toBe('照这个做\n\n![微信图片](/api/chat/attachments/att_1)');
+    });
+
+    it('accepts an image-only message using image_item.aeskey and a Tencent full_url, and rejects other hosts', async () => {
+      const { instance, urls, stored } = withCdn(() => ({ status: 200, body: encrypt(PNG) }));
+      await receive(instance, imageMessage('img-2', '', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p', full_url: 'https://evil.example/x' } }));
+      await receive(instance, imageMessage('img-3', '', { aeskey: KEY.toString('hex'), media: { full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=z' } }));
+      expect(urls).toEqual(['https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=p', 'https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=z']);
+      expect(stored.map((item) => item.body)).toEqual([PNG, PNG]);
+      expect((db.select().from(chatSubmissions).all() as Array<{ message: string }>).map((row) => row.message)).toEqual(['![微信图片](/api/chat/attachments/att_1)', '![微信图片](/api/chat/attachments/att_2)']);
+    });
+
+    it('keeps refusing an image that cannot be downloaded or is not a supported image, without storing anything', async () => {
+      const failing = withCdn(() => ({ status: 500, body: Buffer.alloc(0) }));
+      await receive(failing.instance, imageMessage('img-4', '', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p' } }));
+      expect(failing.stored).toHaveLength(0);
+      expect(db.select().from(chatSubmissions).all()).toHaveLength(0);
+      const [event] = db.select().from(wechatEvents).all() as unknown as Array<{ payload: { text: string; context: { mediaKind?: string } } }>;
+      expect(event!.payload).toMatchObject({ text: '', context: { mediaKind: 'image' } });
+
+      const notImage = withCdn(() => ({ status: 200, body: encrypt(Buffer.from('<svg onload=alert(1)/>')) }));
+      await receive(notImage.instance, imageMessage('img-5', '看看', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p' } }));
+      expect(notImage.stored).toHaveLength(0);
+      expect((db.select().from(chatSubmissions).all() as Array<{ message: string }>).map((row) => row.message)).toEqual(['看看']);
+    });
+
+    it('does not download again when the same message is delivered twice', async () => {
+      const { instance, urls } = withCdn(() => ({ status: 200, body: encrypt(PNG) }));
+      const raw = imageMessage('img-6', '', { aeskey: KEY.toString('hex'), media: { encrypt_query_param: 'p' } });
+      await receive(instance, raw);
+      await receive(instance, raw);
+      expect(urls).toHaveLength(1);
+      expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
+    });
+  });
+
   it('takes the command over a pending ordinary question without sending it as an answer', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
     const { instance, dispatched, getCalls, sends } = service({ execution: { status: 'waiting_for_input', pendingQuestion: { id: 'q_1', question: '继续吗？', options: [], createdAt: new Date().toISOString() } }, transport: true });
@@ -592,32 +531,39 @@ describe('WechatService "新对话" command', () => {
     expect(sends).toEqual([WECHAT_NEW_CONVERSATION_REPLY]);
   });
 
-  it('intercepts the command while a new-conversation question is pending', async () => {
+  it('delivers the independent task result and the Chat reply through their own windows', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
-    const { instance, dispatched, getCalls } = service({ execution: { status: 'waiting_for_input', pendingQuestion: { id: 'q_new', question: 'Click the button to begin.', options: [], action: 'new_conversation', createdAt: new Date().toISOString() } } });
-
-    await receive(instance, rawMessage('msg-new-exact', '新对话'));
-
-    const rows = db.select().from(externalChats).all() as Array<{ executionId: string | null }>;
-    expect(rows[0].executionId).toBeNull();
-    const events = db.select().from(wechatEvents).all() as Array<{ id: string; payload: { action?: unknown } }>;
-    expect(events.find((event) => event.id === 'message:msg-new-exact')?.payload).not.toHaveProperty('action');
-    expect(db.select().from(chatSubmissions).all()).toHaveLength(0);
-    expect(getCalls).toHaveLength(0);
-    expect(dispatched).toHaveLength(0);
+    const now = new Date().toISOString();
+    const { instance, sends } = service({ transport: true, execution: { status: 'completed', messages: [
+      { id: 'answer', createdAt: now, role: 'assistant', content: 'Chat reply' },
+      { id: 'report', createdAt: now, role: 'assistant', content: 'Task result', agentMessage: { format: 'result', payload: { text: 'Task result' }, agentName: 'Coder', executionId: 'aex_1', backgroundTaskId: 'aex_task', seq: 1, late: false } },
+    ] } });
+    for (const id of ['answer', 'report']) {
+      const row = db.insert(chatSubmissions).values({ id, workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1', message: '', target: { kind: 'conversation' },
+        reference: { kind: 'conversation', executionId: 'aex_1', afterMessageId: null, afterSequence: 0, ...(id === 'report' ? { agentMessageId: id, agentMessageSeq: 1 } : {}) } }).returning().get();
+      await (instance as unknown as { deliver(value: typeof row): Promise<void> }).deliver(row);
+    }
+    expect(sends).toEqual(['Chat reply', '@Coder\nTask result']);
   });
 
-  it('does not start a new conversation for other text answering that pending question', async () => {
+  it('binds a reply to the Chat-owned question', async () => {
     db.insert(externalChats).values({ id: CHAT_ID, workspaceId: WORKSPACE_ID, channel: 'wechat', externalId: ALLOWED_USER, userId: ALLOWED_USER, executionId: 'aex_1' }).run();
-    const { instance } = service({ execution: { status: 'waiting_for_input', pendingQuestion: { id: 'q_new', question: 'Click the button to begin.', options: [], action: 'new_conversation', createdAt: new Date().toISOString() } } });
-
-    await receive(instance, rawMessage('msg-new-other', '继续当前对话'));
-
-    const rows = db.select().from(externalChats).all() as Array<{ executionId: string | null }>;
-    expect(rows[0].executionId).toBe('aex_1');
-    const events = db.select().from(wechatEvents).all() as Array<{ payload: { action?: { newConversation?: boolean }; form?: { answer: string } } }>;
-    expect(events[0].payload.action).not.toHaveProperty('newConversation');
-    expect(events[0].payload.form?.answer).toBe('继续当前对话');
+    const pendingQuestion = { id: 'worker-question', question: '选择分支', options: ['main'], createdAt: new Date().toISOString() };
+    const { instance, dispatched, sends } = service({ transport: true, execution: { status: 'running', pendingQuestion, messages: [{
+      id: pendingQuestion.id, createdAt: pendingQuestion.createdAt, role: 'assistant', content: '选择分支',
+      agentMessage: { format: 'question', payload: { question: pendingQuestion.question, options: pendingQuestion.options }, agentName: 'Chat', executionId: 'aex_1', seq: 1, late: false },
+    }] } });
+    const report = db.insert(chatSubmissions).values({ id: 'report', workspaceId: WORKSPACE_ID, chatId: CHAT_ID, executionId: 'aex_1',
+      message: '', target: { kind: 'conversation' }, reference: { kind: 'conversation', executionId: 'aex_1', afterMessageId: null, afterSequence: 0, agentMessageId: pendingQuestion.id, agentMessageSeq: 1 },
+    }).returning().get();
+    const internals = instance as unknown as { deliver: (row: typeof report) => Promise<void>; processEvent: (row: typeof wechatEvents.$inferSelect) => Promise<void> };
+    await internals.deliver(report);
+    expect(sends).toEqual(['@Chat\n选择分支']);
+    await receive(instance, rawMessage('answer-1', 'main'));
+    const event = db.select().from(wechatEvents).where(eq(wechatEvents.id, 'message:answer-1')).get()!;
+    expect(event.payload.action).toMatchObject({ executionId: 'aex_1', questionId: pendingQuestion.id });
+    await internals.processEvent(event);
+    expect(dispatched).toMatchObject([{ executionId: 'aex_1', questionId: pendingQuestion.id, message: 'main' }]);
   });
 
   it('handles a redelivered message id once and never unbinds a newer conversation', async () => {

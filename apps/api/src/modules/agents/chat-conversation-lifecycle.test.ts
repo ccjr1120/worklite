@@ -5,6 +5,7 @@ import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { createDb, initializeDatabase, agentExecutionColumns, agentExecutions, agents, auditLogs, chatConversationSessions, chatSubmissions, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { ChatMessageChannelService } from './chat-message-channel.service';
+import { readChatBackgroundProgress } from './chat-background-tasks';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
 
 const workspaceId = 'workspace_personal';
@@ -27,11 +28,10 @@ beforeEach(async () => {
   for (const id of ['worker', 'sibling']) db.insert(auditLogs).values({ id: `binding:${id}`, workspaceId, action: 'chat_agent.dispatched', resource: id, metadata: { conversationId: 'chat' } }).run();
   const unused = {} as never;
   service = new AgentExecutionsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, unused, unused, unused, unused, unused, unused,
-    { activeForExecution: () => [], list: () => [], subscriptionsFor: () => [] } as never, unused, unused, { notify: () => {} } as never, unused);
+    { activeForExecution: () => [], list: () => [], subscriptionsFor: () => [] } as never, unused, { notify: () => {} } as never, unused);
   channel = (service as unknown as { chatMessages: ChatMessageChannelService }).chatMessages;
 });
 afterEach(() => {
-  for (const timer of (service as unknown as { backgroundAgentReportTimers: Map<string, NodeJS.Timeout> }).backgroundAgentReportTimers.values()) clearTimeout(timer);
   vi.restoreAllMocks(); db.$client.close();
 });
 
@@ -39,8 +39,8 @@ async function ask() {
   const controller = new AbortController();
   (service as unknown as { activeModelRequests: Map<string, AbortController> }).activeModelRequests.set('worker', controller);
   const answer = channel.execute({ workspaceId, executionId: 'worker' }, { format: 'question', payload: { question: 'Which path?', options: ['One', 'Two'] } }, controller.signal);
-  await vi.waitFor(() => expect(read('chat').status).toBe('waiting_for_input'));
-  return { answer, controller, questionId: read('chat').pendingQuestion!.id };
+  await vi.waitFor(() => expect(read('worker').status).toBe('waiting_for_input'));
+  return { answer, controller, questionId: read('worker').pendingQuestion!.id };
 }
 
 describe('persistent Chat session lifecycle', () => {
@@ -54,16 +54,51 @@ describe('persistent Chat session lifecycle', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
-  it('answers through the session and resumes the same execution with both questions cleared', async () => {
+  it('answers through the session and resumes the same execution without changing the Chat turn', async () => {
     const { answer, questionId } = await ask();
     await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'One' });
     expect(JSON.parse(await answer)).toMatchObject({ answer: 'One' });
     expect(read('worker')).toMatchObject({ id: 'worker', status: 'running', pendingQuestion: null });
     expect(read('chat')).toMatchObject({ status: 'completed', pendingQuestion: null });
-    expect(read('chat').displayMessages.at(-1)).toMatchObject({ role: 'user', content: 'One' });
+    expect(read('worker').displayMessages.at(-1)).toMatchObject({ role: 'user', content: 'One' });
+  });
+
+  it('keeps two pending questions on their owners and consumes each exact id only once', async () => {
+    const first = await ask();
+    const secondAnswer = channel.execute({ workspaceId, executionId: 'sibling' },
+      { format: 'question', payload: { question: 'Which file?' } }, first.controller.signal);
+    await vi.waitFor(() => expect(read('sibling').pendingQuestion).not.toBeNull());
+    const secondId = read('sibling').pendingQuestion!.id;
+    expect((await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).pendingQuestion).toBeNull();
+    await expect(service.answer(request, 'personal', CHAT_AGENT_ID, 'other', { questionId: first.questionId, answer: 'Wrong chat' })).rejects.toThrow('no longer pending');
+    await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: first.questionId, answer: 'One' });
+    expect(JSON.parse(await first.answer)).toMatchObject({ answer: 'One' });
+    await expect(service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: first.questionId, answer: 'Retry' })).rejects.toThrow('no longer pending');
+    expect((await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).pendingQuestion).toBeNull();
+    await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: secondId, answer: 'index.ts' });
+    expect(JSON.parse(await secondAnswer)).toMatchObject({ answer: 'index.ts' });
+  });
+
+  it('answers a task question through the existing endpoint, without adding Chat messages or submissions', async () => {
+    const { answer } = await ask();
+    const questionId = read('worker').pendingQuestion!.id;
+    const chatBefore = JSON.stringify(read('chat'));
+    const submissionsBefore = db.select().from(chatSubmissions).all().length;
+    const reports = () => JSON.stringify(readChatBackgroundProgress(db, workspaceId, 'chat', 'worker').items.map(({ items, reports }) => ({ items, reports })));
+    const reportsBefore = reports();
+    await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'Two' });
+    expect(JSON.parse(await answer)).toMatchObject({ answer: 'Two' });
+    expect(read('worker')).toMatchObject({ status: 'running', pendingQuestion: null });
+    // Chat's own record is byte-identical: no user message, turn or submission was added for the answer.
+    expect(JSON.stringify(read('chat'))).toBe(chatBefore);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(submissionsBefore);
+    expect(reports()).toBe(reportsBefore);
+    // The same id cannot be answered twice, and the coder list no longer offers it.
+    await expect(service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId, answer: 'One' })).rejects.toThrow('no longer pending');
   });
 
   it('single execution cancellation retires only its question and leaves siblings running', async () => {
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
     const { answer } = await ask();
     const rejected = expect(answer).rejects.toBeDefined();
     await service.cancel(request, 'personal', 'worker-agent', 'worker');
@@ -113,10 +148,12 @@ describe('persistent Chat session lifecycle', () => {
     await expect(service.terminateConversation(request, 'personal', 'chat')).resolves.toMatchObject({ state: 'terminated' });
   });
 
-  it('mirrors an engine question to its parent and routes the answer to that execution atomically', async () => {
+  it('keeps an engine question on its owner and routes the answer to that execution atomically', async () => {
     const question = { id: 'engine-question', question: 'Approve?', options: [], runtimeInteractionId: 'interaction', createdAt: new Date().toISOString() };
     db.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: question }).where(eq(agentExecutions.id, 'worker')).run();
-    expect(channel.bindExecutionQuestion(workspaceId, 'worker', 'chat')).toBe(true);
+    expect(await service.get(request, 'personal', CHAT_AGENT_ID, 'chat')).toMatchObject({
+      status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: null,
+    });
     const runtime = { answer: vi.fn(async (_workspace, _execution, _interaction, _answer, accept) => accept(db)) };
     (service as unknown as { agentRuntime: unknown }).agentRuntime = runtime;
     await service.answer(request, 'personal', CHAT_AGENT_ID, 'chat', { questionId: question.id, answer: 'Approved' });

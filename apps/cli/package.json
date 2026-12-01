@@ -1,0 +1,16 @@
+{
+  "name": "@worklite/cli",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test src/*.test.mjs",
+    "preview": "bun src/preview.mjs",
+    "build": "bun build --no-bundle --target=bun --outdir=dist --entry-naming=[name].mjs src/main.mjs src/terminal.mjs src/image-paste.mjs src/markdown-media.mjs"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.9",
+    "@resvg/resvg-js": "2.6.2",
+    "bun": "1.4.4",
+    "marked": "17.0.6"
+  }
+}

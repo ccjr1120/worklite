@@ -1,15 +1,18 @@
+import { ANSWER_BACKGROUND_QUESTION, ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING } from './chat-investigation.service';
+import { backgroundChatQuestions, compactChatBackgroundProgress, readChatBackgroundProgress, readPreviousAgentProgress, findChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
+import { listChatCoders, transferChatCoder } from './chat-coders';
+import type { ChatBackgroundTask, TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
-import { queueAgentDispatch } from '../connections/chat-channel-routing';
-import { splitChatMessageText } from '@worklite/contracts';
+import { deliverChatTaskResult, queueChatTaskNotice, setBackgroundReporting } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
-import { chatDeliveryPolicy } from './chat-delivery-policy';
-import { SEND_CHAT_MESSAGE_TOOL, chatTerminalSummary } from '@worklite/contracts';
+import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
+import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
-import { buildChatMemoriesPrompt } from './chat-memories.service';
 import type { ModelParameters } from '@worklite/contracts';
-import { CHAT_AGENT_SKILL_TOOL, chatAgentSkillsPrompt, isChatAgentSkill, resolveChatAgentSkill, DISCOVER_CHAT_TOOLS, capturedChatRuleContents, CHAT_TOOL_DISCOVERY_PROMPT, discoverChatTools, loadedChatToolNames, nativeChatTurnKey, nativeChatInstructions, chatSkillsPrompt, visibleChatTools } from './native-chat-tools';
-import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, projectTaskColumns, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentSubSessions, agentToolCalls, auditLogs, chatProjectTasks, chatSubmissions, skillFiles, skills, type Database, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
+import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatPlatformToolModules, chatToolHistory, chatToolLoader, chatToolLoadName, chatWorkspaceSkillTool, isChatPlatformToolModule } from './native-chat-tools';
+import { WEB_SEARCH_TOOL, searchWeb } from '../web-search/tavily-search';
+import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
 
@@ -19,18 +22,23 @@ import { agentFiles } from './agent-file-store';
 import { platformFailure, platformInputIssues, platformContractHash, scriptFailure, type PlatformFailure } from './platform-failure';
 import { NativeAgentLoop } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
+import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { agentInvocationDisplays } from './agent-invocation-display';
+import { prepareBgTaskDirectory } from './bg-task-directory';
+import { StatusPanelsService } from '../status-panels/status-panels.service';
+import { resolveBgTaskKind, runNonAgentBgTask } from './bg-task-kinds';
+import { nextCronRun, normalizeScheduleRule, type CronRule } from './schedule-rule';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
 import { AgentCollaborationService, CHAT_AGENT_TOOLS } from './agent-collaboration.service';
 import { assertRuntimeAdmission } from '../../infrastructure/runtime-upgrade-state';
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from 'drizzle-orm';
 import type { Request } from 'express';
-import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentExecutionView, AgentPendingQuestion, AgentPlanStep, AgentToolCallView, AnswerAgentQuestionRequest, ChatProgressReport, ChatProjectTaskView, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
-import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
+import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentRunActivityView, AgentExecutionView, AgentToolCallView, AnswerAgentQuestionRequest, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
+import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, LOCAL_CLAUDE_PROXY_TOOLS, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 
-import { createModelGateway, estimateModelCost, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
+import { createModelGateway, estimateModelCost, ModelGatewayError, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
 import type { AgentExecutionUsage } from '@worklite/contracts';
 import type { StoredAgentExecutionUsage } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
@@ -43,19 +51,21 @@ import { McpRuntimeService } from './mcp-runtime.service';
 import { BuiltinAgentToolsService } from './builtin-agent-tools.service';
 import { IsolatedAgentInvocationService } from './isolated-agent-invocation.service';
 import { decryptSecret } from '../connections/connection-secrets';
-import { ChatProjectTasksService } from './chat-project-tasks.service';
 import { ChatAttachmentsService } from './chat-attachments.service';
+import { appendAttachmentBlock } from './chat-attachment-paths';
 import { inlineUserAttachmentImages } from './chat-model-images';
-import { ClaudeCodeError } from './claude-code.service';
-import { CodexAppServerError } from './codex-app-server.service';
 import { AgentRuntimeService } from './agent-runtime.service';
-import { validateAgentRuntime } from './agent-runtime.configuration';
+import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
+import { agentModelSelection, currentAgentModelSelection } from './agent-model-selection';
+import { isGatewayPublicModel } from './project-executor.types';
 import { CommandsService } from '../commands/commands.service';
 import { executionFailure, executionFailureSource, type ExecutionFailure } from './agent-execution-failure';
-import { ChatHostCommandService, type ChatHostCommandResult } from './chat-host-command.service';
 import { HostNotificationsService } from '../notifications/host-notifications.service';
+import { LocalClaudeProxyService } from '../model-providers/local-claude-proxy.service';
+import { isLocalChatRequest } from '../model-providers/local-gateway-request';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
+const LOCAL_CLAUDE_PROXY_TOOL_NAMES = new Set<string>(Object.values(LOCAL_CLAUDE_PROXY_TOOLS));
 
 // A settled Chat turn posts one macOS host notification so the user knows to come back. The subtitle
 // names the terminal state; the body carries the short context that tells them what it is about.
@@ -87,9 +97,6 @@ export type ToolCallAdmission = {
   hasSkill: boolean;
   hasScript: boolean;
   hasMcpTool: boolean;
-  clarificationPass: boolean;
-  projectTaskWithOtherTools: boolean;
-  pendingQuestion: boolean;
 };
 
 // Returns the model-facing reason a requested call is not executed, or null to run it. A reason
@@ -99,12 +106,6 @@ export function toolCallRejection(input: ToolCallAdmission): string | null {
   if (input.chatOnly && input.toolName !== 'skill_script' && !input.hasBuiltinTool) return 'Chat may only dispatch tasks and use protected platform operations.';
   if (input.toolName === 'skill_script' && (!input.hasSkill || !input.hasScript)) return 'The model requested a Skill script that is not assigned or executable.';
   if (input.toolName.startsWith('mcp_') && !input.hasMcpTool) return 'The model requested an MCP tool that is not assigned or available.';
-  if (input.clarificationPass && input.toolName !== 'update_plan' && input.toolName !== 'ask_user') return 'Only clarification tools are available during the planning clarification pass.';
-  // A plan update settles immediately, so it may accompany the one project task it describes.
-  if (input.toolName === 'project_task' && input.projectTaskWithOtherTools) return '一次模型响应只能派发一个 project_task（可同时更新计划）。若一个目标涉及多个项目，请将共同工作区根目录作为单个任务目录重新派发；独立任务请分开派发。';
-  if (input.toolName === 'ask_user' && !input.chatOnly) return 'Only Chat may ask a conversation question.';
-  if (input.toolName === 'ask_user' && input.total !== 1) return 'The clarification tool must be requested in its own model step.';
-  if (input.toolName === 'ask_user' && input.pendingQuestion) return 'Only one clarification question may be active.';
   return null;
 }
 
@@ -116,14 +117,13 @@ const HISTORY_ARCHIVE_TOOL: GatewayToolDefinition = {
 };
 
 type AcceptanceTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
-type ConversationAcceptance = (transaction: AcceptanceTransaction, executionId: string, previous?: AgentExecutionView) => void;
+type ConversationAcceptance = (transaction: AcceptanceTransaction, executionId: string, previous?: AgentExecutionView, backgroundAnswer?: true) => void;
 
 // The columns toView reads. modelMessages and capabilitySnapshot carry the largest JSON payloads
 // on the row and are excluded so view loads never parse them.
 const agentExecutionViewColumns = {
   queuedMessages: agentExecutions.queuedMessages,
   workspaceId: agentExecutions.workspaceId,
-  executionAuthorization: agentExecutions.executionAuthorization,
   id: agentExecutions.id,
   agentId: agentExecutions.agentId,
   conversationId: agentExecutions.conversationId,
@@ -131,7 +131,6 @@ const agentExecutionViewColumns = {
   phase: agentExecutions.phase,
   errorCode: agentExecutions.errorCode,
   displayMessages: displayMessagesColumn,
-  plan: agentExecutions.plan,
   pendingQuestion: agentExecutions.pendingQuestion,
   contextDropped: agentExecutions.contextDropped,
   usage: agentExecutions.usage,
@@ -174,8 +173,8 @@ export class AgentExecutionsService implements OnModuleInit {
   private readonly logger = new Logger(AgentExecutionsService.name);
   private readonly activeModelRequests = new Map<string, AbortController>();
   private readonly activeMcpRequests = new Map<string, AbortController>();
-  private readonly activeHostCommands = new Map<string, AbortController>();
   private readonly scheduledExecutions = new Map<string, Promise<void>>();
+  private readonly pendingChatCancellations = new Map<string, Promise<AgentExecutionView>>();
   private readonly continuationQueues = new Map<string, Promise<AgentExecutionView>>();
   private readonly pendingContinuations = new Map<string, Set<AbortController>>();
   private readonly listeners = new Set<(event: AgentExecutionEvent) => void>();
@@ -194,13 +193,14 @@ export class AgentExecutionsService implements OnModuleInit {
     private readonly builtinTools: BuiltinAgentToolsService,
     private readonly commands: CommandsService,
     private readonly invocations: IsolatedAgentInvocationService,
-    private readonly projectTasks: ChatProjectTasksService,
     private readonly attachments: ChatAttachmentsService,
-    private readonly hostCommands: ChatHostCommandService,
     private readonly hostNotifications: HostNotificationsService,
     private readonly agentRuntime: AgentRuntimeService,
     private readonly collaboration?: AgentCollaborationService,
     private readonly messageChannel?: ChatMessageChannelService,
+    private readonly investigation?: ChatInvestigationService,
+    private readonly localClaudeProxy?: LocalClaudeProxyService,
+    private readonly statusPanels?: StatusPanelsService,
   ) {}
 
   private fallbackMessageChannel?: ChatMessageChannelService;
@@ -212,14 +212,17 @@ export class AgentExecutionsService implements OnModuleInit {
     }
     this.chatMessages.subscribe((event) => {
       for (const listener of this.listeners) { try { listener(event); } catch (error) { this.logger.warn(`Chat subscriber failed: ${String(error)}`); } }
-      const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, event.executionId)).get();
-      if (owner) void this.publishSnapshotForExecution(owner.workspaceId, event.executionId).catch((error) => this.logger.warn(String(error)));
+      if (event.data.kind !== 'agent_message' || !(event.data.format === 'question' || (event.data.format === 'progress' && !event.data.late))) return;
+      const executionId = event.executionId;
+      const owner = this.db.select({ workspaceId: agentExecutions.workspaceId }).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get();
+      if (owner) void this.publishSnapshotForExecution(owner.workspaceId, executionId).catch((error) => this.logger.warn(String(error)));
     });
-    this.scheduleBackgroundAgentReports();
-    const retired = await this.db.select({ executionId: auditLogs.resource, workspaceId: auditLogs.workspaceId }).from(auditLogs)
-      .where(eq(auditLogs.action, 'chat_execution.question_retired')).groupBy(auditLogs.resource, auditLogs.workspaceId);
     const interrupted = this.db.select({ executionId: agentRuntimeSessions.id, workspaceId: agentRuntimeSessions.workspaceId }).from(agentRuntimeSessions).where(eq(agentRuntimeSessions.status, 'interrupted')).all();
-    for (const entry of [...retired, ...interrupted]) {
+    const restartedChats = this.db.select({ executionId: agentExecutions.id, workspaceId: agentExecutions.workspaceId }).from(agentExecutions)
+      .where(and(eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.errorCode, 'restarted'))).all();
+    // Recovery settles executions in the database without replaying model/tool operations.
+    // Publish their saved state so reconnecting clients observe the recovered outcome.
+    for (const entry of [...interrupted, ...restartedChats, ...restartedChatAgentBackgroundExecutions(this.db)]) {
       const [execution] = await this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, entry.executionId), eq(agentExecutions.workspaceId, entry.workspaceId))).limit(1);
       if (!execution) continue;
       const [latest] = await this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
@@ -228,16 +231,14 @@ export class AgentExecutionsService implements OnModuleInit {
       if (snapshot?.kind === 'snapshot' && snapshot.execution.status === execution.status && snapshot.execution.updatedAt === execution.updatedAt.toISOString()) continue;
       await this.publishSnapshotForExecution(entry.workspaceId, execution.id);
     }
-    for (const task of this.projectTasks.unreportedSettled()) {
-      this.scheduleProjectTaskReport(task.workspaceId, task.executionId, task.id, 5000);
-    }
-    // Interrupted mid-merge tasks are reconciled first so their checkout is usable, then their
-    // failure reports run through the ordinary sweep above on the next boot; subscriptions of
-    // already-settled tasks are scheduled here.
-    await this.projectTasks.reconcileInterruptedMerges().catch((error) => this.logger.warn(`Worktree merge reconciliation failed: ${error instanceof Error ? error.message : String(error)}`));
-    for (const pending of this.projectTasks.pendingSubscriptionReports()) {
-      this.scheduleSubscriptionReport(pending.task.workspaceId, pending.subscriberExecutionId, pending.task.id, pending.subscriptionId, 5000);
-    }
+    // A result or follow-up can be committed just before shutdown, before its runner starts.
+    const queuedChats = this.db.select({ id: agentExecutions.id, slug: workspaces.slug }).from(agentExecutions)
+      .innerJoin(workspaces, eq(workspaces.id, agentExecutions.workspaceId))
+      .innerJoin(chatConversationSessions, eq(chatConversationSessions.id, agentExecutions.id))
+      .where(and(eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.status, 'completed'),
+        eq(chatConversationSessions.state, 'active'), sql`json_array_length(${agentExecutions.queuedMessages}) > 0`,
+        sql`not exists (select 1 from ${agentToolCalls} where ${agentToolCalls.executionId} = ${agentExecutions.id} and ${agentToolCalls.resultAppended} = 0)`)).all();
+    for (const chat of queuedChats) this.schedule({ headers: {} } as Request, chat.slug, chat.id);
   }
 
   async create(request: Request, workspaceSlug: string, agentId: string, input: CreateAgentExecutionRequest, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
@@ -249,16 +250,17 @@ export class AgentExecutionsService implements OnModuleInit {
     if (agentId !== CHAT_AGENT_ID && projectDirectory) await validateAgentRuntime({ kind: 'claude', projectDirectory });
     if (agentId !== CHAT_AGENT_ID && agent.runtime.kind !== 'native') {
       const runtime = await validateAgentRuntime({ ...agent.runtime, projectDirectory: projectDirectory || agent.runtime.projectDirectory });
-      if (runtime.kind !== 'native' && !runtime.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_agent.');
+      if (runtime.kind !== 'native' && !runtime.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_bg_task.');
     }
     const content = normalizeUserMessage(input?.message);
     const id = `aex_${randomUUID()}`;
     const now = new Date().toISOString();
-    const modelMessages: StoredAgentModelMessage[] = [{ role: 'user', content }];
-    const displayMessages: StoredAgentDisplayMessage[] = [{ id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(content), createdAt: now }];
+    const messageId = `msg_${randomUUID()}`;
+    const displayMessages: StoredAgentDisplayMessage[] = [{ id: messageId, role: 'user', content: agentTaskDisplayText(content), createdAt: now }];
+    const modelMessages: StoredAgentModelMessage[] = [{ role: 'user', content, ...(agentId === CHAT_AGENT_ID ? { displayMessageId: messageId } : {}) }];
     this.db.transaction((transaction) => {
       if (agentId === CHAT_AGENT_ID) transaction.insert(chatConversationSessions).values({ id, workspaceId: workspace.id }).run();
-      transaction.insert(agentExecutions).values({ id, workspaceId: workspace.id, agentId, conversationId: agentId === CHAT_AGENT_ID ? id : null, definitionSnapshot: agentId !== CHAT_AGENT_ID ? this.collaboration?.captureDefinitions?.(workspace.id, agentId) : null, projectDirectory, capabilitySnapshot: this.captureCapabilities(transaction, workspace.id, agentId), status: 'running', phase: 'model', modelMessages, displayMessages }).run();
+      transaction.insert(agentExecutions).values({ id, workspaceId: workspace.id, agentId, conversationId: agentId === CHAT_AGENT_ID ? id : null, turnUserMessageId: messageId, definitionSnapshot: agentId !== CHAT_AGENT_ID ? this.collaboration?.captureDefinitions?.(workspace.id, agentId) : null, projectDirectory, capabilitySnapshot: this.captureCapabilities(transaction, workspace.id, agentId), status: 'running', phase: 'model', modelMessages, displayMessages }).run();
       accept?.(transaction, id);
     });
     await this.publishSnapshotForExecution(workspace.id, id);
@@ -297,10 +299,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const children = this.db.transaction((tx) => {
       tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
       tx.update(chatConversationSessions).set({ state: 'terminating' }).where(eq(chatConversationSessions.id, conversationId)).run();
-      // Adopt legacy bindings as part of the same reservation. Ownership never moves sessions.
-      const bindings = tx.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${conversationId}`)).all();
-      const ids = [...new Set([conversationId, ...bindings.map((row) => row.resource)])];
-      tx.update(agentExecutions).set({ conversationId }).where(and(eq(agentExecutions.workspaceId, workspaceId), inArray(agentExecutions.id, ids))).run();
+      tx.update(scheduledAgentTasks).set({ enabled: false }).where(and(eq(scheduledAgentTasks.workspaceId, workspaceId), eq(scheduledAgentTasks.conversationId, conversationId))).run();
       const rows = tx.select({ id: agentExecutions.id, agentId: agentExecutions.agentId, status: agentExecutions.status }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.conversationId, conversationId))).all();
       // Claim every active execution together. No sibling remains runnable if cleanup fails.
       tx.update(agentExecutions).set({ status: 'cancelled' }).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.conversationId, conversationId), inArray(agentExecutions.status, ['running', 'waiting_for_input']))).run();
@@ -322,45 +321,14 @@ export class AgentExecutionsService implements OnModuleInit {
     const failure = stopped.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
     this.db.transaction((tx) => {
-      tx.update(agentExecutions).set({ pendingQuestion: null, queuedMessages: [], executionAuthorization: null }).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.conversationId, conversationId))).run();
+      tx.update(agentExecutions).set({ pendingQuestion: null, queuedMessages: [] }).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.conversationId, conversationId))).run();
       tx.update(chatConversationSessions).set({ state: 'terminated', terminatedAt: new Date() }).where(eq(chatConversationSessions.id, conversationId)).run();
     }, { behavior: 'immediate' });
     return { conversationId, state: 'terminated' };
   }
 
-  async startNewConversation(request: Request, workspaceSlug: string, executionId: string, questionId: string, accept: ConversationAcceptance): Promise<AgentExecutionView> {
-    assertRuntimeAdmission();
-    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    const id = `aex_${randomUUID()}`;
-    const now = new Date();
-    this.db.transaction((transaction) => {
-      const previous = transaction.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
-      if (previous?.status !== 'waiting_for_input' || previous.pendingQuestion?.id !== questionId || previous.pendingQuestion.action !== 'new_conversation') throw new ConflictException('This new-conversation action is no longer active.');
-      const pending = transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.mcpToolName, 'ask_user'), eq(agentToolCalls.status, 'running'), eq(agentToolCalls.resultAppended, false))).get();
-      if (!pending) throw new ConflictException('This conversation question is no longer active.');
-      transaction.update(agentToolCalls).set({ status: 'completed', resultAppended: true, output: '已开启新对话。', finishedAt: now }).where(eq(agentToolCalls.id, pending.id)).run();
-      transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'completed', pendingQuestion: null, updatedAt: now, modelMessages: appendExecutionMessages(executionId, 'model', [{ role: 'tool', content: [{ type: 'tool-result', toolCallId: pending.toolCallId, toolName: 'ask_user', output: { type: 'text', value: 'The user started a new conversation.' } }] }]) })).where(eq(agentExecutions.id, executionId)).run();
-      assertConversationActive(transaction, workspace.id, executionId);
-      transaction.insert(chatConversationSessions).values({ id, workspaceId: workspace.id }).run();
-      transaction.insert(agentExecutions).values({ id, workspaceId: workspace.id, conversationId: id, agentId: CHAT_AGENT_ID, status: 'completed', phase: 'model', modelMessages: [], displayMessages: [{ id: `msg_${randomUUID()}`, role: 'assistant', content: '已开启新对话。', createdAt: now.toISOString() }] }).run();
-      accept(transaction, id);
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'chat.new_conversation', resource: id, metadata: { previousExecutionId: executionId, questionId } }).run();
-    });
-    await this.publishSnapshotForExecution(workspace.id, executionId);
-    this.activeModelRequests.get(executionId)?.abort(new Error('The user started a new conversation.'));
-    await this.agentRuntime.waitForStop(executionId);
-    await this.publishSnapshotForExecution(workspace.id, id);
-    return this.toView(await this.loadExecution(workspace.id, CHAT_AGENT_ID, id));
-  }
-
-  /** Validates a one-off Workflow Agent model without changing the saved Workflow. */
   async assertPublicAgentModel(publicModelId: string): Promise<void> {
     return this.resources.assertPublicAgentModel(publicModelId);
-  }
-
-  /** Canonicalizes Workflow Agent Skill ids the same way executeWorkflowAgent does. */
-  async resolveWorkflowSkillIds(workspaceId: string, skillIds: readonly string[]): Promise<string[]> {
-    return this.resources.resolveSkillIds(workspaceId, skillIds);
   }
 
   async executeWorkflowAgent(
@@ -379,7 +347,7 @@ export class AgentExecutionsService implements OnModuleInit {
     limits?: { maxToolCalls?: number; maxToolRounds?: number; maxToolResultChars?: number; maxOutputTokens?: number },
     modelParameters?: ModelParameters,
   ): Promise<string> {
-    const selectedSkillIds = await this.resources.resolveSkillIds(workspaceId, requestedSkillIds);
+    const selectedSkillIds = [...new Set(requestedSkillIds)];
     const skillRows = selectedSkillIds.length === 0
       ? []
       : await this.db.select({ id: skills.id, name: skills.name, root: skills.root, instructions: skills.instructions, validation: skills.validation, validationReason: skills.validationReason }).from(skills).where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, selectedSkillIds)));
@@ -416,25 +384,29 @@ export class AgentExecutionsService implements OnModuleInit {
     });
   }
 
+  async listCoders(request: Request, workspaceSlug: string) {
+    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
+    return { items: listChatCoders(this.db, workspace.id) };
+  }
+
+  async transferCoder(request: Request, workspaceSlug: string, id: string, input: TransferChatCoderRequest) {
+    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
+    const receipt = transferChatCoder(this.db, workspace.id, id, input);
+    if (receipt.kind === 'execution') {
+      const task = findChatBackgroundTask(this.db, workspace.id, id);
+      if (task) await this.persistEvent(task.conversationId, { kind: 'background_task', task });
+    }
+    for (const conversationId of new Set([receipt.previousConversationId, receipt.conversationId])) {
+      if (conversationId) await this.publishSnapshotForExecution(workspace.id, conversationId);
+    }
+    return receipt;
+  }
+
   async get(request: Request, workspaceSlug: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     return this.toView(await this.loadExecutionView(workspace.id, agentId, executionId));
   }
 
-  async recordsOverview(request: Request, executionId: string): Promise<AgentExecutionView> {
-    const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const [row] = await this.db.select({ id: agentExecutions.id, agentId: agentExecutions.agentId,
-      status: agentExecutions.status, phase: agentExecutions.phase, errorCode: agentExecutions.errorCode,
-      error: agentExecutions.error, usage: agentExecutions.usage, createdAt: agentExecutions.createdAt, updatedAt: agentExecutions.updatedAt,
-      firstMessage: sql<string | null>`case when ${agentExecutions.displayMessages} <> '[]' then json_extract(${agentExecutions.displayMessages}, '$[0]') else (select value from stored_json_items where owner_id = ${agentExecutions.id} and kind = 'display' order by position limit 1) end`,
-    }).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
-    if (!row) throw new NotFoundException('Chat conversation not found.');
-    const conversationStatus = chatConversationStatus(row.status, (await activeChatBackgroundExecutionIds(this.db, workspace.id, [row.id])).has(row.id));
-    return { id: row.id, agentId: row.agentId, status: row.status, conversationStatus, phase: row.phase,
-      errorCode: row.errorCode, error: row.error, usage: executionUsageView(row.usage) ?? undefined,
-      messages: row.firstMessage ? [JSON.parse(row.firstMessage)] : [], toolCalls: [], plan: [], pendingQuestion: null,
-      executionAuthorization: null, contextDropped: 0, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
-  }
 
   async readHistoryArchive(request: Request, workspaceSlug: string, agentId: string, executionId: string, resultRef: string, offset = 0, maxChars = 12000) {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
@@ -470,12 +442,21 @@ export class AgentExecutionsService implements OnModuleInit {
     return this.collaboration.controlInstance(workspace.id, executionId, runId, action);
   }
 
-  async events(request: Request, workspaceSlug: string, agentId: string, executionId: string, afterSequence = 0): Promise<AgentExecutionEvent[]> {
+  async events(request: Request, workspaceSlug: string, agentId: string, executionId: string, afterSequence = 0, pageSize?: number): Promise<AgentExecutionEvent[]> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    await this.loadExecution(workspace.id, agentId, executionId);
-    const rows = await this.db.select().from(agentExecutionEvents)
-      .where(and(eq(agentExecutionEvents.executionId, executionId), gt(agentExecutionEvents.sequence, afterSequence)))
+    const owner = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+      .where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.agentId, agentId), eq(agentExecutions.workspaceId, workspace.id))).get();
+    if (!owner) throw new NotFoundException('Agent execution not found');
+    // Fresh SSE observers can start at the canonical snapshot, without loading older turns.
+    const latestSnapshot = pageSize && afterSequence === 0
+      ? this.db.select({ sequence: agentExecutionEvents.sequence }).from(agentExecutionEvents)
+        .where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, 'snapshot')))
+        .orderBy(desc(agentExecutionEvents.sequence)).get()
+      : undefined;
+    const query = this.db.select().from(agentExecutionEvents)
+      .where(and(eq(agentExecutionEvents.executionId, executionId), gt(agentExecutionEvents.sequence, latestSnapshot ? latestSnapshot.sequence - 1 : afterSequence)))
       .orderBy(asc(agentExecutionEvents.sequence));
+    const rows = await (pageSize ? query.limit(pageSize) : query);
     return rows.map(toExecutionEvent);
   }
 
@@ -500,6 +481,8 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   continue(request: Request, workspaceSlug: string, agentId: string, executionId: string, input: ContinueAgentExecutionRequest, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
+    const cancellation = this.pendingChatCancellations.get(executionId);
+    if (agentId === CHAT_AGENT_ID && cancellation) return cancellation.then(() => this.continue(request, workspaceSlug, agentId, executionId, input, accept));
     // Serialize replacement messages through interruption, persistence and scheduling. The next
     // message may interrupt the newly started turn, but never races its predecessor's cleanup.
     const controller = new AbortController();
@@ -518,7 +501,6 @@ export class AgentExecutionsService implements OnModuleInit {
 
   private async continueTurn(request: Request, workspaceSlug: string, agentId: string, executionId: string, input: ContinueAgentExecutionRequest, signal: AbortSignal, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
     signal.throwIfAborted();
-    this.requireActiveAgent(agentId);
     assertRuntimeAdmission();
     if (input?.mode !== undefined) return this.queueMessage(request, workspaceSlug, agentId, executionId, input);
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
@@ -539,33 +521,32 @@ export class AgentExecutionsService implements OnModuleInit {
     const unresolvedToolCall = (await this.db.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).limit(1))[0];
     if (unresolvedToolCall) throw new ConflictException('请先重试本轮对话，处理尚未结束的工具调用；外部效果不会自动重跑。');
     const previousView = await this.toView(execution);
-    const priorCalls = agentId !== CHAT_AGENT_ID && execution.capabilitySnapshot?.agent.runtime?.kind !== 'codex' && execution.capabilitySnapshot?.agent.runtime?.kind !== 'claude'
+    const priorCalls = agentId !== CHAT_AGENT_ID && (execution.capabilitySnapshot?.agent.runtime?.kind ?? 'native') === 'native'
       ? this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all() : [];
     const history = normalizeAgentModelMessages(execution.modelMessages);
-    const cleanedHistory = JSON.stringify(history) !== JSON.stringify(execution.modelMessages);
-    const historyRef = cleanedHistory ? `acr_${randomUUID()}` : null;
+    const modelSelection = agentId === CHAT_AGENT_ID ? undefined : currentAgentModelSelection(this.db, workspace.id, agentId);
+    const messageId = `msg_${randomUUID()}`;
     signal.throwIfAborted();
     let accepted = false;
     this.db.transaction((transaction) => {
       assertConversationActive(transaction, workspace.id, executionId);
-      const chatSnapshot = agentId === CHAT_AGENT_ID ? this.captureCapabilities(transaction, workspace.id, agentId)! : undefined;
+      const snapshot = agentId === CHAT_AGENT_ID
+        ? this.captureCapabilities(transaction, workspace.id, agentId)
+        : execution.capabilitySnapshot ?? this.captureCapabilities(transaction, workspace.id, agentId);
       const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
-        capabilitySnapshot: chatSnapshot
-          ? chatSnapshot
-          : execution.capabilitySnapshot
-            ? execution.capabilitySnapshot : this.captureCapabilities(transaction, workspace.id, agentId),
-        executionAuthorization: null,
+        capabilitySnapshot: snapshot && modelSelection ? { ...snapshot, modelSelection } : snapshot,
         status: 'running',
         phase: 'model',
         errorCode: null,
-        modelMessages: [...history, ...(historyRef ? [{ role: 'user' as const, content: `Legacy recovery evidence was deduplicated. Complete original history is stored as resultRef ${historyRef}; use read_result only when needed. Do not replay uncertain external effects.` }] : []), { role: 'user', content }],
-        displayMessages: appendExecutionMessages(executionId, 'display', [{ id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }]),
+        turnUserMessageId: messageId,
+        modelMessages: [...history, { role: 'user', content, ...(agentId === CHAT_AGENT_ID ? { displayMessageId: messageId } : {}) }],
+        displayMessages: appendExecutionMessages(executionId, 'display', [{ id: messageId, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }]),
         error: null,
         updatedAt: new Date(),
       })).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'completed'), eq(agentExecutions.status, 'cancelled'), eq(agentExecutions.status, 'failed')))).run();
       accepted = updated.changes > 0;
       if (accepted) {
-        if (historyRef) transaction.insert(agentCapabilityResults).values({ id: historyRef, executionId, value: { kind: 'conversation-history', messages: execution.modelMessages } }).run();
+        if (agentId !== CHAT_AGENT_ID) transaction.delete(chatTaskProgress).where(eq(chatTaskProgress.executionId, executionId)).run();
         for (const call of priorCalls.filter((call) => call.status === 'running')) {
           const failure = platformFailure('execution', 'PLATFORM_EXECUTION_INTERRUPTED', 'unknown');
           const platform = isProtectedPlatformSkillId(workspace.id, call.skillId);
@@ -607,7 +588,6 @@ export class AgentExecutionsService implements OnModuleInit {
 
   private async rewindTurn(request: Request, workspaceSlug: string, agentId: string, executionId: string, input: { messageId: string; message?: string }, signal: AbortSignal): Promise<AgentExecutionView> {
     signal.throwIfAborted();
-    this.requireActiveAgent(agentId);
     assertRuntimeAdmission();
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     assertConversationActive(this.db, workspace.id, executionId);
@@ -623,7 +603,6 @@ export class AgentExecutionsService implements OnModuleInit {
     if (!['completed', 'failed', 'cancelled'].includes(execution.status)) throw new ConflictException(execution.status === 'waiting_for_input' ? 'Answer the pending question before editing an earlier message.' : 'This conversation is already running.');
     const unresolvedToolCall = (await this.db.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).limit(1))[0];
     if (unresolvedToolCall) throw new ConflictException('请先重试本轮对话，处理尚未结束的工具调用；外部效果不会自动重跑。');
-    if (this.projectTasks.activeForExecution(executionId).length) throw new ConflictException('This conversation has a project task still in progress; wait for it to settle before editing an earlier message.');
 
     const displayIndex = execution.displayMessages.findIndex((message) => message.id === input.messageId);
     if (displayIndex < 0) throw new NotFoundException('This message is no longer part of the conversation.');
@@ -638,20 +617,16 @@ export class AgentExecutionsService implements OnModuleInit {
     const content = editing ? normalizeUserMessage(input.message) : userMessage.content;
 
     const history = normalizeAgentModelMessages(execution.modelMessages);
-    const cleanedHistory = JSON.stringify(history) !== JSON.stringify(execution.modelMessages);
-    // The matching point in model history is the nth user message counting from the start,
-    // where n is this user display message's position among display-level user messages.
-    // Synthetic user model messages (recovery notes, queued-message replays) do not create
-    // their own display message, so they stay attached to the display user message before them
-    // and are discarded together with it.
-    const userOrdinal = execution.displayMessages.slice(0, userDisplayIndex).filter((message) => message.role === 'user').length;
-    let seen = 0;
-    let modelCut = -1;
-    for (const [index, message] of history.entries()) {
-      if (message.role !== 'user') continue;
-      if (seen === userOrdinal) { modelCut = index; break; }
-      seen += 1;
-    }
+    const cancelled = this.db.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(
+      eq(auditLogs.workspaceId, workspace.id), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent_execution.cancelled'),
+    )).all();
+    const excludedUserIds = new Set(cancelled.flatMap(({ metadata }) => Array.isArray(metadata?.discardedUserMessageIds) ? metadata.discardedUserMessageIds : []));
+    // Editing a cancelled message inserts it where it originally appeared, before the next
+    // retained user message. Later removed messages have no model-history position of their own.
+    const anchor = excludedUserIds.has(userMessage.id)
+      ? execution.displayMessages.slice(userDisplayIndex + 1).find((message) => message.role === 'user' && !excludedUserIds.has(message.id))
+      : userMessage;
+    const modelCut = anchor ? chatModelUserIndex(history, anchor.id) : history.length;
     if (modelCut < 0) throw new ConflictException('This message could not be matched to the conversation\'s model history; retry after the conversation state refreshes.');
     const retainedModelMessages = history.slice(0, modelCut);
     const retainedDisplayMessages = execution.displayMessages.slice(0, userDisplayIndex);
@@ -659,25 +634,24 @@ export class AgentExecutionsService implements OnModuleInit {
     const discardedCallIds = discardedToolCallIds.size ? this.db.select({ id: agentToolCalls.id }).from(agentToolCalls)
       .where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.toolCallId, [...discardedToolCallIds]))).all() : [];
 
-    const historyRef = cleanedHistory ? `acr_${randomUUID()}` : null;
     const archiveRef = `acr_${randomUUID()}`;
+    const messageId = `msg_${randomUUID()}`;
     let accepted = false;
     this.db.transaction((transaction) => {
       const chatSnapshot = this.captureCapabilities(transaction, workspace.id, agentId)!;
       const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
         capabilitySnapshot: chatSnapshot,
-        executionAuthorization: null,
         status: 'running',
         phase: 'model',
         errorCode: null,
-        modelMessages: [...retainedModelMessages, ...(historyRef ? [{ role: 'user' as const, content: `Legacy recovery evidence was deduplicated. Complete original history is stored as resultRef ${historyRef}; use read_result only when needed. Do not replay uncertain external effects.` }] : []), { role: 'user' as const, content }],
-        displayMessages: [...retainedDisplayMessages, { id: `msg_${randomUUID()}`, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }],
+        turnUserMessageId: messageId,
+        modelMessages: [...retainedModelMessages, { role: 'user' as const, content, displayMessageId: messageId }],
+        displayMessages: [...retainedDisplayMessages, { id: messageId, role: 'user', content: agentTaskDisplayText(content), createdAt: new Date().toISOString() }],
         error: null,
         updatedAt: new Date(),
       })).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'completed'), eq(agentExecutions.status, 'cancelled'), eq(agentExecutions.status, 'failed')))).run();
       accepted = updated.changes > 0;
       if (!accepted) return;
-      if (historyRef) transaction.insert(agentCapabilityResults).values({ id: historyRef, executionId, value: { kind: 'conversation-history', messages: execution.modelMessages } }).run();
       // Discarded tool calls remain in the database as inert evidence (under their original
       // archive reference) rather than being deleted: their external effects, if any, already
       // happened and must stay inspectable.
@@ -702,6 +676,8 @@ export class AgentExecutionsService implements OnModuleInit {
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.agentId, agentId), eq(agentExecutions.workspaceId, workspace.id))).get();
       if (!execution) throw new NotFoundException('Agent execution not found');
       if (agentId !== CHAT_AGENT_ID) throw new BadRequestException('Message queues are available for native Chat only.');
+      const channel = request.headers?.['x-chat-channel'];
+      chatChannelManager.assertInput(tx, workspace.id, executionId, typeof channel === 'string' ? channel.trim() || 'web' : 'web');
       const duplicate = execution.queuedMessages.find((entry) => entry.id === id);
       if (duplicate) {
         if (duplicate.message !== message || duplicate.mode !== input.mode) throw new ConflictException('This messageId belongs to a different message.');
@@ -714,7 +690,8 @@ export class AgentExecutionsService implements OnModuleInit {
       }
       if (!['running', 'completed'].includes(execution.status)) throw new ConflictException('Answer the pending question or explicitly resume this conversation before queuing messages.');
       if (execution.status === 'completed' && tx.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).get()) throw new ConflictException('Resolve the unfinished tool calls before queuing another message.');
-      tx.update(agentExecutions).set({ queuedMessages: [...execution.queuedMessages, { id, message, mode: input.mode!, createdAt: new Date().toISOString() }], updatedAt: new Date() }).where(eq(agentExecutions.id, executionId)).run();
+      const entry = { id, message, mode: input.mode!, createdAt: new Date().toISOString(), ...(isLocalChatRequest(request) ? { localChatClient: true as const } : {}) };
+      tx.update(agentExecutions).set({ queuedMessages: [...execution.queuedMessages, entry], updatedAt: new Date() }).where(eq(agentExecutions.id, executionId)).run();
     });
     await this.publishSnapshotForExecution(workspace.id, executionId);
     const execution = await this.loadExecution(workspace.id, agentId, executionId);
@@ -739,53 +716,39 @@ export class AgentExecutionsService implements OnModuleInit {
     return this.db.transaction((tx) => {
       const execution = tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).get();
       if (!execution || execution.agentId !== CHAT_AGENT_ID || !['running', 'completed'].includes(execution.status)) return false;
+      if (!execution.queuedMessages.length) return false;
       if (conversationState(tx, workspaceId, executionId) !== 'active') return false;
       if (tx.select({ id: agentToolCalls.id }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).get()) return false;
       const next = execution.queuedMessages.find((entry) => entry.mode === 'steering')
-        ?? (execution.status === 'completed' ? execution.queuedMessages.find((entry) => entry.mode === 'follow_up') : undefined);
+        ?? (execution.status === 'completed' ? execution.queuedMessages[0] : undefined);
       if (!next) return false;
+      if (next.taskNotice?.questionId) {
+        const task = tx.select({ pending: agentExecutions.pendingQuestion }).from(agentExecutions)
+          .where(and(eq(agentExecutions.id, next.taskNotice.taskId), eq(agentExecutions.workspaceId, workspaceId),
+            eq(agentExecutions.conversationId, executionId), eq(agentExecutions.status, 'waiting_for_input'))).get();
+        if (task?.pending?.id !== next.taskNotice.questionId) {
+          tx.update(agentExecutions).set({ queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id) }).where(eq(agentExecutions.id, executionId)).run();
+          return true;
+        }
+      }
+      if (next.directResult) {
+        deliverChatTaskResult(tx, workspaceId, executionId, execution.displayMessages, next.id, next.message, next.directResult);
+        tx.update(agentExecutions).set({ queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id) }).where(eq(agentExecutions.id, executionId)).run();
+        return true;
+      }
       tx.update(agentExecutions).set(executionUpdates(executionId, {
         queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id),
-        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message }],
-        displayMessages: [...execution.displayMessages, { id: next.id, role: 'user', content: agentTaskDisplayText(next.message), createdAt: new Date().toISOString() }],
-        status: 'running', phase: 'model', executionAuthorization: null, updatedAt: new Date(),
+        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message, displayMessageId: next.id, ...(next.mode === 'steering' && execution.status === 'running' ? { steering: true as const } : {}), localChatClient: next.localChatClient === true }],
+        ...(next.taskNotice ? {} : { displayMessages: appendExecutionMessages(executionId, 'display', [{ id: next.id, role: 'user', content: agentTaskDisplayText(next.message), createdAt: new Date().toISOString() }]) }),
+        // Steering joins the running turn; a follow-up after completion starts a new one.
+        ...(execution.status === 'running' ? {} : { turnUserMessageId: next.id }),
+        status: 'running', phase: 'model', updatedAt: new Date(),
       })).where(eq(agentExecutions.id, executionId)).run();
       return true;
     });
   }
 
-  async answerProjectTask(request: Request, workspaceSlug: string, taskId: string, input: AnswerAgentQuestionRequest): Promise<ChatProjectTaskView> {
-    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    assertConversationActive(this.db, workspace.id, this.projectTasks.view(taskId, workspace.id).executionId);
-    const task = await this.projectTasks.answer(workspace.id, taskId, input, () => undefined);
-    // The answered task resumes in the background; its next settlement reports again.
-    this.startProjectTaskBackground(workspace.id, task.executionId, task.id);
-    await this.publishSnapshotForExecution(workspace.id, task.executionId);
-    return this.projectTasks.view(task.id, workspace.id);
-  }
-
-  async cancelProjectTask(request: Request, workspaceSlug: string, taskId: string): Promise<ChatProjectTaskView> {
-    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    this.projectTasks.view(taskId, workspace.id);
-    const task = await this.projectTasks.cancel(taskId);
-    await this.publishSnapshotForExecution(workspace.id, task.executionId);
-    return this.projectTasks.view(task.id, workspace.id);
-  }
-
-  // Submits a mid-run correction without cancelling the task; see ChatProjectTasksService.steer
-  // for delivery vs. queue semantics. The owning conversation's snapshot refreshes either way so
-  // the task card reflects the queued (or delivered) instruction immediately.
-  async steerProjectTask(request: Request, workspaceSlug: string, taskId: string, text: string): Promise<ChatProjectTaskView> {
-    const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    const view = this.projectTasks.view(taskId, workspace.id);
-    assertConversationActive(this.db, workspace.id, view.executionId);
-    const updated = await this.projectTasks.steer(workspace.id, taskId, text);
-    await this.publishSnapshotForExecution(workspace.id, view.executionId);
-    return updated;
-  }
-
   async retry(request: Request, workspaceSlug: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
-    this.requireActiveAgent(agentId);
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     assertConversationActive(this.db, workspace.id, executionId);
     this.requireTopLevelAgent(workspace.id, agentId);
@@ -794,21 +757,6 @@ export class AgentExecutionsService implements OnModuleInit {
     if (execution.status !== 'failed') throw new ConflictException('Only a failed Agent execution can be retried.');
     if (agentId !== CHAT_AGENT_ID && execution.capabilitySnapshot?.agent.runtime && execution.capabilitySnapshot.agent.runtime.kind !== 'native') throw new ConflictException('Engine-backed work cannot be replayed. Send a new message to continue the saved session after inspecting prior effects.');
     const unresolvedCalls = await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false)));
-    const projectTaskCall = agentId === CHAT_AGENT_ID ? unresolvedCalls.find((call) => call.toolName === 'builtin' && call.mcpToolName === 'project_task') : undefined;
-    if (projectTaskCall) {
-      this.db.transaction((transaction) => {
-        const updated = transaction.update(agentExecutions).set({ status: 'running', phase: 'skill', error: null, errorCode: null, updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'failed'))).run();
-        if (updated.changes === 0) throw new ConflictException('This project task is no longer ready to retry.');
-        transaction.update(agentToolCalls).set({ status: 'running', finishedAt: null }).where(eq(agentToolCalls.id, projectTaskCall.id)).run();
-      });
-      void this.executeProjectTaskTool(request, workspaceSlug, workspace.id, executionId, projectTaskCall).catch((error) => this.failBackgroundExecution(workspace.id, executionId, error));
-      await this.publishSnapshotForExecution(workspace.id, executionId);
-      return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
-    }
-
-    const shellCall = agentId === CHAT_AGENT_ID ? unresolvedCalls.find((call) => call.toolName === 'builtin' && call.mcpToolName === 'bash' && call.shell) : undefined;
-    if (shellCall) return this.retryShell(request, workspaceSlug, workspace.id, executionId, shellCall);
-
     let accepted = false;
     const retryResults = unresolvedCalls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call, execution.modelMessages), output: toolCallOutput(call.status === 'running' ? { ...call, status: 'failed', output: JSON.stringify({ failure: platformFailure('execution', 'PLATFORM_EXECUTION_INTERRUPTED', 'unknown') }) } : call, workspace.id) }));
     const retryMessages = insertAgentToolResults(execution.modelMessages, retryResults);
@@ -831,30 +779,29 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   async answer(request: Request, workspaceSlug: string, agentId: string, executionId: string, input: AnswerAgentQuestionRequest, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
-    this.requireActiveAgent(agentId);
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
     assertConversationActive(this.db, workspace.id, executionId);
     const execution = await this.loadExecution(workspace.id, agentId, executionId);
-    if (execution.status !== 'waiting_for_input' || !execution.pendingQuestion || execution.pendingQuestion.id !== input?.questionId) throw new ConflictException('This Agent execution is not waiting for that question.');
-    const answer = normalizeUserMessage(input?.answer);
-    if (execution.pendingQuestion.ownerExecutionId && execution.pendingQuestion.ownerExecutionId !== executionId) {
-      const ownerId = execution.pendingQuestion.ownerExecutionId;
-      const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.id, ownerId))).get();
+    if (agentId === CHAT_AGENT_ID && execution.pendingQuestion?.id !== input?.questionId) {
+      const background = backgroundChatQuestions(this.db, workspace.id, [executionId], true).find(({ question }) => question.id === input?.questionId);
+      if (!background) throw new ConflictException('This question is no longer pending for this conversation.');
+      const ownerId = background.executionId;
+      const owner = this.db.select({ agentId: agentExecutions.agentId }).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.id, ownerId))).get();
       if (!owner) throw new ConflictException('The question owner is unavailable.');
       await this.answer(request, workspaceSlug, owner.agentId, ownerId, input, (tx) => {
         assertConversationActive(tx, workspace.id, executionId);
-        const question = tx.select({ pendingQuestion: agentExecutions.pendingQuestion }).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get()?.pendingQuestion;
-        if (question?.id !== input.questionId || question.ownerExecutionId !== ownerId) throw new ConflictException('This question is no longer pending.');
-        const bound = tx.select().from(auditLogs).where(eq(auditLogs.id, `question:${executionId}:${input.questionId}`)).get();
-        tx.update(agentExecutions).set(executionUpdates(executionId, { status: (bound?.metadata.previousStatus as typeof execution.status) ?? 'completed', pendingQuestion: null, displayMessages: appendExecutionMessages(executionId, 'display', [{ id: `msg_${randomUUID()}`, role: 'user', content: answer, createdAt: new Date().toISOString() }]), updatedAt: new Date() })).where(eq(agentExecutions.id, executionId)).run();
-        accept?.(tx, executionId);
+        const current = tx.select({ conversationId: agentExecutions.conversationId }).from(agentExecutions).where(eq(agentExecutions.id, ownerId)).get();
+        if (current?.conversationId !== executionId) throw new ConflictException('The question owner changed conversations.');
+        accept?.(tx, executionId, undefined, true);
       });
-      await this.publishSnapshotForExecution(workspace.id, executionId);
       return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
     }
+    if (execution.status !== 'waiting_for_input' || !execution.pendingQuestion || execution.pendingQuestion.id !== input?.questionId) throw new ConflictException('This Agent execution is not waiting for that question.');
+    const answer = normalizeUserMessage(input?.answer);
     if (execution.pendingQuestion.chatMessageExecutionId) {
-      this.chatMessages.answer(workspace.id, executionId, input.questionId, answer, accept ? (tx) => accept(tx, executionId) : undefined);
-      await this.publishSnapshotForExecution(workspace.id, executionId);
+      this.chatMessages.answer(workspace.id, executionId, input.questionId, answer, (tx) => accept?.(tx, executionId));
+      await this.publishSnapshotForExecution(workspace.id, execution.pendingQuestion.chatMessageExecutionId);
       return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
     }
     if (execution.pendingQuestion.runtimeInteractionId) {
@@ -866,47 +813,17 @@ export class AgentExecutionsService implements OnModuleInit {
       await this.publishSnapshotForExecution(workspace.id, executionId);
       return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
     }
-    if (execution.pendingQuestion.projectTaskId) {
-      const taskId = execution.pendingQuestion.projectTaskId;
-      await this.projectTasks.answer(workspace.id, taskId, input, (transaction) => {
-        const updated = transaction.update(agentExecutions).set({ status: 'running', phase: 'skill', pendingQuestion: null, updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'waiting_for_input'))).run();
-        if (updated.changes === 0) throw new ConflictException('This project task question has already been answered.');
-        accept?.(transaction, executionId);
-      });
-      const [call] = await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.id, taskId), eq(agentToolCalls.executionId, executionId))).limit(1);
-      if (!call) throw new ConflictException('The project task is no longer bound to this turn.');
-      void this.executeProjectTaskTool(request, workspaceSlug, workspace.id, executionId, call).catch((error) => this.failBackgroundExecution(workspace.id, executionId, error));
-      await this.publishSnapshotForExecution(workspace.id, executionId);
-      return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
-    }
-    if (execution.pendingQuestion.shellCallId) return this.answerShell(request, workspaceSlug, workspace.id, executionId, input, accept);
-    if (input.recoveryDecision) throw new BadRequestException('Only an operation recovery question accepts a recovery decision.');
-
-    const pendingCall = (await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.status, 'running'), eq(agentToolCalls.resultAppended, false))).limit(1))[0];
-    if (!pendingCall) throw new ConflictException('The clarification request is no longer active.');
-    const now = new Date();
-    const approval = execution.pendingQuestion.action === 'confirm_execution' ? execution.executionAuthorization : null;
-    if (execution.pendingQuestion.action === 'confirm_execution' && (!approval || approval.questionId !== input.questionId || approval.status !== 'pending')) throw new ConflictException('This proposal is no longer awaiting confirmation.');
-    const approved = ['确认执行', '确认', '同意', '同意执行', '执行', '好的', '可以', '可以执行', '继续', 'yes', 'ok', 'confirm', 'approve'].includes(answer.trim().toLowerCase());
-    const executionAuthorization = approval ? { ...approval, status: approved ? 'approved' as const : 'declined' as const, approvedAt: approved ? now.toISOString() : null } : execution.executionAuthorization;
-    let accepted = false;
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set({ status: 'running', phase: 'model', pendingQuestion: null, executionAuthorization, updatedAt: now }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'waiting_for_input'), sql`json_extract(${agentExecutions.pendingQuestion}, '$.id') = ${input.questionId}`)).run();
-      if (updated.changes === 0) return;
-      accepted = true;
-      accept?.(transaction, executionId);
-      transaction.update(agentToolCalls).set({ status: 'completed', output: answer, resultAppended: false, finishedAt: now }).where(and(eq(agentToolCalls.id, pendingCall.id), eq(agentToolCalls.status, 'running'))).run();
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.question_answered', resource: executionId, metadata: { executionId, agentId, questionId: input.questionId, ...(approval ? { authorizationId: approval.id, decision: executionAuthorization!.status } : {}) } }).run();
-    });
-    if (!accepted) throw new ConflictException('This Agent question is no longer active.');
-    await this.publishSnapshotForExecution(workspace.id, executionId);
-    void this.resumeAfterToolCalls(request, workspaceSlug, workspace.id, agentId, executionId)
-      .catch((error) => this.failBackgroundExecution(workspace.id, executionId, error));
-    return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
+    throw new ConflictException('This Agent question can no longer be answered.');
   }
 
   cancel(request: Request, workspaceSlug: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
-    return this.cancelTurn(request, workspaceSlug, agentId, executionId);
+    if (agentId !== CHAT_AGENT_ID) return this.cancelTurn(request, workspaceSlug, agentId, executionId);
+    const pending = this.pendingChatCancellations.get(executionId);
+    if (pending) return pending.then(() => this.get(request, workspaceSlug, agentId, executionId));
+    const cancellation = this.cancelTurn(request, workspaceSlug, agentId, executionId)
+      .finally(() => this.pendingChatCancellations.delete(executionId));
+    this.pendingChatCancellations.set(executionId, cancellation);
+    return cancellation;
   }
 
   private async cancelTurn(request: Request, workspaceSlug: string, agentId: string, executionId: string, interrupt = false, terminating = false): Promise<AgentExecutionView> {
@@ -916,80 +833,67 @@ export class AgentExecutionsService implements OnModuleInit {
     await this.db.update(agentExecutions).set({ queuedMessages: [] }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id)));
     // A later explicit stop takes precedence over directions still waiting for native cleanup.
     if (!interrupt) for (const pending of this.pendingContinuations.get(executionId) ?? []) pending.abort(new ConflictException('The pending direction was cancelled by the user.'));
-    // Background project tasks outlive their turn, so Cancel covers them even after the turn settled.
-    const activeTasks = !interrupt && agentId === CHAT_AGENT_ID ? this.projectTasks.activeForExecution(executionId) : [];
     if (!terminating && execution.status !== 'running' && execution.status !== 'waiting_for_input') {
-      for (const task of activeTasks) await this.projectTasks.cancel(task.id);
-      if (activeTasks.length > 0) await this.publishSnapshotForExecution(workspace.id, executionId);
       if (execution.status === 'cancelled') await this.scheduledExecutions.get(executionId);
       return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
     }
-    if (!terminating && agentId === CHAT_AGENT_ID && (execution.pendingQuestion?.ownerExecutionId || (execution.pendingQuestion?.chatMessageExecutionId && execution.pendingQuestion.chatMessageExecutionId !== executionId))) throw new ConflictException('Cancel the question owner or terminate the whole conversation.');
-    if (!terminating && agentId === CHAT_AGENT_ID && execution.pendingQuestion?.shellCallId && execution.pendingQuestion.recovery) return this.toView(execution);
 
-    for (const task of activeTasks) await this.projectTasks.cancel(task.id);
-
-    const calls = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId));
-    const runningCalls = calls.filter((call) => call.status === 'running' && (!interrupt || !call.resultAppended));
-    for (const call of runningCalls.filter((item) => item.mcpToolName === 'project_task')) {
-      if (!this.projectTasks.list(executionId).some((task) => task.id === call.id)) continue;
-      const task = await this.projectTasks.cancel(call.id);
-      if (!terminating && task.status === 'waiting_for_recovery') {
-        await this.db.update(agentExecutions).set({ status: 'waiting_for_input', phase: 'recovery', pendingQuestion: task.pendingQuestion, updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'running'), eq(agentExecutions.status, 'waiting_for_input'))));
-        await this.publishSnapshotForExecution(workspace.id, executionId);
-        return this.toView(await this.loadExecution(workspace.id, agentId, executionId));
-      }
-    }
-
-    const toolResults = calls.filter((call) => !call.resultAppended).map((call) => ({
-      type: 'tool-result' as const,
-      toolCallId: call.toolCallId,
-      toolName: modelToolName(call, execution.modelMessages),
-      output: { type: 'error-text' as const, value: call.status !== 'running' && call.output ? call.output : call.shell ? 'The Shell command was cancelled by the user. Inspect the linked Command evidence before repeating any effect.' : 'The tool execution was cancelled by the user.' },
-    }));
 
     const cancelledAt = new Date();
     let cancelled = false;
+    let runningCalls: (typeof agentToolCalls.$inferSelect)[] = [];
 
     this.db.transaction((transaction) => {
       const current = transaction.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, executionId)).get()!;
-      const knownCalls = new Set(current.modelMessages.flatMap((message) => message.role === 'assistant' ? message.content.flatMap((part) => part.type === 'tool-call' ? [part.toolCallId] : []) : []));
-      const knownResults = new Set(current.modelMessages.flatMap((message) => message.role === 'tool' ? message.content.map((part) => part.toolCallId) : []));
-      const modelMessages = insertAgentToolResults(current.modelMessages, toolResults.filter((result) => knownCalls.has(result.toolCallId) && !knownResults.has(result.toolCallId)));
-      const result = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'cancelled', queuedMessages: [], modelMessages, pendingQuestion: null, executionAuthorization: null, error: null, errorCode: null, updatedAt: cancelledAt })).where(and(eq(agentExecutions.id, executionId), terminating ? undefined : or(eq(agentExecutions.status, 'running'), eq(agentExecutions.status, 'waiting_for_input')))).run();
+      if (!terminating && current.status !== 'running' && current.status !== 'waiting_for_input') return;
+      // Read tool calls in the same transaction as the status change so a call that just
+      // reached persistence cannot leave an unresolved result on the cancelled turn.
+      const calls = transaction.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, executionId)).all();
+      runningCalls = calls.filter((call) => call.status === 'running' && (!interrupt || !call.resultAppended));
+      const discardTurn = agentId === CHAT_AGENT_ID && !interrupt && !terminating;
+      const turnStart = discardTurn ? current.turnUserMessageId : null;
+      const users = turnStart ? current.displayMessages.filter((message) => message.role === 'user') : [];
+      const displayStart = users.findIndex((message) => message.id === turnStart);
+      const turnUsers = displayStart < 0 ? [] : users.slice(displayStart);
+      const modelCut = turnStart ? chatModelUserIndex(current.modelMessages, turnStart) : -1;
+      const modelMessages = modelCut >= 0 ? current.modelMessages.slice(0, modelCut)
+        : appendCancelledToolResults(current.modelMessages, calls, workspace.id);
+      const result = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: 'cancelled', queuedMessages: [], modelMessages, pendingQuestion: null, error: null, errorCode: null, updatedAt: cancelledAt })).where(and(eq(agentExecutions.id, executionId), terminating ? undefined : or(eq(agentExecutions.status, 'running'), eq(agentExecutions.status, 'waiting_for_input')))).run();
       if (result.changes === 0) return;
       cancelled = true;
-      this.chatMessages.retireQuestion(workspace.id, executionId);
+      // Continuing/rewinding uses cancellation only to stop the previous model turn.
+      // Retire its ordinary outbox windows in this same transaction: polling during
+      // cleanup must not announce a user cancellation or freeze it for later delivery.
+      // Agent messages and independent notices still own their delivery receipts.
+      if (interrupt && agentId === CHAT_AGENT_ID) {
+        const windows = transaction.select().from(chatSubmissions).where(and(eq(chatSubmissions.workspaceId, workspace.id), eq(chatSubmissions.executionId, executionId), eq(chatSubmissions.settled, false))).all();
+        for (const window of windows) {
+          const reference = window.reference;
+          if (reference?.kind !== 'conversation' || reference.completionStatus || reference.agentMessageId || reference.taskProgress || reference.authorizationNotice) continue;
+          transaction.update(chatSubmissions).set({ settled: true, updatedAt: cancelledAt,
+            reference: { ...reference, untilMessageId: current.displayMessages.at(-1)?.id ?? null, completionStatus: 'cancelled', completionError: null },
+          }).where(eq(chatSubmissions.id, window.id)).run();
+        }
+      }
       for (const call of calls.filter((item) => !item.resultAppended)) {
         transaction.update(agentToolCalls).set({ resultAppended: true }).where(eq(agentToolCalls.id, call.id)).run();
       }
       for (const call of runningCalls) {
         const failure = isProtectedPlatformSkillId(workspace.id, call.skillId) ? platformFailure('execution', 'PLATFORM_CANCELLED', 'unknown') : null;
-        transaction.update(agentToolCalls).set({ status: 'cancelled', output: call.output || (failure ? JSON.stringify({ failure }) : call.shell ? 'Shell execution cancelled.' : 'Tool execution cancelled.'), resultAppended: true, finishedAt: cancelledAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
+        transaction.update(agentToolCalls).set({ status: 'cancelled', output: call.output || (failure ? JSON.stringify({ failure }) : 'Tool execution cancelled.'), resultAppended: true, finishedAt: cancelledAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
         if (failure) transaction.insert(auditLogs).values(platformFailureAudit(call, failure)).onConflictDoNothing().run();
       }
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.cancelled', resource: executionId, metadata: { agentId, commandExecutionIds: runningCalls.flatMap((call) => call.commandExecutionId ? [call.commandExecutionId] : []) } }).run();
+      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.cancelled', resource: executionId, metadata: { agentId, interrupt, ...(modelCut >= 0 ? { discardedUserMessageIds: turnUsers.map((message) => message.id) } : {}), commandExecutionIds: runningCalls.flatMap((call) => call.commandExecutionId ? [call.commandExecutionId] : []) } }).run();
     });
 
     if (cancelled) {
       this.activeNativeBatches.get(executionId)?.abort();
       this.activeModelRequests.get(executionId)?.abort();
-      for (const call of runningCalls) this.activeHostCommands.get(call.id)?.abort();
       for (const call of runningCalls) this.activeMcpRequests.get(call.id)?.abort();
       await Promise.all(runningCalls.flatMap((call) => call.commandExecutionId
         ? [this.skillScripts.cancel(call.commandExecutionId).catch(() => undefined)]
         : []));
-      // Read the links again after cancelling the turn: a Shell reservation could have
-      // committed just before cancellation, but none can commit after it.
-      const shellCalls = await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.id, runningCalls.map((call) => call.id)), sql`${agentToolCalls.shell} IS NOT NULL`));
-      for (const call of shellCalls) {
-        if (call.commandExecutionId) {
-          await this.commands.cancel(call.commandExecutionId);
-          const command = await this.commands.waitForCompletion(call.commandExecutionId);
-          await this.db.update(agentToolCalls).set({ shell: { ...call.shell!, state: 'settled' }, output: await this.commands.output(command.id), exitCode: command.exitCode, finishedAt: command.finishedAt ? new Date(command.finishedAt) : cancelledAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'cancelled')));
-        } else await this.db.update(agentToolCalls).set({ shell: { ...call.shell!, state: 'settled' } }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'cancelled')));
-      }
-      if (execution.capabilitySnapshot?.agent.runtime && execution.capabilitySnapshot.agent.runtime.kind !== 'native') await this.agentRuntime.waitForStop(executionId);
+      if (agentId !== CHAT_AGENT_ID && execution.capabilitySnapshot?.agent.runtime && execution.capabilitySnapshot.agent.runtime.kind !== 'native') await this.agentRuntime.waitForStop(executionId);
       await this.scheduledExecutions.get(executionId);
       // Also settle orphaned invocation records left by a previous process, preserving evidence.
       const interrupted = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspace.id), eq(auditLogs.resource, executionId), eq(auditLogs.action, 'agent.invocation'))).all();
@@ -1004,8 +908,9 @@ export class AgentExecutionsService implements OnModuleInit {
 
   schedule(request: Request, workspaceSlug: string, executionId: string): void {
     if (this.scheduledExecutions.has(executionId)) return;
-    const work = this.advance(request, workspaceSlug, executionId)
-      .then(() => undefined)
+    // Register the runner before starting model work. Admission has already persisted
+    // the execution and published its initial state.
+    const work = Promise.resolve().then(() => this.advance(request, workspaceSlug, executionId)).then(() => undefined)
       .catch(async (error) => {
         const workspace = await this.workspaces.getWorkspace(request, workspaceSlug).catch(() => null);
         if (workspace) await this.failBackgroundExecution(workspace.id, executionId, error);
@@ -1025,12 +930,11 @@ export class AgentExecutionsService implements OnModuleInit {
 
   private async advance(request: Request, workspaceSlug: string, executionId: string): Promise<AgentExecutionView> {
     const workspace = await this.workspaces.getWorkspace(request, workspaceSlug);
-    this.consumeQueuedMessage(workspace.id, executionId);
+    if (this.consumeQueuedMessage(workspace.id, executionId)) await this.publishSnapshotForExecution(workspace.id, executionId);
     const [execution] = await this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspace.id))).limit(1);
     if (!execution) throw new NotFoundException('Agent execution not found');
     assertConversationActive(this.db, workspace.id, executionId);
     if (execution.status !== 'running') return this.toView(execution);
-    this.requireActiveAgent(execution.agentId);
     // New user messages start a turn; clarification answers and retries keep its existing budget.
     const turnStart = execution.modelMessages.map((message) => message.role).lastIndexOf('user');
     const turnToolCallIds = execution.modelMessages.slice(turnStart + 1).flatMap((message) => message.role === 'assistant'
@@ -1049,53 +953,99 @@ export class AgentExecutionsService implements OnModuleInit {
     if (agent.id !== CHAT_AGENT_ID && agent.runtime && agent.runtime.kind !== 'native') return this.advanceRuntime(request, workspaceSlug, workspace.id, execution);
     const assignedSkills = capturedSkills;
     const protectedPlatformSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
-    const protectedRuleContents = capturedChatRuleContents(protectedPlatformSkills.flatMap((skill) => skill.files));
     const protectedPlatformManifest = Object.assign({}, ...protectedPlatformSkills.map((skill) => platformToolManifest(skill.files))) as Record<string, GatewayToolDefinition>;
-    const hostCommandTool = protectedPlatformSkills.map((skill) => platformRuntimeTool(skill.files, 'run_host_command')).find(Boolean);
+    const providerSkill = this.localClaudeProxy && protectedPlatformSkills.find((skill) => skill.name === 'worklite-providers');
+    const providerRuntimeTools = providerSkill
+      ? [...LOCAL_CLAUDE_PROXY_TOOL_NAMES].map((name) => platformRuntimeTool(providerSkill.files, name)).filter((tool) => tool !== undefined)
+      : [];
     const skillScripts = assignedSkills.flatMap((skill) => {
       const isProtectedPlatformSkill = isProtectedPlatformSkillId(workspace.id, skill.id);
       if (agent.id === CHAT_AGENT_ID && !isProtectedPlatformSkill) return [];
       const typedTools = isProtectedPlatformSkill ? platformToolManifest(skill.files) : {};
-      return skill.files.filter((file) => file.path.startsWith('scripts/') && file.content.startsWith('#!')).map((file) => ({ skillId: skill.id, skillName: skill.name, path: file.path, tool: typedTools[file.path] }));
+      return executableSkillScripts(skill, typedTools);
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
-    const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : []), ...skillScripts.flatMap((script) => script.tool ? [script.tool] : [])];
-    const discoveries = agent.id === CHAT_AGENT_ID ? this.db.select({ output: agentToolCalls.output }).from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.mcpToolName, 'discover_tools'), eq(agentToolCalls.status, 'completed'))).all() : [];
-    const loadedNames = loadedChatToolNames(nativeChatTurnKey(execution), discoveries.map((call) => call.output));
-    const visibleTools = new Map(visibleChatTools(catalog, loadedNames).map((tool) => [tool.name, tool]));
-    const visibleNames = new Set(visibleTools.keys());
-    const availableSkillScripts = agent.id === CHAT_AGENT_ID ? skillScripts.filter((script) => script.tool && visibleNames.has(script.tool.name)).map((script) => ({ ...script, tool: visibleTools.get(script.tool!.name)! })) : skillScripts;
+    const chatPlatformScripts = new Map(agent.id === CHAT_AGENT_ID ? skillScripts.flatMap((script) =>
+      script.tool ? [[script.tool.name, { ...script, tool: script.tool }] as const] : []) : []);
+    const platformScripts = [...chatPlatformScripts.values()];
+    const availableSkillScripts = agent.id === CHAT_AGENT_ID ? platformScripts : skillScripts;
     const availableMcpTools = mcpTools;
-    const builtinToolDefinitions = agent.id === CHAT_AGENT_ID
-      ? [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...(hostCommandTool ? [hostCommandTool] : [])].filter((tool) => visibleNames.has(tool.name)).map((tool) => visibleTools.get(tool.name)!)
-      : [SEND_CHAT_MESSAGE_TOOL];
-    const skillInstructions = agent.id === CHAT_AGENT_ID
-      ? chatSkillsPrompt(assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)))
-      : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
-    const scriptList = availableSkillScripts.filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
+    const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
+    const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL,
+        ...providerRuntimeTools, ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
+      : [REPORT_BACKGROUND_TASK_TOOL];
+    const platformModules = chatPlatformToolModules([
+      ...platformScripts,
+      ...providerRuntimeTools.map((tool) => ({ skillName: 'worklite-providers', tool })),
+    ]);
+    const groupedToolNames = new Set(platformModules.flatMap((module) => module.tools.map((tool) => tool.name)));
+    const chatToolCatalog = agent.id === CHAT_AGENT_ID
+      ? new Set([...builtinToolDefinitions.map((tool) => tool.name), ...chatPlatformScripts.keys(), ...platformModules.map((module) => module.name)])
+      : new Set<string>();
+    const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
+    const scriptList = (agent.id === CHAT_AGENT_ID ? [] : availableSkillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
-      chatDeliveryPolicy(assignedSkills),
-      agent.id === CHAT_AGENT_ID ? buildChatMemoriesPrompt() : '',
-      agent.id === CHAT_AGENT_ID ? nativeChatInstructions(agent.systemPrompt.trim()) : agent.systemPrompt.trim(),
-      agent.id === CHAT_AGENT_ID ? CHAT_TOOL_DISCOVERY_PROMPT : '',
-      agent.id === CHAT_AGENT_ID ? chatAgentSkillsPrompt(catalog) : '',
-      skillInstructions ? (agent.id === CHAT_AGENT_ID ? skillInstructions : `Assigned Skill instructions:\n\n${skillInstructions}`) : '',
+      agent.id === CHAT_AGENT_ID ? chatReplyPolicy() : chatDeliveryPolicy(assignedSkills),
+      agent.systemPrompt.trim(),
+      skillInstructions ? `Assigned Skill instructions:\n\n${skillInstructions}` : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
       availableMcpTools.length > 0 ? `Assigned MCP tools:\n${availableMcpTools.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
     const abortController = new AbortController();
-    this.activeModelRequests.set(executionId, abortController);
+    let heldReply: Extract<AgentExecutionEventData, { kind: 'message_delta' }> | undefined;
+    let partialReply: StoredAgentDisplayMessage | undefined;
 
     try {
-      await this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running')));
       const readyExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
-      if (readyExecution.status !== 'running') return this.toView(readyExecution);
-      const runtime = await this.resources.providerRuntime(request, workspaceSlug, agent.providerId!, agent.model);
+      // A tool batch can finish preparing another model step while the user cancels
+      // and sends a fresh message. Only the turn this step read may start inference.
+      const userMessage = readyExecution.displayMessages.filter((message) => message.role === 'user').at(-1);
+      const originalUserId = execution.displayMessages.filter((message) => message.role === 'user').at(-1)?.id;
+      if (readyExecution.status !== 'running' || (agent.id === CHAT_AGENT_ID && (readyExecution.turnUserMessageId !== execution.turnUserMessageId || userMessage?.id !== originalUserId))) return this.toView(readyExecution);
+      this.activeModelRequests.set(executionId, abortController);
+      this.db.update(agentExecutions).set({ phase: 'model', updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
+      const selection = execution.capabilitySnapshot?.modelSelection;
+      const providerId = selection ? selection.providerId : agent.providerId;
+      const publicModel = !providerId ? selection?.publicModels?.[0] : undefined;
+      if (selection && !providerId && !publicModel) throw new ModelGatewayError('INVALID_REQUEST', 'Configure a model provider and model before running this Agent.');
+      const runtime = await (publicModel
+        ? this.resources.publicModelRuntime(workspace.id, publicModel)
+        : this.resources.providerRuntime(request, workspaceSlug, providerId!, selection?.model ?? agent.model)).catch((error) => {
+        if (selection && (error instanceof BadRequestException || error instanceof NotFoundException)) throw new ModelGatewayError('INVALID_REQUEST', error.message);
+        throw error;
+      });
+      const modelParameters = selection
+        ? (publicModel ? selection.modelParametersByModel?.[publicModel] : undefined) ?? selection.modelParameters
+        : agent.modelParameters ?? undefined;
       const streamedMessageId = `msg_${randomUUID()}`;
-      const streamedMessageCreatedAt = new Date().toISOString();
+      const stepStartedAt = Date.now();
+      const streamedMessageCreatedAt = new Date(stepStartedAt).toISOString();
+      const replyStartedAt = userMessage ? Date.parse(userMessage.createdAt) : stepStartedAt;
+      const deliveries = agent.id === CHAT_AGENT_ID ? [] : turnTaskReports(readyExecution);
+      const deliveredResultBeforeStep = deliveries.some((message) => message.agentMessage?.format === 'result');
+      const deliveredTexts = deliveries.map((message) => message.content.trim());
+      let pendingText = '';
+      let textReleased = false;
+      const streamReply = async (delta: string) => {
+        if (!delta) return;
+        const event = { kind: 'message_delta' as const, messageId: streamedMessageId, delta };
+        if (agent.id !== CHAT_AGENT_ID) return this.persistEvent(executionId, event);
+        partialReply ??= { id: streamedMessageId, role: 'assistant', content: '', createdAt: streamedMessageCreatedAt };
+        partialReply.content += delta;
+        // Keep the most recent chunk so the final visible text can arrive with its end marker.
+        const previous = heldReply;
+        if (previous && (!delta.trim() || !previous.delta.trim())) {
+          heldReply = { ...event, delta: previous.delta + delta };
+          return;
+        }
+        heldReply = event;
+        if (previous) await this.persistEvent(executionId, previous);
+      };
       const diagnosticCalls = agent.id === CHAT_AGENT_ID ? await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.skillId, protectedPlatformSkillIds(workspace.id)), eq(agentToolCalls.scriptPath, 'scripts/inspect-chat-conversation.mjs'), eq(agentToolCalls.status, 'completed'))) : [];
+      abortController.signal.throwIfAborted();
       let modelMessagesBeforeInference = normalizeAgentModelMessages(execution.modelMessages);
       if (JSON.stringify(modelMessagesBeforeInference) !== JSON.stringify(execution.modelMessages)) {
         const resultRef = `acr_${randomUUID()}`;
@@ -1106,13 +1056,25 @@ export class AgentExecutionsService implements OnModuleInit {
         });
       }
       let persistedModelState = encodeMessageState(modelMessagesBeforeInference);
-      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(modelMessagesBeforeInference, diagnosticCalls));
+      const toolHistory = agent.id === CHAT_AGENT_ID ? chatToolHistory(modelMessagesBeforeInference, execution.turnUserMessageId) : undefined;
+      const loadedTools = toolHistory?.loaded;
+      const modelScripts = loadedTools ? availableSkillScripts.filter((script) => script.tool && loadedTools.has(script.tool.name)) : availableSkillScripts;
+      const modelBuiltins = loadedTools ? builtinToolDefinitions.filter((tool) => loadedTools.has(tool.name)) : builtinToolDefinitions;
+      if (loadedTools) {
+        const ungrouped = [...builtinToolDefinitions, ...platformScripts.map(({ tool }) => tool)]
+          .filter(({ name }) => !groupedToolNames.has(name));
+        const openedTools = platformModules.filter((module) => loadedTools.has(module.name)).flatMap((module) => module.tools);
+        modelBuiltins.push(chatToolLoader([...ungrouped, ...openedTools], userSkills, platformModules));
+      }
+      const requestMessages = (toolHistory?.history ?? modelMessagesBeforeInference).map((message) => message.role === 'user' && message.displayMessageId
+        ? { role: 'user' as const, content: message.content } : message);
+      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(requestMessages, diagnosticCalls));
       // Chat's own model loop is charged to the conversation it is running; any other
       // Agent is the 'agent' surface, which has no conversation of its own.
       const correlation = agent.id === CHAT_AGENT_ID
         ? { surface: 'chat' as const, conversationId: executionId }
         : { surface: 'agent' as const, agentRunId: executionId, agentExecutionId: executionId };
-      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters: agent.modelParameters ?? undefined }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: availableSkillScripts, builtinTools: builtinToolDefinitions, mcpTools: availableMcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
+      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: modelScripts, builtinTools: modelBuiltins, mcpTools: availableMcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
         // Keeps an OpenAI-compatible provider's own prompt cache keyed to this conversation,
         // so the stable system/tool prefix above stays warm across turns.
         promptCacheKey: agent.id === CHAT_AGENT_ID ? executionId : undefined,
@@ -1122,7 +1084,7 @@ export class AgentExecutionsService implements OnModuleInit {
           this.db.insert(agentCapabilityResults).values({ id: resultRef, executionId, value: { kind: 'task-checkpoint', ...checkpoint } }).run();
           return `${resultRef} (read original records with GET /agents/${agent.id}/executions/${executionId}/history-archives/${resultRef}?offset=0&maxChars=12000)`;
         },
-        onMessages: async (messages) => {
+        onMessages: agent.id === CHAT_AGENT_ID ? undefined : async (messages) => {
           abortController.signal.throwIfAborted();
           modelMessagesBeforeInference = messages as StoredAgentModelMessage[];
           const patch = patchExecutionMessages(persistedModelState, modelMessagesBeforeInference);
@@ -1131,88 +1093,112 @@ export class AgentExecutionsService implements OnModuleInit {
             if (updated.changes) persistedModelState = patch.encoded;
           }
         }, abortSignal: abortController.signal,
-        onTextDelta: (delta) => this.persistEvent(executionId, { kind: 'message_delta', messageId: streamedMessageId, delta }),
-        onReasoningDelta: (delta) => this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
+        onTextDelta: async (delta) => {
+          if (deliveredResultBeforeStep) return;
+          if (textReleased) return streamReply(delta);
+          pendingText += delta;
+          // Hold a possible echo until it differs, so a delivered update never flashes twice.
+          if (deliveredTexts.some((text) => text.startsWith(pendingText.trim()))) return;
+          const released = pendingText; pendingText = ''; textReleased = true;
+          await streamReply(released);
+        },
+        onReasoningDelta: (delta) => deliveredResultBeforeStep ? Promise.resolve() : this.persistEvent(executionId, { kind: 'reasoning_delta', messageId: streamedMessageId, delta }),
         onToolInputStart: (event) => this.persistEvent(executionId, { kind: 'native_activity', phase: 'tool_input', toolCallId: event.toolCallId, toolName: event.toolName }),
       });
       const result = await this.nativeLoop.modelStep(generate, {
-        prepareRequest: async () => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_start' }); },
+        prepareRequest: async () => {
+          abortController.signal.throwIfAborted();
+          await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_start' });
+          abortController.signal.throwIfAborted();
+        },
         afterResponse: async (response) => { await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: response.finishReason ?? 'unknown' }); },
         finishStep: async (error) => { if (error) await this.persistEvent(executionId, { kind: 'native_activity', phase: 'model_end', status: abortController.signal.aborted ? 'cancelled' : 'failed' }); },
       });
+      const replyDurationMs = Number.isFinite(replyStartedAt) ? Math.max(0, Date.now() - replyStartedAt) : undefined;
       const responseText = normalizeAssistantMessage(result.text);
-      if (!responseText && result.toolCalls.length === 0) throw new Error('Empty Agent response');
       if (toolBudgetExhausted && result.toolCalls.length > 0) throw new Error('The Agent reached its maximum tool rounds for this turn.');
       const currentExecution = await this.loadExecution(workspace.id, execution.agentId, executionId);
-      if (currentExecution.status !== 'running') return this.toView(currentExecution);
-      const finalMessages = patchExecutionMessages(persistedModelState, [...modelMessagesBeforeInference, ...result.responseMessages]);
+      if (abortController.signal.aborted || currentExecution.status !== 'running') {
+        if (heldReply) await this.persistEvent(executionId, heldReply);
+        return this.toView(currentExecution);
+      }
+      const currentDeliveries = agent.id === CHAT_AGENT_ID ? [] : turnTaskReports(currentExecution);
+      const deliveredResult = currentDeliveries.some((message) => message.agentMessage?.format === 'result');
+      const duplicateReply = deliveredResult || currentDeliveries.some((message) => message.content.trim() === responseText.trim());
+      if (pendingText && !duplicateReply) await streamReply(pendingText);
+      if (agent.id === CHAT_AGENT_ID && !deliveredResult && result.toolCalls.length === 0) {
+        const interruption = result.finishReason === 'length' ? 'The model reached its output token limit before finishing the reply.'
+          : result.finishReason === 'content-filter' ? 'The model provider stopped the reply because of its content filter.'
+            : undefined;
+        if (interruption) {
+          if (!partialReply && responseText && !duplicateReply) await streamReply(responseText);
+          throw new ModelGatewayError('PROVIDER_REQUEST_FAILED', interruption);
+        }
+      }
+      if (!responseText && !deliveredResult && result.toolCalls.length === 0) throw new Error('Empty Agent response');
+      const responseHistory = [...modelMessagesBeforeInference, ...result.responseMessages];
+      const finalMessages = patchExecutionMessages(persistedModelState, responseHistory);
       const stepUsage: ModelUsage = result.usage ?? { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
       const nextUsage = agent.id === CHAT_AGENT_ID ? accumulateExecutionUsage(currentExecution.usage ?? {}, stepUsage, runtime.model) : currentExecution.usage;
       const reasoningText = result.reasoningText?.trim();
-      const displayMessages = responseText ? [...execution.displayMessages, { id: streamedMessageId, role: 'assistant' as const, content: responseText, createdAt: streamedMessageCreatedAt, ...(reasoningText ? { reasoning: reasoningText } : {}) }] : execution.displayMessages;
-      let status: 'running' | 'waiting_for_input' | 'completed' = result.toolCalls.length > 0 ? 'running' : 'completed';
-      let phase: AgentExecutionPhase = result.toolCalls.length > 0 ? 'skill' : 'model';
-      let pendingQuestion: AgentPendingQuestion | null = null;
-      let plan: AgentPlanStep[] = execution.plan ?? [];
-      const executionAuthorization = execution.executionAuthorization;
+      // Keep model context intact; do not publish a second reply or echo an already delivered update.
+      const replyMessage: StoredAgentDisplayMessage | undefined = responseText && !duplicateReply
+        ? { id: streamedMessageId, role: 'assistant', content: responseText, createdAt: streamedMessageCreatedAt, ...(agent.id === CHAT_AGENT_ID ? { replyDurationMs } : {}), ...(reasoningText ? { reasoning: reasoningText } : {}) }
+        : undefined;
+      const status: 'running' | 'completed' = result.toolCalls.length > 0 ? 'running' : 'completed';
+      const phase: AgentExecutionPhase = result.toolCalls.length > 0 ? 'skill' : 'model';
+      const pendingQuestion = null;
       const runningCallIds: string[] = [];
-      const immediateCallIds: string[] = [];
       // Rejected and over-limit calls are still persisted with a tool result: the model reads the
       // reason in the next step instead of the turn dying with an opaque execution failure.
       const settledCallIds: string[] = [];
       let turnUpdated = false;
 
       this.db.transaction((transaction) => {
-        const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status, phase, errorCode: null, modelMessages: finalMessages.value, displayMessages, plan, pendingQuestion, contextDropped: (execution.contextDropped ?? 0) + result.contextDropped, usage: nextUsage, error: null, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
+        const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status, phase, errorCode: null, modelMessages: finalMessages.value,
+          ...(replyMessage ? { displayMessages: appendExecutionMessages(executionId, 'display', [replyMessage]) } : {}), pendingQuestion, contextDropped: (execution.contextDropped ?? 0) + result.contextDropped, usage: nextUsage, error: null, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
         if (updated.changes === 0) return;
         turnUpdated = true;
         for (const [index, modelCall] of result.toolCalls.entries()) {
-          let requestedCall = modelCall;
-          let agentSkill: ReturnType<typeof resolveChatAgentSkill> | undefined;
-          let skillError: string | undefined;
-          if (agent.id === CHAT_AGENT_ID && modelCall.toolName === CHAT_AGENT_SKILL_TOOL.name) {
-            try {
-              agentSkill = resolveChatAgentSkill(catalog, modelCall.input, protectedRuleContents);
-              if (!agentSkill.readOnly && !agentSkill.fields.length) {
-                const script = skillScripts.find((entry) => entry.tool === agentSkill?.definition);
-                requestedCall = script
-                  ? { ...modelCall, toolName: 'skill_script', modelToolName: agentSkill.definition.name, input: agentSkill.input, skillId: script.skillId, scriptPath: script.path, arguments: [JSON.stringify(agentSkill.input)] }
-                  : { ...modelCall, toolName: agentSkill.definition.name, input: agentSkill.input };
-              }
-            } catch (error) { skillError = error instanceof Error ? error.message : 'Invalid Agent Skill invocation.'; }
-          }
+          const namedScript = chatPlatformScripts.get(modelCall.toolName);
+          const requestedCall = namedScript
+            ? { ...modelCall, toolName: 'skill_script', modelToolName: namedScript.tool.name, skillId: namedScript.skillId,
+              scriptPath: namedScript.path, arguments: [JSON.stringify(modelCall.input ?? {})] }
+            : modelCall;
+          const loadingTool = agent.id === CHAT_AGENT_ID && modelCall.toolName === LOAD_CHAT_TOOL.name;
+          const builtinDefinition = loadingTool ? LOAD_CHAT_TOOL : builtinToolDefinitions.find((tool) => tool.name === modelCall.toolName);
           const callId = `acall_${randomUUID()}`;
           const workingDirectory = process.cwd();
           const skill = requestedCall.toolName === 'skill_script' ? assignedSkills.find((item) => item.id === requestedCall.skillId && (agent.id !== CHAT_AGENT_ID || isProtectedPlatformSkillId(workspace.id, item.id))) : undefined;
-          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && (agentSkill && !agentSkill.readOnly && !agentSkill.fields.length || availableSkillScripts.some((available) => available.skillId === skill.id && available.path === file.path)));
+          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && availableSkillScripts.some((available) => available.skillId === skill.id && available.path === file.path));
           const mcpTool = mcpTools.find((tool) => tool.name === requestedCall.toolName);
           // A rejected call is recorded as a failed tool call with a credential-safe reason. The
           // model receives that reason as its tool result and can correct the request next step,
           // so one malformed or over-limit call never fails the whole turn.
-          const hiddenTool = agent.id === CHAT_AGENT_ID && !agentSkill && ((requestedCall.toolName === 'skill_script' && skill && !script) || (catalog.some((tool) => tool.name === requestedCall.toolName) && !visibleNames.has(requestedCall.toolName)))
-            ? isChatAgentSkill(requestedCall.modelToolName ?? requestedCall.toolName)
-              ? 'Agent operations are Skills. Use agent_skill with name and input; no discovery is needed.'
-              : 'This platform tool is not loaded. Call discover_tools with its exact toolNames, then retry in the next model step.' : null;
-          let rejection = requestedCall.rejection ?? hiddenTool ?? (result.finishReason === 'length' ? 'This tool was not executed because the model output was truncated. Reissue the call with complete arguments.' : null) ?? (priorToolCalls.length + index >= maxToolCalls ? TOOL_BUDGET_EXHAUSTED_MESSAGE : toolCallRejection({
+          let rejection = requestedCall.rejection ?? (result.finishReason === 'length' ? 'This tool was not executed because the model output was truncated. Reissue the call with complete arguments.' : null) ?? (priorToolCalls.length + index >= maxToolCalls ? TOOL_BUDGET_EXHAUSTED_MESSAGE : toolCallRejection({
             index,
             total: result.toolCalls.length,
             toolName: requestedCall.toolName,
             chatOnly: agent.id === CHAT_AGENT_ID,
-            hasBuiltinTool: Boolean(agentSkill && !agentSkill.readOnly && !agentSkill.fields.length) || builtinToolDefinitions.some((tool) => tool.name === requestedCall.toolName),
+            hasBuiltinTool: !!builtinDefinition,
             hasSkill: Boolean(skill),
             hasScript: Boolean(script),
             hasMcpTool: Boolean(mcpTool),
-            clarificationPass: false,
-            projectTaskWithOtherTools: requestedCall.toolName === 'project_task' && result.toolCalls.some((call) => call !== requestedCall && call.toolName !== 'update_plan'),
-            pendingQuestion: pendingQuestion !== null,
           }));
           let failure: PlatformFailure | null = rejection ? platformFailure('admission', priorToolCalls.length + index >= maxToolCalls ? 'TOOL_BUDGET_EXHAUSTED' : 'TOOL_NOT_ADMITTED', 'not_started', { evidence: { reason: rejection } }) : null;
-          if (skillError || (agentSkill && !agentSkill.readOnly && agentSkill.fields.length)) {
-            failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', {
-              fields: agentSkill?.fields,
-              evidence: agentSkill ? { skill: agentSkill.skill } : { message: skillError },
-            });
-            rejection = JSON.stringify(failure);
+          if (!rejection && agent.id === CHAT_AGENT_ID && builtinDefinition && requestedCall.toolName !== 'skill_script') {
+            const taskKind = asRecord(modelCall.input)?.kind ?? 'agent';
+            const schema = builtinDefinition.name === 'run_bg_task' && taskKind === 'agent'
+              ? { ...builtinDefinition.inputSchema, required: ['agentId', 'task', 'mode'] }
+              : builtinDefinition.inputSchema;
+            const fields = platformInputIssues(modelCall.input, schema);
+            if (fields.length) {
+              failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', { fields });
+              rejection = JSON.stringify(failure);
+            } else if (loadingTool && !chatToolCatalog.has(chatToolLoadName(modelCall.input) ?? '')) {
+              failure = platformFailure('admission', 'TOOL_UNKNOWN', 'not_started', { evidence: { reason: 'Select an available module or tool by exact name.' } });
+              rejection = JSON.stringify(failure);
+            }
           }
           if (requestedCall.normalizationFailure) {
             failure = platformFailure('input', requestedCall.normalizationFailure, 'not_started');
@@ -1244,33 +1230,35 @@ export class AgentExecutionsService implements OnModuleInit {
             }
           }
           if (rejection && failure) rejection = JSON.stringify(failure);
-          if (!rejection && requestedCall.toolName === 'update_plan') {
-            try { plan = parsePlan(requestedCall.input); } catch (error) { rejection = error instanceof BadRequestException ? error.message : 'The plan update could not be applied.'; }
-          } else if (!rejection && requestedCall.toolName === 'ask_user') {
-            try { pendingQuestion = createPendingQuestion(requestedCall.input); status = 'waiting_for_input'; phase = 'model'; } catch (error) { rejection = error instanceof BadRequestException ? error.message : 'The conversation question could not be created.'; }
-          }
           if (rejection && !failure) { failure = platformFailure('input', 'TOOL_INPUT_INVALID', 'not_started'); rejection = JSON.stringify(failure); }
           if (rejection) settledCallIds.push(callId);
-          else if (requestedCall.toolName === 'update_plan') immediateCallIds.push(callId);
-          else if (requestedCall.toolName !== 'ask_user') runningCallIds.push(callId);
-          transaction.insert(agentToolCalls).values({ id: callId, executionId, workspaceId: workspace.id, agentId: execution.agentId, toolCallId: requestedCall.toolCallId, shell: null, toolName: requestedCall.toolName === 'skill_script' ? 'skill_script' : requestedCall.toolName.startsWith('mcp_') ? 'mcp' : 'builtin', workingDirectory, skillId: skill?.id ?? null, skillName: skill?.name ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName: requestedCall.toolName.startsWith('mcp_') ? mcpTool?.remoteName ?? null : requestedCall.modelToolName ?? requestedCall.toolName, input: requestedCall.input, arguments: requestedCall.arguments ?? [], packageFiles: skill?.files ?? [], status: rejection ? 'failed' : requestedCall.toolName === 'update_plan' ? 'completed' : 'running', output: rejection ?? (requestedCall.toolName === 'update_plan' ? formatPlan(plan) : ''), finishedAt: rejection ? new Date() : null }).run();
-          transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: rejection ? `${requestedCall.toolName}.rejected` : requestedCall.toolName === 'skill_script' ? 'skill_script.requested' : requestedCall.toolName === 'ask_user' ? 'agent_execution.question_requested' : `${requestedCall.toolName}.requested`, resource: callId, metadata: { agentId: execution.agentId, executionId, toolName: requestedCall.toolName, skillId: skill?.id ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName: mcpTool?.remoteName ?? null, ...(rejection ? { rejection } : {}) } }).run();
+          else runningCallIds.push(callId);
+          const mcpToolName = requestedCall.toolName.startsWith('mcp_') ? mcpTool?.remoteName ?? null : requestedCall.modelToolName ?? requestedCall.toolName;
+          transaction.insert(agentToolCalls).values({ id: callId, executionId, workspaceId: workspace.id, agentId: execution.agentId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName === 'skill_script' ? 'skill_script' : requestedCall.toolName.startsWith('mcp_') ? 'mcp' : 'builtin', workingDirectory, skillId: skill?.id ?? null, skillName: skill?.name ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, input: requestedCall.input, arguments: requestedCall.arguments ?? [], packageFiles: skill?.files ?? [], status: rejection ? 'failed' : 'running', output: rejection ?? '', finishedAt: rejection ? new Date() : null }).run();
+          transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: rejection ? `${requestedCall.toolName}.rejected` : requestedCall.toolName === 'skill_script' ? 'skill_script.requested' : `${requestedCall.toolName}.requested`, resource: callId, metadata: { agentId: execution.agentId, executionId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName, skillId: skill?.id ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, ...(rejection ? { rejection } : {}) } }).run();
           if (failure) transaction.insert(auditLogs).values({ id: `failure_${callId}`, workspaceId: workspace.id, action: 'platform.tool_failure', resource: callId, metadata: { executionId, toolCallId: requestedCall.toolCallId, scriptPath: script?.path ?? null, contractHash: skill ? platformContractHash(skill.files) : null, failure } }).run();
         }
-        transaction.update(agentExecutions).set({ status, phase, plan, pendingQuestion, executionAuthorization }).where(eq(agentExecutions.id, executionId)).run();
+        transaction.update(agentExecutions).set({ status, phase, pendingQuestion }).where(eq(agentExecutions.id, executionId)).run();
         if (status === 'completed') {
           transaction.update(agentSubSessions).set({ unread: true, updatedAt: new Date() }).where(eq(agentSubSessions.executionId, executionId)).run();
           transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: 'agent_execution.completed', resource: executionId, metadata: { agentId: execution.agentId, executionId, phase: 'model', errorCode: null } }).run();
         }
       });
       if (turnUpdated) {
-        for (const callId of [...immediateCallIds, ...runningCallIds, ...settledCallIds]) {
+        partialReply = undefined; // The successful model step committed its display message.
+        if (agent.id === CHAT_AGENT_ID && replyMessage) {
+          await this.persistEvent(executionId, {
+            kind: 'message_delta', messageId: streamedMessageId, delta: heldReply?.delta ?? responseText, finalText: responseText, replyDurationMs,
+          });
+          heldReply = undefined;
+        }
+        for (const callId of [...runningCallIds, ...settledCallIds]) {
           const [call] = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, callId)).limit(1);
           if (call) await this.persistEvent(executionId, { kind: 'tool_call', call: toToolCallView(call) });
         }
         await this.publishSnapshotForExecution(workspace.id, executionId);
       }
-      if (turnUpdated && (immediateCallIds.length > 0 || settledCallIds.length > 0)) {
+      if (turnUpdated && settledCallIds.length > 0) {
         await this.resumeAfterToolCalls(request, workspaceSlug, workspace.id, execution.agentId, executionId);
       }
       if (turnUpdated && runningCallIds.length > 0) {
@@ -1278,7 +1266,8 @@ export class AgentExecutionsService implements OnModuleInit {
         this.activeNativeBatches.set(executionId, controller);
         const jobs = runningCallIds.map((id) => {
           const call = this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!;
-          const definition = call.scriptPath ? protectedPlatformManifest[call.scriptPath] : builtinToolDefinitions.find((tool) => tool.name === call.mcpToolName);
+          const definition = call.scriptPath ? protectedPlatformManifest[call.scriptPath]
+            : call.mcpToolName === LOAD_CHAT_TOOL.name ? LOAD_CHAT_TOOL : builtinToolDefinitions.find((tool) => tool.name === call.mcpToolName);
           return { id, policy: execution.agentId === CHAT_AGENT_ID
             ? nativeToolPolicy(workspace.id, call.mcpToolName ?? call.toolName, call.input, definition)
             : { mode: 'sequential' as const },
@@ -1315,10 +1304,13 @@ export class AgentExecutionsService implements OnModuleInit {
       // 'running' for the new turn. Without this check, the aborted request's own catch block
       // would still run and mark that new turn 'failed' out from under it, even though nothing
       // about the new turn failed.
+      if (heldReply) {
+        await this.persistEvent(executionId, heldReply).catch((cause) => this.logger.warn(String(cause)));
+      }
       if (abortController.signal.aborted) return this.toView(await this.loadExecution(workspace.id, execution.agentId, executionId));
       const failure = executionFailure(error);
       this.logger.warn(`Agent execution ${executionId} failed: phase=${failure.phase} code=${failure.code} source=${executionFailureSource(error)}: ${failure.message}`);
-      await this.markExecutionFailed(workspace.id, executionId, failure);
+      await this.markExecutionFailed(workspace.id, executionId, failure, { partialReply });
     } finally {
       if (this.activeModelRequests.get(executionId) === abortController) this.activeModelRequests.delete(executionId);
     }
@@ -1356,59 +1348,126 @@ export class AgentExecutionsService implements OnModuleInit {
     if (!call) throw new NotFoundException('Agent tool request not found');
     if (call.status !== 'running') return;
 
-    if (agentId === CHAT_AGENT_ID && call.toolName === 'builtin' && call.mcpToolName === 'project_task') {
-      await this.executeProjectTaskTool(request, workspaceSlug, workspaceId, executionId, call);
-      return;
-    }
-
-    if (agentId === CHAT_AGENT_ID && call.toolName === 'builtin' && (call.mcpToolName === 'answer_project_task' || call.mcpToolName === 'steer_project_task' || call.mcpToolName === 'cancel_project_task')) {
-      await this.executeProjectTaskControlTool(request, workspaceSlug, workspaceId, executionId, call);
-      return;
-    }
-
-    if (agentId === CHAT_AGENT_ID && call.toolName === 'builtin' && call.mcpToolName === 'bash') {
-      await this.executeShell(request, workspaceSlug, workspaceId, executionId, call);
-      return;
-    }
-
-    if (agentId === CHAT_AGENT_ID && call.toolName === 'builtin' && call.mcpToolName === 'run_host_command') {
-      await this.executeHostCommand(request, workspaceSlug, workspaceId, executionId, call);
-      return;
-    }
-
     let result: AgentScriptExecutionResult;
     let commandExecutionId: string | null = null;
     let failure: PlatformFailure | null = null;
     let phase: PlatformFailure['stage'] = 'start';
     try {
-      if (agentId === CHAT_AGENT_ID && (call.mcpToolName === 'control_agent_instance' || (call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined))) throw new BadRequestException('Tell the owning Agent using run_agent mode=message; Chat cannot directly control child instances.');
-      if (call.toolName === 'builtin' && call.mcpToolName === 'send_chat_message') {
+      if (agentId === CHAT_AGENT_ID && call.mcpToolName === 'cancel_agent_execution' && asRecord(call.input)?.runId !== undefined) throw new BadRequestException('Tell the owning Agent using run_bg_task mode=message; Chat cannot directly control child instances.');
+      if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === ASK_QUESTION_TOOL.name) {
+        if (platformInputIssues(call.input, ASK_QUESTION_TOOL.inputSchema).length) throw new BadRequestException('Invalid question.');
+        const { question, options } = call.input as { question: string; options?: string[] };
+        const delivered = await this.chatMessages.askChat({ workspaceId, executionId },
+          { question, ...(options?.length ? { options } : {}) }, call.id, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
+        const receipt = JSON.parse(delivered) as { status: string; answer?: string };
+        // The answer is the tool result; a rejected delivery keeps its receipt so the model sees the reason.
+        result = { status: 'completed', output: receipt.status === 'accepted' && typeof receipt.answer === 'string' ? receipt.answer : delivered, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && call.mcpToolName === REPORT_BACKGROUND_TASK_TOOL.name) {
+        if (agentId === CHAT_AGENT_ID) throw new BadRequestException('Chat asks with ask_question and writes its final reply directly as assistant text.');
         const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
         result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && (call.mcpToolName === 'discover_tools' || call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name)) {
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === LOAD_CHAT_TOOL.name) {
+        const output = isChatPlatformToolModule(chatToolLoadName(call.input))
+          ? 'Module opened. Use load_tool to select one of its listed operations.'
+          : 'Tool loaded and available for this conversation.';
+        result = { status: 'completed', output, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === WEB_SEARCH_TOOL.name) {
+        const { query } = call.input as { query: string };
+        const output = await searchWeb(query, this.activeNativeBatches.get(executionId)?.signal);
+        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && this.localClaudeProxy && LOCAL_CLAUDE_PROXY_TOOL_NAMES.has(call.mcpToolName ?? '')) {
+        const turn = await this.loadExecution(workspaceId, agentId, executionId);
+        if (turn.status !== 'running') return;
+        const userMessage = turn.modelMessages.filter((message) => message.role === 'user').at(-1);
+        // A queued message can run on the scheduler of an earlier request.
+        const localClient = userMessage?.localChatClient ?? isLocalChatRequest(request);
+        if (!localClient) throw new ForbiddenException('请从本机的 WorkLite 网页或 CLI 对话操作 Claude Code 代理。');
+        const signal = this.activeNativeBatches.get(executionId)?.signal;
+        signal?.throwIfAborted();
+        const proxy = call.mcpToolName === LOCAL_CLAUDE_PROXY_TOOLS.inspect ? this.localClaudeProxy.status()
+          : call.mcpToolName === LOCAL_CLAUDE_PROXY_TOOLS.restore ? this.localClaudeProxy.restore()
+          : await this.localClaudeProxy.apply(asRecord(call.input)?.models, signal);
+        result = { status: 'completed', output: JSON.stringify(proxy), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_CHAT_SKILL.name) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
         const capturedSkills = execution.capabilitySnapshot?.skills ?? (await this.requireExecutableAgent(workspaceId, agentId)).assignedSkills;
-        const platformSkills = capturedSkills.filter((skill) => isProtectedPlatformSkillId(workspaceId, skill.id));
-        const ruleContents = capturedChatRuleContents(platformSkills.flatMap((skill) => skill.files));
-        const definitions = platformSkills.flatMap((skill) => Object.entries(platformToolManifest(skill.files)).filter(([path, tool]) => path.startsWith('scripts/') ? skill.files.some((file) => file.path === path && file.content.startsWith('#!')) : tool.name === 'run_host_command').map(([, tool]) => tool));
-        const catalog = [SEND_CHAT_MESSAGE_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, ...definitions];
-        if (call.mcpToolName === CHAT_AGENT_SKILL_TOOL.name) {
-          // Calls with input are resolved at admission into the existing builtin/script path.
-          // A retained wrapper call only reads the captured Skill, without any side effect.
-          const resolved = resolveChatAgentSkill(catalog, call.input, ruleContents);
-          if (!resolved.readOnly) throw new BadRequestException('Executable Agent Skill calls must pass normal tool admission.');
-          result = { status: 'completed', output: JSON.stringify(resolved.skill), result: null, exitCode: null, commandExecutionId: null };
-        } else {
-          let discovered: ReturnType<typeof discoverChatTools>;
-          try { discovered = discoverChatTools(catalog, call.input, nativeChatTurnKey(execution), ruleContents, capturedSkills.filter((skill) => !isProtectedPlatformSkillId(workspaceId, skill.id))); }
-          catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid tool discovery request.'); }
-          result = { status: 'completed', output: JSON.stringify(discovered), result: null, exitCode: null, commandExecutionId: null };
-        }
+        const { skillId } = call.input as { skillId: string };
+        const skill = capturedSkills.find((item) => item.id === skillId && !isProtectedPlatformSkillId(workspaceId, item.id));
+        if (!skill) throw new BadRequestException('This workspace Skill is not assigned to Chat.');
+        result = { status: 'completed', output: skill.instructions, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'prepare_bg_task_directory') {
+        const { category, taskName } = call.input as { category: string; taskName?: string };
+        result = { status: 'completed', output: JSON.stringify(prepareBgTaskDirectory(category, taskName)), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'manage_agent_schedule') {
+        const input = asRecord(call.input);
+        const scope = and(eq(scheduledAgentTasks.workspaceId, workspaceId), eq(scheduledAgentTasks.conversationId, executionId));
+        let output;
+        if (input?.action === 'list') {
+          output = this.db.select({ scheduleId: scheduledAgentTasks.id, task: scheduledAgentTasks.label, intervalSeconds: scheduledAgentTasks.intervalSeconds,
+            cron: scheduledAgentTasks.scheduleCron, timezone: scheduledAgentTasks.scheduleTimezone,
+            onCompletion: scheduledAgentTasks.onCompletion, activeExecutionId: scheduledAgentTasks.activeExecutionId, nextRunAt: scheduledAgentTasks.nextRunAt })
+            .from(scheduledAgentTasks).where(and(scope, eq(scheduledAgentTasks.enabled, true))).all();
+        } else if (input?.action === 'update' && typeof input.scheduleId === 'string') {
+          const now = new Date();
+          let rule: CronRule | undefined;
+          try { rule = normalizeScheduleRule(input); } catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid schedule.'); }
+          const interval = input.intervalSeconds;
+          if (rule ? interval !== undefined : (typeof interval !== 'number' || !Number.isSafeInteger(interval) || interval < 1 || interval > 2147483647)) throw new BadRequestException('Update with either intervalSeconds or one of cron/dailyAt, not both.');
+          const changes = rule
+            ? { intervalSeconds: 0, scheduleCron: rule.cron, scheduleTimezone: rule.timezone, nextRunAt: nextCronRun(rule, now)! }
+            : { intervalSeconds: interval as number, scheduleCron: null, scheduleTimezone: null, nextRunAt: new Date(now.getTime() + (interval as number) * 1000) };
+          const updated = this.db.update(scheduledAgentTasks).set({ ...changes, updatedAt: now }).where(and(scope, eq(scheduledAgentTasks.id, input.scheduleId), eq(scheduledAgentTasks.enabled, true))).run();
+          if (!updated.changes) throw new BadRequestException('Active schedule not found in this conversation.');
+          output = { scheduleId: input.scheduleId, intervalSeconds: changes.intervalSeconds, cron: changes.scheduleCron, timezone: changes.scheduleTimezone, nextRunAt: changes.nextRunAt };
+        } else if (input?.action === 'stop' && typeof input.scheduleId === 'string') {
+          const updated = this.db.update(scheduledAgentTasks).set({ enabled: false, updatedAt: new Date() }).where(and(scope, eq(scheduledAgentTasks.id, input.scheduleId))).run();
+          if (!updated.changes) throw new BadRequestException('Schedule not found in this conversation.');
+          output = { scheduleId: input.scheduleId, enabled: false };
+        } else throw new BadRequestException('List, update or stop an exact scheduleId.');
+        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === SET_BACKGROUND_REPORTING.name) {
+        if (platformInputIssues(call.input, SET_BACKGROUND_REPORTING.inputSchema).length) throw new BadRequestException('Expected a taskId and a boolean enabled flag.');
+        const { taskId, enabled } = call.input as { taskId: string; enabled: boolean };
+        const reporting = setBackgroundReporting(this.db, workspaceId, executionId, taskId, enabled);
+        result = { status: 'completed', output: JSON.stringify(reporting), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_BACKGROUND_PROGRESS.name) {
+        if (platformInputIssues(call.input, READ_BACKGROUND_PROGRESS.inputSchema).length) throw new BadRequestException('Invalid background progress request.');
+        const input = call.input as { conversationId?: string; taskId?: string; previousAgent?: string };
+        if (input.previousAgent && (input.conversationId || input.taskId)) throw new BadRequestException('Use previousAgent alone, or supply exact IDs.');
+        const progress = input.previousAgent
+          ? readPreviousAgentProgress(this.db, workspaceId, executionId, input.previousAgent)
+          : readChatBackgroundProgress(this.db, workspaceId, input.conversationId ?? executionId, input.taskId);
+        result = { status: 'completed', output: JSON.stringify(compactChatBackgroundProgress(progress, !!(input.taskId || input.previousAgent))), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === ANSWER_BACKGROUND_QUESTION.name) {
+        if (platformInputIssues(call.input, ANSWER_BACKGROUND_QUESTION.inputSchema).length) throw new BadRequestException('Invalid background question answer.');
+        const { taskId, questionId, answer } = call.input as { taskId: string; questionId: string; answer: string };
+        const pending = backgroundChatQuestions(this.db, workspaceId, [executionId], true).find((entry) => entry.executionId === taskId && entry.question.id === questionId)?.question;
+        if (!pending || pending.recovery) throw new ConflictException('This background question is unavailable or requires recovery through its execution.');
+        if (pending.options.length && !pending.options.includes(answer)) throw new BadRequestException('Use one of the exact options for this background question.');
+        await this.answer(request, workspaceSlug, CHAT_AGENT_ID, executionId, { questionId, answer });
+        result = { status: 'completed', output: JSON.stringify({ status: 'accepted', taskId, questionId }), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === INVESTIGATE_CHAT.name) {
+        if (platformInputIssues(call.input, INVESTIGATE_CHAT.inputSchema).length) throw new BadRequestException('Invalid investigation request.');
+        const signal = this.activeNativeBatches.get(executionId)?.signal ?? new AbortController().signal;
+        const turn = await this.loadExecution(workspaceId, agentId, executionId);
+        const agent = turn.capabilitySnapshot?.agent ?? (await this.requireExecutableAgent(workspaceId, agentId)).agent;
+        const selection = turn.capabilitySnapshot?.modelSelection;
+        const providerId = selection ? selection.providerId : agent.providerId;
+        const publicModel = providerId ? undefined : selection?.publicModels?.[0];
+        const runtime = publicModel
+          ? await this.resources.publicModelRuntime(workspaceId, publicModel)
+          : providerId ? await this.resources.providerRuntime(request, workspaceSlug, providerId, selection?.model ?? agent.model) : undefined;
+        signal.throwIfAborted();
+        const output = runtime && this.investigation
+          ? await this.investigation.investigate({ workspaceId, conversationId: executionId }, (call.input as { question: string }).question,
+            { provider: runtime.provider, model: runtime.model }, signal)
+          : { status: 'unavailable', reason: 'No Chat investigation model is available.' };
+        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
         const input = asRecord(call.input);
         result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 12000))), result: null, exitCode: null, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_agent'].includes(call.mcpToolName ?? '')) {
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_bg_task'].includes(call.mcpToolName ?? '')) {
         const value = call.mcpToolName === 'inspect_agents'
           ? JSON.stringify(this.collaboration!.list(workspaceId))
           : await this.dispatchBackgroundAgent(request, workspaceSlug, workspaceId, executionId, call);
@@ -1481,7 +1540,13 @@ export class AgentExecutionsService implements OnModuleInit {
     } catch (error) {
       this.activeMcpRequests.delete(callId);
       const systemCode = asRecord(error)?.code;
-      failure = platformFailure(commandExecutionId ? 'execution' : phase, commandExecutionId ? 'PLATFORM_EXECUTION_INTERRUPTED' : 'PLATFORM_START_FAILED', !commandExecutionId && (error instanceof BadRequestException || error instanceof ConflictException) ? 'not_started' : 'unknown', { evidence: { exceptionType: error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name) ? error.name : 'Unknown', systemCode: typeof systemCode === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/.test(systemCode) ? systemCode : null, ...(error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException ? { message: error.message } : {}) } });
+      const permissionDenied = error instanceof ForbiddenException;
+      const notStarted = !commandExecutionId && (permissionDenied || error instanceof BadRequestException || error instanceof ConflictException);
+      const safeMessage = permissionDenied || error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
+        || (call.toolName === 'builtin' && call.mcpToolName === WEB_SEARCH_TOOL.name && error instanceof ServiceUnavailableException);
+      const stage = permissionDenied ? 'admission' : commandExecutionId ? 'execution' : phase;
+      const code = permissionDenied ? 'PLATFORM_PERMISSION_DENIED' : commandExecutionId ? 'PLATFORM_EXECUTION_INTERRUPTED' : 'PLATFORM_START_FAILED';
+      failure = platformFailure(stage, code, notStarted ? 'not_started' : 'unknown', { evidence: { exceptionType: error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name) ? error.name : 'Unknown', systemCode: typeof systemCode === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/.test(systemCode) ? systemCode : null, ...(safeMessage ? { message: error.message } : {}) } });
       result = { status: 'failed', output: error instanceof BadRequestException || error instanceof ConflictException || error instanceof ServiceUnavailableException ? error.message : 'Host execution could not be started.', result: null, exitCode: null, commandExecutionId };
     }
     if (failure) result.output = JSON.stringify({ failure, commandExecutionId: result.commandExecutionId });
@@ -1489,7 +1554,13 @@ export class AgentExecutionsService implements OnModuleInit {
     let finalized = false;
     this.db.transaction((transaction) => {
       const updated = transaction.update(agentToolCalls).set({ ...result, finishedAt }).where(and(eq(agentToolCalls.id, callId), eq(agentToolCalls.status, 'running'))).run();
-      if (updated.changes === 0) return;
+      if (updated.changes === 0) {
+        // Dispatch acceptance, its receipt and the child commit together. Finish the
+        // caller's event and model bookkeeping even if the task settled immediately.
+        finalized = call.mcpToolName === 'run_bg_task' && !!transaction.select({ receipt: agentToolCalls.dispatchReceipt })
+          .from(agentToolCalls).where(eq(agentToolCalls.id, callId)).get()?.receipt;
+        return;
+      }
       finalized = true;
       if (failure) transaction.insert(auditLogs).values({ id: `failure_${callId}`, workspaceId, action: 'platform.tool_failure', resource: callId, metadata: { executionId, toolCallId: call.toolCallId, skillId: call.skillId, scriptPath: call.scriptPath, contractHash: platformContractHash(call.packageFiles), commandExecutionId: result.commandExecutionId, failure } }).run();
       transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: `${call.toolName}.${result.status}`, resource: callId, metadata: { ...toolAuditMetadata(call), commandExecutionId: result.commandExecutionId, exitCode: result.exitCode } }).run();
@@ -1505,20 +1576,49 @@ export class AgentExecutionsService implements OnModuleInit {
   private async dispatchBackgroundAgent(request: Request, workspaceSlug: string, workspaceId: string, conversationId: string, call: typeof agentToolCalls.$inferSelect): Promise<string> {
     assertConversationActive(this.db, workspaceId, conversationId);
     const input = asRecord(call.input);
+    const kind = resolveBgTaskKind(input ?? undefined);
+    if (kind !== 'agent') return runNonAgentBgTask(kind, input!, this.statusPanels);
+    if (input?.panel !== undefined) throw new BadRequestException('Use kind=status to schedule a status panel.');
+    if (input?.task === undefined) throw new BadRequestException('Agent delegation requires a task.');
     if (input?.mode !== 'new' && input?.mode !== 'continue' && input?.mode !== 'message') throw new BadRequestException('Choose mode=new for independent work, mode=continue for the same task, or mode=message to ask the owning Agent to control its children. Read saved records for status/explanation; cancel_agent_execution stops the entire task.');
     if (input.mode === 'continue' && (typeof input.continuationReason !== 'string' || !input.continuationReason.trim())) throw new BadRequestException('continuationReason must explain which existing task is being continued and what changed.');
     if (input.mode === 'new' && input.executionId !== undefined) throw new BadRequestException('New tasks cannot carry executionId. Pass only necessary background or result references.');
-    const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
-    // Acceptance can commit before the tool result is saved. Recover that receipt on a
-    // retry instead of launching again or reopening an already delivered notice.
-    const accepted = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${conversationId}`, sql`json_extract(${auditLogs.metadata}, '$.toolCallId') = ${call.id}`)).get();
-    if (accepted) {
-      const metadata = asRecord(accepted.metadata)!;
-      return JSON.stringify({ status: 'running', executionId: accepted.resource, agentId: metadata.agentId, agentName: metadata.agentName, runId: metadata.invocationId, background: true, ...(input.mode === 'continue' ? { continued: true } : {}), message: 'Agent 派发已受理，结果会自动汇报。' });
+    if (input.onCompletion !== undefined && (input.mode === 'message' || (input.onCompletion !== 'deliver' && input.onCompletion !== 'follow_up' && input.onCompletion !== 'silent'))) throw new BadRequestException('onCompletion must select deliver, follow_up or silent for a new or continued task.');
+    const onCompletion = input.onCompletion === 'deliver' || input.onCompletion === 'silent' ? input.onCompletion : 'follow_up';
+    const intervalSeconds = input.intervalSeconds;
+    if (intervalSeconds !== undefined && (input.mode !== 'new' || typeof intervalSeconds !== 'number' || !Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 2147483647)) {
+      throw new BadRequestException('intervalSeconds must be a positive integer up to 2147483647 for a new recurring task.');
     }
+    let rule: CronRule | undefined;
+    try { rule = normalizeScheduleRule(input); } catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid schedule.'); }
+    if (rule && (input.mode !== 'new' || intervalSeconds !== undefined)) throw new BadRequestException('A cron/dailyAt schedule needs mode=new and cannot be combined with intervalSeconds.');
+    const scheduleId = intervalSeconds || rule ? `schedule_${call.id}` : undefined;
+    const taskText = typeof input.task === 'string' ? input.task : JSON.stringify(input.task ?? '');
+    const dispatchText = onCompletion === 'deliver' ? taskText + '\n\nReturn a standalone conclusion for direct delivery to the user. For a detailed result report, put the conclusion in payload.summary and the evidence in payload.text. Include requested deliverables.' : taskText;
+    const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
+    // Admission commits the tool result with the task. A retry returns that exact receipt.
+    if (call.dispatchReceipt) return JSON.stringify(call.dispatchReceipt);
     const agent = this.collaboration!.list(workspaceId).find((item) => item.id === agentId);
     if (!agent) throw new BadRequestException('Select an available top-level Agent.');
     const selected = this.db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId))).get()!;
+    if (rule && scheduleId) {
+      // A calendar schedule waits for its first fire time, so no execution (and no dispatch receipt) exists yet.
+      const nextRunAt = nextCronRun(rule, new Date())!;
+      this.db.insert(scheduledAgentTasks).values({ id: scheduleId, workspaceId, conversationId, agentId, label: taskText.slice(0, 160), prompt: dispatchText,
+        intervalSeconds: 0, scheduleCron: rule.cron, scheduleTimezone: rule.timezone, projectDirectory: typeof input.projectDirectory === 'string' ? input.projectDirectory : null,
+        onCompletion, nextRunAt }).onConflictDoNothing().run();
+      const saved = this.db.select().from(scheduledAgentTasks).where(eq(scheduledAgentTasks.id, scheduleId)).get()!;
+      return JSON.stringify({ scheduleId, agentId, agentName: agent.name, status: 'scheduled', cron: saved.scheduleCron, timezone: saved.scheduleTimezone, nextRunAt: saved.nextRunAt });
+    }
+    const receipt = (executionId: string, runId: string): AgentDispatchReceipt => ({ executionId, backgroundTaskId: executionId, runId,
+      agentId, agentName: agent.name, status: 'running', background: true, ...(scheduleId ? { scheduleId } : {}), ...(input.mode === 'continue' ? { continued: true } : {}) });
+    const bindCall = (tx: AcceptanceTransaction, executionId: string, runId: string) => {
+      const accepted = receipt(executionId, runId);
+      const saved = tx.update(agentToolCalls).set({ dispatchReceipt: accepted, status: 'completed', output: JSON.stringify(accepted), finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id),
+        eq(agentToolCalls.status, 'running'), sql`${agentToolCalls.dispatchReceipt} is null`)).run();
+      if (!saved.changes) throw new ConflictException('This dispatch call is no longer pending.');
+      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'builtin.completed', resource: call.id, metadata: toolAuditMetadata(call) }).run();
+    };
     const conversation = await this.loadExecution(workspaceId, CHAT_AGENT_ID, conversationId);
     const lastUser = [...conversation.displayMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
     const mention = /\[@[^\]\n]+\]\(\/agents\/([^?/)]+)\?runId=([A-Za-z0-9_-]+)(?:&executionId=[^\s)]+)?\)/.exec(lastUser);
@@ -1538,374 +1638,65 @@ export class AgentExecutionsService implements OnModuleInit {
         return JSON.stringify({ ...receipt, agentId, executionId: targetExecutionId, message: '已告知对应 Agent，由它自行控制子实例；消息排队不代表控制已完成。' });
       }
       if (target.status === 'cancelled' && input.resumeCancelled !== true) throw new BadRequestException('This task was cancelled. Set resumeCancelled=true only when the user explicitly requests resuming it.');
-      const binding = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
       const root = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${agentId}`)).get();
-      const invocationId = typeof asRecord(binding?.metadata)?.invocationId === 'string' ? asRecord(binding!.metadata)!.invocationId as string : root?.id ?? targetExecutionId;
-      const message = typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? '');
+      let invocationId = root?.id ?? targetExecutionId;
+      const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, dispatchText);
       const background = await this.continue(request, workspaceSlug, agentId, targetExecutionId, { message }, (tx) => {
         assertConversationActive(tx, workspaceId, conversationId);
         tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
         const owner = tx.select({ conversationId: agentExecutions.conversationId }).from(agentExecutions).where(eq(agentExecutions.id, targetExecutionId)).get();
         if (owner?.conversationId && owner.conversationId !== conversationId) throw new ConflictException('An execution belongs to its original conversation.');
         tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, targetExecutionId)).run();
-        tx.update(agentToolCalls).set({ input: { ...input, executionId: targetExecutionId, __backgroundExecutionId: targetExecutionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();
-        const metadata = { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId };
+        const binding = tx.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
+        if (typeof binding?.metadata.invocationId === 'string') invocationId = binding.metadata.invocationId;
+        bindCall(tx, targetExecutionId, invocationId);
+        const metadata = {
+          conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId,
+          onCompletion: input.onCompletion ?? binding?.metadata.onCompletion ?? onCompletion,
+          ...(binding?.metadata.scheduleId ? { scheduleId: binding.metadata.scheduleId } : {}),
+          ...(input.onCompletion === undefined && binding?.metadata.resumeOnCompletion
+            ? { resumeOnCompletion: binding.metadata.resumeOnCompletion } : {}),
+        };
         if (binding) tx.update(auditLogs).set({ metadata }).where(eq(auditLogs.id, binding.id)).run();
         else tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: targetExecutionId, metadata }).run();
-        queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
       });
-      return JSON.stringify({ status: 'running', executionId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, continued: true, message: '原 Agent 实例已继续执行，结果会自动汇报。' });
+      return JSON.stringify(receipt(background.id, invocationId));
     }
     let invocationId = selected.runtime.kind === 'native' && selected.collaboration
       ? mention && decodeURIComponent(mention[1]!) === agentId ? mention[2]! : `air_${randomUUID()}`
       : '';
     if (invocationId && this.db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.id, invocationId)).get()) invocationId = `air_${randomUUID()}`;
-    const message = typeof input?.task === 'string' ? input.task : JSON.stringify(input?.task ?? '');
+    const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, dispatchText);
     const background = await this.create(request, workspaceSlug, agentId, { message, projectDirectory: typeof input?.projectDirectory === 'string' ? input.projectDirectory : undefined }, (tx, executionId) => {
       assertConversationActive(tx, workspaceId, conversationId);
       tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
       tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, executionId)).run();
       invocationId ||= executionId;
-      tx.update(agentToolCalls).set({ input: { ...input, __backgroundExecutionId: executionId, __agentInvocationId: invocationId, __agentName: agent.name } }).where(eq(agentToolCalls.id, call.id)).run();
-      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId } }).run();
-      queueAgentDispatch(tx, workspaceId, conversationId, call.id, agent.name, input.task);
-    });
-    return JSON.stringify({ status: 'running', executionId: background.id, agentId, agentName: agent.name, runId: invocationId, background: true, message: 'Agent 已在后台启动。Chat 可以继续对话，完成或失败后会自动汇报；不要等待或轮询，不要将启动成功当作任务完成。' });
-  }
-
-  private readonly backgroundAgentReportTimers = new Map<string, NodeJS.Timeout>();
-
-  private scheduleBackgroundAgentReports(workspaceId?: string, relatedExecutionId?: string): void {
-    const bindings = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), workspaceId ? eq(auditLogs.workspaceId, workspaceId) : undefined, relatedExecutionId ? or(eq(auditLogs.resource, relatedExecutionId), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${relatedExecutionId}`) : undefined, sql`coalesce(json_extract(${auditLogs.metadata}, '$.reportedStatus'), '') not in ('completed', 'failed', 'cancelled')`)).all();
-    for (const binding of bindings) {
-      const meta = asRecord(binding.metadata);
-      if (typeof meta?.conversationId === 'string' && conversationState(this.db, binding.workspaceId, meta.conversationId) !== 'active') continue;
-      if ((workspaceId && binding.workspaceId !== workspaceId) || (relatedExecutionId && binding.resource !== relatedExecutionId && meta?.conversationId !== relatedExecutionId) || this.backgroundAgentReportTimers.has(binding.id)) continue;
-      const timer = setTimeout(() => {
-        this.backgroundAgentReportTimers.delete(binding.id);
-        void this.reportBackgroundAgent(binding.id).catch((error) => this.logger.warn(`Background Agent report failed: ${error instanceof Error ? error.message : String(error)}`));
-      }, 0);
-      timer.unref();
-      this.backgroundAgentReportTimers.set(binding.id, timer);
-    }
-  }
-
-  private async reportBackgroundAgent(bindingId: string): Promise<void> {
-    const binding = this.db.select().from(auditLogs).where(eq(auditLogs.id, bindingId)).get();
-    if (!binding) return;
-    const meta = asRecord(binding.metadata)!;
-    const task = this.db.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.id, binding.resource), eq(agentExecutions.workspaceId, binding.workspaceId))).get();
-    if (!task || !['completed', 'failed', 'cancelled', 'waiting_for_input'].includes(task.status) || typeof meta.conversationId !== 'string') return;
-    if (conversationState(this.db, binding.workspaceId, meta.conversationId) !== 'active') return;
-    if (task.status === 'waiting_for_input' && !task.pendingQuestion?.chatMessageExecutionId && !this.chatMessages.bindExecutionQuestion(binding.workspaceId, task.id, meta.conversationId)) {
-      this.scheduleBackgroundAgentReports(binding.workspaceId, task.id);
-      return;
-    }
-    const reportKey = task.status === 'waiting_for_input' ? `${task.status}:${task.pendingQuestion?.id ?? task.updatedAt.toISOString()}` : task.status;
-    if (meta.reportedKey === reportKey) return;
-    const delivered = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, binding.workspaceId), eq(auditLogs.resource, task.id), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.format') = 'result'`)).all();
-    const since = task.displayMessages.filter((message) => message.role === 'user').at(-1)?.createdAt ?? task.createdAt.toISOString();
-    if (!task.pendingQuestion?.chatMessageExecutionId && !(task.status === 'completed' && delivered.some((row) => row.createdAt.toISOString() >= since))) {
-      const text = task.status === 'waiting_for_input' ? task.pendingQuestion?.question ?? '等待输入' : chatTerminalSummary(task.status, task.errorCode);
-      for (const [index, part] of splitChatMessageText(text).entries()) {
-        const result = await this.chatMessages.send({ workspaceId: binding.workspaceId, executionId: task.id }, { format: 'note', payload: { text: part }, dedupeKey: `platform:${reportKey}:${since}:${index}` });
-        if (result.status !== 'accepted') return;
+      bindCall(tx, executionId, invocationId);
+      if (scheduleId && intervalSeconds) {
+        tx.insert(scheduledAgentTasks).values({ id: scheduleId, workspaceId, conversationId, agentId, label: taskText.slice(0, 160), prompt: message,
+          intervalSeconds, projectDirectory: typeof input.projectDirectory === 'string' ? input.projectDirectory : null,
+          onCompletion, running: true, activeExecutionId: executionId, lastRunAt: new Date(), lastStatus: 'running' }).run();
       }
-    }
-    this.db.update(auditLogs).set({ metadata: { ...meta, reportedStatus: task.status, reportedKey: reportKey } }).where(eq(auditLogs.id, bindingId)).run();
-    await this.publishSnapshotForExecution(binding.workspaceId, meta.conversationId as string);
-  }
-
-  private async answerShell(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, input: AnswerAgentQuestionRequest, accept?: ConversationAcceptance): Promise<AgentExecutionView> {
-    const execution = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    const question = execution.pendingQuestion;
-    const [call] = await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.id, question?.shellCallId ?? ''), eq(agentToolCalls.executionId, executionId))).limit(1);
-    if (!question || question.id !== input.questionId || execution.status !== 'waiting_for_input' || !call?.shell || call.resultAppended) throw new ConflictException('This Shell question is no longer active.');
-    if (!question.recovery) throw new ConflictException('旧命令授权已停用，请停止本轮并重新发送请求，确认执行方案。');
-    let result: AgentScriptExecutionResult;
-    if (input.recoveryDecision === 'adopt_command') {
-      if (!call.commandExecutionId) throw new ConflictException('There is no linked Command to adopt.');
-      const command = await this.commands.get(call.commandExecutionId);
-      if (!['succeeded', 'failed', 'cancelled'].includes(command.status) || command.exitCode === null) throw new ConflictException('The Command has no confirmed terminal result; mark the call failed instead.');
-      result = { status: command.status === 'succeeded' ? 'completed' : command.status === 'cancelled' ? 'cancelled' : 'failed', output: await this.commands.output(command.id), exitCode: command.exitCode, commandExecutionId: command.id, result: null };
-    } else if (input.recoveryDecision === 'mark_failed') {
-      let exitCode: number | null = null;
-      if (call.commandExecutionId) {
-        await this.commands.cancel(call.commandExecutionId);
-        exitCode = (await this.commands.waitForCompletion(call.commandExecutionId)).exitCode;
-      }
-      result = { status: 'failed', output: [call.commandExecutionId ? await this.commands.output(call.commandExecutionId) : '', '用户已标记此 Shell 调用失败，命令没有重新执行。'].filter(Boolean).join('\n'), exitCode, commandExecutionId: call.commandExecutionId, result: null };
-    } else throw new BadRequestException('Select a structured Shell recovery decision.');
-    const shell = { ...call.shell, state: 'settled' as const };
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set({ status: 'running', phase: 'skill', pendingQuestion: null, updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'waiting_for_input'), sql`json_extract(${agentExecutions.pendingQuestion}, '$.id') = ${input.questionId}`)).run();
-      if (!updated.changes) throw new ConflictException('This Shell question has already been answered.');
-      transaction.update(agentToolCalls).set({ shell, ...result, finishedAt: new Date() }).where(eq(agentToolCalls.id, call.id)).run();
-      accept?.(transaction, executionId);
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_shell.settled', resource: call.id, metadata: { executionId, questionId: input.questionId, commandExecutionId: call.commandExecutionId, recoveryDecision: input.recoveryDecision ?? null } }).run();
+      tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: executionId, metadata: { conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId, onCompletion, ...(scheduleId ? { scheduleId } : {}) } }).run();
     });
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    void this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId).catch((error) => this.failBackgroundExecution(workspaceId, executionId, error));
-    return this.toView(await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId));
+    return JSON.stringify(receipt(background.id, invocationId));
   }
 
-  private async retryShell(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<AgentExecutionView> {
-    const shell = call.shell!;
-    const recovery = shell.state !== 'settled' && (Boolean(call.commandExecutionId) || shell.state === 'reserved' || shell.state === 'uncertain');
-    const pendingQuestion = recovery ? shellRecoveryQuestion(call) : null;
-    this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set({ status: pendingQuestion ? 'waiting_for_input' : 'running', phase: recovery ? 'recovery' : 'skill', pendingQuestion, error: null, errorCode: null, updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'failed'))).run();
-      if (!updated.changes) throw new ConflictException('This Shell call is no longer ready to retry.');
-      if (shell.state !== 'settled') transaction.update(agentToolCalls).set({ status: 'running', finishedAt: null, shell: { ...shell, state: recovery ? 'uncertain' : shell.state } }).where(eq(agentToolCalls.id, call.id)).run();
-    });
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    if (!pendingQuestion) {
-      const continuation = shell.state === 'settled'
-        ? this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId)
-        : this.executeShell(request, workspaceSlug, workspaceId, executionId, call);
-      void continuation.catch((error) => this.failBackgroundExecution(workspaceId, executionId, error));
-    }
-    return this.toView(await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId));
-  }
-
-  private async executeShell(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<void> {
-    if (call.commandExecutionId || call.shell?.state === 'reserved' || call.shell?.state === 'uncertain') {
-      await this.db.update(agentExecutions).set({ status: 'waiting_for_input', phase: 'recovery', pendingQuestion: shellRecoveryQuestion(call), updatedAt: new Date() }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running')));
-    } else {
-      await this.db.update(agentToolCalls).set({ status: 'failed', shell: call.shell ? { ...call.shell, state: 'settled' } : null, output: 'Direct Shell execution is unavailable to Chat. Delegate the requested task to a project executor.', finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running')));
-    }
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-  }
-
-  private async executeHostCommand(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<void> {
-    const abortController = new AbortController();
-    this.activeHostCommands.set(call.id, abortController);
+  /**
+   * Delegated Agents read files, not WorkLite attachment URLs. The images the user attached to the
+   * message being answered are copied to local files and listed at the end of the task, where a
+   * coder passes them on to its sub-Agents. A copy that cannot be written leaves the task as written.
+   */
+  private async withAttachmentPaths(workspaceId: string, conversationId: string, userMessage: string, task: string): Promise<string> {
+    const ids = Array.from(userMessage.matchAll(chatAttachmentImagePattern()), (match) => match[2]!);
+    if (ids.length === 0) return task;
     try {
-      await this.executeHostCommandOnce(request, workspaceSlug, workspaceId, executionId, call, abortController.signal);
+      return appendAttachmentBlock(task, await this.attachments.materialize(workspaceId, conversationId, ids));
     } catch (error) {
-      this.logger.warn(`Chat host command ${call.id} failed before it could settle: ${error instanceof Error ? error.message : String(error)}`);
-      const output = 'Failed: run_host_command could not complete inside WorkLite. No command output is available; inspect the recorded command and working directory before retrying.';
-      const finishedAt = new Date();
-      let settled = false;
-      this.db.transaction((transaction) => {
-        const updated = transaction.update(agentToolCalls).set({ status: 'failed', output, finishedAt })
-          .where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
-        if (updated.changes === 0) return;
-        settled = true;
-        transaction.insert(auditLogs).values({
-          id: `audit_${randomUUID()}`, workspaceId, action: 'chat_host_command.failed', resource: call.id,
-          metadata: { agentId: CHAT_AGENT_ID, executionId, toolName: 'run_host_command', internalFailure: true },
-        }).run();
-      });
-      if (settled) {
-        const [updatedCall] = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, call.id)).limit(1);
-        if (updatedCall) await this.persistEvent(executionId, { kind: 'tool_call', call: toToolCallView(updatedCall) });
-      }
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-      await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-    } finally {
-      if (this.activeHostCommands.get(call.id) === abortController) this.activeHostCommands.delete(call.id);
+      this.logger.warn(`Chat conversation ${conversationId} could not save user image(s) for delegation: ${error instanceof Error ? error.message : String(error)}`);
+      return task;
     }
-  }
-
-  private async executeHostCommandOnce(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect, signal: AbortSignal): Promise<void> {
-    const turn = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    if (turn.status !== 'running') return;
-    const platformSkill = turn.capabilitySnapshot?.skills.find((skill) => isProtectedPlatformSkillId(workspaceId, skill.id) && platformRuntimeTool(skill.files, 'run_host_command'));
-    if (!platformSkill || !platformRuntimeTool(platformSkill.files, 'run_host_command')) {
-      const output = 'Rejected: run_host_command requires a protected terminal Skill and its runtime tool declaration in this conversation turn.';
-      await this.db.update(agentToolCalls).set({ status: 'failed', output, finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running')));
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-      await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-      return;
-    }
-    const result: ChatHostCommandResult = await this.hostCommands.run(call.input, signal, undefined, this.nativeToolProgress.get(call.id));
-    const finishedAt = new Date();
-    let finalized = false;
-    this.db.transaction((transaction) => {
-      const update = hostCommandToolCallUpdate(result);
-      const updated = transaction.update(agentToolCalls).set({ ...update, finishedAt }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
-      if (updated.changes === 0) {
-        const cancelled = transaction.update(agentToolCalls).set({ ...update, status: 'cancelled', finishedAt })
-          .where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'cancelled'))).run();
-        if (cancelled.changes === 0) return;
-      }
-      finalized = true;
-      transaction.insert(auditLogs).values({
-        id: `audit_${randomUUID()}`, workspaceId, action: `chat_host_command.${result.status}`, resource: call.id,
-        metadata: { agentId: CHAT_AGENT_ID, executionId, toolName: 'run_host_command', command: result.command, cwd: result.cwd, exitCode: result.exitCode, durationMs: result.durationMs, timedOut: result.timedOut, cancelled: result.cancelled, rejected: result.rejected, stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, outputTruncated: result.outputTruncated },
-      }).run();
-    });
-    if (!finalized) return;
-    const [updatedCall] = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, call.id)).limit(1);
-    if (updatedCall) await this.persistEvent(executionId, { kind: 'tool_call', call: toToolCallView(updatedCall) });
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-  }
-
-  private async executeProjectTaskTool(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<void> {
-    let task: Awaited<ReturnType<ChatProjectTasksService['capture']>>;
-    try { task = await this.projectTasks.capture(workspaceId, executionId, call.id, call.input); }
-    catch (error) {
-      const output = projectTaskCaptureFailureMessage(error);
-      await this.db.update(agentToolCalls).set({ status: 'failed', output, finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running')));
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-      await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-      return;
-    }
-    const current = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId);
-    if (current.status !== 'running') { await this.projectTasks.cancel(call.id); return; }
-    // Dispatch-and-return: the executor runs in the background while this turn settles immediately.
-    this.startProjectTaskBackground(workspaceId, executionId, call.id);
-    this.db.transaction((transaction) => {
-      transaction.update(agentToolCalls).set({ status: 'completed', output: `项目任务已在后台启动（taskId: ${task.id}，工作区: ${task.projectDirectory}${task.worktreePath ? `，历史任务 worktree: ${task.worktreePath}（分支 ${task.worktreeBranch}，按捕获的旧策略处理）` : '；新任务的 Git 分支与项目级 worktree 由执行器自行判断和管理，WorkLite 不自动合并'}）。本轮对话可立即继续回答用户；任务进展持续显示在任务卡片中，完成、失败或需要用户回答时会自动汇报，无需等待或轮询。`, finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_project_task.dispatched', resource: call.id, metadata: { executionId, taskId: call.id } }).run();
-    });
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
-  }
-
-  private startProjectTaskBackground(workspaceId: string, executionId: string, taskId: string): void {
-    void this.projectTasks.run(taskId, async () => {
-      const view = this.projectTasks.view(taskId);
-      const backend = [...view.activities].reverse().find((activity) => typeof activity.commandExecutionId === 'string' && /^(codex|claude)\./.test(String(activity.phase)));
-      // The originating tool call has already settled, so progress linkage updates without a status guard.
-      await this.db.update(agentToolCalls).set({ workingDirectory: view.worktreePath ?? view.projectDirectory, commandExecutionId: typeof backend?.commandExecutionId === 'string' ? backend.commandExecutionId : null }).where(eq(agentToolCalls.id, taskId));
-      await this.publishSnapshotForExecution(workspaceId, executionId);
-    }, (settled) => this.scheduleProjectTaskReport(workspaceId, executionId, settled.id),
-    // A live Claude question parks the round without settling it; report the question now.
-    (waiting) => {
-      void this.publishSnapshotForExecution(workspaceId, executionId)
-        .catch((error) => this.logger.warn(`Project task ${taskId} snapshot failed: ${error instanceof Error ? error.message : String(error)}`));
-      this.scheduleProjectTaskReport(workspaceId, executionId, waiting.id);
-    })
-      .catch((error) => this.logger.warn(`Chat project task ${taskId} background run failed: ${error instanceof Error ? error.message : String(error)}`));
-  }
-
-  private readonly projectTaskReportTimers = new Map<string, NodeJS.Timeout>();
-
-  private scheduleProjectTaskReport(workspaceId: string, executionId: string, taskId: string, delayMs = 0, deferredAttempts = 0): void {
-    if (this.projectTaskReportTimers.has(taskId)) return;
-    const timer = setTimeout(() => {
-      this.projectTaskReportTimers.delete(taskId);
-      void this.reportProjectTaskSettled(workspaceId, executionId, taskId, deferredAttempts)
-        .catch((error) => this.logger.warn(`Chat project task ${taskId} report failed: ${error instanceof Error ? error.message : String(error)}`));
-    }, delayMs);
-    this.projectTaskReportTimers.set(taskId, timer);
-  }
-
-  // Legacy task settlements also use the channel; no model turn is needed.
-  private async reportProjectTaskSettled(workspaceId: string, executionId: string, taskId: string, _deferredAttempts = 0): Promise<void> {
-    const task = await this.db.select(projectTaskColumns).from(chatProjectTasks).where(eq(chatProjectTasks.id, taskId)).get();
-    if (!task || task.reportedAt) return;
-    if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input') return;
-    // Fan out to cross-conversation subscriptions independently of the owning conversation's state.
-    for (const subscription of this.projectTasks.subscriptionsFor(taskId)) {
-      this.scheduleSubscriptionReport(workspaceId, subscription.subscriberExecutionId, taskId, subscription.id);
-    }
-    const result = await this.deliverTaskReport(workspaceId, executionId, task);
-    if (!result) return;
-    this.db.update(chatProjectTasks).set({ reportedAt: new Date() }).where(eq(chatProjectTasks.id, taskId)).run();
-  }
-
-  // New subscriptions on an already-settled task report immediately rather than at next boot.
-  scheduleSettledSubscriptionReports(workspaceId: string, taskId: string): void {
-    const task = this.db.select(projectTaskColumns).from(chatProjectTasks).where(eq(chatProjectTasks.id, taskId)).get();
-    if (!task || (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input')) return;
-    for (const subscription of this.projectTasks.subscriptionsFor(taskId)) {
-      this.scheduleSubscriptionReport(workspaceId, subscription.subscriberExecutionId, taskId, subscription.id);
-    }
-  }
-
-  private scheduleSubscriptionReport(workspaceId: string, executionId: string, taskId: string, subscriptionId: string, delayMs = 0, deferredAttempts = 0): void {
-    const key = `sub:${subscriptionId}`;
-    if (this.projectTaskReportTimers.has(key)) return;
-    const timer = setTimeout(() => {
-      this.projectTaskReportTimers.delete(key);
-      void this.reportProjectTaskToSubscriber(workspaceId, executionId, taskId, subscriptionId, deferredAttempts)
-        .catch((error) => this.logger.warn(`Chat project task ${taskId} subscription report failed: ${error instanceof Error ? error.message : String(error)}`));
-    }, delayMs);
-    this.projectTaskReportTimers.set(key, timer);
-  }
-
-  // The same report mechanism as the owning conversation, into a subscribed conversation; the
-  // subscription row is consumed once the report is accepted.
-  private async reportProjectTaskToSubscriber(workspaceId: string, executionId: string, taskId: string, subscriptionId: string, deferredAttempts = 0): Promise<void> {
-    const task = await this.db.select(projectTaskColumns).from(chatProjectTasks).where(eq(chatProjectTasks.id, taskId)).get();
-    if (!task || task.status === 'cancelled') {
-      this.projectTasks.consumeSubscription(subscriptionId);
-      return;
-    }
-    if (task.status === 'running') {
-      // The task was answered and re-ran after its previous settle; keep the one-shot
-      // subscription armed for the next settlement.
-      if (deferredAttempts < 240) this.scheduleSubscriptionReport(workspaceId, executionId, taskId, subscriptionId, 15000, deferredAttempts + 1);
-      return;
-    }
-    if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'waiting_for_input') return;
-    if (await this.deliverTaskReport(workspaceId, executionId, task, subscriptionId)) this.projectTasks.consumeSubscription(subscriptionId);
-  }
-
-  private async deliverTaskReport(workspaceId: string, executionId: string, task: typeof chatProjectTasks.$inferSelect, subscriptionId = ''): Promise<boolean> {
-    const key = `task:${task.id}:${task.status}:${task.updatedAt.toISOString()}:${subscriptionId}`;
-    const progress = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, {
-      format: 'progress', payload: { items: [{ kind: 'task', id: task.id, title: `项目任务 ${task.id}（${task.goal}）`, status: task.status }] }, dedupeKey: `${key}:progress`,
-    });
-    if (progress.status !== 'accepted') return false;
-    const output = task.status === 'waiting_for_input' ? task.pendingQuestion?.question : task.status === 'failed' ? `失败：${task.error || 'internal'}` : task.result || '完成（无结果输出）';
-    for (const [index, text] of splitChatMessageText(output || '').entries()) {
-      const result = await this.chatMessages.send({ workspaceId, executionId, agentName: '项目任务' }, { format: 'note', payload: { text }, dedupeKey: `${key}:output:${index}` });
-      if (result.status !== 'accepted') return false;
-    }
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    return true;
-  }
-
-  // Periodic structured fallback while background work is active. Agent progress takes priority.
-  async reportActiveWorkProgress(workspaceId: string, executionId: string, _note: string, progressReport: ChatProgressReport): Promise<'reported' | 'busy' | 'unavailable'> {
-    const execution = await this.loadExecution(workspaceId, CHAT_AGENT_ID, executionId).catch(() => null);
-    if (!execution || execution.status === 'cancelled') return 'unavailable';
-    const recent = this.db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_message.sent'), sql`json_extract(${auditLogs.metadata}, '$.conversationId') = ${executionId}`, sql`json_extract(${auditLogs.metadata}, '$.format') = 'progress'`)).orderBy(desc(auditLogs.createdAt)).get();
-    if (recent && Date.now() - recent.createdAt.getTime() < 300_000) return 'busy';
-    const result = await this.chatMessages.send({ workspaceId, executionId }, { format: 'progress', payload: progressReport });
-    if (result.status !== 'accepted') return 'unavailable';
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    return 'reported';
-  }
-
-  private async executeProjectTaskControlTool(request: Request, workspaceSlug: string, workspaceId: string, executionId: string, call: typeof agentToolCalls.$inferSelect): Promise<void> {
-    const input = call.input as { taskId?: unknown; questionId?: unknown; answer?: unknown; text?: unknown };
-    const taskId = typeof input?.taskId === 'string' ? input.taskId : '';
-    let output: string;
-    let failed = false;
-    try {
-      if (call.mcpToolName === 'cancel_project_task') {
-        this.projectTasks.view(taskId, workspaceId);
-        const task = await this.projectTasks.cancel(taskId);
-        output = `项目任务已取消（taskId: ${task.id}，状态: ${task.status}）。`;
-      } else if (call.mcpToolName === 'steer_project_task') {
-        const view = this.projectTasks.view(taskId, workspaceId);
-        const updated = await this.projectTasks.steer(workspaceId, taskId, typeof input?.text === 'string' ? input.text : '');
-        await this.publishSnapshotForExecution(workspaceId, view.executionId);
-        output = projectTaskSteerOutput(updated);
-      } else {
-        const questionId = typeof input?.questionId === 'string' ? input.questionId : '';
-        const answer = typeof input?.answer === 'string' ? input.answer : '';
-        const task = await this.projectTasks.answer(workspaceId, taskId, { questionId, answer }, () => undefined);
-        this.startProjectTaskBackground(workspaceId, task.executionId, task.id);
-        output = `已提交回答，项目任务继续运行（taskId: ${task.id}）。任务结束或再次需要回答时会自动汇报。`;
-      }
-    } catch (error) {
-      failed = true;
-      output = error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException ? error.message : '项目任务操作失败。';
-    }
-    this.db.transaction((transaction) => {
-      transaction.update(agentToolCalls).set({ status: failed ? 'failed' : 'completed', output, finishedAt: new Date() }).where(and(eq(agentToolCalls.id, call.id), eq(agentToolCalls.status, 'running'))).run();
-      transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: `${call.mcpToolName}.${failed ? 'failed' : 'completed'}`, resource: call.id, metadata: { executionId, taskId } }).run();
-    });
-    await this.publishSnapshotForExecution(workspaceId, executionId);
-    await this.resumeAfterToolCalls(request, workspaceSlug, workspaceId, CHAT_AGENT_ID, executionId);
   }
 
   private async resumeAfterToolCalls(request: Request, workspaceSlug: string, workspaceId: string, agentId: string, executionId: string): Promise<AgentExecutionView> {
@@ -1927,14 +1718,14 @@ export class AgentExecutionsService implements OnModuleInit {
       if (!execution || execution.status !== 'running') return;
       const calls = transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.resultAppended, false))).all();
       if (!calls.length || calls.some((call) => call.status === 'running')) return;
-    const toolResults = calls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call, execution.modelMessages), output: toolCallOutput(call, workspaceId) }));
-    const modelMessages = insertAgentToolResults(execution.modelMessages, toolResults);
-    // A successful dispatch is already presented by its task card. Settle this Chat
-    // turn without asking the model to write a second launch acknowledgement.
-    // Failed dispatches and batches with other work still need the normal model step.
-    dispatchOnly = agentId === CHAT_AGENT_ID
-      && calls.some((call) => call.mcpToolName === 'run_agent' && typeof asRecord(call.input)?.__backgroundExecutionId === 'string')
-      && calls.every((call) => call.status === 'completed' && call.toolName === 'builtin' && (call.mcpToolName === 'run_agent' || call.mcpToolName === 'update_plan'));
+      const toolResults = calls.map((call) => ({ type: 'tool-result' as const, toolCallId: call.toolCallId, toolName: modelToolName(call, execution.modelMessages), output: toolCallOutput(call, workspaceId) }));
+      const modelMessages = insertAgentToolResults(execution.modelMessages, toolResults);
+      // The dispatch receipt acknowledges launch. Settle this Chat
+      // turn without asking the model to write a second launch acknowledgement.
+      // Failed dispatches and batches with other work still need the normal model step.
+      dispatchOnly = agentId === CHAT_AGENT_ID
+        && calls.every((call) => call.status === 'completed' && call.toolName === 'builtin' && call.mcpToolName === 'run_bg_task'
+          && call.dispatchReceipt !== null);
       const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, { status: dispatchOnly ? 'completed' : 'running', phase: 'model', modelMessages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
       if (updated.changes === 0) return;
       shouldAdvance = true;
@@ -1983,7 +1774,7 @@ export class AgentExecutionsService implements OnModuleInit {
     if (invalidSkill) throw new ConflictException(invalidSkill.validationReason ?? `Chat Skill ${invalidSkill.name} is invalid.`);
     return {
       revision: configuration.revision,
-      agent: { id: agent.id, providerId: agent.providerId, model: agent.model, runtime: { kind: 'native' as const }, modelParameters: agent.modelParameters ?? undefined, systemPrompt: agent.systemPrompt },
+      agent: { id: agent.id, providerId: agent.providerId, model: agent.model, modelParameters: agent.modelParameters ?? undefined, systemPrompt: agent.systemPrompt },
       skills: selected.map((skill) => ({ id: skill.id, name: skill.name, instructions: skill.instructions, files: transaction.select({ path: skillFiles.path, content: skillFiles.content }).from(skillFiles).where(eq(skillFiles.skillId, skill.id)).all() })),
       mcpServers: [],
     };
@@ -1997,13 +1788,7 @@ export class AgentExecutionsService implements OnModuleInit {
     }));
   }
 
-  // The retired row may remain solely to preserve its foreign-key-linked history.
-  private requireActiveAgent(agentId: string): void {
-    if (agentId === 'agt_codex_cli_chat') throw new BadRequestException('Codex CLI Chat has been removed. Use a Codex Agent.');
-  }
-
   private async requireExecutableAgent(workspaceId: string, agentId: string) {
-    this.requireActiveAgent(agentId);
     this.requireTopLevelAgent(workspaceId, agentId);
     const catalog = agentFiles(this.db);
     const [agent] = await this.db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId))).limit(1);
@@ -2070,40 +1855,28 @@ export class AgentExecutionsService implements OnModuleInit {
         ? this.db.select({ id: auditLogs.id }).from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, execution.id), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${execution.agentId}`)).orderBy(desc(auditLogs.createdAt)).get()
         : undefined;
       const invocationId = asRecord(binding?.metadata)?.invocationId ?? savedRoot?.id;
-      const text = await this.collaboration!.run(workspaceId, execution.id, execution.agentId, { conversation: execution.displayMessages }, controller.signal, (delta) => { partialText += delta; return this.persistEvent(execution.id, { kind: 'message_delta', messageId, delta }); }, execution.projectDirectory ?? undefined, undefined, typeof invocationId === 'string' ? invocationId : undefined);
+      const text = await this.collaboration!.run(workspaceId, execution.id, execution.agentId, { conversation: execution.displayMessages }, controller.signal, (delta) => { partialText += delta; return this.persistEvent(execution.id, { kind: 'message_delta', messageId, delta }); }, execution.projectDirectory ?? undefined, undefined, typeof invocationId === 'string' ? invocationId : undefined,
+        !!(execution.conversationId ?? binding?.metadata.conversationId));
       controller.signal.throwIfAborted();
+      const current = await this.loadExecution(workspaceId, execution.agentId, execution.id);
+      if (current.status === 'waiting_for_input' && current.pendingQuestion?.chatMessageExecutionId === execution.id) throw new Error('The Agent runtime ended while waiting for the task answer.');
       const message = { id: messageId, role: 'assistant' as const, content: text, createdAt: new Date().toISOString() };
-      const checkpoint = (await this.loadExecution(workspaceId, execution.agentId, execution.id)).modelMessages;
+      const checkpoint = current.modelMessages;
       const messages = checkpoint.at(-1)?.role === 'assistant' ? checkpoint : [...checkpoint, { role: 'assistant' as const, content: [{ type: 'text' as const, text }] }];
       await this.db.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', phase: 'model', error: null, errorCode: null, displayMessages: appendExecutionMessages(execution.id, 'display', [message]), modelMessages: messages, updatedAt: new Date() })).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.status, 'running')));
     } catch (error) {
       if (controller.signal.aborted && partialText) this.retainInterruptedReply(execution.id, messageId, partialText);
-      if (!controller.signal.aborted) await this.markExecutionFailed(workspaceId, execution.id, executionFailure(error));
+      if (!controller.signal.aborted) {
+        const failure = error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
+          ? { message: error.message, code: 'invalid_request' as const, phase: 'model' as const }
+          : executionFailure(error);
+        await this.markExecutionFailed(workspaceId, execution.id, failure, { includeDeliveryQuestion: true });
+      }
     } finally {
       if (this.activeModelRequests.get(execution.id) === controller) this.activeModelRequests.delete(execution.id);
       await this.publishSnapshotForExecution(workspaceId, execution.id);
     }
     return this.toView(await this.loadExecution(workspaceId, execution.agentId, execution.id));
-  }
-
-  private async waitForConversationQuestionSlot(workspaceId: string, conversationId: string, signal: AbortSignal): Promise<void> {
-    const available = () => {
-      signal.throwIfAborted();
-      assertConversationActive(this.db, workspaceId, conversationId);
-      const parent = this.db.select({ status: agentExecutions.status, question: agentExecutions.pendingQuestion }).from(agentExecutions).where(eq(agentExecutions.id, conversationId)).get();
-      return !!parent && parent.status !== 'running' && !parent.question;
-    };
-    if (available()) return;
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => { unsubscribe(); signal.removeEventListener('abort', abort); };
-      const abort = () => { cleanup(); reject(signal.reason); };
-      const unsubscribe = this.subscribe((event) => {
-        if (event.executionId !== conversationId) return;
-        try { if (available()) { cleanup(); resolve(); } } catch (error) { cleanup(); reject(error); }
-      });
-      signal.addEventListener('abort', abort, { once: true });
-      if (signal.aborted) abort();
-    });
   }
 
   private async advanceRuntime(request: Request, workspaceSlug: string, workspaceId: string, execution: typeof agentExecutions.$inferSelect): Promise<AgentExecutionView> {
@@ -2112,13 +1885,8 @@ export class AgentExecutionsService implements OnModuleInit {
     if (execution.agentId === CHAT_AGENT_ID) throw new ConflictException('Chat only supports the native runtime.');
     const configuration = await validateAgentRuntime({ ...snapshot.agent.runtime, projectDirectory: execution.projectDirectory || snapshot.agent.runtime.projectDirectory });
     if (configuration.kind === 'native') throw new ConflictException('A native Agent cannot enter an external runtime.');
-    if (!configuration.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_agent.');
+    if (!configuration.projectDirectory) throw new BadRequestException('runtime.projectDirectory is required for this Agent; configure it or pass projectDirectory to run_bg_task.');
     const existing = this.db.select().from(agentRuntimeSessions).where(and(eq(agentRuntimeSessions.id, execution.id), eq(agentRuntimeSessions.workspaceId, workspaceId))).get();
-    let model = existing ? existing.launch.model : snapshot.agent.model || null;
-    if (!existing && snapshot.agent.providerId) {
-      const runtime = await this.resources.providerRuntime(request, workspaceSlug, snapshot.agent.providerId, snapshot.agent.model);
-      model = `${runtime.provider.gatewayProviderName}/${runtime.model}`;
-    }
     const input = [...execution.modelMessages].reverse().find((message) => message.role === 'user');
     if (!input || input.role !== 'user') throw new ConflictException('An Agent runtime turn requires user input.');
     // Several directions can be accepted before the engine starts another turn. Preserve those
@@ -2134,53 +1902,54 @@ export class AgentExecutionsService implements OnModuleInit {
     const messageId = `msg_${randomUUID()}`;
     let partialText = '';
     const delivery = this.chatMessages.forTurn({ workspaceId, executionId: execution.id }, controller.signal);
-    const bridge = await openChatRuntimeMcp({ definitions: [SEND_CHAT_MESSAGE_TOOL], execute: (name, input) => {
-      if (name !== 'send_chat_message') throw new BadRequestException('Unavailable delivery tool.');
+    const bridge = await openChatRuntimeMcp({ definitions: [REPORT_BACKGROUND_TASK_TOOL], execute: (name, input) => {
+      if (name !== REPORT_BACKGROUND_TASK_TOOL.name) throw new BadRequestException('Unavailable delivery tool.');
       return delivery.execute(input);
-    } }, async () => { throw new BadRequestException('Use send_chat_message question.'); });
+    } }, async () => { throw new BadRequestException('Use report_background_task question.'); });
     try {
       // Recheck after async setup: cancellation may already have settled the conversation.
       const ready = await this.loadExecution(workspaceId, execution.agentId, execution.id);
       if (ready.status !== 'running') return this.toView(ready);
-      const output = await this.agentRuntime.executeTurn({
+      const selection = snapshot.modelSelection ?? agentModelSelection(snapshot.agent);
+      if (configuration.kind === 'antigravity') requireAntigravityModel(selection.model || null, selection.providerId, selection.publicModels);
+      const publicModel = selection.publicModels?.[0];
+      if (!selection.providerId && publicModel !== undefined && !isGatewayPublicModel(publicModel)) throw new BadRequestException('The selected Gateway model must use the provider/model format.');
+      let model = publicModel || selection.model || null;
+      if (selection.providerId) {
+        const runtime = await this.resources.providerRuntime(request, workspaceSlug, selection.providerId, selection.model);
+        model = `${runtime.provider.gatewayProviderName}/${runtime.model}`;
+      }
+      const modelParameters = (!selection.providerId && publicModel ? selection.modelParametersByModel?.[publicModel] : undefined) ?? selection.modelParameters;
+      const runtimeOutput = await this.agentRuntime.executeTurn({
         hasDeliveredResult: delivery.hasDeliveredResult,
-        sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters: snapshot.agent.modelParameters,
+        sessionId: execution.id, runtime: configuration.kind, messageId, approvalPolicy: configuration.approvalPolicy, workspaceId, model, modelParameters,
         projectDirectory: configuration.projectDirectory, systemPrompt: `${snapshot.agent.systemPrompt}\n\n${chatDeliveryPolicy(snapshot.skills)}`,
         input: !existing?.externalSessionId && execution.modelMessages.length > 1 ? `Conversation history (context only; do not replay past operations):\n${JSON.stringify(execution.modelMessages.slice(0, -1))}\n\nCurrent user message:\n${input.content}` : runtimeInput, skills: snapshot.skills,
-        mcpServers: [...await this.executionMcpRuntimes(request, workspaceSlug, execution), { ...bridge.runtime, id: 'chat_delivery', name: 'Chat delivery' }],
+        mcpServers: [...await this.executionMcpRuntimes(request, workspaceSlug, execution), { ...bridge.runtime, id: 'chat_delivery', name: 'Background task reporting' }],
         signal: controller.signal, correlation: { surface: 'agent', agentRunId: execution.id, agentExecutionId: execution.id },
         onTextDelta: (delta) => {
           partialText += delta;
           return this.persistEvent(execution.id, { kind: 'message_delta', messageId, delta });
         },
         onInteraction: async (id, question, details) => {
-          // The engine waits here until Chat can accept a question. Commit both visible
-          // locks together, so the execution never exposes an unbound pending question.
-          const conversationId = execution.conversationId;
-          while (true) {
-            controller.signal.throwIfAborted();
-            if (conversationId) await this.waitForConversationQuestionSlot(workspaceId, conversationId, controller.signal);
-            const bound = this.db.transaction((tx) => {
-              assertConversationActive(tx, workspaceId, execution.id);
-              if (conversationId) {
-                const parent = tx.select({ status: agentExecutions.status, question: agentExecutions.pendingQuestion }).from(agentExecutions).where(eq(agentExecutions.id, conversationId)).get();
-                if (parent?.status === 'running' || parent?.question) return false;
-              }
-              const updated = tx.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: { id, runtimeInteractionId: id, question, options: [], ...details, createdAt: new Date().toISOString() }, updatedAt: new Date() }).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.status, 'running'))).run();
-              if (!updated.changes) throw new ConflictException('The Agent turn is no longer running.');
-              if (conversationId && !this.chatMessages.bindExecutionQuestion(workspaceId, execution.id, conversationId)) throw new ConflictException('The conversation could not accept this question.');
-              return true;
-            }, { behavior: 'immediate' });
-            if (bound) break;
-          }
+          controller.signal.throwIfAborted();
+          this.db.transaction((tx) => {
+            assertConversationActive(tx, workspaceId, execution.id);
+            if (execution.conversationId) assertConversationActive(tx, workspaceId, execution.conversationId);
+            const updated = tx.update(agentExecutions).set({ status: 'waiting_for_input', pendingQuestion: { id, runtimeInteractionId: id, question, options: [], ...details, createdAt: new Date().toISOString() }, updatedAt: new Date() }).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.status, 'running'))).run();
+            if (!updated.changes) throw new ConflictException('The Agent turn is no longer running.');
+          }, { behavior: 'immediate' });
           await this.publishSnapshotForExecution(workspaceId, execution.id);
         },
       });
+      const current = await this.loadExecution(workspaceId, execution.agentId, execution.id);
+      if (current.status === 'waiting_for_input' && current.pendingQuestion?.chatMessageExecutionId === execution.id) throw new Error('The Agent runtime ended while waiting for the task answer.');
+      const output = runtimeOutput.trim() ? runtimeOutput : delivery.deliveredResultText();
       if (!output.trim() && !delivery.hasDeliveredResult()) throw new Error('The Agent runtime returned no reply.');
       this.db.transaction((transaction) => {
         transaction.update(agentExecutions).set(executionUpdates(execution.id, { status: 'completed', pendingQuestion: null, error: null, errorCode: null,
           modelMessages: appendExecutionMessages(execution.id, 'model', [{ role: 'assistant', content: [{ type: 'text', text: output }] }]),
-          displayMessages: appendExecutionMessages(execution.id, 'display', [{ id: messageId, role: 'assistant', content: output, createdAt: new Date().toISOString() }]), updatedAt: new Date(),
+          ...(runtimeOutput.trim() ? { displayMessages: appendExecutionMessages(execution.id, 'display', [{ id: messageId, role: 'assistant', content: output, createdAt: new Date().toISOString() }]) } : {}), updatedAt: new Date(),
         })).where(and(eq(agentExecutions.id, execution.id), eq(agentExecutions.status, 'running'))).run();
       });
       await this.publishSnapshotForExecution(workspaceId, execution.id);
@@ -2195,6 +1964,7 @@ export class AgentExecutionsService implements OnModuleInit {
       await this.publishSnapshotForExecution(workspaceId, execution.id);
       throw error;
     } finally {
+      controller.abort(new Error('Owning Agent runtime turn ended.'));
       await bridge.close();
       this.activeModelRequests.delete(execution.id);
     }
@@ -2236,19 +2006,47 @@ export class AgentExecutionsService implements OnModuleInit {
     const compactionEvent = compaction?.data as AgentExecutionEventData | undefined;
     const contextCompaction = compactionEvent?.kind === 'context_compaction' && compactionEvent.progress.userMessageId === latestUserId ? compactionEvent.progress : undefined;
     const calls = await this.db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, execution.id)).orderBy(agentToolCalls.createdAt);
-    const projectTasks = new Map(this.projectTasks.list(execution.id).map((task) => [task.id, task]));
-    const invocationRows = await this.db.select({ id: auditLogs.id, metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.workspaceId, execution.workspaceId), eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, execution.id))).orderBy(auditLogs.createdAt, auditLogs.id);
-    const agentNames = await this.db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.workspaceId, execution.workspaceId));
-    const backgroundIds = [...new Set(calls.flatMap((call) => {
-      const id = asRecord(call.input)?.__backgroundExecutionId;
-      return call.mcpToolName === 'run_agent' && typeof id === 'string' ? [id] : [];
-    }))];
-    const backgroundExecutions = backgroundIds.length ? await this.db.select({ id: agentExecutions.id, status: agentExecutions.status, phase: agentExecutions.phase }).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, execution.workspaceId), inArray(agentExecutions.id, backgroundIds))) : [];
-    const invocations = agentInvocationDisplays(calls, invocationRows, agentNames, backgroundExecutions, execution.status);
+    const receipts = calls.flatMap((call) => call.dispatchReceipt ? [call.dispatchReceipt] : []);
+    const backgroundIds = [...new Set(receipts.map((receipt) => receipt.executionId))];
+    const invocationRows = receipts.length ? await this.db.select({ id: auditLogs.id, metadata: auditLogs.metadata }).from(auditLogs)
+      .where(and(eq(auditLogs.workspaceId, execution.workspaceId), eq(auditLogs.action, 'agent.invocation'), inArray(auditLogs.id, receipts.map((receipt) => receipt.runId)))) : [];
+    const backgroundExecutions = backgroundIds.length ? await this.db.select({ id: agentExecutions.id, conversationId: agentExecutions.conversationId, status: agentExecutions.status, phase: agentExecutions.phase, error: agentExecutions.error, updatedAt: agentExecutions.updatedAt,
+      latestItem: sql<ChatProgressReport['items'][number] | null>`json_extract(${chatTaskProgress.items}, '$[#-1]')`.mapWith((json: string) => JSON.parse(json)),
+    }).from(agentExecutions).leftJoin(chatTaskProgress, eq(chatTaskProgress.executionId, agentExecutions.id))
+      .where(and(eq(agentExecutions.workspaceId, execution.workspaceId), inArray(agentExecutions.id, backgroundIds))) : [];
+    const activeBackgroundIds = backgroundExecutions.filter((background) => background.status === 'running').map((background) => background.id);
+    const activeBackgroundCalls = activeBackgroundIds.length ? await this.db.select({ executionId: agentToolCalls.executionId, toolName: agentToolCalls.toolName, mcpToolName: agentToolCalls.mcpToolName, skillName: agentToolCalls.skillName }).from(agentToolCalls)
+      .where(and(inArray(agentToolCalls.executionId, activeBackgroundIds), eq(agentToolCalls.status, 'running'))) : [];
+    // Direct Codex/Claude sessions record tool/file summaries in runtime events.
+    // Only replay currently running turns, so old tools never become current again.
+    const runtimeEvents = activeBackgroundIds.length ? await this.db.select({ sessionId: agentRuntimeRuns.sessionId, runId: agentRuntimeRuns.id, data: agentRuntimeEvents.data }).from(agentRuntimeEvents)
+      .innerJoin(agentRuntimeRuns, eq(agentRuntimeEvents.runId, agentRuntimeRuns.id))
+      .where(and(inArray(agentRuntimeRuns.sessionId, activeBackgroundIds), eq(agentRuntimeRuns.status, 'running')))
+      .orderBy(agentRuntimeEvents.sequence) : [];
+    const runtimeActivities = new Map<string, AgentRunActivityView[]>();
+    for (const event of runtimeEvents) {
+      if (event.data.kind !== 'activity') continue;
+      const activities = runtimeActivities.get(event.sessionId) ?? [];
+      appendRuntimeActivity(activities, event.data, event.runId);
+      runtimeActivities.set(event.sessionId, activities);
+    }
+    const invocations = agentInvocationDisplays(calls, invocationRows, backgroundExecutions.map((background) => {
+      const tools = activeBackgroundCalls.filter((call) => call.executionId === background.id);
+      const activities = runtimeActivities.get(background.id);
+      const progress = background.latestItem && taskProgressLine(background.latestItem);
+      if (activities && background.status === 'running') return { ...background, progress, currentActivity: runtimeCurrentActivity(activities) };
+      return { ...background, progress, ...(background.status === 'running' && tools.length ? { currentActivity: { phase: 'tool' as const, toolName: tools.map((call) => call.mcpToolName || call.skillName || call.toolName).join(', ') } } : {}) };
+    }));
+    const transferredIds = new Set(backgroundExecutions.filter((background) => background.conversationId && background.conversationId !== execution.id).map((background) => background.id));
+    for (const call of calls) if (call.dispatchReceipt && transferredIds.has(call.dispatchReceipt.executionId)) invocations.delete(call.id);
+    const backgroundQuestion = execution.agentId === CHAT_AGENT_ID && !execution.pendingQuestion
+      ? backgroundChatQuestions(this.db, execution.workspaceId, [execution.id])[0]?.question : undefined;
     const conversationStatus = execution.agentId === CHAT_AGENT_ID
-      ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id))
+      ? chatConversationStatus(execution.status, (await activeChatBackgroundExecutionIds(this.db, execution.workspaceId, [execution.id])).has(execution.id), !!backgroundQuestion)
       : undefined;
-    return { ...(contextCompaction ? { contextCompaction } : {}), queuedMessages: execution.queuedMessages, executionAuthorization: execution.executionAuthorization ?? null, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}), ...(call.toolName === 'builtin' && call.mcpToolName === 'project_task' ? { projectTask: projectTasks.get(call.id) } : {}) })), error: execution.error, plan: execution.plan ?? [], pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
+    const transferredAgentFailures = execution.agentId === CHAT_AGENT_ID ? transferredChatAgentFailures(this.db, execution.workspaceId, execution.id) : [];
+    const queuedMessages = execution.queuedMessages.filter((entry) => !entry.taskNotice && !entry.directResult).map(({ id, message, mode, createdAt }) => ({ id, message, mode, createdAt }));
+    return { ...(transferredAgentFailures.length ? { transferredAgentFailures } : {}), ...(contextCompaction ? { contextCompaction } : {}), queuedMessages, id: execution.id, agentId: execution.agentId, status: execution.status, ...(conversationStatus ? { conversationStatus } : {}), phase: execution.phase, errorCode: execution.errorCode, messages: execution.displayMessages, toolCalls: calls.filter((call) => execution.agentId !== CHAT_AGENT_ID || !['run_sub_agent', 'run_sub_agents', 'use_capability'].includes(call.mcpToolName ?? '')).map((call) => ({ ...toToolCallView(call), ...(invocations.has(call.id) ? { agentInvocation: invocations.get(call.id) } : {}) })), error: execution.error, pendingQuestion: execution.pendingQuestion ?? null, contextDropped: execution.contextDropped ?? 0, ...(executionUsageView(execution.usage) ? { usage: executionUsageView(execution.usage) } : {}), createdAt: execution.createdAt.toISOString(), updatedAt: execution.updatedAt.toISOString() };
   }
 
   private async failBackgroundExecution(workspaceId: string, executionId: string, error: unknown): Promise<void> {
@@ -2259,10 +2057,14 @@ export class AgentExecutionsService implements OnModuleInit {
     }
   }
 
-  private async markExecutionFailed(workspaceId: string, executionId: string, failure: ExecutionFailure): Promise<void> {
+  private async markExecutionFailed(workspaceId: string, executionId: string, failure: ExecutionFailure, { includeDeliveryQuestion, partialReply }: { includeDeliveryQuestion?: boolean; partialReply?: StoredAgentDisplayMessage } = {}): Promise<void> {
     const now = new Date();
     this.db.transaction((transaction) => {
-      const updated = transaction.update(agentExecutions).set({ status: 'failed', phase: failure.phase, errorCode: failure.code, error: failure.message, updatedAt: now }).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.status, 'running'))).run();
+      const ownDeliveryQuestion = includeDeliveryQuestion ? and(eq(agentExecutions.status, 'waiting_for_input'), sql`json_extract(${agentExecutions.pendingQuestion}, '$.chatMessageExecutionId') = ${executionId}`) : undefined;
+      const updated = transaction.update(agentExecutions).set(executionUpdates(executionId, {
+        status: 'failed', phase: failure.phase, errorCode: failure.code, error: failure.message, pendingQuestion: null, updatedAt: now,
+        ...(partialReply?.content.trim() ? { displayMessages: appendExecutionMessages(executionId, 'display', [partialReply]) } : {}),
+      })).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, executionId), or(eq(agentExecutions.status, 'running'), ownDeliveryQuestion))).run();
       if (updated.changes === 0) return;
       for (const call of transaction.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.status, 'running'))).all()) {
         if (!isProtectedPlatformSkillId(workspaceId, call.skillId)) continue;
@@ -2279,8 +2081,9 @@ export class AgentExecutionsService implements OnModuleInit {
   async publishSnapshotForExecution(workspaceId: string, executionId: string): Promise<void> {
     const [execution] = await this.db.select(agentExecutionViewColumns).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.workspaceId, workspaceId))).limit(1);
     if (!execution) return;
-    if (execution.conversationId && conversationState(this.db, workspaceId, execution.conversationId) !== 'active') return;
-    if (['completed', 'failed', 'cancelled'].includes(execution.status)) this.chatMessages.retireQuestion(workspaceId, executionId);
+    if (execution.conversationId && conversationState(this.db, workspaceId, execution.conversationId) !== 'active') {
+      return;
+    }
     const view = await this.toView(execution);
     const status: AgentExecutionEventData = { kind: 'status', status: view.status, ...(view.conversationStatus ? { conversationStatus: view.conversationStatus } : {}), phase: view.phase, errorCode: view.errorCode, error: view.error };
     const [latestStatus] = await this.db.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
@@ -2292,19 +2095,30 @@ export class AgentExecutionsService implements OnModuleInit {
       if (['completed', 'failed', 'cancelled'].includes(view.status)) await this.persistEvent(executionId, { kind: 'native_activity', phase: 'run_end', status: view.status });
     }
     await this.persistEvent(executionId, { kind: 'snapshot', execution: view });
-    this.notifyChatTurnSettled(workspaceId, view);
-    if (['completed', 'failed', 'cancelled', 'waiting_for_input'].includes(view.status)) this.scheduleBackgroundAgentReports(workspaceId, executionId);
+    if (view.status !== 'completed' || !execution.queuedMessages.length) this.notifyChatTurnSettled(workspaceId, view);
     // Refresh aggregate state when an independent Agent settles, waits or resumes,
     // without waking the Chat model or changing its turn status.
     if (execution.agentId !== CHAT_AGENT_ID) {
-      const bindings = await this.db.select({ metadata: auditLogs.metadata }).from(auditLogs)
-        .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, executionId)));
-      const conversationIds = new Set(bindings.map((binding) => asRecord(binding.metadata)?.conversationId).filter((id): id is string => typeof id === 'string' && id !== executionId));
-      for (const id of conversationIds) {
-        const [conversation] = await this.db.select({ id: agentExecutions.id }).from(agentExecutions)
-          .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, id), eq(agentExecutions.agentId, CHAT_AGENT_ID))).limit(1);
-        if (conversation) await this.publishSnapshotForExecution(workspaceId, id);
+      const task = findChatBackgroundTask(this.db, workspaceId, executionId);
+      const conversationId = task?.conversationId ?? execution.conversationId;
+      if (!conversationId) return;
+      const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, conversationId), eq(agentExecutions.agentId, CHAT_AGENT_ID))).get();
+      if (conversation) {
+        if (task) await this.persistEvent(conversation.id, { kind: 'background_task', task });
+        const notice = task ? this.queueTaskNotice(workspaceId, task) : undefined;
+        await this.publishSnapshotForExecution(workspaceId, conversation.id);
+        // An idle Chat starts a turn for the queued notice; a running Chat consumes it when its turn settles.
+        if (notice?.chatStatus === 'completed') this.schedule({ headers: {} } as Request, 'personal', conversation.id);
       }
+    }
+  }
+
+  /** Task state reaches Chat as a compact queued message; a failure here must not block publishing the snapshot. */
+  private queueTaskNotice(workspaceId: string, task: ChatBackgroundTask): ReturnType<typeof queueChatTaskNotice> {
+    try { return queueChatTaskNotice(this.db, workspaceId, task); } catch (error) {
+      this.logger.warn(`Chat task notice for ${task.executionId} was not queued: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
     }
   }
 
@@ -2319,15 +2133,15 @@ export class AgentExecutionsService implements OnModuleInit {
       this.notifiedTurnStates.delete(view.id);
       return;
     }
-    // A periodic [活跃工作进展提醒] reply is server-initiated and recurs while background work runs;
-    // it is progress noise, not a conversation state the user has to come back to.
-    if (settled === 'completed' && view.messages.at(-1)?.progressReport) return;
-    if (this.notifiedTurnStates.get(view.id) === settled) return;
+    const last = view.messages.at(-1);
+    if (settled === 'completed' && ((view.conversationStatus && view.conversationStatus !== 'completed') || last?.role !== 'assistant')) return;
+    const noticeKey = JSON.stringify([settled, view.pendingQuestion?.id ?? last?.id]);
+    if (this.notifiedTurnStates.get(view.id) === noticeKey) return;
     if (this.notifiedTurnStates.size >= MAX_TRACKED_NOTIFIED_TURNS) {
       const oldest = this.notifiedTurnStates.keys().next();
       if (!oldest.done) this.notifiedTurnStates.delete(oldest.value);
     }
-    this.notifiedTurnStates.set(view.id, settled);
+    this.notifiedTurnStates.set(view.id, noticeKey);
     // Detached on purpose: reading the configuration and posting the notification must never delay
     // or fail the turn that settled.
     void (async () => {
@@ -2346,7 +2160,7 @@ export class AgentExecutionsService implements OnModuleInit {
   }
 
   private async persistEvent(executionId: string, data: AgentExecutionEventData): Promise<void> {
-    if (data.kind === 'message_delta') {
+    if (data.kind === 'message_delta' && data.finalText === undefined) {
       let batch = this.textBatches.get(executionId);
       if (!batch) {
         batch = new StreamBatch(
@@ -2364,7 +2178,10 @@ export class AgentExecutionsService implements OnModuleInit {
       return;
     }
     const batch = this.textBatches.get(executionId);
-    if (batch) { await batch.flush(); if (this.textBatches.get(executionId) === batch) this.textBatches.delete(executionId); }
+    if (batch) {
+      try { await batch.flush(); }
+      finally { if (this.textBatches.get(executionId) === batch) this.textBatches.delete(executionId); }
+    }
     await this.writeEvent(executionId, data);
   }
 
@@ -2379,8 +2196,14 @@ export class AgentExecutionsService implements OnModuleInit {
       // Reserve the writer before reading: WAL read-to-write promotion can fail with
       // SQLITE_BUSY_SNAPSHOT if maintenance commits meanwhile, bypassing busy_timeout.
       const row = this.db.transaction((transaction) => {
-        if (data.kind === 'snapshot') {
-          const previous = transaction.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents).where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, 'snapshot'))).orderBy(desc(agentExecutionEvents.sequence)).get();
+        if (data.kind === 'background_task'
+          && (!owner || findChatBackgroundTask(transaction, owner.workspaceId, data.task.executionId)?.conversationId !== executionId)) return undefined;
+        if (data.kind === 'snapshot' || data.kind === 'background_task') {
+          const taskId = data.kind === 'background_task' ? data.task.id : undefined;
+          const previous = transaction.select({ data: agentExecutionEvents.data }).from(agentExecutionEvents)
+            .where(and(eq(agentExecutionEvents.executionId, executionId), eq(agentExecutionEvents.kind, data.kind),
+              taskId === undefined ? undefined : sql`json_extract(${agentExecutionEvents.data}, '$.task.id') = ${taskId}`))
+            .orderBy(desc(agentExecutionEvents.sequence)).get();
           if (JSON.stringify(previous?.data) === JSON.stringify(data)) return undefined;
         }
         const inserted = transaction.insert(agentExecutionEvents).values({
@@ -2426,30 +2249,15 @@ function normalizeUserMessage(input: unknown): string {
 export function chatTurnNotificationBody(view: Pick<AgentExecutionView, 'messages' | 'pendingQuestion' | 'error' | 'errorCode'>, settled: 'completed' | 'failed' | 'waiting_for_input'): string {
   if (settled === 'waiting_for_input') return view.pendingQuestion?.question?.trim() || 'Chat 正在等待你的回答。';
   if (settled === 'failed') return view.error?.trim() || view.errorCode?.trim() || 'Chat 对话执行失败。';
-  const spoken = view.messages.filter((message) => message.kind !== 'summary_divider' && message.content.trim());
+  const spoken = view.messages.filter((message) => message.content.trim());
   const latest = [...spoken].reverse().find((message) => message.role === 'assistant') ?? spoken.at(-1);
   return latest?.content.trim() || 'Chat 已完成这一轮对话。';
 }
 
-// capture() can reject with any exception the executor launch or Gateway model resolution raises,
-// including NotFoundException/ServiceUnavailableException from resolving the executor's declared
-// model against the Gateway's registered Providers; only an unrecognized error type falls back to
-// the generic message, so a real, actionable cause (missing Gateway Provider, unreachable Gateway,
-// invalid executor plugin command, etc.) is never silently replaced.
-export function projectTaskCaptureFailureMessage(error: unknown): string {
-  return error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException || error instanceof ServiceUnavailableException || error instanceof ClaudeCodeError || error instanceof CodexAppServerError
-    ? error.message
-    : '无法启动项目任务，请检查项目目录、内置执行器可用性和 Gateway 模型。';
-}
-
-// Chat's steer_project_task result: the newest steer entry tells whether the live Codex turn took
-// the instruction or it waits for the follow-up round at the current round's end.
-export function projectTaskSteerOutput(task: Pick<ChatProjectTaskView, 'id' | 'executor' | 'steerQueue'>): string {
-  const instruction = task.steerQueue.at(-1);
-  const label = instruction?.seq ? `补充指令 #${instruction.seq}` : '补充指令';
-  return instruction?.status === 'delivered'
-    ? `${label}已送达正在运行的 Codex 当前轮次（taskId: ${task.id}，状态: delivered）。任务继续运行，结束时会自动汇报。`
-    : `${label}已排队（taskId: ${task.id}，状态: queued）：${task.executor === 'claude' ? 'Claude Code 无法在执行中途接收输入，' : '当前轮次暂时无法接收，'}将在当前轮次结束后由后续轮次作为 userCorrections 应用。任务继续运行，结束时会自动汇报。`;
+function turnTaskReports(execution: { id: string; turnUserMessageId: string | null; displayMessages: StoredAgentDisplayMessage[] }): StoredAgentDisplayMessage[] {
+  const turnStart = execution.displayMessages.findIndex((message) => message.id === execution.turnUserMessageId) + 1;
+  return execution.displayMessages.slice(turnStart).filter((message) => message.agentMessage?.executionId === execution.id
+    && ['result', 'note', 'progress'].includes(message.agentMessage.format));
 }
 
 function normalizeAssistantMessage(input: string): string {
@@ -2461,19 +2269,18 @@ function toolCallOutput(call: typeof agentToolCalls.$inferSelect, workspaceId: s
   const output = call.output || '(no output)';
   const header = `status=${call.status}\nexitCode=${call.exitCode ?? 'none'}\n\n`;
   const marker = '\n\n[Output limited to 60000 characters for Chat context; full output remains in the execution record.]';
-  const boundedOutput = (call.toolName === 'skill_script' || (call.toolName === 'builtin' && call.mcpToolName === 'run_host_command')) && header.length + output.length > 60_000
+  const boundedOutput = call.toolName === 'skill_script' && header.length + output.length > 60_000
     ? `${output.slice(0, Math.max(0, 60_000 - header.length - marker.length))}${marker}`
     : output;
-  const expectedInput = call.status === 'failed' && isProtectedPlatformSkillId(workspaceId, call.skillId) && call.scriptPath
-    ? platformToolManifest(call.packageFiles)[call.scriptPath]?.inputSchema
-    : call.status === 'failed' && call.mcpToolName && isChatAgentSkill(call.mcpToolName) ? CHAT_AGENT_TOOLS.find((tool) => tool.name === call.mcpToolName)?.inputSchema : undefined;
+  const expectedInput = call.agentId !== CHAT_AGENT_ID && call.status === 'failed' && isProtectedPlatformSkillId(workspaceId, call.skillId) && call.scriptPath
+    ? platformToolManifest(call.packageFiles)[call.scriptPath]?.inputSchema : undefined;
   const details = `${header}${boundedOutput}${expectedInput ? `\n\nExpected input for this tool (correct the request against it before retrying):\n${JSON.stringify(expectedInput)}` : ''}`;
   return call.status === 'completed' ? { type: 'text', value: details } : { type: 'error-text', value: details };
 }
 
 function protectedPlatformSkillIds(workspaceId: string): string[] {
   // Existing immutable capability snapshots keep the pre-local core ID.
-  return [...WORKLITE_PROTECTED_SKILL_NAMES.map((name) => localSkillId(workspaceId, skillDirectoryName(name), 'platform')), 'sk_worklite_platform'];
+  return [...WORKLITE_PROTECTED_SKILL_NAMES.map((name) => localSkillId(workspaceId, skillDirectoryName(name), 'platform'))];
 }
 
 function isProtectedPlatformSkillId(workspaceId: string, skillId: string | null | undefined): boolean {
@@ -2499,17 +2306,43 @@ function diagnosticModelMessages(messages: readonly StoredAgentModelMessage[], c
 
 function modelToolName(call: typeof agentToolCalls.$inferSelect, messages: readonly StoredAgentModelMessage[] = []): string {
   for (const message of messages) {
-    if (message.role === 'assistant' && message.content.some((part) => part.type === 'tool-call' && part.toolCallId === call.toolCallId && part.toolName === CHAT_AGENT_SKILL_TOOL.name)) return CHAT_AGENT_SKILL_TOOL.name;
+    if (message.role !== 'assistant') continue;
+    const requested = message.content.find((part) => part.type === 'tool-call' && part.toolCallId === call.toolCallId);
+    if (requested?.type === 'tool-call') return requested.toolName;
   }
   if (call.toolName === 'builtin') return call.mcpToolName ?? 'builtin';
   if (call.toolName === 'mcp' && call.mcpServerId && call.mcpToolName) return `mcp_${call.mcpServerId}_${call.mcpToolName}`;
-  // Script calls store the tool name the model used: a typed platform tool, or skill_script.
   if (call.toolName === 'skill_script') return call.mcpToolName ?? 'skill_script';
   return call.toolName;
 }
 
+function chatModelUserIndex(history: readonly StoredAgentModelMessage[], displayMessageId: string): number {
+  return history.findIndex((message) => message.role === 'user' && message.displayMessageId === displayMessageId);
+}
+
+function appendCancelledToolResults(history: readonly StoredAgentModelMessage[], calls: readonly (typeof agentToolCalls.$inferSelect)[], workspaceId: string): StoredAgentModelMessage[] {
+  const knownCalls = new Set(history.flatMap((message) => message.role === 'assistant'
+    ? message.content.flatMap((part) => part.type === 'tool-call' ? [part.toolCallId] : []) : []));
+  const knownResults = new Set(history.flatMap((message) => message.role === 'tool' ? message.content.map((part) => part.toolCallId) : []));
+  const results = calls.filter((call) => !call.resultAppended && knownCalls.has(call.toolCallId) && !knownResults.has(call.toolCallId)).map((call) => ({
+    type: 'tool-result' as const,
+    toolCallId: call.toolCallId,
+    toolName: modelToolName(call, history),
+    output: call.status === 'running' ? { type: 'error-text' as const, value: 'The tool execution was cancelled by the user.' } : toolCallOutput(call, workspaceId),
+  }));
+  return insertAgentToolResults(history, results);
+}
+
+function executableSkillScripts(
+  skill: { id: string; name: string; files: ReadonlyArray<{ path: string; content: string }> },
+  definitions: Readonly<Record<string, GatewayToolDefinition>>,
+) {
+  return skill.files.filter((file) => file.path.startsWith('scripts/') && file.content.startsWith('#!'))
+    .map((file) => ({ skillId: skill.id, skillName: skill.name, path: file.path, tool: definitions[file.path] }));
+}
+
 // The protected platform package keys script tools by script path and runtime tools by a non-script key.
-// Runtime-only tools such as run_host_command are never exposed as skill_script calls.
+// Runtime-only tools are never exposed as skill_script calls.
 function platformToolManifest(files: ReadonlyArray<{ path: string; content: string }>): Record<string, GatewayToolDefinition> {
   const manifest = files.find((file) => file.path === 'scripts/tools.json');
   return manifest ? JSON.parse(manifest.content) as Record<string, GatewayToolDefinition> : {};
@@ -2519,48 +2352,22 @@ export function platformRuntimeTool(files: ReadonlyArray<{ path: string; content
   return Object.entries(platformToolManifest(files)).find(([key, tool]) => !key.startsWith('scripts/') && tool.name === name)?.[1];
 }
 
-// These are the existing agent_tool_calls evidence columns. The bounded output text retains duration,
-// timeout flags and both stream tails; arguments retains the complete shell command.
-export function hostCommandToolCallUpdate(result: ChatHostCommandResult) {
-  return {
-    workingDirectory: result.cwd,
-    arguments: result.argv,
-    status: result.status,
-    output: result.output,
-    exitCode: result.exitCode,
-  };
-}
-
-function shellRecoveryQuestion(call: typeof agentToolCalls.$inferSelect): AgentPendingQuestion {
-  return { id: `question_${randomUUID()}`, shellCallId: call.id, question: '此 Shell 调用已中断，执行效果需要确认。可以采用已有命令的确定结果，或标记本次调用失败；命令不会自动重跑。', options: [], recovery: { operationKey: call.id, ...(call.commandExecutionId ? { commandExecutionId: call.commandExecutionId } : {}) }, createdAt: new Date().toISOString() };
-}
-
-// A Chat question is shown as an exchange rather than a script row. Only a completed ordinary
-// question carries an answer: cancellation and an accepted new conversation also settle the call.
-function toQuestionView(call: typeof agentToolCalls.$inferSelect): AgentToolCallView['question'] {
-  if (call.toolName !== 'builtin' || call.mcpToolName !== 'ask_user') return undefined;
-  const record = asRecord(call.input);
-  const text = typeof record?.question === 'string' ? record.question.trim() : '';
-  if (!text) return undefined;
-  return { text, answer: call.status === 'completed' && record?.action !== 'new_conversation' ? call.output : null };
-}
-
 function toToolCallView(call: typeof agentToolCalls.$inferSelect): AgentToolCallView {
-  const question = toQuestionView(call);
-  return { ...(call.shell ? { shell: call.shell } : {}), ...(question ? { question } : {}), id: call.id, workingDirectory: call.workingDirectory, skillId: call.skillId, skillName: call.skillName, scriptPath: call.scriptPath, mcpServerId: call.mcpServerId, mcpToolName: call.mcpToolName, arguments: call.arguments, status: call.status, output: call.output, exitCode: call.exitCode, commandExecutionId: call.commandExecutionId, result: call.result, createdAt: call.createdAt.toISOString(), finishedAt: call.finishedAt?.toISOString() ?? null };
+  return { id: call.id, workingDirectory: call.workingDirectory, skillId: call.skillId, skillName: call.skillName, scriptPath: call.scriptPath, mcpServerId: call.mcpServerId, mcpToolName: call.mcpToolName, arguments: call.arguments, status: call.status, output: call.output, exitCode: call.exitCode, commandExecutionId: call.commandExecutionId, result: call.result, createdAt: call.createdAt.toISOString(), finishedAt: call.finishedAt?.toISOString() ?? null };
 }
 
 function toExecutionEvent(row: typeof agentExecutionEvents.$inferSelect): AgentExecutionEvent {
+  const data = row.data as AgentExecutionEventData;
   return {
     sequence: row.sequence,
     executionId: row.executionId,
-    data: row.data as AgentExecutionEventData,
+    data,
     createdAt: row.createdAt?.toISOString() ?? new Date().toISOString(),
   };
 }
 
 function toolAuditMetadata(call: typeof agentToolCalls.$inferSelect): Record<string, unknown> {
-  return { agentId: call.agentId, executionId: call.executionId, toolName: call.toolName, workingDirectory: call.workingDirectory, skillId: call.skillId, skillName: call.skillName, scriptPath: call.scriptPath, arguments: call.arguments };
+  return { agentId: call.agentId, executionId: call.executionId, toolCallId: call.toolCallId, toolName: call.toolName, mcpServerId: call.mcpServerId, mcpToolName: call.mcpToolName, workingDirectory: call.workingDirectory, skillId: call.skillId, skillName: call.skillName, scriptPath: call.scriptPath, arguments: call.arguments };
 }
 
 function platformFailureAudit(call: typeof agentToolCalls.$inferSelect, failure: PlatformFailure) {
@@ -2616,34 +2423,6 @@ function parseWorkliteScriptResult(output: string): WorkliteScriptResult | null 
     return route === expectedRoute ? { type: 'resource', resourceType, id, route } : null;
   }
   return null;
-}
-
-function parsePlan(input: unknown): AgentPlanStep[] {
-  const record = asRecord(input);
-  const steps = record?.steps;
-  if (!Array.isArray(steps) || steps.length < 2 || steps.length > 8) throw new BadRequestException('The Agent plan must contain between 2 and 8 steps.');
-  const normalized = steps.map((value) => {
-    const step = asRecord(value);
-    const text = typeof step?.step === 'string' ? step.step.trim() : '';
-    const status = step?.status;
-    if (!text || (status !== 'pending' && status !== 'in_progress' && status !== 'completed')) throw new BadRequestException('The Agent plan contains an invalid step.');
-    return { step: text, status } as AgentPlanStep;
-  });
-  if (normalized.filter((step) => step.status === 'in_progress').length > 1) throw new BadRequestException('The Agent plan may have only one in-progress step.');
-  return normalized;
-}
-
-function formatPlan(plan: AgentPlanStep[]): string {
-  return plan.map((step) => `${step.status === 'completed' ? '[done]' : step.status === 'in_progress' ? '[active]' : '[pending]'} ${step.step}`).join('\n');
-}
-
-function createPendingQuestion(input: unknown): AgentPendingQuestion {
-  const record = asRecord(input);
-  const question = typeof record?.question === 'string' ? record.question.trim() : '';
-  const options = Array.isArray(record?.options) ? record.options.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).map((value) => value.trim()) : [];
-  if (!question) throw new BadRequestException('The Agent question must include text.');
-  if (record?.action !== undefined && record.action !== 'new_conversation') throw new BadRequestException('Unsupported conversation action.');
-  return { ...(record?.action ? { action: record.action as 'new_conversation' } : {}), id: `question_${randomUUID()}`, question, options: record?.action === 'new_conversation' ? [] : options, createdAt: new Date().toISOString() };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

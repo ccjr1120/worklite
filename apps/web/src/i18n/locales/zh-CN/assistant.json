@@ -1,74 +1,10 @@
 {
   "title": "Chat",
   "stream": {
-    "reconnecting": "正在重连（{{attempt}}/{{max}}）",
-    "failed": "自动重连已达上限",
-    "cancelled": "已停止重连",
-    "cancel": "停止重连",
     "retry": "重新连接"
   },
-  "agentTask": {
-    "running": "进行中",
-    "unknown": "状态未知",
-    "phase": {
-      "model": "正在分析与处理任务",
-      "skill": "正在执行工具",
-      "recovery": "正在恢复执行"
-    }
-  },
   "composer": {
-    "label": "向 Chat 发送消息",
-    "placeholder": "询问 WorkLite，或输入 @ 运行Agent…",
-    "send": "发送消息",
-    "cancel": "取消当前执行",
-    "cancelling": "取消中…",
-    "answerPlaceholder": "回答澄清问题...",
-    "loading": "正在加载 Chat 配置",
-    "configure": "绑定模型提供商和模型后使用 Chat",
-    "messageMode": "运行中消息处理方式",
-    "steering": "追加指令",
-    "followUp": "排队追问"
-  },
-  "queue": {
-    "title": "排队中（{{count}}）",
-    "paused": "当前轮次尚未继续，队列已暂停。继续执行后将自动发送。",
-    "remove": "从队列中移除"
-  },
-  "transcript": {
-    "scrollToEnd": "回到最新消息",
-    "showEarlier": "显示更早的 {{count}} 条"
-  },
-  "progress": {
-    "title": "工作进展",
-    "compactCount": "{{count}} 项进行中",
-    "compactLatest": "最新：{{title}}",
-    "expand": "展开工作进展",
-    "collapse": "收起工作进展",
-    "stage": "阶段：{{stage}}",
-    "kind": {
-      "task": "项目任务",
-      "coder": "执行任务",
-      "workflow": "Agent"
-    }
-  },
-  "commands": {
-    "menuLabel": "对话命令",
-    "empty": "没有匹配的命令。",
-    "logDescription": "仅将当前对话下载为 Markdown。",
-    "newDescription": "新建对话，保留当前记录。",
-    "resumeDescription": "切换到服务端保存的会话。",
-    "summarizeDescription": "总结当前对话并压缩上下文，之后在此继续。"
-  },
-  "summarize": {
-    "divider": "以上对话已总结，后续将基于总结继续",
-    "empty": "当前没有可总结的对话。",
-    "failed": "无法总结当前对话，请稍后重试。",
-    "hideSummary": "收起总结",
-    "showSummary": "查看总结"
-  },
-  "speaker": {
-    "you": "你",
-    "assistant": "Chat"
+    "loading": "正在加载 Chat 配置"
   },
   "status": {
     "running": "执行中",
@@ -88,110 +24,20 @@
     "timed_out": "已超时"
   },
   "execution": {
-    "loading": "正在加载服务端执行",
-    "working": "正在处理...",
-    "compacting": "正在压缩对话历史（第 {{round}} 轮，{{completed}}/{{total}} 段）",
-    "cancelled": "当前回复已中断。",
-    "loadFailed": "无法加载已保存的执行。",
-    "requestFailed": "Chat 无法完成此请求。",
-    "providerRequestFailed": "Chat 无法完成当前轮次，请检查模型提供商配置后重试。",
-    "skillFailed": "Skill 脚本未能完成。",
-    "incompleteSkillRequest": "模型返回了不完整的 Skill 请求，JSON 在请求完成前提前结束。",
-    "invalidSkillRequest": "模型返回了无效的 Skill 请求，参数无法解析或不符合所需结构。",
-    "cancelFailed": "无法中断当前回复。",
-    "answerFailed": "无法提交澄清回答。",
-    "restarted": "Chat 本轮完成前 API 已重启。请发送后续消息继续。",
-    "retry": "重试上一条请求",
-    "diagnostics": "诊断信息",
-    "id": "执行 ID",
-    "phase": "阶段",
-    "errorCode": "错误代码",
-    "updated": "更新时间",
-    "none": "无"
-  },
-  "mentions": {
-    "continueInstance": "原实例",
-    "menuLabel": "可用 Agent",
-    "empty": "没有匹配的 Agent。",
-    "remove": "移除 Agent 提及"
+    "id": "执行 ID"
   },
   "history": {
-    "title": "会话",
-    "empty": "暂无会话，直接发送消息开始。",
-    "untitled": "未命名对话",
-    "new": "新对话",
-    "loading": "正在加载会话",
-    "loadFailed": "无法加载会话记录。",
-    "retry": "重试",
-    "groups": {
-      "today": "今天",
-      "earlier": "更早"
-    },
-    "taskRecord": "此记录是一次任务提交，可打开任务详情继续处理，或新建对话。"
-  },
-  "tool": {
-    "label": "Skill 脚本",
-    "script": "脚本",
-    "workingDirectory": "工作目录",
-    "arguments": "参数",
-    "toolCallId": "工具调用 ID",
-    "commandExecutionId": "命令执行 ID",
-    "none": "无",
-    "warning": "此脚本使用 API 进程的宿主机权限、工作目录和完整环境变量运行。",
-    "output": "输出 · 退出码 {{code}}",
-    "exitCode": "退出码 {{code}}",
-    "noExitCode": "无",
-    "noOutput": "没有输出",
-    "expand": "展开 Skill 调用详情",
-    "collapse": "收起 Skill 调用详情",
-    "openSecureProvider": "打开安全的提供商表单",
-    "openResource": "打开资源",
-    "status": {
-      "running": "执行中",
-      "waiting_for_input": "等待你的回答",
-      "completed": "已完成",
-      "cancelled": "已中断",
-      "failed": "失败"
-    }
+    "retry": "重试"
   },
   "log": {
-    "title": "Chat 对话",
-    "generated": "生成时间",
-    "executionId": "执行 ID",
-    "phase": "阶段",
-    "errorCode": "错误代码",
-    "status": "状态",
-    "incomplete": "当前对话仍在进行中，导出的内容可能不完整。",
-    "reason": "原因",
-    "cancelledReason": "当前回复已由用户中断。",
-    "noActive": "当前没有可下载的对话。",
-    "transcript": "对话记录",
-    "noMessages": "当前对话中没有可用消息。",
-    "user": "你",
-    "assistant": "Chat",
-    "activity": "Skill 活动",
-    "noActivity": "当前对话中没有 Skill 活动。",
-    "skill": "Skill",
-    "script": "脚本",
-    "toolCallId": "工具调用 ID",
-    "commandExecutionId": "命令执行 ID",
-    "exitCode": "退出码",
-    "statuses": {
-      "running": "执行中",
-      "waiting_for_input": "等待你的回答",
-      "completed": "已完成",
-      "cancelled": "已中断",
-      "failed": "失败"
-    }
+    "status": "状态"
   },
   "configuration": {
-    "title": "Chat 配置",
-    "description": "选择此工作区中已配置的模型。",
     "model": "提供商和模型",
     "placeholder": "选择已配置的模型",
+    "inheritModel": "未指定（沿用模型配置）",
     "skills": "注册到 Chat 的 Skill",
     "skillsHint": "从工作区共享 Skill 资源池选择。已选 Skill 的说明会在下一轮对话提供给 Chat；Chat 只使用 WorkLite 明确开放的受保护工具，不运行 Skill 包中的脚本。",
-    "skillsLoading": "正在加载共享 Skill…",
     "skillsLoadFailed": "无法加载共享 Skill。",
     "skillsEmpty": "共享资源池中暂无可用 Skill。",
     "modelDirectoryLoading": "正在加载模型目录…",
@@ -200,8 +46,6 @@
     "saving": "保存中...",
     "prompt": "Chat 系统提示词",
     "promptHint": "仅影响 Chat 模型。离开输入框后保存，从下一轮对话生效。",
-    "summarizePrompt": "总结提示词",
-    "summarizePromptHint": "留空使用默认提示词，离开输入框后保存，从下一次 /summarize 生效。",
     "turnNotifications": "对话完成通知",
     "turnNotificationsHint": "Chat 对话一轮结束时，在运行 WorkLite 的 macOS 主机上弹出系统通知：完成、失败、需要你的输入各用不同副标题，正文给出简短上下文。改动立即生效；非 macOS 主机不会弹出通知。",
     "turnNotificationsEnabled": "结束一轮对话时弹出系统通知",
@@ -242,260 +86,23 @@
       "onDemand": "按需读取"
     }
   },
-  "workflowRun": {
-    "requestFailed": "无法创建 Agent 执行。",
-    "cancelFailed": "无法取消 Agent 执行。",
-    "emptyInput": "无输入",
-    "currentStep": "当前节点：{{step}}",
-    "waitingForConfirmation": "等待人工确认",
-    "openRunHistory": "请打开该Agent的运行记录扫码确认。"
-  },
   "channels": {
-    "loadFailed": "无法加载渠道配置。",
-    "loading": "正在加载渠道配置"
-  },
-  "records": {
-    "loadMore": "加载更多",
-    "title": "完整记录",
-    "download": "下载完整记录",
-    "copy": "复制",
-    "copied": "已复制",
-    "copyFailed": "复制失败，请直接选择正文复制。",
-    "loadFailed": "无法加载完整记录。",
-    "conversationId": "会话 ID",
-    "submissions": "请求与任务绑定",
-    "channelEvents": "渠道收发事件",
-    "channelEventsTruncated": "仅显示最近 {{shown}} 条，共 {{total}} 条。",
-    "agentEvents": "Agent 执行事件",
-    "deliveries": "文件与图片投递标识",
-    "inbound": "接收",
-    "outbound": "发送",
-    "settled": "已结束",
-    "delivered": "已发送",
-    "pending": "待投递",
-    "openTask": "打开任务详情",
-    "taskLoadFailed": "无法加载关联任务。",
-    "taskLoading": "正在读取任务状态…",
-    "retainedFields": "记录展示完整已保存字段。",
-    "status": {
-      "queued": "待处理",
-      "done": "已处理",
-      "failed": "失败"
-    },
-    "accepted": "已提交",
-    "processing": "待处理",
-    "cancelTask": "取消执行",
-    "cancelFailed": "取消失败，请重试。",
-    "execution": "会话正文与工具调用"
-  },
-  "codex": {
-    "adopt": "采用已有命令结果",
-    "markFailed": "标记操作失败",
-    "cancelTask": "取消任务",
-    "cancelFailed": "无法取消任务，请重试。",
-    "cancelStillRunning": "取消请求已返回，但任务仍在运行。请先查看任务状态后再试。",
-    "cancelConfirmTitle": "确认停止当前执行？",
-    "cancelConfirmDescription": "只会停止这项任务，不会自动创建新任务。若要调整目标，请在 Chat 中说明，Chat 会先确认继续当前任务，还是取消后新建。",
-    "cancelKeepRunning": "返回任务",
-    "cancelConfirm": "确认取消",
-    "cancellingTask": "正在取消…",
-    "steerOpen": "补充指令",
-    "steerTitle": "补充或纠正指令",
-    "steerHint": "任务继续运行，原目标保持不变；指令作为增量补充，在不打断当前工具调用的前提下于轮次边界生效。任务提问请在 Chat 中回答。",
-    "steerPlaceholder": "无需取消任务，直接输入补充或纠正指令…",
-    "steerSubmit": "发送指令",
-    "steerFailed": "无法提交指令，请重试。",
-    "steerDelivered": "已直接送达当前执行轮次。",
-    "steerQueued": "已记录，将在当前轮次结束后的下一轮次边界注入。",
-    "steerHistory": "运行中指令（{{count}}）",
-    "steerAppliedAt": "应用于 {{time}}",
-    "steerStatus": {
-      "queued": "待消费",
-      "queuedSettled": "未应用（任务已结束）",
-      "delivered": "已应用（实时送达）",
-      "deliveredTurn": "已应用（第 {{turn}} 轮，实时送达）",
-      "consumed": "已应用",
-      "consumedTurn": "已应用（第 {{turn}} 轮）"
-    },
-    "panel": "项目任务",
-    "expand": "展开项目任务详情",
-    "collapse": "收起项目任务详情",
-    "goal": "任务目标",
-    "projectDirectory": "项目目录",
-    "worktree": "任务 worktree",
-    "mergeStatus": {
-      "merging": "正在合并",
-      "merged": "已合并回原分支",
-      "merged_cleanup_pending": "已合并，worktree 待清理",
-      "conflict": "合并冲突，已保留",
-      "skipped_not_git": "非 Git 目录",
-      "skipped_read_only": "只读任务，无 worktree"
-    },
-    "model": "模型",
-    "executorName": {
-      "codex": "Codex",
-      "claude": "Claude Code"
-    },
-    "defaultModel": "执行引擎默认模型",
-    "status": "状态",
-    "elapsed": "已耗时 {{duration}}",
-    "elapsedLessThanMinute": "不到 1 分钟",
-    "elapsedMinutes": "{{count}} 分钟",
-    "elapsedHours": "{{count}} 小时 {{remainder}} 分钟",
-    "elapsedDays": "{{count}} 天 {{remainder}} 小时",
-    "pendingQuestion": "等待 Chat 回答的问题",
-    "progress": "最新进展",
-    "createdAt": "创建时间",
-    "updatedAt": "更新时间",
-    "taskId": "任务 ID",
-    "configurationRevision": "配置版本",
-    "modelLaunch": "{{model}} · {{mode}}",
-    "launchNotCaptured": "未捕获",
-    "starting": "正在启动执行引擎...",
-    "stage": {
-      "starting": "启动中",
-      "working": "执行中",
-      "responding": "回复中",
-      "waiting": "等待输入",
-      "succeeded": "已完成",
-      "failed": "失败",
-      "cancelled": "已取消"
-    },
-    "activities": "活动时间线（{{count}}）",
-    "recentActivities": "仅显示最近 {{count}} 条活动",
-    "activitiesTruncated": "活动过多，仅显示最近 {{count}} 条。",
-    "activityGroup": {
-      "messages": "回复与消息（{{count}}）",
-      "tools": "工具与命令（{{count}}）",
-      "lifecycle": "生命周期（{{count}}）"
-    },
-    "noActivities": "暂无已保存活动。",
-    "operations": "操作记录（{{count}}）",
-    "recentOperations": "仅显示最近 {{count}} 条操作",
-    "noOperations": "暂无已保存操作。",
-    "operation": {
-      "tool": "工具：{{tool}}",
-      "command": "命令 ID：{{id}}",
-      "details": "查看完整输入与输出",
-      "hideDetails": "收起完整输入与输出",
-      "retryDetails": "重试读取操作详情",
-      "loading": "正在读取操作详情…",
-      "detailError": "读取操作详情失败。请重试。"
-    },
-    "operationStatus": {
-      "reserved": "已预留",
-      "completed": "已完成",
-      "uncertain": "待恢复决定",
-      "failed": "失败"
-    },
-    "result": "最终结果",
-    "noResult": "暂无最终结果。",
-    "error": "错误信息",
-    "viewRawJson": "查看原始 JSON",
-    "hideRawJson": "收起原始 JSON",
-    "activity": {
-      "started": "{{executor}} 已启动",
-      "threadStarted": "{{executor}} 会话已创建",
-      "turnStarted": "本轮任务已开始",
-      "itemStarted": "开始：{{type}}",
-      "itemCompleted": "完成：{{type}}",
-      "message": "执行引擎回复",
-      "completed": "{{executor}} 会话已结束",
-      "projectTool": "项目工具：{{tool}}",
-      "roundStarted": "开始第 {{round}} 轮",
-      "steerSubmitted": "已追加指令 #{{seq}}",
-      "steerApplied": "指令 #{{seq}} 已应用于第 {{round}} 轮",
-      "mcpCall": "MCP 工具：{{tool}}",
-      "unknownItem": "未知条目",
-      "unknownTool": "未知工具",
-      "unknown": "未识别活动：{{phase}}"
-    },
-    "itemType": {
-      "reasoning": "推理",
-      "command_execution": "命令执行",
-      "file_change": "文件修改",
-      "agent_message": "Agent 消息",
-      "mcp_tool_call": "MCP 工具调用",
-      "web_search": "网页搜索",
-      "todo_list": "待办清单"
-    }
-  },
-  "pinned": {
-    "label": "未结束的执行",
-    "reveal": "回到 {{title}}（{{status}}）",
-    "more": "另有 {{count}} 个",
-    "collapse": "收起"
-  },
-  "upgrade": {
-    "title": "WorkLite 部署",
-    "loading": "正在加载部署进度",
-    "version": "版本：{{version}}",
-    "reconnecting": "连接已中断，正在重新连接部署进度。",
-    "loadFailed": "暂时无法读取部署进度，正在重新连接。",
-    "phase": {
-      "proposed": "等待重新部署指令",
-      "authorized": "部署已启动",
-      "preflighting": "正在预检",
-      "draining": "正在交接任务",
-      "frozen": "即将切换",
-      "switching": "正在切换",
-      "recovering": "正在恢复旧版本",
-      "succeeded": "部署完成",
-      "rolled_back": "已恢复旧版本",
-      "failed": "部署未完成"
-    }
-  },
-  "shell": {
-    "command": "命令"
+    "loadFailed": "无法加载渠道配置。"
   },
   "attachment": {
     "preview": "放大查看图片",
-    "expired": "图片已过期",
-    "listLabel": "待发送的图片",
-    "remove": "移除图片 {{name}}",
-    "uploading": "图片上传中…",
-    "uploadFailed": "图片上传失败，请重试。",
-    "imageSummary": "[{{count}} 张图片]"
+    "expired": "图片已过期"
   },
   "teamRun": {
-    "panel": "执行任务",
-    "expand": "展开执行任务详情",
-    "collapse": "收起执行任务详情",
     "activeRoles": "{{count}} 个角色进行中",
-    "parallelRole": "{{role}} ×{{count}}",
-    "betweenRoles": "等待下一个角色",
-    "totalElapsed": "总耗时 {{duration}}",
-    "currentNode": "当前节点",
-    "nodeElapsed": "已运行 {{duration}}",
-    "moreParallel": "+{{count}} 个并行节点",
-    "tokens": "Token",
-    "tokensExcluded": "不含 {{count}} 个节点（用量未知）",
-    "unattributed": "未归因到节点",
-    "moreNodes": "另有 {{count}} 个节点，查看详情",
-    "usageLoading": "正在读取用量",
-    "usageUnavailable": "用量暂不可读取",
-    "breakdown": "各节点 Token 占比",
-    "nodeList": "各节点用量与耗时",
-    "parallelNodes": "并行节点",
-    "defaultModel": "默认模型",
-    "tasks": "角色任务",
-    "roleElapsed": "已耗时 {{duration}}",
-    "openRun": "打开任务详情",
-    "currentRole": "角色",
-    "runTotal": "累计",
-    "tokensUnit": "tok",
-    "totalLabel": "累计"
+    "parallelRole": "{{role}} ×{{count}}"
   },
   "usage": {
     "title": "本对话 Gateway 用量",
-    "totalTokens": "Token 总量",
-    "requests": "请求数",
-    "unavailable": "不可用",
     "loadFailed": "无法加载本对话的用量。",
-    "caveat": "仅统计经过 Gateway 的调用，包含本对话的模型循环与其项目任务执行引擎；未指定模型的 Codex 任务走本机配置、不经 Gateway，其 token 不在此列。",
     "surfaces": {
       "chat": "Chat 主对话",
-      "chat_project_task": "Chat 项目任务",
+      "chat_investigation": "Chat 调查",
       "agent": "独立 Agent",
       "workflow": "Agent 节点",
       "coder": "Coder 角色",
@@ -503,22 +110,6 @@
       "provider_test": "供应商连接测试",
       "external": "外部直连",
       "unattributed": "未归因"
-    },
-    "nativeTitle": "Chat 模型用量（估算）",
-    "nativeTokens": "Token 总量",
-    "reasoningTokens": "推理 Token",
-    "cacheReadTokens": "缓存命中 Token",
-    "estimatedCost": "估算成本",
-    "nativeCaveat": "按已知模型单价估算，仅供参考，不是账单金额；未收录单价的模型不显示成本。"
-  },
-  "edit": {
-    "action": "编辑",
-    "cancel": "取消",
-    "save": "保存并重新发送",
-    "regenerate": "重新生成"
-  },
-  "reasoning": {
-    "show": "显示推理过程",
-    "hide": "隐藏推理过程"
+    }
   }
 }

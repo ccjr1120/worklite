@@ -10,8 +10,6 @@ ALTER TABLE `chat_codex_tasks` ADD `merge_status` text DEFAULT 'not_attempted' N
 --> statement-breakpoint
 ALTER TABLE `chat_codex_tasks` ADD `merge_error` text;
 --> statement-breakpoint
-ALTER TABLE `chat_submissions` ADD `rendered_task_cards` text;
---> statement-breakpoint
 CREATE TABLE `chat_project_task_subscriptions` (
  `id` text PRIMARY KEY NOT NULL,
  `workspace_id` text NOT NULL REFERENCES `workspaces`(`id`) ON DELETE CASCADE,

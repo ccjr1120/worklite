@@ -4,7 +4,7 @@ import { resolve, join } from 'node:path';
 import type { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agents, agentExecutions, modelProviders, scheduledAgentTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, agentExecutions, scheduledAgentTasks, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { initializeAgentFiles } from './agent-file-store';
 import { AgentsController } from './agents.controller';
@@ -29,8 +29,8 @@ async function setup() {
   mkdirSync('.data', { recursive: true });
   directory = mkdtempSync(resolve('.data/test-agent-rules-'));
   // This in-memory fixture must not inherit a host/Gateway test registry. Production
-  // migration still honors PORTKEY_GATEWAY_DB_PATH; restore the ambient value after each test.
-  vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', undefined);
+  // migration still honors WORKLITE_GATEWAY_DB_PATH; restore the ambient value after each test.
+  vi.stubEnv('WORKLITE_GATEWAY_DB_PATH', undefined);
   db = createDb(':memory:');
   await initializeDatabase(db);
   const root = join(directory, 'agents');
@@ -40,19 +40,6 @@ async function setup() {
   const service = new AgentsService(db, new WorkspaceService(db), resources as never);
   const lead = await service.create(request, 'personal', { ...definition, name: 'lead' });
   return { service, catalog, root, lead, resources };
-}
-
-async function assertLegacyProviderMigration() {
-  const { service, catalog, root } = await setup();
-  const agent = await service.create(request, 'personal', { ...definition, name: 'legacy' });
-  const path = join(root, 'legacy', 'AGENT.md');
-  writeFileSync(path, `---\nid: ${agent.id}\nname: legacy\nresponsibility: Work\nproviderId: codex-provider\nmodel: gpt-test\nruntime: {kind: native}\n---\n\nKeep the original instructions.`);
-  catalog.refresh(workspace);
-  const migrated = await service.get(request, 'personal', agent.id);
-  expect(migrated).toMatchObject({ providerId: null, model: 'gpt-test', runtime: { kind: 'codex' }, systemPrompt: 'Keep the original instructions.' });
-  expect(readFileSync(path, 'utf8')).not.toContain('codex-provider');
-  initializeAgentFiles(db, root);
-  expect((await service.get(request, 'personal', agent.id)).runtime?.kind).toBe('codex');
 }
 
 describe('Agent ownership and transactional package lifecycle', () => {
@@ -79,37 +66,6 @@ describe('Agent ownership and transactional package lifecycle', () => {
     expect((await service.get(request, 'personal', agent.id)).id).toBe(agent.id);
     initializeAgentFiles(db, root);
     expect((await service.get(request, 'personal', agent.id)).runtime).toMatchObject({ kind, projectDirectory: directory });
-  });
-
-  it('rewrites an existing file-backed Codex Provider reference without resurrecting it in SQL', async () => {
-    await assertLegacyProviderMigration();
-  });
-
-  it('isolates file-backed migration from an ambient active Gateway Provider', async () => {
-    mkdirSync('.data', { recursive: true });
-    const ambientDirectory = mkdtempSync(resolve('.data/test-ambient-gateway-'));
-    const gatewayPath = join(ambientDirectory, 'gateway.db');
-    const gateway = createDb(gatewayPath);
-    try {
-      gateway.$client.exec("CREATE TABLE gateway_providers(id TEXT PRIMARY KEY, name TEXT, protocol TEXT); INSERT INTO gateway_providers VALUES ('codex-provider', 'codex', 'codex/responses')");
-    } finally { gateway.$client.close(); }
-    vi.stubEnv('PORTKEY_GATEWAY_DB_PATH', gatewayPath);
-    try { await assertLegacyProviderMigration(); }
-    finally { rmSync(ambientDirectory, { recursive: true, force: true }); }
-  });
-
-  it('keeps a restored active Codex Provider selection when importing the Agent file again', async () => {
-    const { service, catalog, root } = await setup();
-    db.insert(modelProviders).values({ id: 'codex-provider', workspaceId: workspace, name: 'codex', protocol: 'codex/responses', models: ['gpt-test'] }).run();
-    const agent = await service.create(request, 'personal', { ...definition, name: 'proxy' });
-    const path = join(root, 'proxy', 'AGENT.md');
-    const content = `---\nid: ${agent.id}\nname: proxy\nresponsibility: Work\nproviderId: codex-provider\nmodel: gpt-test\nruntime: {kind: native}\ncollaboration: {publicModels: [codex/gpt-test], capabilities: []}\n---\n\nKeep using the reverse proxy.`;
-    writeFileSync(path, content);
-    catalog.refresh(workspace);
-    initializeAgentFiles(db, root);
-    const restored = await service.get(request, 'personal', agent.id);
-    expect(restored).toMatchObject({ providerId: 'codex-provider', model: 'gpt-test', runtime: { kind: 'native' }, collaboration: { publicModels: ['codex/gpt-test'] } });
-    expect(readFileSync(path, 'utf8')).toBe(content);
   });
 
   it('keeps engine-owned tool scripts available when migrating an adapter package', async () => {
@@ -239,5 +195,103 @@ describe('Agent ownership and transactional package lifecycle', () => {
     expect((await controller.updateChild(request, lead.id, child.id, { name: 'updated' })).name).toBe('updated');
     await controller.deleteChild(request, lead.id, child.id);
     expect((await controller.children(request, lead.id))).toEqual([]);
+  });
+
+  it('switches a file-backed coder Agent with private tools to antigravity under WAL skill sync without SQLITE_BUSY', async () => {
+    mkdirSync('.data', { recursive: true });
+    directory = mkdtempSync(resolve('.data/test-agent-wal-'));
+    vi.stubEnv('WORKLITE_GATEWAY_DB_PATH', undefined);
+    vi.stubEnv('WORKLITE_PLATFORM_SKILLS_DIR', join(directory, 'platform-skills'));
+    vi.stubEnv('WORKLITE_LOCAL_SKILLS_DIR', join(directory, 'local-skills'));
+    const dbPath = join(directory, 'worklite.db');
+    db = createDb(dbPath);
+    await initializeDatabase(db);
+    const root = join(directory, 'agents');
+    initializeAgentFiles(db, root);
+    const workspaceService = new WorkspaceService(db);
+    const resources = new WorkspaceResourcesService(db, workspaceService, {} as never, {} as never, {} as never);
+    const service = new AgentsService(db, workspaceService, resources);
+
+    const coder = await service.create(request, 'personal', {
+      name: 'coder',
+      responsibility: 'Top-level coding Agent',
+      systemPrompt: 'Work in the requested projectDirectory.',
+      providerId: null,
+      model: '',
+      skillIds: [],
+      mcpServerIds: [],
+      runtime: { kind: 'codex', projectDirectory: '' },
+      collaboration: {
+        subAgentIds: [],
+        capabilities: [],
+        publicModels: [],
+        privateTools: [{
+          name: 'agent_notify',
+          description: 'Send webhook notifications.',
+          inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: { action: { type: 'string' } } },
+          handler: { kind: 'command', command: 'echo ok', workingDirectory: directory },
+        }],
+      },
+    });
+
+    // Reconcile once so platform skills and legacy mappings are already materialized, matching steady-state runtime.
+    await resources.reconcileWorkspaceSkills(workspace);
+
+    // Hold a concurrent write transaction on a second WAL connection (simulating the SQLite maintenance worker)
+    // while reconcileWorkspaceSkills runs: steady-state skill sync must be read-only and must not fail with SQLITE_BUSY.
+    const peer = createDb(dbPath);
+    peer.$client.pragma('busy_timeout = 50');
+    db.$client.pragma('busy_timeout = 50');
+    try {
+      peer.$client.exec('BEGIN IMMEDIATE');
+      await expect(resources.reconcileWorkspaceSkills(workspace)).resolves.toBeUndefined();
+      peer.$client.exec('COMMIT');
+
+      // Also advance the WAL snapshot on the peer connection right before updating coder to antigravity.
+      db.$client.pragma('busy_timeout = 5000');
+      peer.$client.exec("UPDATE workspaces SET updated_at = unixepoch() WHERE id = 'workspace_personal'");
+
+      const updated = await service.update(request, 'personal', coder.id, {
+        runtime: { kind: 'antigravity', projectDirectory: '' },
+        providerId: null,
+        model: '',
+        collaboration: {
+          ...coder.collaboration!,
+          publicModels: [],
+        },
+      });
+      expect(updated.runtime).toEqual({ kind: 'antigravity', projectDirectory: '' });
+      expect(updated.collaboration?.privateTools).toHaveLength(1);
+      expect(readFileSync(join(root, 'coder', 'AGENT.md'), 'utf8')).toContain('kind: antigravity');
+      expect(existsSync(join(root, 'coder', 'tools', 'agent_notify.yaml'))).toBe(true);
+    } finally {
+      if (peer.$client.inTransaction) peer.$client.exec('ROLLBACK');
+      peer.$client.close();
+    }
+
+    const coderRow = db.select().from(agents).where(eq(agents.id, coder.id)).get()!;
+    const collaboration = new AgentCollaborationService(db, resources, {} as never, {} as never);
+    db.insert(agentExecutions).values({
+      id: 'exec_bad_agy',
+      workspaceId: workspace,
+      agentId: coder.id,
+      status: 'running',
+      capabilitySnapshot: {
+        revision: 1,
+        agent: { ...coderRow, modelParameters: coderRow.modelParameters ?? undefined },
+        skills: [],
+        mcpServers: [],
+        modelSelection: { providerId: 'prov_invalid', model: 'gateway/model', publicModels: ['gateway/model'], modelParameters: {} },
+      },
+    }).run();
+    await expect(collaboration.run(
+      workspace,
+      'exec_bad_agy',
+      coder.id,
+      'Inspect',
+      AbortSignal.timeout(5_000),
+      undefined,
+      directory,
+    )).rejects.toThrow('Antigravity requires a local agy model ID');
   });
 });

@@ -11,7 +11,7 @@ export const mcpServersSkill: PlatformSkillModule = {
     endpoint: toolString('Remote MCP endpoint URL.'),
   }, ['name', 'endpoint'])],
     ['scripts/delete-mcp-server.mjs', 'Permanently delete a workspace MCP server. Set confirm to true. Deletion is reference-protected: a referenced server is rejected with every concrete location (Workflow drafts and published versions with node ids, Coder roles and captured versions, active Chat turns, legacy Agent assignments). force defaults to false; with force: true the same call removes the reference from every Workflow draft and every active Coder role in one transaction before deleting. Immutable published WorkflowVersions and capturedVersions keep their historical ids; re-running one then reports the server as unavailable. References from an active Chat turn or a legacy Agent assignment always block deletion, even with force.', toolInput({
-    mcpServerId: toolString('MCP server id from inspect_workspace.'),
+    mcpServerId: toolString('MCP server id from query_platform /mcp-servers.'),
     confirm: { type: 'boolean', description: 'Set true to confirm permanent deletion.' },
     force: { type: 'boolean', description: 'Defaults to false. With true, references in Workflow drafts and active Coder roles are removed in place as part of the deletion.' },
   }, ['mcpServerId', 'confirm'])]

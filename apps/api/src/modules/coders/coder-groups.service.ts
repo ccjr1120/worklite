@@ -14,24 +14,7 @@ import type {
   CreateAgentTeamMemoryRequest,
   UpdateAgentTeamMemoryRequest,
 } from '@worklite/contracts';
-import {
-  coderGroupEvents,
-  coderGroupMessages,
-  coderGroupRepositories,
-  coderGroups,
-  coderDocuments,
-  coderMemories,
-  coderRepositories,
-  coderPendingInputs,
-  coderRuns,
-  coderRunEvents,
-  coderTaskAttempts,
-  coders,
-  chatSubmissions,
-  type Database,
-  type StoredAgentTeamRole,
-  type StoredAgentTeamGroupContinuation,
-} from '@worklite/db';
+import { coderGroupEvents, coderGroupMessages, coderGroupRepositories, coderGroups, coderDocuments, coderMemories, coderRepositories, coderPendingInputs, coderRuns, coderRunEvents, coderTaskAttempts, coders, type Database, type StoredAgentTeamRole, type StoredAgentTeamGroupContinuation } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceService } from '../teams/teams.service';
 import { CODER_ROUTER_ROLE, isValidAgentTeamRoleId, teamEntryRole } from './coder-configuration';
@@ -390,10 +373,6 @@ export class AgentTeamGroupsService {
         savedProgress: [attempt.error, ...savedEvents].filter(Boolean).join('\n').slice(-8_000) || 'No progress output was saved before the task stopped.',
         fileReferences,
       };
-      const [binding] = await this.db.select().from(chatSubmissions)
-        .where(and(eq(chatSubmissions.workspaceId, workspace.id), sql`json_extract(${chatSubmissions.reference}, '$.kind') = 'coder'`, sql`json_extract(${chatSubmissions.reference}, '$.runId') = ${run.id}`))
-        .limit(1);
-      const reference = binding?.reference?.kind === 'coder' ? binding.reference : null;
       const submissionId = `continue_${attempt.id}`;
       await this.sendMessage(request, workspaceSlug, groupId, {
         body: `继续 ${attempt.role} 的任务：${goal}`,
@@ -402,20 +381,7 @@ export class AgentTeamGroupsService {
         continuation,
         repositoryIds: run.repositoryIds,
         submissionId,
-      }, binding && reference ? {
-        runId: `atrun_${randomUUID()}`,
-        accept: (transaction, acceptedRunId) => {
-          transaction.insert(chatSubmissions).values({
-            id: submissionId,
-            workspaceId: binding.workspaceId,
-            chatId: binding.chatId,
-            executionId: binding.executionId,
-            message: binding.message,
-            target: binding.target,
-            reference: { ...reference, runId: acceptedRunId },
-          }).run();
-        },
-      } : undefined);
+      });
       return this.get(request, workspaceSlug, groupId);
     }
     if (input?.operation !== 'reexecute') throw new BadRequestException('Only Chat re-execution is available for Coder groups.');
@@ -434,30 +400,13 @@ export class AgentTeamGroupsService {
       const submissionId = `reexecute_${run.id}_${randomUUID()}`;
       // A Run bound to a Chat conversation keeps its replacement in that conversation: the new
       // Run gets its own task submission, so its card, pin, progress and terminal report follow it.
-      const [binding] = await this.db.select().from(chatSubmissions)
-        .where(and(eq(chatSubmissions.workspaceId, workspace.id), sql`json_extract(${chatSubmissions.reference}, '$.kind') = 'coder'`, sql`json_extract(${chatSubmissions.reference}, '$.runId') = ${run.id}`))
-        .limit(1);
-      const reference = binding?.reference?.kind === 'coder' ? binding.reference : null;
       await this.sendMessage(request, workspaceSlug, groupId, {
         body: message.body,
         recipientRole: teamEntryRole(team),
         ...(requestedRole ? { requestedRole } : {}),
         repositoryIds: run.repositoryIds,
         submissionId,
-      }, binding && reference ? {
-        runId: `atrun_${randomUUID()}`,
-        accept: (transaction, acceptedRunId) => {
-          transaction.insert(chatSubmissions).values({
-            id: submissionId,
-            workspaceId: binding.workspaceId,
-            chatId: binding.chatId,
-            executionId: binding.executionId,
-            message: binding.message,
-            target: binding.target,
-            reference: { ...reference, runId: acceptedRunId },
-          }).run();
-        },
-      } : undefined);
+      });
     }
     await this.db.transaction((transaction) => {
       for (const run of runs) {

@@ -8,15 +8,15 @@ export const Route = createFileRoute('/artifacts')({
 
 function ArtifactsLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const detailSelected = pathname.startsWith('/artifacts/');
+  const detailSelected = Boolean(pathname.slice('/artifacts/'.length));
   const activeArtifactId = detailSelected ? decodeURIComponent(pathname.slice('/artifacts/'.length)) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col md:flex-row">
-      <div className={cn('h-full min-h-0 w-full shrink-0 md:w-[340px] lg:w-[380px]', detailSelected ? 'hidden md:block' : 'block')}>
+      <div className={cn('h-full min-h-0 w-full', detailSelected ? 'hidden shrink-0 md:block md:w-[310px]' : 'block')}>
         <ArtifactListPane activeArtifactId={activeArtifactId} />
       </div>
-      <div className={cn('h-full min-h-0 min-w-0 flex-1 overflow-y-auto', detailSelected ? 'block' : 'hidden md:block')}>
+      <div className={cn('h-full min-h-0 min-w-0 flex-1 overflow-y-auto', detailSelected ? 'block' : 'hidden')}>
         <Outlet />
       </div>
     </div>

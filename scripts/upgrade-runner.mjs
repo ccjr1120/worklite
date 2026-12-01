@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, readlinkSync, symlinkSync, chmodSync, rmSync, openSync, closeSync, writeSync, statSync } from 'node:fs';
+import { refreshCli } from './refresh-cli.mjs';
 import { gatewayFingerprint } from './gateway-fingerprint.mjs';
 import { verifyRuntimeOwnership } from './runtime-ownership.mjs';
 
@@ -26,7 +27,7 @@ function gatewayRoot(gateway, runtime) {
 // Each prepared release is a full working copy of the project plus the node_modules its
 // build installs, so an unpruned releases/ directory grows by roughly a gigabyte per
 // deployment. Upgrade job records and deployment logs accumulate the same way.
-const TERMINAL_PHASES = ['succeeded', 'rolled_back', 'failed'];
+const TERMINAL_PHASES = ['succeeded', 'failed'];
 function retentionBound(name, fallback) {
   const raw = process.env[name]?.trim();
   if (!raw) return fallback;
@@ -151,16 +152,6 @@ function prepare(projectRoot, state, id) {
     else { cpSync(source, destination); chmodSync(destination, info.mode); }
     manifest.push({ path, mode: info.mode, symlink: info.isSymbolicLink(), hash: createHash('sha256').update(info.isSymbolicLink() ? readlinkSync(destination) : readFileSync(destination)).digest('hex') });
   }
-  const gatewayConfigurationPath = 'apps/portkey-gateway/conf.json';
-  if (!manifest.some((file) => file.path === gatewayConfigurationPath)) {
-    const examplePath = join(projectRoot, 'apps/portkey-gateway/conf.example.json');
-    const destination = join(root, gatewayConfigurationPath);
-    const info = lstatSync(examplePath);
-    mkdirSync(dirname(destination), { recursive: true });
-    cpSync(examplePath, destination);
-    chmodSync(destination, info.mode);
-    manifest.push({ path: gatewayConfigurationPath, mode: info.mode, symlink: false, hash: createHash('sha256').update(readFileSync(destination)).digest('hex') });
-  }
   const releaseHash = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
   const gatewayHash = gatewayFingerprint(manifest, process.env);
   write(join(root, 'release-manifest.json'), { releaseHash, gatewayHash, files: manifest });
@@ -224,7 +215,8 @@ async function build(root, log) {
   await withRouteTreeRestored(root, async () => {
     for (const argv of [
       ['install', '--frozen-lockfile'],
-      ['--filter', '@portkey-ai/gateway', 'build'],
+      ['--filter', '@worklite/cli', 'build'],
+      ['--filter', '@worklite/gateway', 'build'],
       ['--filter', '@worklite/api', 'exec', 'nest', 'build', '--builder', 'webpack', '--webpackPath', 'webpack.config.js'],
       ['--filter', '@worklite/web', 'exec', 'vite', 'build'],
     ]) await new Promise((done, fail) => {
@@ -270,13 +262,6 @@ function isWithin(parent, child) {
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
 }
 
-function processGroupPids(pgid) {
-  return execFileSync('ps', ['-axo', 'pid=,pgid='], { encoding: 'utf8' }).trim().split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter(([pid, group]) => Number.isInteger(pid) && group === pgid)
-    .map(([pid]) => pid);
-}
-
 function canKeepGateway(gateway) {
   if (!gateway?.pid || !alive(gateway.pid)) return false;
   return listeners(gateway.port).every((pid) => processGroup(pid) === gateway.pid);
@@ -287,40 +272,10 @@ function groupAlive(pgid) {
   catch (error) { return error?.code !== 'ESRCH'; }
 }
 
-function verifiedLegacyPid(runtime) {
-  const pidPath = join(runtime.dataDirectory, 'worklite-local.pid');
-  if (!existsSync(pidPath)) throw new Error('Deployment ports are occupied, and no legacy launcher PID file proves ownership.');
-  const pid = Number(readFileSync(pidPath, 'utf8').trim());
-  if (!Number.isInteger(pid) || pid <= 1 || !alive(pid)) throw new Error('Deployment ports are occupied, but the recorded legacy launcher PID is not active.');
-  const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim();
-  const script = command.split(/\s+/).find((argument) => argument.includes('start-local.mjs'));
-  if (!script || resolve(runtime.projectRoot, script) !== join(runtime.projectRoot, 'scripts/start-local.mjs')) throw new Error('The recorded PID is not this repository\'s legacy start-local.mjs process.');
-  if (processGroup(pid) !== pid) throw new Error('The recorded legacy launcher is not the leader of its own process group.');
-  const cwd = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf8' }).split(/\r?\n/).find((line) => line.startsWith('n'))?.slice(1);
-  if (!cwd || resolve(cwd) !== resolve(runtime.projectRoot)) throw new Error('The recorded legacy launcher does not run from this repository root.');
-  const listening = runtime.ports.flatMap((port) => listeners(port).map((listenerPid) => ({ port, pid: listenerPid })));
-  if (!listening.length || listening.some(({ pid: listenerPid }) => processGroup(listenerPid) !== pid)) throw new Error('Deployment port listeners do not all belong to the recorded legacy launcher process group.');
-  return { pid, pidPath };
-}
-
-async function stopLegacyLauncher(runtime) {
-  const { pid, pidPath } = verifiedLegacyPid(runtime);
-  process.kill(-pid, 'SIGTERM');
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && (groupAlive(pid) || runtime.ports.some((port) => listeners(port).length))) await sleep(100);
-  if (groupAlive(pid)) {
-    process.kill(-pid, 'SIGKILL');
-    const killDeadline = Date.now() + 5_000;
-    while (Date.now() < killDeadline && (groupAlive(pid) || runtime.ports.some((port) => listeners(port).length))) await sleep(100);
-  }
-  await portsFree(runtime.ports);
-  rmSync(pidPath, { force: true });
-}
-
 async function freeTargetPorts(runtime) {
-  const occupied = runtime.ports.some((port) => listeners(port).length > 0);
-  if (!occupied) { await portsFree(runtime.ports); return; }
-  await stopLegacyLauncher(runtime);
+  const occupied = runtime.ports.filter((port) => listeners(port).length > 0);
+  if (occupied.length) throw new Error(`Deployment ports ${occupied.join(', ')} are occupied by processes outside a managed deployment; stop them and retry.`);
+  await portsFree(runtime.ports);
 }
 
 function readCurrentRuntime(currentPath, projectRoot, dataDirectory, stateDirectory, ports) {
@@ -347,15 +302,7 @@ function assertCurrentOwnership(runtime) {
   let gatewayDirectory = root;
   if (gateway) {
     gatewayDirectory = gatewayRoot(gateway, runtime);
-    if (gateway.legacyProcessGroup) {
-      gatewayGroup = gateway.legacyProcessGroup;
-      if (alive(gateway.pid)) {
-        const command = execFileSync('ps', ['-p', String(gateway.pid), '-o', 'command='], { encoding: 'utf8' }).trim();
-        if (processGroup(gateway.pid) !== gatewayGroup || !command.includes('build/start-server.js') || !command.includes(gatewayDirectory)) {
-          throw new Error('The recorded legacy Gateway PID is not owned by the recorded project; deployment ports were left untouched.');
-        }
-      }
-    } else if (gateway.pid && alive(gateway.pid)) {
+    if (gateway.pid && alive(gateway.pid)) {
       const command = execFileSync('ps', ['-p', String(gateway.pid), '-o', 'command='], { encoding: 'utf8' }).trim();
       if (!command.includes(join(gatewayDirectory, 'scripts/managed-gateway.mjs')) || processGroup(gateway.pid) !== gateway.pid) {
         throw new Error('The recorded PID is not the owned managed Gateway supervisor; deployment ports were left untouched.');
@@ -373,10 +320,9 @@ function assertCurrentOwnership(runtime) {
     const expectedRoot = index === 2 ? gatewayDirectory : root;
     for (const pid of listeners(port)) {
       const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim();
-      const gatewayChild = index === 2 && command.includes('build/start-server.js');
       // vite preview reports a relative command line, so its working directory identifies the release instead.
       const ownedPath = command.includes(expectedRoot) || isWithin(expectedRoot, processCwd(pid));
-      if (!expectedGroup || processGroup(pid) !== expectedGroup || !ownedPath || (index === 2 && !gatewayChild)) {
+      if (!expectedGroup || processGroup(pid) !== expectedGroup || !ownedPath) {
         throw new Error(`Deployment port ${port} has a listener outside the recorded managed runtime; it was left untouched.`);
       }
     }
@@ -384,8 +330,8 @@ function assertCurrentOwnership(runtime) {
 }
 
 function profileEnvironment(runtime, data, ports, preflight) {
-  const environment = { ...process.env, API_HOST: '127.0.0.1', WEB_PORT: String(ports[0]), API_PORT: String(ports[1]), PORTKEY_GATEWAY_PORT: String(ports[2]),
-    SQLITE_PATH: join(data, 'worklite.db'), PORTKEY_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'), AGENT_TEAM_CHECKPOINT_PATH: join(data, 'agent-teams/checkpoints.sqlite'),
+  const environment = { ...process.env, API_HOST: '127.0.0.1', WEB_PORT: String(ports[0]), API_PORT: String(ports[1]), WORKLITE_GATEWAY_PORT: String(ports[2]),
+    SQLITE_PATH: join(data, 'worklite.db'), WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'), AGENT_TEAM_CHECKPOINT_PATH: join(data, 'agent-teams/checkpoints.sqlite'),
     WORKLITE_RELEASE_ROOT: runtimeRoot(runtime), WORKLITE_PROJECT_ROOT: runtime.projectRoot ?? runtimeRoot(runtime), WORKLITE_VERSION: runtime.version ?? '',
     WORKLITE_RUNTIME_STATE_DIR: preflight ? '' : runtime.stateDirectory, WORKLITE_PREFLIGHT: preflight ? '1' : '0', WORKLITE_MANAGED_GATEWAY: '1' };
   if (runtime.releaseHash) environment.WORKLITE_RELEASE_HASH = runtime.releaseHash;
@@ -404,9 +350,8 @@ function launchGateway(runtime, data, port, preflight, log, supervisorDirectory 
   const root = runtimeRoot(runtime);
   const environment = {
     ...process.env,
-    PORTKEY_GATEWAY_PORT: String(port),
-    TRUSTED_CUSTOM_HOSTS: process.env.PORTKEY_TRUSTED_CUSTOM_HOSTS?.trim() || 'localhost,127.0.0.1,::1,host.docker.internal',
-    PORTKEY_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
+    WORKLITE_GATEWAY_PORT: String(port),
+    WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
     WORKLITE_RELEASE_ROOT: root,
     WORKLITE_PROJECT_ROOT: runtime.projectRoot ?? root,
     WORKLITE_VERSION: runtime.version ?? '',
@@ -429,18 +374,16 @@ function launchGateway(runtime, data, port, preflight, log, supervisorDirectory 
     ...(runtime.releaseDirectory ? { releaseDirectory: runtime.releaseDirectory } : {}) };
 }
 
-async function gatewayReady(gateway, requireIdentity = true) {
+async function gatewayReady(gateway) {
   const deadline = Date.now() + 15 * 60_000;
   while (Date.now() < deadline) {
     if (!alive(gateway.pid)) throw new Error('The managed Gateway exited before readiness.');
     try {
       const root = await fetch(`http://127.0.0.1:${gateway.port}/`, { signal: AbortSignal.timeout(1000) });
-      const runtime = requireIdentity
-        ? await fetch(`http://127.0.0.1:${gateway.port}/worklite/runtime`, { signal: AbortSignal.timeout(1000) })
-        : null;
-      if (root.ok && (!requireIdentity || runtime?.ok)) {
-        const identity = runtime ? await runtime.json() : null;
-        if (!requireIdentity || (identity.gatewayHash === gateway.gatewayHash && identity.wrapperPid === gateway.pid)) {
+      const runtime = await fetch(`http://127.0.0.1:${gateway.port}/worklite/runtime`, { signal: AbortSignal.timeout(1000) });
+      if (root.ok && runtime.ok) {
+        const identity = await runtime.json();
+        if (identity.gatewayHash === gateway.gatewayHash && identity.wrapperPid === gateway.pid) {
           const owners = listeners(gateway.port);
           if (owners.length > 0 && owners.every((pid) => processGroup(pid) === gateway.pid)) return;
         }
@@ -492,12 +435,12 @@ async function stopGateway(gateway) {
   if (!gateway) return;
   const root = gatewayRoot(gateway, gateway);
   if (!gateway.pid || !alive(gateway.pid)) {
-    const ownerGroup = gateway.legacyProcessGroup ?? gateway.pid;
+    const ownerGroup = gateway.pid;
     const owners = listeners(gateway.port);
     if (owners.length > 0) {
       for (const pid of owners) {
         const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-        if (!ownerGroup || processGroup(pid) !== ownerGroup || !command.includes('build/start-server.js') || !command.includes(root)) {
+        if (!ownerGroup || processGroup(pid) !== ownerGroup || !command.includes('apps/gateway/src/start-server.ts') || !command.includes(root)) {
           throw new Error(`Gateway port ${gateway.port} has an unowned listener; it was left untouched.`);
         }
       }
@@ -505,19 +448,6 @@ async function stopGateway(gateway) {
       const deadline = Date.now() + 5_000;
       while (Date.now() < deadline && listeners(gateway.port).length > 0) await sleep(50);
     }
-    await portsFree([gateway.port]);
-    return;
-  }
-  if (gateway.legacyProcessGroup) {
-    const command = execFileSync('ps', ['-p', String(gateway.pid), '-o', 'command='], { encoding: 'utf8' });
-    if (processGroup(gateway.pid) !== gateway.legacyProcessGroup || !command.includes('build/start-server.js') || !command.includes(root)) {
-      throw new Error('The recorded legacy Gateway PID is not owned by the expected release; refusing to stop it.');
-    }
-    if (listeners(gateway.port).some((pid) => pid !== gateway.pid)) throw new Error(`Gateway port ${gateway.port} has an unexpected listener; it was left untouched.`);
-    process.kill(gateway.pid, 'SIGTERM');
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && listeners(gateway.port).length > 0) await sleep(100);
-    if (listeners(gateway.port).length > 0 && alive(gateway.pid)) process.kill(gateway.pid, 'SIGKILL');
     await portsFree([gateway.port]);
     return;
   }
@@ -539,38 +469,23 @@ async function stopGateway(gateway) {
   await portsFree([gateway.port]);
 }
 
-async function stopImmediately(runtime, { preserveLegacyGateway = false } = {}) {
+async function stopImmediately(runtime) {
   if (!alive(runtime.pid)) return;
   const root = runtimeRoot(runtime);
   const processCommand = execFileSync('ps', ['-p', String(runtime.pid), '-o', 'command='], { encoding: 'utf8' });
   if (!processCommand.includes(join(root, 'scripts/managed-runtime.mjs')) || processGroup(runtime.pid) !== runtime.pid) {
     throw new Error('The recorded PID is not the owned managed runtime process group; refusing to stop it.');
   }
-  let preservedGatewayPid;
-  if (preserveLegacyGateway && !runtime.gateway) {
-    const gatewayListeners = listeners(runtime.ports[2]);
-    if (gatewayListeners.length !== 1 || processGroup(gatewayListeners[0]) !== runtime.pid) throw new Error('The legacy Gateway listener cannot be isolated safely from the managed runtime.');
-    const gatewayCommand = execFileSync('ps', ['-p', String(gatewayListeners[0]), '-o', 'command='], { encoding: 'utf8' });
-    if (!gatewayCommand.includes('build/start-server.js') || !gatewayCommand.includes(root)) throw new Error('The legacy Gateway listener is not owned by the recorded project root.');
-    preservedGatewayPid = gatewayListeners[0];
-  }
-  const runtimePorts = runtime.gateway || preservedGatewayPid ? runtime.ports.slice(0, 2) : runtime.ports;
+  const runtimePorts = runtime.ports.slice(0, 2);
   for (const port of runtimePorts) {
     for (const pid of listeners(port)) {
       if (processGroup(pid) !== runtime.pid) throw new Error(`Port ${port} has a listener outside the managed runtime process group; it was left untouched.`);
     }
   }
-  if (preservedGatewayPid) {
-    for (const pid of processGroupPids(runtime.pid)) if (pid !== preservedGatewayPid) {
-      try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error?.code !== 'ESRCH') throw error; }
-    }
-  } else {
-    process.kill(-runtime.pid, 'SIGKILL');
-  }
+  process.kill(-runtime.pid, 'SIGKILL');
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline && runtimePorts.some((port) => listeners(port).length > 0)) await sleep(50);
   await portsFree(runtimePorts);
-  if (preservedGatewayPid && listeners(runtime.ports[2]).some((pid) => pid !== preservedGatewayPid)) throw new Error('The preserved legacy Gateway port changed ownership during cutover.');
 }
 
 async function preflight(runtime, release, log, id) {
@@ -626,6 +541,7 @@ async function install(profile) {
       await stopGateway(runtime.gateway);
       throw error;
     }
+    refreshCli(projectRoot, log);
     process.stdout.write(`Managed WorkLite deployment started on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
   } finally { closeSync(log); pruneRuntimeState(stateDirectory); }
 }
@@ -633,7 +549,7 @@ async function install(profile) {
 function verifiedOrphanGroups(runtime) {
   const groups = new Set();
   const root = runtimeRoot(runtime);
-  for (const port of (runtime.gateway ? runtime.ports.slice(0, 2) : runtime.ports)) {
+  for (const port of runtime.ports.slice(0, 2)) {
     for (const pid of listeners(port)) {
       const pgid = processGroup(pid);
       let command = '';
@@ -646,17 +562,11 @@ function verifiedOrphanGroups(runtime) {
   return [...groups];
 }
 
-async function stopOrphanGroups(runtime, groups, preservedGatewayPid) {
+async function stopOrphanGroups(runtime, groups) {
   for (const pgid of groups) {
-    if (preservedGatewayPid && processGroup(preservedGatewayPid) === pgid) {
-      for (const pid of processGroupPids(pgid)) if (pid !== preservedGatewayPid) {
-        try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error?.code !== 'ESRCH') throw error; }
-      }
-    } else {
-      try { process.kill(-pgid, 'SIGKILL'); }
-      catch (error) { if (error?.code !== 'ESRCH') throw error; }
-    }
-    const targetPorts = preservedGatewayPid || runtime.gateway ? runtime.ports.slice(0, 2) : runtime.ports;
+    try { process.kill(-pgid, 'SIGKILL'); }
+    catch (error) { if (error?.code !== 'ESRCH') throw error; }
+    const targetPorts = runtime.ports.slice(0, 2);
     const groupHasTargetListener = () => targetPorts.some((port) => listeners(port).some((pid) => {
       try { return processGroup(pid) === pgid; } catch { return false; }
     }));
@@ -666,21 +576,12 @@ async function stopOrphanGroups(runtime, groups, preservedGatewayPid) {
   }
 }
 
-function legacyGatewayRecord(runtime, gatewayHash) {
-  const root = runtimeRoot(runtime);
-  const gatewayListeners = listeners(runtime.ports[2]);
-  if (gatewayListeners.length !== 1 || processGroup(gatewayListeners[0]) !== runtime.pid) return null;
-  const command = execFileSync('ps', ['-p', String(gatewayListeners[0]), '-o', 'command='], { encoding: 'utf8' });
-  if (!command.includes('build/start-server.js') || !command.includes(root)) return null;
-  return { pid: gatewayListeners[0], port: runtime.ports[2], gatewayHash, releaseHash: runtime.releaseHash, projectRoot: runtime.projectRoot, releaseDirectory: runtime.releaseDirectory, legacyProcessGroup: runtime.pid };
-}
-
 function assertNoActiveUpgrade(state) {
   const activePath = join(state, 'active.json');
   if (!existsSync(activePath)) return;
   const { jobId } = read(activePath);
   const active = read(join(state, 'upgrades', `${jobId}.json`));
-  if (!['succeeded', 'rolled_back', 'failed'].includes(active.phase)) throw new Error('Another managed deployment is active.');
+  if (!TERMINAL_PHASES.includes(active.phase)) throw new Error('Another managed deployment is active.');
 }
 
 function describeError(error) {
@@ -728,7 +629,7 @@ async function deploy(profile) {
     assertCurrentOwnership(current);
     if (current.gateway) await stopGateway(current.gateway);
     if (alive(current.pid)) await stopImmediately(current);
-    else await stopOrphanGroups(current, verifiedOrphanGroups(current), null);
+    else await stopOrphanGroups(current, verifiedOrphanGroups(current));
     await portsFree(expectedPorts);
 
     runtime.gateway = launchGateway(runtime, dataDirectory, runtime.ports[2], false, log);
@@ -746,7 +647,7 @@ async function deploy(profile) {
     if (!committed && runtime.pid) {
       try {
         if (alive(runtime.pid)) await stopImmediately(runtime);
-        else await stopOrphanGroups(runtime, verifiedOrphanGroups(runtime), null);
+        else await stopOrphanGroups(runtime, verifiedOrphanGroups(runtime));
       } catch (cleanupError) { cleanupErrors.push(describeError(cleanupError)); }
     }
     if (!committed && runtime.gateway) {
@@ -761,6 +662,7 @@ async function deploy(profile) {
     // a failed attempt leaves a release directory and a deployment log of its own behind.
     pruneRuntimeState(stateDirectory);
   }
+  refreshCli(projectRoot);
   process.stdout.write(`Managed WorkLite deployment completed on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
 }
 
@@ -778,12 +680,12 @@ async function startDeployment(restart = false) {
   if (occupied.some((owners) => owners.length)) {
     assertCurrentOwnership(current);
     if (!restart && occupied.every((owners) => owners.length) && alive(current.pid) && current.gateway && alive(current.gateway.pid)) {
-      process.stdout.write(`WorkLite is already running at http://127.0.0.1:${ports[0]}/.\n`);
+      process.stdout.write(`WorkLite is already running at\nhttp://127.0.0.1:${ports[0]}/\n`);
       return;
     }
     if (current.gateway) await stopGateway(current.gateway);
     if (alive(current.pid)) await stopImmediately(current);
-    else await stopOrphanGroups(current, verifiedOrphanGroups(current), null);
+    else await stopOrphanGroups(current, verifiedOrphanGroups(current));
   }
   // After a reboot the saved PIDs may have been reused by unrelated processes.
   // When the ports are free, do not inspect or signal those stale PIDs.
@@ -806,7 +708,7 @@ async function startDeployment(restart = false) {
     if (runtime.pid) {
       try {
         if (alive(runtime.pid)) await stopImmediately(runtime);
-        else await stopOrphanGroups(runtime, verifiedOrphanGroups(runtime), null);
+        else await stopOrphanGroups(runtime, verifiedOrphanGroups(runtime));
       } catch (cleanupError) { cleanupErrors.push(describeError(cleanupError)); }
     }
     if (runtime.gateway) {
@@ -815,7 +717,7 @@ async function startDeployment(restart = false) {
     }
     throw new Error(`${describeError(error)} See ${logPath}.${cleanupErrors.length ? ` Cleanup failed: ${cleanupErrors.join('; ')}.` : ''}`, { cause: error });
   } finally { closeSync(log); }
-  process.stdout.write(`WorkLite started at http://127.0.0.1:${ports[0]}/ (version ${runtime.version}).\n`);
+  process.stdout.write(`WorkLite started (version ${runtime.version}) at\nhttp://127.0.0.1:${ports[0]}/\n`);
 }
 
 async function run(state, id) {
@@ -848,35 +750,6 @@ async function run(state, id) {
     if (!response.ok) throw new Error(`Upgrade ${action} returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}.`);
     return response.json();
   }
-  async function cancelLegacyHandoff() {
-    if (job.executionId !== 'operator') throw new Error('The active runtime does not support immediate task cancellation; it was left running.');
-    const latest = read(jobPath);
-    const request = async (path, action) => {
-      const response = await fetchForUpgrade(`http://127.0.0.1:${previous.ports[1]}${path}`, { method: 'POST', signal: AbortSignal.timeout(5_000) }, action);
-      if (!response.ok) throw new Error(`${action} returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}.`);
-      return response.json();
-    };
-    for (const runId of latest.pausedWorkflows ?? []) await request(`/api/runs/${encodeURIComponent(runId)}/cancel`, 'Workflow cancellation');
-    for (const runId of latest.pausedTeams ?? []) await request(`/api/agent-teams/${encodeURIComponent(runId)}/cancel`, 'Team cancellation');
-    // Only active commands are cancelled here, and the unfiltered list is the whole command
-    // history: asking for the full table during a drain made this call scale with history size.
-    const commandsResponse = await fetchForUpgrade(`http://127.0.0.1:${previous.ports[1]}/api/commands?status=active`, { signal: AbortSignal.timeout(5_000) }, 'Command list');
-    if (!commandsResponse.ok) throw new Error(`Command list returned HTTP ${commandsResponse.status}${commandsResponse.statusText ? ` ${commandsResponse.statusText}` : ''}.`);
-    const commandRows = await commandsResponse.json();
-    const commands = Array.isArray(commandRows) ? commandRows : Array.isArray(commandRows.commands) ? commandRows.commands : [];
-    const activeCommands = commands.filter((command) => ['queued', 'running', 'cancelling'].includes(command.status));
-    for (const command of activeCommands) await request(`/api/commands/${encodeURIComponent(command.id)}/cancel`, 'Command cancellation');
-    if (activeCommands.length) await sleep(1_200);
-    const currentJob = read(jobPath);
-    currentJob.interruptionPolicy = 'cancel_active_work_without_resume';
-    currentJob.interruptedWork = {
-      agentExecutions: [],
-      teamRuns: [...new Set([...(currentJob.interruptedWork?.teamRuns ?? []), ...(latest.pausedTeams ?? [])])],
-      workflowRuns: [...new Set([...(currentJob.interruptedWork?.workflowRuns ?? []), ...(latest.pausedWorkflows ?? [])])],
-      commands: [...new Set([...(currentJob.interruptedWork?.commands ?? []), ...activeCommands.map((command) => command.id)])],
-    };
-    write(jobPath, currentJob);
-  }
   async function stopFailedCandidate() {
     const running = read(currentPath);
     let details = [];
@@ -893,9 +766,9 @@ async function run(state, id) {
   async function restorePreviousGateway() {
     if (!gatewayHasChanged || !previousGatewayStopped) return null;
     try {
-      const supervisorDirectory = previous.gateway ? gatewayRoot(previous.gateway, previous) : runtimeRoot(previous);
+      const supervisorDirectory = gatewayRoot(previous.gateway, previous);
       const restored = launchGateway({ ...previous, gatewayHash: previousGatewayHash }, previous.dataDirectory, previous.ports[2], false, log, supervisorDirectory);
-      await gatewayReady(restored, Boolean(previous.gateway));
+      await gatewayReady(restored);
       const active = read(currentPath);
       if (active) { active.gateway = restored; active.gatewayHash = previousGatewayHash; write(currentPath, active); }
       writeSync(log, `Restored previous Gateway ${previousGatewayHash} on port ${previous.ports[2]}.\n`);
@@ -912,7 +785,7 @@ async function run(state, id) {
     phase('failed', { error: '升级在「' + stage + '」阶段失败：' + detail + '。未自动恢复旧 API/Web 或数据库；数据库可能已被部分迁移。' + recoveryNotice + stopNotice + '请检查当前部署和升级日志，并手动修复或重新部署。' });
   }
   try {
-    if (['frozen', 'switching', 'recovering'].includes(job.phase)) {
+    if (['frozen', 'switching'].includes(job.phase)) {
       stage = 'interrupted cutover review';
       await failCutover('升级执行器中断于「' + job.phase + '」阶段');
       return;
@@ -935,37 +808,27 @@ async function run(state, id) {
     stage = 'interrupting active work';
     if (!job.targetUnavailable) {
       const handoff = await call('handoff');
-      if (!handoff.interrupted) await cancelLegacyHandoff();
-      else { stage = 'freezing runtime writes'; await call('freeze'); job = read(jobPath); }
+      if (!handoff.interrupted) throw new Error('The active runtime did not confirm that its work was interrupted; it was left running.');
+      stage = 'freezing runtime writes'; await call('freeze'); job = read(jobPath);
     } else {
-      const legacyGateway = !previous.gateway && !gatewayHasChanged ? legacyGatewayRecord(previous, previousGatewayHash) : null;
-      const managedGateway = canKeepGateway(previous.gateway) ? previous.gateway : null;
-      keptGateway = !gatewayHasChanged ? managedGateway ?? legacyGateway : null;
-      const groups = verifiedOrphanGroups(previous);
-      await stopOrphanGroups(previous, groups, legacyGateway?.pid);
+      keptGateway = !gatewayHasChanged && canKeepGateway(previous.gateway) ? previous.gateway : null;
+      await stopOrphanGroups(previous, verifiedOrphanGroups(previous));
       await portsFree(previous.ports.slice(0, 2));
-      if (previous.gateway && !keptGateway) {
+      if (!keptGateway) {
         await stopGateway(previous.gateway);
         previousGatewayStopped = gatewayHasChanged;
-      } else if (gatewayHasChanged) {
-        previousGatewayStopped = true;
       }
     }
     phase('frozen', { interruptionPolicy: 'cancel_active_work_without_resume' });
     stage = 'stopping previous release';
     if (!job.targetUnavailable) {
-      const legacyGateway = !previous.gateway && !gatewayHasChanged ? legacyGatewayRecord(previous, previousGatewayHash) : null;
-      const managedGateway = canKeepGateway(previous.gateway) ? previous.gateway : null;
-      keptGateway = !gatewayHasChanged ? managedGateway ?? legacyGateway : null;
-      if (previous.gateway && !keptGateway) {
+      keptGateway = !gatewayHasChanged && canKeepGateway(previous.gateway) ? previous.gateway : null;
+      if (!keptGateway) {
         await stopGateway(previous.gateway);
         previousGatewayStopped = gatewayHasChanged;
-      } else if (gatewayHasChanged) {
-        previousGatewayStopped = true;
       }
-      await stopImmediately(previous, { preserveLegacyGateway: Boolean(keptGateway && !previous.gateway) });
+      await stopImmediately(previous);
       await portsFree(previous.ports.slice(0, 2));
-      if (!previous.gateway && gatewayHasChanged) previousGatewayStopped = true;
     }
     if (!keptGateway) await portsFree([previous.ports[2]]);
     phase('switching');
@@ -991,7 +854,7 @@ async function run(state, id) {
     const diagnostic = `Upgrade ${id} failed during "${stage}": ${detail}`;
     writeSync(log, `${diagnostic}\n`);
     process.stderr.write(`${diagnostic}\n`);
-    if (['frozen', 'switching', 'recovering'].includes(job.phase)) {
+    if (['frozen', 'switching'].includes(job.phase)) {
       await failCutover(detail);
     } else {
       phase('failed', { error: '升级在「' + stage + '」阶段失败：' + detail + '。切换尚未开始，现有运行版本未被替换；已经中断的任务不会自动恢复。详情见本机升级日志。' });

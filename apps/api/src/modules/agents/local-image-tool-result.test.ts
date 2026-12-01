@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentExecutions, agentToolCalls, artifacts, auditLogs, commandExecutions, createDb, initializeDatabase, platformSkillPackageFiles, type Database } from '@worklite/db';
 import { AgentExecutionsService } from './agent-executions.service';
 import { localImageToolOutput } from './local-image-tool-result';
+import { localSkillId, skillDirectoryName } from '../skills/local-skill-source';
 
 const image = { id: 'art_image-one', name: '首页截图', mimeType: 'image/png', sizeBytes: 128, width: 3, height: 2,
   contentUrl: '/api/artifacts/art_image-one/content', markdown: '![首页截图](/api/artifacts/art_image-one/content)' };
@@ -12,9 +13,8 @@ const dbs: Database[] = [];
 afterEach(() => { for (const db of dbs.splice(0)) db.$client.close(); });
 
 describe('upload_local_images output contract', () => {
-  it.each([false, true])('returns only images after a 201 write, including a captured envelope (%s)', (wrapped) => {
-    const wire = wrapped ? { worklite: { type: 'snapshot' }, data: { images: [image] }, workliteEvidence: evidence }
-      : { images: [image], workliteEvidence: evidence };
+  it('returns only images after a 201 write', () => {
+    const wire = { images: [image], workliteEvidence: evidence };
     const stdout = JSON.stringify(wire);
     expect(JSON.parse(localImageToolOutput(stdout)!)).toEqual({ images: [image] });
     expect(JSON.parse(stdout).workliteEvidence).toEqual(evidence);
@@ -41,11 +41,11 @@ describe('upload_local_images output contract', () => {
 
 async function completeScript(scriptPath: string, stdout: string, appliedImage = false) {
   const db = createDb(':memory:'); dbs.push(db); await initializeDatabase(db);
-  const skillId = 'sk_worklite_platform';
+  const skillId = localSkillId('workspace_personal', skillDirectoryName('worklite-artifacts'), 'platform');
   const files = platformSkillPackageFiles();
   db.insert(commandExecutions).values({ id: 'command_images', command: 'mocked protected script', cwd: '/tmp', status: 'succeeded', exitCode: 0 }).run();
   db.insert(agentExecutions).values({ id: 'aex_images', workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat', status: 'running', phase: 'skill',
-    capabilitySnapshot: { agent: { id: 'agt_system_helper_chat', providerId: null, model: '', systemPrompt: 'Chat' }, skills: [{ id: skillId, name: 'worklite-platform', instructions: '', files }] } as never,
+    capabilitySnapshot: { agent: { id: 'agt_system_helper_chat', providerId: null, model: '', systemPrompt: 'Chat' }, skills: [{ id: skillId, name: 'worklite-artifacts', instructions: '', files }] } as never,
   }).run();
   db.insert(agentToolCalls).values({ id: 'acall_images', toolCallId: 'model_images', executionId: 'aex_images', workspaceId: 'workspace_personal', agentId: 'agt_system_helper_chat',
     toolName: 'skill_script', mcpToolName: scriptPath === 'scripts/upload-local-images.mjs' ? 'upload_local_images' : 'other_tool', skillId, scriptPath, packageFiles: files, status: 'running', workingDirectory: '/tmp', arguments: ['{}'],
@@ -64,8 +64,8 @@ async function completeScript(scriptPath: string, stdout: string, appliedImage =
 }
 
 describe('protected script response settlement', () => {
-  it.each([false, true])('completes an applied upload with an unwrapped result (%s)', async (wrapped) => {
-    const stdout = JSON.stringify(wrapped ? { worklite: { type: 'snapshot' }, data: { images: [image] }, workliteEvidence: evidence } : { images: [image], workliteEvidence: evidence });
+  it('completes an applied upload with an unwrapped result', async () => {
+    const stdout = JSON.stringify({ images: [image], workliteEvidence: evidence });
     const { db, scripts, call } = await completeScript('scripts/upload-local-images.mjs', stdout, true);
     expect(call.status).toBe('completed');
     expect(JSON.parse(call.output)).toEqual({ images: [image] });
@@ -90,7 +90,7 @@ describe('protected script response settlement', () => {
   });
 
   it('still fails an invalid upload payload and never retries an applied write', async () => {
-    const stdout = JSON.stringify({ worklite: { type: 'snapshot' }, data: { images: [{ ...image, contentUrl: '/wrong' }] }, workliteEvidence: evidence });
+    const stdout = JSON.stringify({ images: [{ ...image, contentUrl: '/wrong' }], workliteEvidence: evidence });
     const { call, scripts } = await completeScript('scripts/upload-local-images.mjs', stdout, true);
     expect(call.status).toBe('failed');
     expect(scripts.start).toHaveBeenCalledTimes(1);

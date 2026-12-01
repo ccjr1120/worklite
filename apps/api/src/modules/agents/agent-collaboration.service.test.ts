@@ -6,13 +6,14 @@ import { realpath } from 'node:fs/promises';
 import type { ProjectExecutorService } from './project-executor.service';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
-import { commandExecutions, agentCapabilityResults, artifacts, auditLogs, agentExecutions, agents, agentToolCalls, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { commandExecutions, agentCapabilityResults, artifacts, auditLogs, agentExecutions, agents, agentToolCalls, chatConversationSessions, createDb, initializeDatabase, type Database } from '@worklite/db';
 import type { WorkflowAgentToolCall } from '@worklite/model-gateway';
 import type { WorkspaceResourcesService } from '../teams/team-resources.service';
 import type { AgentCapabilitiesService } from './agent-capabilities.service';
 import type { IsolatedAgentInvocationService } from './isolated-agent-invocation.service';
 import { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentActionsService } from './agent-actions.service';
+import { ChatMessageChannelService } from './chat-message-channel.service';
 import { ConfigService } from '@nestjs/config';
 import type { WechatOfficialAccountService } from '../connections/wechat-official-account.service';
 import type { ChatAttachmentsService } from './chat-attachments.service';
@@ -30,15 +31,35 @@ async function setup() {
   const capability = vi.fn<AgentCapabilitiesService['execute']>();
   const resources = { resolveSkillIds: async (_workspace: string, ids: string[]) => ids, workflowMcpRuntimes: async () => [] } as unknown as WorkspaceResourcesService;
   const executeEngine = vi.fn<ProjectExecutorService['execute']>(async () => 'Engine result');
-  const executors = { captureLaunch: async () => ({ executor: 'codex', model: 'provider/model', commandArguments: [] }), execute: executeEngine } as unknown as ProjectExecutorService;
+  const executors = { requireModel: async () => {}, captureLaunch: async (executor: string, model: string | null) => ({ executor, model, commandArguments: [] }), execute: executeEngine } as unknown as ProjectExecutorService;
   const builtinTools = { start: vi.fn(async () => ({ id: 'command-private' })), wait: vi.fn(async () => ({ execution: { exitCode: 0 }, output: 'Saved' })), cancel: vi.fn(async () => ({})) };
   const executeAssignedTool = vi.fn<IsolatedAgentInvocationService['executeAssignedTool']>(async () => ({ type: 'text', value: 'Existing evidence' }));
   const actions = new AgentActionsService(db, { hasSession: () => true, hasLoginBrowser: () => true } as unknown as WechatOfficialAccountService, { create: async () => ({ id: 'att_qr', markdown: '![公众号授权二维码](/api/chat/attachments/att_qr)', expiresAt: new Date(Date.now() + 120_000).toISOString() }) } as unknown as ChatAttachmentsService, new ConfigService({ WORKLITE_PUBLIC_URL: 'https://worklite.example' }));
-  const newService = () => new AgentCollaborationService(db, resources, { execute, executeAssignedTool } as unknown as IsolatedAgentInvocationService, { execute: capability } as unknown as AgentCapabilitiesService, executors, builtinTools as unknown as BuiltinAgentToolsService, actions);
-  return { service: newService(), newService, execute, capability, executeEngine, builtinTools, executeAssignedTool };
+  const messageChannel = new ChatMessageChannelService(db);
+  const newService = () => new AgentCollaborationService(db, resources, { execute, executeAssignedTool } as unknown as IsolatedAgentInvocationService, { execute: capability } as unknown as AgentCapabilitiesService, executors, builtinTools as unknown as BuiltinAgentToolsService, actions, messageChannel);
+  return { service: newService(), newService, execute, capability, executeEngine, builtinTools, executeAssignedTool, messageChannel };
 }
 
 describe('Agent-selected collaboration', () => {
+  it('lets a delegated lead inspect calls from a sibling task in its conversation', async () => {
+    const { service, execute } = await setup();
+    const workspaceId = 'workspace_personal';
+    db.insert(chatConversationSessions).values([{ id: 'chat', workspaceId }, { id: 'other', workspaceId }]).run();
+    db.update(agentExecutions).set({ conversationId: 'chat' }).where(eq(agentExecutions.id, 'execution')).run();
+    db.insert(agentExecutions).values([{ id: 'target', workspaceId, agentId: 'lead', conversationId: 'chat' },
+      { id: 'unrelated', workspaceId, agentId: 'lead', conversationId: 'other' }]).run();
+    db.insert(agentToolCalls).values({ id: 'running', workspaceId, executionId: 'target', agentId: 'lead', toolCallId: 'model-call',
+      toolName: 'builtin', mcpToolName: 'run_sub_agent', workingDirectory: '', status: 'running' }).run();
+    execute.mockImplementationOnce(async (request) => {
+      expect(request.managedTools?.map((tool) => tool.name)).toContain('read_task_evidence');
+      const inspect = async (executionId: string) => JSON.parse(await request.executeManagedTool!(tool('read_task_evidence', { executionId })));
+      expect((await inspect('target')).result).toMatchObject({ execution: { id: 'target' }, calls: [{ name: 'run_sub_agent', status: 'running' }] });
+      expect(await inspect('unrelated')).toMatchObject({ status: 'failed', error: 'Background task not found in this conversation.' });
+      return 'Checked';
+    });
+    await service.run(workspaceId, 'execution', 'lead', 'Investigate task', new AbortController().signal);
+  });
+
   it.each(['codex', 'claude'] as const)('records %s child public messages and live tool summaries', async (runtime) => {
     const { service, execute, executeEngine } = await setup();
     db.update(agents).set({ runtime: { kind: runtime, projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
@@ -60,6 +81,88 @@ describe('Agent-selected collaboration', () => {
     });
     await service.run('workspace_personal', 'execution', 'lead', '检查实现', new AbortController().signal);
     expect(db.select().from(auditLogs).where(eq(auditLogs.id, childRunId)).get()?.metadata).toMatchObject({ output: '检查完成', currentActivity: null, activities: [expect.anything(), expect.objectContaining({ summary: 'pnpm test', status: 'completed' })] });
+  });
+
+  it('lets an engine sub-Agent finish with empty text once it has delivered through report_background_task', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    executeEngine.mockImplementationOnce(async (request) => {
+      expect(request.hasDeliveredResult).toBeTypeOf('function');
+      return '';
+    });
+    let receipt: { result: { status: string } } | undefined;
+    execute.mockImplementationOnce(async (request) => {
+      receipt = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: 'Deliver' })) as string);
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', 'Deliver', new AbortController().signal);
+    expect(receipt!.result.status).toBe('completed');
+  });
+
+  it('answers wait_sub_agent from the saved invocation after the lead was resumed', async () => {
+    const { service, newService, execute } = await setup();
+    const saved = { id: 'air_done', agentId: 'researcher', parentRunId: 'air_old_lead', status: 'completed', output: 'Saved result', error: null };
+    db.insert(auditLogs).values({ id: saved.id, workspaceId: 'workspace_personal', action: 'agent.invocation', resource: 'execution', metadata: saved }).run();
+    db.insert(auditLogs).values({ id: 'air_cut', workspaceId: 'workspace_personal', action: 'agent.invocation', resource: 'execution', metadata: { ...saved, id: 'air_cut', status: 'running' } }).run();
+    db.insert(auditLogs).values({ id: 'air_other', workspaceId: 'workspace_personal', action: 'agent.invocation', resource: 'another-execution', metadata: { ...saved, id: 'air_other' } }).run();
+    execute.mockImplementationOnce(async (request) => {
+      const wait = async (runId: string) => JSON.parse(await request.executeManagedTool!(tool('wait_sub_agent', { runId })) as string);
+      expect(await wait('air_done')).toMatchObject({ result: { status: 'completed', result: 'Saved result' } });
+      expect(await wait('air_cut')).toMatchObject({ result: { status: 'running', recovered: true } });
+      expect(await wait('air_other')).toMatchObject({ status: 'failed', error: 'Directly owned sub-Agent invocation not found.' });
+      expect(await wait('air_missing')).toMatchObject({ status: 'failed', error: 'Directly owned sub-Agent invocation not found.' });
+      return 'Done';
+    });
+    await (newService() ?? service).run('workspace_personal', 'execution', 'lead', 'Resume', new AbortController().signal);
+  });
+
+  it('hands the lead task\'s attachment image paths to every sub-Agent it delegates to', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'writer')).run();
+    const block = '[附件图片]\n1. /data/chat-attachment-files/chat_1/aa11.png (image/png)';
+    const inputs: string[] = [];
+    executeEngine.mockImplementation(async (request) => { inputs.push(request.input as string); return 'ok'; });
+    execute.mockImplementationOnce(async (request) => {
+      await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: '先做设计' }));
+      await request.executeManagedTool!(tool('run_sub_agents', { tasks: [
+        { agentId: 'writer', task: `实现\n\n${block}` },
+        { agentId: 'researcher', task: { $result: 'missing' } },
+      ] }));
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', `按图实现\n\n${block}`, new AbortController().signal);
+    expect(inputs).toHaveLength(2);
+    expect(JSON.parse(inputs[0]!)).toBe(`先做设计\n\n${block}`);
+    // A task that already lists the path is not given a second copy.
+    expect(JSON.parse(inputs[1]!)).toBe(`实现\n\n${block}`);
+  });
+
+  it('hands paths from a lead whose task is the Chat conversation, as the real dispatch runs it', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    const block = '[附件图片]\n1. /data/chat-attachment-files/chat_1/aa11.png (image/png)';
+    const inputs: string[] = [];
+    executeEngine.mockImplementation(async (request) => { inputs.push(request.input as string); return 'ok'; });
+    execute.mockImplementationOnce(async (request) => {
+      await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: '先做设计' }));
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', { conversation: [{ id: 'm', role: 'user', content: `按图实现\n\n${block}`, createdAt: new Date().toISOString() }] }, new AbortController().signal);
+    expect(JSON.parse(inputs[0]!)).toBe(`先做设计\n\n${block}`);
+  });
+
+  it('does not invent attachments for a lead task without a valid block', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() }, collaboration: { subAgentIds: [], capabilities: [], publicModels: [] } }).where(eq(agents.id, 'researcher')).run();
+    const inputs: string[] = [];
+    executeEngine.mockImplementation(async (request) => { inputs.push(request.input as string); return 'ok'; });
+    execute.mockImplementationOnce(async (request) => {
+      await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'researcher', task: '查看' }));
+      return 'Done';
+    });
+    await service.run('workspace_personal', 'execution', 'lead', '按图实现\n\n[附件图片]\n1. /data/../../etc/passwd.png (image/png)\n2. /data/x/a.svg (image/svg+xml)', new AbortController().signal);
+    expect(JSON.parse(inputs[0]!)).toBe('查看');
   });
 
   it('binds specialist tool schemas to owned stable ids and recovers from a display-name request', async () => {
@@ -391,6 +494,7 @@ describe('Agent-selected collaboration', () => {
     await service.run('workspace_personal', 'execution', 'lead', 'Goal', new AbortController().signal);
     const runs = db.select().from(auditLogs).where(eq(auditLogs.action, 'agent.invocation')).all().map((row) => row.metadata);
     const root = runs.find((run) => run.agentId === 'lead')!;
+    expect(root.model).toBe('provider/model');
     expect(root.usage).toEqual({ inputTokens: 10, outputTokens: 5, totalTokens: 15 });
     const children = runs.filter((run) => run.agentId === 'writer');
     expect(children).toHaveLength(2);
@@ -466,6 +570,49 @@ describe('Agent-selected collaboration', () => {
     });
     await service.run('workspace_personal', 'execution', 'lead', 'Goal', controller.signal, undefined, '/tmp');
     expect(executeEngine).toHaveBeenCalledWith(expect.objectContaining({ owner: 'agent', projectDirectory: await realpath('/tmp'), signal: expect.any(AbortSignal), model: 'provider/model' }));
+  });
+
+  it('waits for a structured directory answer and records the path the specialist actually uses', async () => {
+    const { service, execute, executeEngine, messageChannel } = await setup();
+    const workspaceId = 'workspace_personal';
+    db.insert(chatConversationSessions).values({ id: 'aex_chat', workspaceId }).run();
+    db.insert(agentExecutions).values({ id: 'aex_chat', workspaceId, agentId: 'agt_system_helper_chat', status: 'completed' }).run();
+    db.update(agentExecutions).set({ conversationId: 'aex_chat' }).where(eq(agentExecutions.id, 'execution')).run();
+    db.insert(auditLogs).values({ id: 'audit_dispatch', workspaceId, action: 'chat_agent.dispatched', resource: 'execution', metadata: { conversationId: 'aex_chat' } }).run();
+    db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: '' } }).where(eq(agents.id, 'writer')).run();
+    const question = 'Which project directory should I use?';
+    execute.mockImplementationOnce(async (request) => {
+      expect(request.systemPrompt).toContain(JSON.stringify({ format: 'question', payload: { question } }));
+      const answer = JSON.parse(await request.executeManagedTool!(tool('report_background_task', { format: 'question', payload: { question } })));
+      const result = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Inspect the project', projectDirectory: answer.answer })));
+      expect(result.result).toMatchObject({ status: 'completed', result: 'Engine result' });
+      expect(db.select().from(auditLogs).where(eq(auditLogs.id, result.result.runId)).get()?.metadata).toMatchObject({
+        requestedProjectDirectory: '/tmp', projectDirectory: await realpath('/tmp'),
+      });
+      return 'Complete';
+    });
+    const work = service.run(workspaceId, 'execution', 'lead', 'Goal', new AbortController().signal);
+    await vi.waitFor(() => expect(db.select().from(agentExecutions).where(eq(agentExecutions.id, 'execution')).get()).toMatchObject({ status: 'waiting_for_input', pendingQuestion: { question } }));
+    expect(executeEngine).not.toHaveBeenCalled();
+    const pending = db.select().from(agentExecutions).where(eq(agentExecutions.id, 'execution')).get()!.pendingQuestion!;
+    messageChannel.answer(workspaceId, 'execution', pending.id, '/tmp');
+    await expect(work).resolves.toBe('Complete');
+    expect(executeEngine).toHaveBeenCalledWith(expect.objectContaining({ projectDirectory: await realpath('/tmp') }));
+  });
+
+  it('rejects a path that exists only in task text and preserves the failure before engine launch', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'claude', projectDirectory: '' } }).where(eq(agents.id, 'writer')).run();
+    execute.mockImplementationOnce(async (request) => {
+      const receipt = JSON.parse(await request.executeManagedTool!(tool('run_sub_agent', { agentId: 'writer', task: 'Inspect /tmp', background: true })));
+      expect(receipt.result).toMatchObject({ status: 'failed', error: expect.stringContaining('Ask the user') });
+      expect(db.select().from(auditLogs).where(eq(auditLogs.id, receipt.result.runId)).get()?.metadata).toMatchObject({
+        status: 'failed', error: expect.stringContaining('projectDirectory'), requestedProjectDirectory: null, projectDirectory: null,
+      });
+      return 'Stopped';
+    });
+    await expect(service.run('workspace_personal', 'execution', 'lead', 'Goal', new AbortController().signal)).resolves.toBe('Stopped');
+    expect(executeEngine).not.toHaveBeenCalled();
   });
 
   it.each(['claude', 'codex'] as const)('pauses one %s instance and resumes its saved engine session without stopping a sibling', async (kind) => {
@@ -608,6 +755,7 @@ describe('Agent-selected collaboration', () => {
         return 'Waiting for writer';
       }
       expect(request.correlation?.agentRunId).toBe(rootRunId);
+      expect(request.publicModelId).toEqual(['other-provider/changed-model']);
       expect(JSON.stringify(request.initialMessages)).toContain('Original goal');
       expect(JSON.stringify(request.initialMessages)).toContain('Cancel your writer');
       expect(JSON.parse(await request.executeManagedTool!(tool('cancel_sub_agent', { runId: childRunId })))).toMatchObject({ result: { status: 'cancelled' } });
@@ -617,9 +765,47 @@ describe('Agent-selected collaboration', () => {
     const work = service.run('workspace_personal', 'execution', 'lead', 'Original goal', controller.signal);
     try {
       await vi.waitFor(() => expect(childRunId).not.toBe(''));
+      const config = db.select().from(agents).where(eq(agents.id, 'lead')).get()!.collaboration!;
+      db.update(agents).set({ collaboration: { ...config, publicModels: ['other-provider/changed-model'] } }).where(eq(agents.id, 'lead')).run();
       service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer', 'after-model');
       expect(await work).toBe('Writer cancelled');
       expect(leadCalls).toBe(2);
+    } finally { controller.abort(); await Promise.allSettled([work]); }
+  });
+
+  it('resumes an engine lead with the current model when a message opens the next turn', async () => {
+    const { service, execute, executeEngine } = await setup();
+    db.update(agents).set({ runtime: { kind: 'codex', projectDirectory: process.cwd() } }).where(eq(agents.id, 'lead')).run();
+    execute.mockImplementation(async ({ signal }) => new Promise<string>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+    let childRunId: string | undefined;
+    executeEngine.mockImplementation(async (request) => {
+      const server = request.mcpServers.find((server) => server.id === 'agent_tools')!;
+      const client = new Client({ name: 'message-test', version: '1' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), { requestInit: { headers: { authorization: `Bearer ${server.authToken}` } } }));
+      try {
+        if (!request.runtimeSession?.resumeId) {
+          expect(request.model).toBe('provider/model');
+          await request.runtimeSession!.onSession('saved-thread');
+          const result = await client.callTool({ name: 'run_sub_agent', arguments: { agentId: 'writer', task: 'Work', background: true } });
+          childRunId = JSON.parse((result.content as Array<{ text: string }>)[0]!.text).result.runId;
+          return 'Waiting for writer';
+        }
+        expect(request).toMatchObject({ model: 'new-provider/new-model', launch: { model: 'new-provider/new-model' }, runtimeSession: { resumeId: 'saved-thread' } });
+        expect(request.input).toContain('Cancel your writer');
+        await request.runtimeSession.onSession('saved-thread');
+        await client.callTool({ name: 'cancel_sub_agent', arguments: { runId: childRunId } });
+        return 'Writer cancelled';
+      } finally { await client.close(); }
+    });
+    const controller = new AbortController();
+    const work = service.run('workspace_personal', 'execution', 'lead', 'Work', controller.signal);
+    try {
+      await vi.waitFor(() => expect(childRunId).toBeDefined());
+      const config = db.select().from(agents).where(eq(agents.id, 'lead')).get()!.collaboration!;
+      db.update(agents).set({ collaboration: { ...config, publicModels: ['new-provider/new-model'] } }).where(eq(agents.id, 'lead')).run();
+      service.message('workspace_personal', 'execution', 'lead', 'Cancel your writer', 'new-engine-turn');
+      await expect(work).resolves.toBe('Writer cancelled');
+      expect(executeEngine).toHaveBeenCalledTimes(2);
     } finally { controller.abort(); await Promise.allSettled([work]); }
   });
 

@@ -13,7 +13,7 @@ beforeEach(async () => {
   db = createDb(':memory:'); await initializeDatabase(db);
   const workspace = { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never;
   const unused = {} as never;
-  executions = new AgentExecutionsService(db, workspace, unused, unused, unused, unused, unused, unused, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, unused, unused, unused, unused);
+  executions = new AgentExecutionsService(db, workspace, unused, unused, unused, unused, unused, unused, { list: () => [], subscriptionsFor: () => [], activeForExecution: () => [] } as never, unused, unused, unused);
   dispatch = new ChatDispatchService(db, workspace, executions);
 });
 afterEach(() => { vi.restoreAllMocks(); db.$client.close(); });
@@ -50,11 +50,12 @@ describe('Chat-owned input and channel instance ports', () => {
     expect(wechatEvents).toHaveLength(wechatCount);
   });
 
-  it('rejects unregistered channels and cross-channel input to legacy conversations', async () => {
+  it('rejects unregistered channels and cross-channel input', async () => {
     expect(() => dispatch.registerChannel('unknown')).toThrow('Unknown Chat channel');
-    db.insert(agentExecutions).values({ id: 'legacy', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID }).run();
-    db.insert(externalChats).values({ id: 'legacy-route', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'legacy' }).run();
-    await expect(dispatch.dispatch(request, { executionId: 'legacy', submissionId: 'web-to-wechat', message: 'Web only', target: { kind: 'conversation' } })).rejects.toThrow('another Chat instance');
+    db.insert(agentExecutions).values({ id: 'wechat-chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID }).run();
+    db.insert(externalChats).values({ id: 'wechat-route', workspaceId: 'workspace_personal', channel: 'wechat', externalId: 'user', userId: 'user', executionId: 'wechat-chat' }).run();
+    db.insert(chatConversationSessions).values({ id: 'wechat-chat', workspaceId: 'workspace_personal', instanceId: 'wechat' }).run();
+    await expect(dispatch.dispatch(request, { executionId: 'wechat-chat', submissionId: 'web-to-wechat', message: 'Web only', target: { kind: 'conversation' } })).rejects.toThrow('another Chat instance');
   });
 
   it('normalizes attachment references in Chat and persists the original envelope', async () => {

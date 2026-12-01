@@ -54,7 +54,7 @@ describe('WorkflowsService array map, join, and compose validation', () => {
 
   it('rejects a side-effecting node inside a map subgraph', async () => {
     const workflows = await setup();
-    const artifact = { id: 'artifact', position: { x: 0, y: 0 }, type: 'worklite/artifact', typeVersion: '1', config: { name: 'A', type: 'text' }, errorPolicy: 'stop' as const };
+    const artifact = { id: 'artifact', position: { x: 0, y: 0 }, type: 'worklite/artifact', typeVersion: '1', config: { name: 'A', format: 'text' }, errorPolicy: 'stop' as const };
     await expect(workflows.create(request, 'personal', {
       name: 'Map artifact',
       definition: definition([mapNode({ subgraph: { nodes: [artifact], edges: [] } })]),

@@ -76,7 +76,6 @@ const MAX_SKILL_FILE_BYTES = 256 * 1_024;
 const MAX_SKILL_PACKAGE_BYTES = 1 * 1_024 * 1_024;
 const MAX_SKILL_PATH_LENGTH = 240;
 const MAX_SKILL_DIRECTORY_DEPTH = 8;
-const ALLOWED_PACKAGE_ROOTS = new Set(['SKILL.md', 'scripts', 'references']);
 
 function defaultLocalSkillRootDirectory(): string {
   return resolve(join(homedir(), '.agents', 'skills'));
@@ -320,7 +319,7 @@ async function scanPackage(rootReal: string, root: SkillRootKind, rootPath: stri
 
   const entries = await readdir(packageDirectory, { withFileTypes: true });
   const files: Array<{ path: string; content: string }> = [];
-  let packageBytes = 0;
+  const state = { packageBytes: 0 };
 
   const skillEntry = entries.find((entry) => entry.name === 'SKILL.md');
   if (!skillEntry) throw new Error('The Skill package has no root SKILL.md.');
@@ -331,17 +330,22 @@ async function scanPackage(rootReal: string, root: SkillRootKind, rootPath: stri
     if (entry.name === '.DS_Store') continue;
     if (entry.name === 'SKILL.md') {
       const content = await readPackageFile(join(packageDirectory, entry.name));
-      packageBytes += Buffer.byteLength(content, 'utf8');
+      state.packageBytes += Buffer.byteLength(content, 'utf8');
       files.push({ path: 'SKILL.md', content });
       continue;
     }
     if (entry.isSymbolicLink()) throw new Error(`Skill package path "${entry.name}" must not be a symbolic link.`);
-    if (!ALLOWED_PACKAGE_ROOTS.has(entry.name)) {
-      if (entry.isFile()) continue;
-      throw new Error(`Unsupported Skill package path "${entry.name}". Only SKILL.md, scripts/ and references/ are supported.`);
+    if (entry.isFile()) {
+      const content = await readOptionalTextFile(join(packageDirectory, entry.name));
+      if (content === undefined) continue;
+      state.packageBytes += Buffer.byteLength(content, 'utf8');
+      if (files.length + 1 > MAX_SKILL_FILES) throw new Error(`A Skill package cannot contain more than ${MAX_SKILL_FILES} files.`);
+      if (state.packageBytes > MAX_SKILL_PACKAGE_BYTES) throw new Error('A Skill package exceeds the 1 MiB text limit.');
+      files.push({ path: entry.name, content });
+      continue;
     }
-    if (!entry.isDirectory()) throw new Error(`Unsupported Skill package path "${entry.name}". Only directories named scripts/ and references/ are supported.`);
-    await collectPackageFiles(rootReal, packageDirectory, entry.name, files, { packageBytes });
+    if (!entry.isDirectory()) throw new Error(`Skill package path "${entry.name}" is not a regular file or directory.`);
+    await collectPackageFiles(rootReal, packageDirectory, entry.name, files, state);
   }
 
   files.sort((left, right) => comparePackagePaths(left.path, right.path));
@@ -387,12 +391,10 @@ async function collectPackageFiles(
     }
     if (!entry.isFile()) throw new Error(`Skill package path "${relativePath}" is not a regular file.`);
     if (relativePath.length > MAX_SKILL_PATH_LENGTH) throw new Error(`Skill package path "${relativePath}" exceeds ${MAX_SKILL_PATH_LENGTH} characters.`);
-    if (!relativePath.startsWith('scripts/') && !relativePath.startsWith('references/')) {
-      throw new Error(`Unsupported Skill package path "${relativePath}".`);
-    }
     const fileReal = await realpath(absolutePath);
     if (!isInside(rootReal, fileReal)) throw new Error(`Skill package path "${relativePath}" resolves outside the configured local Skill root.`);
-    const content = await readPackageFile(absolutePath);
+    const content = await readOptionalTextFile(absolutePath);
+    if (content === undefined) continue;
     const bytes = Buffer.byteLength(content, 'utf8');
     if (bytes > MAX_SKILL_FILE_BYTES) throw new Error(`Skill package file "${relativePath}" exceeds the 256 KiB text limit.`);
     state.packageBytes += bytes;
@@ -400,6 +402,17 @@ async function collectPackageFiles(
     if (state.packageBytes > MAX_SKILL_PACKAGE_BYTES) throw new Error('A Skill package exceeds the 1 MiB text limit.');
     files.push({ path: relativePath, content });
   }
+}
+
+// Binary files (images, archives) cannot be carried by the text file model; they never invalidate a package.
+async function readOptionalTextFile(path: string): Promise<string | undefined> {
+  const stat = await lstat(path);
+  if (stat.isSymbolicLink()) throw new Error(`Skill package file ${path} must not be a symbolic link.`);
+  if (!stat.isFile()) throw new Error(`Skill package file ${path} is not a regular file.`);
+  const buffer = await readFile(path);
+  if (buffer.subarray(0, 8_192).includes(0)) return undefined;
+  if (stat.size > MAX_SKILL_FILE_BYTES) throw new Error(`Skill package file ${path} exceeds the 256 KiB text limit.`);
+  return buffer.toString('utf8');
 }
 
 async function readPackageFile(path: string): Promise<string> {

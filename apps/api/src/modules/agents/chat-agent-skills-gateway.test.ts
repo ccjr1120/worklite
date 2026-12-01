@@ -1,54 +1,51 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createModelGateway, type ModelProviderConfig } from '@worklite/model-gateway';
-import { platformSkillPackageFiles } from '@worklite/db';
+import { createModelGateway, type GatewayToolDefinition, type ModelProviderConfig } from '@worklite/model-gateway';
 import { CHAT_AGENT_TOOLS } from './agent-collaboration.service';
-import { CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS, chatAgentSkillsPrompt, visibleChatTools } from './native-chat-tools';
+import { chatToolLoader } from './native-chat-tools';
 
-const manifest = JSON.parse(platformSkillPackageFiles().find((file) => file.path === 'scripts/tools.json')!.content);
-const catalog = [...CHAT_AGENT_TOOLS, ...Object.values(manifest), CHAT_AGENT_SKILL_TOOL, DISCOVER_CHAT_TOOLS] as Parameters<typeof visibleChatTools>[0];
-const builtinTools = visibleChatTools(catalog, new Set());
-const systemPrompt = chatAgentSkillsPrompt(catalog);
-const request = (provider: ModelProviderConfig) => createModelGateway().generateAgentStep({
-  candidates: [{ provider, model: 'model' }], systemPrompt,
-  messages: [{ role: 'user', content: 'List the available Agents.' }], skillScripts: [], builtinTools,
+const bgTaskTool = CHAT_AGENT_TOOLS.find((tool) => tool.name === 'run_bg_task')!;
+const loadTool = chatToolLoader([bgTaskTool], []);
+const request = (provider: ModelProviderConfig, builtinTools: GatewayToolDefinition[] = [loadTool]) => createModelGateway().generateAgentStep({
+  candidates: [{ provider, model: 'model' }], systemPrompt: 'You are Chat.',
+  messages: [{ role: 'user', content: 'Start a task.' }], skillScripts: [], builtinTools,
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('Agent Skill provider transport', () => {
+describe('Chat tool provider transport', () => {
   it.each([
     { id: 'p', adapter: 'openai', operation: 'responses', apiKey: 'key' },
     { id: 'p', adapter: 'openai', operation: 'chat/completions', apiKey: 'key' },
     { id: 'p', adapter: 'anthropic', operation: 'messages', apiKey: 'key' },
-  ] satisfies ModelProviderConfig[])('sends metadata without individual Agent schemas to $adapter/$operation', async (provider) => {
+  ] satisfies ModelProviderConfig[])('exposes only the loader and metadata on the initial $adapter/$operation request', async (provider) => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
       return new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }));
-    // An empty provider stream is enough to inspect the actual wire request.
     await request(provider).catch(() => undefined);
-    expect(bodies.length).toBeGreaterThan(0);
-    const serialized = JSON.stringify(bodies[0].tools);
-    expect(serialized).toContain('agent_skill');
-    for (const name of ['query_agents', 'inspect_agents', 'run_agent', 'cancel_agent_execution', 'create_agent', 'update_agent', 'delete_agent', 'inspect_agent_run', 'control_agent_instance']) {
-      expect(serialized).not.toContain(name);
-    }
-    expect(serialized).not.toContain('continuationReason');
-    expect(systemPrompt).toContain('run_agent');
-    expect(systemPrompt).not.toContain('inputSchema');
+    const { tools, ...conversation } = bodies[0];
+    type Definition = { name: string };
+    const definitions = (tools as Array<Definition & { function?: Definition }>).map((tool) => tool.function ?? tool);
+    expect(definitions.map((tool) => tool.name)).toEqual(['load_tool']);
+    expect(JSON.stringify(tools)).toContain('run_bg_task: Delegate the original request');
+    expect(JSON.stringify(tools)).not.toMatch(/continuationReason|agentId/);
+    expect(JSON.stringify(conversation)).not.toContain('run_bg_task');
   });
 
-  it('accepts a provider Skill call with original operation arguments without discovery', async () => {
-    const input = { name: 'run_agent', input: { agentId: 'chosen', task: 'Original request', mode: 'new' } };
+  it('adapts an actual call only when its params are exposed and rejects a direct bypass', async () => {
+    const input = { agentId: 'chosen', task: 'Original request', mode: 'new' };
     const chunk = (delta: unknown, finish_reason: string | null) => `data: ${JSON.stringify({ id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'skill_call', type: 'function', function: { name: 'agent_skill', arguments: JSON.stringify(input) } }] }, null)
+      chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'real_call', type: 'function', function: { name: 'run_bg_task', arguments: JSON.stringify(input) } }] }, null)
         + chunk({}, 'tool_calls') + 'data: [DONE]\n\n',
       { status: 200, headers: { 'content-type': 'text/event-stream' } },
     )));
-    const result = await request({ id: 'p', adapter: 'openai', operation: 'chat/completions', apiKey: 'key' });
-    expect(result.toolCalls).toEqual([{ toolCallId: 'skill_call', toolName: 'agent_skill', input }]);
-    expect(JSON.stringify(result.responseMessages)).toContain('agent_skill');
+    const provider = { id: 'p', adapter: 'openai', operation: 'chat/completions', apiKey: 'key' } as const;
+    const denied = await request(provider);
+    expect(denied.toolCalls).toMatchObject([{ toolCallId: 'real_call', toolName: 'run_bg_task', input, normalizationFailure: 'INVALID_TOOL_REQUEST' }]);
+    const allowed = await request(provider, [bgTaskTool]);
+    expect(allowed.toolCalls).toEqual([{ toolCallId: 'real_call', toolName: 'run_bg_task', input }]);
+    expect(JSON.stringify(allowed.responseMessages)).toContain('run_bg_task');
   });
 });

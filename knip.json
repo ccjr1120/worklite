@@ -18,7 +18,7 @@
         "src/**/*.ts"
       ],
       "ignoreDependencies": [
-        "@portkey-ai/gateway",
+        "@worklite/gateway",
         "ts-loader"
       ]
     },
@@ -35,43 +35,38 @@
         "tailwindcss"
       ]
     },
-    "apps/codex-proxy": {
-      "project": [
-        "src/**/*.ts"
-      ]
-    },
-    "apps/portkey-gateway": {
+    "apps/gateway": {
       "entry": [
-        "src/**/*.ts",
-        "!src/worklite/**"
+        "src/start-server.ts",
+        "src/**/*.test.ts"
       ],
       "project": [
         "src/**/*.ts"
-      ],
-      "ignoreDependencies": [
-        ".*"
       ]
     },
     "packages/*": {
       "project": [
         "src/**/*.{ts,tsx}"
       ]
+    },
+    "apps/cli": {
+      "entry": [
+        "src/main.mjs",
+        "src/preview.mjs",
+        "src/*.test.mjs"
+      ],
+      "project": [
+        "src/**/*.mjs"
+      ],
+      "ignoreDependencies": [
+        "bun"
+      ]
     }
   },
   "ignore": [
-    "apps/portkey-gateway/plugins/**",
-    "apps/portkey-gateway/tests/**",
     "src-tauri/target/**"
   ],
   "ignoreUnresolved": [
     "apps/web/test/setup.ts"
-  ],
-  "ignoreIssues": {
-    "apps/portkey-gateway/src/providers/**": [
-      "duplicates"
-    ],
-    "apps/portkey-gateway/src/services/**": [
-      "duplicates"
-    ]
-  }
+  ]
 }

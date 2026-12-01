@@ -19,7 +19,7 @@ export default defineConfig({
           name: 'workspace',
           environment: 'jsdom',
           include: ['apps/**/*.test.{ts,tsx}', 'packages/**/*.test.{ts,tsx}'],
-          exclude: [...configDefaults.exclude, 'apps/portkey-gateway/**'],
+          exclude: [...configDefaults.exclude, 'apps/gateway/**'],
           setupFiles: ['apps/web/test/setup.ts'],
         },
       },
@@ -27,12 +27,9 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'gateway',
-          env: { CODEX_OAUTH_CALLBACK_ENABLED: 'false' },
           environment: 'node',
           globals: true,
-          // WorkLite Gateway regressions and upstream pure utility tests run locally. Vendor
-          // plugin/live-provider suites keep their own Jest runner and credential requirements.
-          include: ['apps/portkey-gateway/src/worklite/**/*.test.ts', 'apps/portkey-gateway/src/providers/**/*.test.ts'],
+          include: ['apps/gateway/src/**/*.test.ts'],
         },
       },
     ],

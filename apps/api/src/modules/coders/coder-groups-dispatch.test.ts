@@ -42,7 +42,7 @@ async function setup() {
     createdAt: now,
     updatedAt: now,
   });
-  await db.insert(coderVersions).values({ id: 'atver_mock', workspaceId: 'workspace_personal', coderId: 'agent_team_test', version: 99, snapshot: { processId: 'bmad-tea', processVersion: '1', coderName: 'Test Coder', projectExecutorLaunches: {}, orchestrationVersion: 12, roles: [] } as never, createdAt: now });
+  await db.insert(coderVersions).values({ id: 'atver_mock', workspaceId: 'workspace_personal', coderId: 'agent_team_test', version: 99, snapshot: { processId: 'bmad-tea', processVersion: '1', coderName: 'Test Coder', projectExecutorLaunches: {}, roles: [] } as never, createdAt: now });
   const created: Array<Parameters<AgentTeamRuntimeService['createGroupRun']>[1]> = [];
   const stoppedTasks: Array<{ runId: string; taskAttemptId: string }> = [];
   const runtime = {
@@ -101,28 +101,10 @@ describe('AgentTeamGroupsService.control', () => {
     await db!.insert(chatSubmissions).values({ id: 'sub_team', workspaceId: 'workspace_personal', executionId: 'aex_chat', message: '修复重考状态', target: { kind: 'coder', coderId: 'agent_team_test', projectDirectory: context.project } });
     await context.service.dispatchFromChat(request, 'personal', 'agent_team_test', {
       message: '修复重考状态', projectDirectory: context.project, submissionId: 'sub_team', runId: 'atrun_first',
-    }, { runId: 'atrun_first', accept: (transaction, runId) => {
-      // Chat stores the group id with the Run reference (see ChatDispatchService).
-      const reference = { kind: 'coder' as const, coderId: 'agent_team_test', runId, groupId };
-      transaction.update(chatSubmissions).set({ reference }).run();
-    } });
+    }, { runId: 'atrun_first', accept: () => undefined });
     await db!.update(coderRuns).set({ status: 'cancelled', finishedAt: new Date() });
     return { ...context, groupId };
   }
-
-  it('binds a re-executed Chat Run to the same conversation as a new task submission', async () => {
-    const { service, groupId } = await dispatchedRun();
-    await service.control(request, 'personal', groupId, { operation: 'reexecute', runIds: ['atrun_first'] });
-
-    const rows = await db!.select().from(chatSubmissions);
-    expect(rows).toHaveLength(2);
-    const original = rows.find((row) => row.id === 'sub_team');
-    const replacement = rows.find((row) => row.id !== 'sub_team');
-    expect(original!.reference).toMatchObject({ kind: 'coder', runId: 'atrun_first' });
-    expect(replacement).toMatchObject({ executionId: 'aex_chat', chatId: null, message: '修复重考状态', target: original!.target, settled: false });
-    expect(replacement!.reference).toMatchObject({ kind: 'coder', coderId: 'agent_team_test', groupId });
-    expect((replacement!.reference as { runId: string }).runId).not.toBe('atrun_first');
-  });
 
   it('re-executes a Run without a Chat binding without creating a submission', async () => {
     const { service, groupId } = await dispatchedRun();
@@ -191,7 +173,7 @@ describe('CodersService.statusCounts', () => {
     await setup();
     const now = new Date();
     await db!.insert(coders).values({ id: 'agent_team_other', workspaceId: 'workspace_personal', name: 'Other Coder', description: 'test', processId: 'bmad-tea', processVersion: '1', roles: [], createdAt: now, updatedAt: now });
-    await db!.insert(coderVersions).values({ id: 'atver_other', workspaceId: 'workspace_personal', coderId: 'agent_team_other', version: 1, snapshot: { processId: 'bmad-tea', processVersion: '1', coderName: 'Other Coder', projectExecutorLaunches: {}, orchestrationVersion: 12, roles: [] } as never, createdAt: now });
+    await db!.insert(coderVersions).values({ id: 'atver_other', workspaceId: 'workspace_personal', coderId: 'agent_team_other', version: 1, snapshot: { processId: 'bmad-tea', processVersion: '1', coderName: 'Other Coder', projectExecutorLaunches: {}, roles: [] } as never, createdAt: now });
     const statuses = [
       ['agent_team_test', 'running'], ['agent_team_test', 'running'], ['agent_team_test', 'waiting_for_input'], ['agent_team_test', 'queued'],
       ['agent_team_test', 'succeeded'], ['agent_team_test', 'failed'],
@@ -220,18 +202,18 @@ describe('CodersService.statusCounts', () => {
 });
 
 describe('CodersService Run lists', () => {
-  it('reads the captured name and orchestration version without the snapshot process files', async () => {
+  it('reads the captured name without the snapshot process files', async () => {
     await setup();
     const now = new Date();
     await db!.insert(coderVersions).values({ id: 'atver_files', workspaceId: 'workspace_personal', coderId: 'agent_team_test', version: 3, createdAt: now,
-      snapshot: { processId: 'bmad-tea', processVersion: '1', coderName: 'Captured', projectExecutorLaunches: {}, orchestrationVersion: 12, roles: [{ role: 'planner', displayName: 'Planner' }], processFiles: [{ path: 'big.md', content: 'x'.repeat(10_000) }] } as never });
+      snapshot: { processId: 'bmad-tea', processVersion: '1', coderName: 'Captured', projectExecutorLaunches: {}, roles: [{ role: 'planner', displayName: 'Planner' }], processFiles: [{ path: 'big.md', content: 'x'.repeat(10_000) }] } as never });
     await db!.insert(coderRuns).values({ id: 'atrun_files', workspaceId: 'workspace_personal', coderId: 'agent_team_test', coderVersionId: 'atver_files', intent: 'goal', projectDirectory: '/repo', langGraphThreadId: 'atthread_files', status: 'succeeded', createdAt: now, updatedAt: now });
     const workspaces = { getWorkspace: async () => ({ id: 'workspace_personal' }) } as unknown as WorkspaceService;
     const teams = new CodersService(db!, workspaces, {} as AgentTeamRuntimeService, { getTeam: async () => ({}) } as unknown as AgentTeamConfigurationService);
 
     const page = await teams.listRuns(request, 'personal', ['agent_team_test'], undefined, 10);
-    expect(page.items[0]).toMatchObject({ id: 'atrun_files', coderName: 'Captured', orchestrationVersion: 12 });
+    expect(page.items[0]).toMatchObject({ id: 'atrun_files', coderName: 'Captured' });
     const [record] = await teams.records(request, 'personal', 'agent_team_test');
-    expect(record).toMatchObject({ id: 'atrun_files', orchestrationVersion: 12 });
+    expect(record).toMatchObject({ id: 'atrun_files' });
   });
 });

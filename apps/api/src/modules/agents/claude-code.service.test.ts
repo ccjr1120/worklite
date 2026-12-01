@@ -81,8 +81,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function systemInit(sessionId = 'session_fake'): SDKMessage {
-  return { type: 'system', subtype: 'init', session_id: sessionId, claude_code_version: '2.1.316', apiKeySource: 'none', cwd: '/', tools: [], mcp_servers: [], model: 'claude-sonnet-5', permissionMode: 'bypassPermissions', slash_commands: [], output_style: 'default', skills: [], plugins: [], uuid: 'u1' } as unknown as SDKMessage;
+function systemInit(sessionId = 'session_fake', model = 'claude-sonnet-5'): SDKMessage {
+  return { type: 'system', subtype: 'init', session_id: sessionId, claude_code_version: '2.1.316', apiKeySource: 'none', cwd: '/', tools: [], mcp_servers: [], model, permissionMode: 'bypassPermissions', slash_commands: [], output_style: 'default', skills: [], plugins: [], uuid: 'u1' } as unknown as SDKMessage;
 }
 
 function assistantText(text: string): SDKMessage {
@@ -107,7 +107,7 @@ function resultError(subtype: 'error_during_execution' | 'error_max_turns', erro
 
 function buildRequest(overrides: Partial<ProjectExecutorRequest> = {}): { request: ProjectExecutorRequest; prepared: PreparedProjectExecution } {
   const request: ProjectExecutorRequest = {
-    owner: 'chat',
+    owner: 'agent',
     workspaceId: 'ws',
     launch: { executor: 'claude', commandArguments: [], baseUrl: 'http://127.0.0.1:23392', model: null },
     model: null,
@@ -128,6 +128,21 @@ function service(): ClaudeCodeService {
 }
 
 describe('ClaudeCodeService', () => {
+  it('records thinking, full tool input and tool output in order', async () => {
+    const thinking = { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Inspect the task first', signature: 'signature' }] }, parent_tool_use_id: null, uuid: 'thinking', session_id: 's' } as unknown as SDKMessage;
+    const output = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'Tests passed' }] }, parent_tool_use_id: null, uuid: 'output', session_id: 's' } as unknown as SDKMessage;
+    fakeQuery.impl = () => new FakeQuery([thinking, assistantToolUse('tool', 'Bash', { command: 'pnpm test' }), output, resultSuccess('Done')]);
+    const events: ProjectExecutorActivity[] = [];
+    const { request, prepared } = buildRequest({ onEvent: (event) => { events.push(event); } });
+    await service().execute(request, prepared);
+    expect(events.filter((event) => ['claude.reasoning', 'claude.tool_started', 'claude.tool_completed'].includes(event.phase))).toEqual([
+      expect.objectContaining({ phase: 'claude.reasoning', text: 'Inspect the task first' }),
+      expect.objectContaining({ phase: 'claude.tool_started', input: JSON.stringify({ command: 'pnpm test' }, null, 2) }),
+      expect.objectContaining({ phase: 'claude.tool_completed', output: 'Tests passed' }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain('signature');
+  });
+
   it('persists Coder sessions without resuming the session for another task attempt', async () => {
     fakeQuery.impl = () => new FakeQuery([systemInit('saved-session'), resultSuccess('done')]);
     const { request, prepared } = buildRequest({ owner: 'coder', model: 'provider/model' });
@@ -177,7 +192,7 @@ describe('ClaudeCodeService', () => {
 
   it('passes bypassPermissions, the claude_code system prompt preset and Gateway settings for a Gateway model', async () => {
     fakeQuery.impl = () => new FakeQuery([systemInit(), assistantText('ok'), resultSuccess('ok')]);
-    const { request, prepared } = buildRequest({ model: 'pp-cc/claude-sonnet-5', correlation: { surface: 'chat_project_task', executor: 'claude' } });
+    const { request, prepared } = buildRequest({ model: 'pp-cc/claude-sonnet-5', correlation: { surface: 'agent', executor: 'claude' } });
     await service().execute(request, prepared);
     const options = captured.lastOptions!;
     expect(options.permissionMode).toBe('bypassPermissions');
@@ -192,7 +207,7 @@ describe('ClaudeCodeService', () => {
     const settingsEnv = (options.settings as { env: Record<string, string> }).env;
     expect(settingsEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:23392');
     expect(settingsEnv.ANTHROPIC_AUTH_TOKEN).toBe('worklite');
-    expect(settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toContain('x-worklite-surface: chat_project_task');
+    expect(settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toContain('x-worklite-surface: agent');
     expect(settingsEnv.ANTHROPIC_CUSTOM_HEADERS).toContain('x-worklite-executor: claude');
   });
 
@@ -392,13 +407,22 @@ describe('ClaudeCodeService', () => {
 });
 
 describe('Claude durable runtime sessions', () => {
-  it('persists and resumes a session through SDK options and captures the native id', async () => {
-    fakeQuery.impl = () => new FakeQuery([systemInit('saved-session'), resultSuccess('continued')]);
+  it('resumes a saved session with the selected Gateway model and captures the original session ID', async () => {
+    const model = 'new-provider/claude-sonnet-5';
+    fakeQuery.impl = () => new FakeQuery([systemInit('saved-session', model), resultSuccess('continued')]);
     const onSession = vi.fn(async (_id: string) => {});
-    const { request, prepared } = buildRequest({ owner: 'agent', runtimeSession: { resumeId: 'saved-session', onSession } });
+    const { request, prepared } = buildRequest({ owner: 'agent', model, runtimeSession: { resumeId: 'saved-session', onSession } });
     await expect(service().execute(request, prepared)).resolves.toBe('continued');
-    expect(captured.lastOptions).toMatchObject({ persistSession: true, resume: 'saved-session' });
+    expect(captured.lastOptions).toMatchObject({ persistSession: true, resume: 'saved-session', model });
     expect(onSession).toHaveBeenCalledWith('saved-session');
+  });
+
+  it('fails a resumed Agent turn if Claude reports the old Gateway model', async () => {
+    fakeQuery.impl = () => new FakeQuery([systemInit('saved-session', 'old-provider/claude-sonnet-5'), resultSuccess('continued')]);
+    const onSession = vi.fn(async () => {});
+    const { request, prepared } = buildRequest({ owner: 'agent', model: 'new-provider/claude-sonnet-5', runtimeSession: { resumeId: 'saved-session', onSession } });
+    await expect(service().execute(request, prepared)).rejects.toThrow('Claude Code did not apply the configured Gateway model');
+    expect(onSession).not.toHaveBeenCalled();
   });
 });
 

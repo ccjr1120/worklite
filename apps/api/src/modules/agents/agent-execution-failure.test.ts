@@ -23,6 +23,17 @@ describe('executionFailure', () => {
   });
 
   it.each([
+    'unexpected status 403 Forbidden: insufficient quota',
+    'HTTP 500: upstream provider error',
+    'Provider request returned status code: 403',
+    'OpenSSL: TLSv1 alert internal error',
+    'request failed: TLS handshake failed',
+    'Client network socket disconnected before secure TLS connection was established',
+  ])('preserves the provider failure message (%s)', (message) => {
+    expect(executionFailure(new Error(message))).toEqual({ message, code: 'provider_request', phase: 'model' });
+  });
+
+  it.each([
     'Context summary was truncated; original history was retained.',
     'The latest user instruction or system/tool definitions exceed the context budget. Shorten the request or increase WORKLITE_CHAT_CONTEXT_TOKENS.',
     'Context cannot be reduced further without losing current instructions.',

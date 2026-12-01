@@ -3,12 +3,12 @@ import { validateAgentCapabilities } from './agent-capability-validation';
 import { BadRequestException, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { bgTaskRoot } from './bg-task-directory';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
-import { parseAgentRuntime } from './agent-runtime.configuration';
+import { parseAgentRuntime, requireAntigravityModel } from './agent-runtime.configuration';
 import { parse, stringify, YAMLParseError } from 'yaml';
-import { migrateCodexConfiguration, codexProviderMigrationState, agents, agentSkills, agentMcpServers, mcpServers, scheduledAgentTasks, skills, skillFiles, workspaces, type Database } from '@worklite/db';
+import { agents, agentSkills, agentMcpServers, mcpServers, scheduledAgentTasks, skills, skillFiles, workspaces, type Database } from '@worklite/db';
 
 export type AgentFileTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type AgentRow = typeof agents.$inferSelect;
@@ -16,7 +16,7 @@ type AgentFileSkill = { id: string; name: string; instructions: string; version:
 type AgentFileEntry = { agent: AgentRow; directory: string; parentId: string | null; skills: AgentFileSkill[]; serverIds: string[] };
 const stores = new WeakMap<Database, AgentFileStore>();
 export const agentFiles = (db: Database) => stores.get(db);
-export function initializeAgentFiles(db: Database, root = process.env.WORKLITE_AGENTS_DIR || join(homedir(), '.worklite', 'agents')) {
+export function initializeAgentFiles(db: Database, root = join(bgTaskRoot(), 'agents')) {
   const store = new AgentFileStore(db, root);
   store.initialize();
   stores.set(db, store);
@@ -36,26 +36,13 @@ class AgentFileStore {
   }
 
   initialize() {
-    for (const workspace of this.db.select({ id: workspaces.id }).from(workspaces).all()) {
-      const migrated = this.db.$client.prepare('SELECT root FROM agent_file_catalog_migrations WHERE workspace_id = ?').get(workspace.id) as { root: string } | undefined;
-      const root = this.workspaceRoot(workspace.id);
-      if (migrated && migrated.root !== root) throw new Error(`Agent files for ${workspace.id} live at ${migrated.root}; move the catalog explicitly before changing WORKLITE_AGENTS_DIR.`);
-      if (!migrated) {
-        if (existsSync(root) && readdirSync(root).some((name) => !name.startsWith('.'))) {
-          // An existing manually authored tree is authoritative; never overwrite it from SQL.
-          this.refresh(workspace.id);
-        } else this.publish(workspace.id, this.rows(workspace.id), new Map());
-        this.db.$client.prepare('INSERT INTO agent_file_catalog_migrations (workspace_id, root) VALUES (?, ?)').run(workspace.id, root);
-      }
-      this.refresh(workspace.id);
-    }
+    for (const workspace of this.db.select({ id: workspaces.id }).from(workspaces).all()) this.refresh(workspace.id);
   }
 
   private rows(workspaceId: string) { return this.db.select().from(agents).where(and(eq(agents.workspaceId, workspaceId), eq(agents.kind, 'custom'))).all(); }
 
   refresh(workspaceId: string, sourceRoot = this.workspaceRoot(workspaceId), project = true): AgentFileEntry[] {
     const found: AgentFileEntry[] = [];
-    const codexMigration = codexProviderMigrationState(this.db.$client);
     const root = sourceRoot;
     const visit = (base: string, parentId: string | null, depth: number, names?: string[]) => {
       if (!existsSync(base)) return;
@@ -67,7 +54,6 @@ class AgentFileStore {
         ensureDirectory(directory);
         if (!existsSync(join(directory, 'AGENT.md'))) throw new BadRequestException(`Missing AGENT.md in ${directory}.`);
         const { config, body } = document(join(directory, 'AGENT.md'));
-        if (migrateCodexConfiguration(config, codexMigration.retired, codexMigration.active.map((provider) => provider.name))) writeDocument(join(directory, 'AGENT.md'), config, body);
         const id = requiredString(config.id, 'Agent id');
         const runtime = parseAgentRuntime(config.runtime);
         // Older publishers emitted empty scaffolding for every runtime. Keep it
@@ -88,6 +74,7 @@ class AgentFileStore {
         const previous = this.db.select().from(agents).where(eq(agents.id, id)).get();
         if (previous && (previous.workspaceId !== workspaceId || previous.kind !== 'custom')) throw new BadRequestException('An Agent file id conflicts with an existing workspace or system Agent.');
         const agent: AgentRow = { id, workspaceId, kind: 'custom', name: requiredString(config.name, 'Agent name'), responsibility: optionalString(config.responsibility, ''), model: optionalString(config.model, ''), modelParameters: validateModelParameters(config.modelParameters), providerId: config.providerId == null ? null : requiredString(config.providerId, 'providerId'), systemPrompt: body, runtime: runtime as AgentRow['runtime'], collaboration, createdAt: previous?.createdAt ?? new Date(), updatedAt: previous?.updatedAt ?? new Date() };
+        if (runtime.kind === 'antigravity') requireAntigravityModel(agent.model, agent.providerId, collaboration.publicModels);
         const entry = { agent, directory, parentId, skills: assignedSkills, serverIds: stringArray(config.mcpServerIds ?? [], 'mcpServerIds') };
         found.push(entry);
         visit(join(directory, 'subagents'), id, depth + 1);
@@ -131,27 +118,38 @@ class AgentFileStore {
     for (const [path, message] of failures) if (this.failures.get(workspaceId)?.get(path) !== message) this.logger.warn(`Agent package unavailable: ${path}: ${message}`);
     this.failures.set(workspaceId, failures);
     // Validate the whole tree before replacing any index rows. Missing files stay absent from the catalog.
-    this.db.transaction((tx) => {
-      for (const entry of found) {
-        const previous = tx.select().from(agents).where(eq(agents.id, entry.agent.id)).get();
-        const serverIds = tx.select().from(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).all().map((row) => row.mcpServerId);
-        if (JSON.stringify(serverIds.sort()) !== JSON.stringify([...entry.serverIds].sort())) {
-          tx.delete(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).run();
-          // New Agent rows are inserted below before their server assignments.
-        }
-        if (previous && signature(previous) === signature(entry.agent)) {
-          if (serverIds.length !== entry.serverIds.length || serverIds.some((id) => !entry.serverIds.includes(id))) {
-            if (entry.serverIds.length) tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
-          }
-          continue;
-        }
-        entry.agent.updatedAt = new Date();
-        tx.insert(agents).values(entry.agent).onConflictDoUpdate({ target: agents.id, set: { ...entry.agent } }).run();
-        if (serverIds.length !== entry.serverIds.length || serverIds.some((id) => !entry.serverIds.includes(id))) {
-          if (entry.serverIds.length) tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
-        }
-      }
+    const sameServers = (left: readonly string[], right: readonly string[]) =>
+      left.length === right.length && [...left].sort().every((id, index) => id === [...right].sort()[index]);
+    const needsSync = found.some((entry) => {
+      const previous = this.db.select().from(agents).where(eq(agents.id, entry.agent.id)).get();
+      if (!previous || signature(previous) !== signature(entry.agent)) return true;
+      const serverIds = this.db.select().from(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).all().map((row) => row.mcpServerId);
+      return !sameServers(serverIds, entry.serverIds);
     });
+    if (needsSync) {
+      this.db.transaction((tx) => {
+        for (const entry of found) {
+          const previous = tx.select().from(agents).where(eq(agents.id, entry.agent.id)).get();
+          const serverIds = tx.select().from(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).all().map((row) => row.mcpServerId);
+          const serversChanged = !sameServers(serverIds, entry.serverIds);
+          if (serversChanged) {
+            tx.delete(agentMcpServers).where(eq(agentMcpServers.agentId, entry.agent.id)).run();
+            // New Agent rows are inserted below before their server assignments.
+          }
+          if (previous && signature(previous) === signature(entry.agent)) {
+            if (serversChanged && entry.serverIds.length) {
+              tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
+            }
+            continue;
+          }
+          entry.agent.updatedAt = new Date();
+          tx.insert(agents).values(entry.agent).onConflictDoUpdate({ target: agents.id, set: { ...entry.agent } }).run();
+          if (serversChanged && entry.serverIds.length) {
+            tx.insert(agentMcpServers).values(entry.serverIds.map((mcpServerId) => ({ agentId: entry.agent.id, mcpServerId }))).run();
+          }
+        }
+      }, { behavior: 'immediate' });
+    }
     for (const [id, entry] of this.entries) if (entry.agent.workspaceId === workspaceId) this.entries.delete(id);
     for (const entry of found) this.entries.set(entry.agent.id, entry);
     return found;
@@ -182,7 +180,7 @@ class AgentFileStore {
         const indexed = this.refresh(workspaceId);
         if (indexed.length !== rows.length || rows.some((row) => !this.entries.has(row.id))) throw new BadRequestException('The published Agent catalog could not be indexed completely.');
         return result;
-      });
+      }, { behavior: 'immediate' });
     } catch (error) {
       if (published) rmSync(root, { recursive: true, force: true });
       if (backup && existsSync(backup)) renameSync(backup, root);
@@ -229,7 +227,7 @@ class AgentFileStore {
       }
       // Retain the Agent index row and every execution/session foreign key for historical evidence.
       this.refresh(workspaceId);
-    }); } catch (error) {
+    }, { behavior: 'immediate' }); } catch (error) {
       renameSync(removed, entry.directory);
       this.entries = beforeEntries;
       if (beforeFailures) this.failures.set(workspaceId, beforeFailures);

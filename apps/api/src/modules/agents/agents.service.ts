@@ -14,11 +14,10 @@ import { DATABASE } from '../../infrastructure/database.module';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
 import { WorkspaceService } from '../teams/teams.service';
 
-import { validateAgentRuntime } from './agent-runtime.configuration';
+import { requireAntigravityModel, validateAgentRuntime } from './agent-runtime.configuration';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const RETIRED_CODEX_CLI_AGENT_ID = 'agt_codex_cli_chat';
-const GATEWAY_PORT = Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392);
+const GATEWAY_PORT = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
 const GATEWAY_PROVIDER_URL = `http://127.0.0.1:${GATEWAY_PORT}/worklite/providers`;
 
 function initials(name: string): string {
@@ -54,7 +53,6 @@ export class AgentsService {
   }
 
   async get(request: Request, workspaceSlug: string, agentId: string, parentAgentId?: string): Promise<AgentView> {
-    if (agentId === RETIRED_CODEX_CLI_AGENT_ID) throw new NotFoundException('Agent not found');
     const team = await this.workspaces.getWorkspace(request, workspaceSlug);
     await this.resources.reconcileWorkspaceSkills(team.id);
     // System configuration lives in SQL and must not depend on custom Agent files.
@@ -68,7 +66,7 @@ export class AgentsService {
     const view = this.toView(row.agent, workspaceSlug, row.agent.providerId ? gatewayNames.get(row.agent.providerId) ?? null : null, assignments);
     if (agentId === CHAT_AGENT_ID) {
       const [configuration] = await this.db.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, team.id)).orderBy(desc(chatConfigurations.revision)).limit(1);
-      if (configuration) view.chatConfiguration = { revision: configuration.revision, summarizePrompt: configuration.summarizePrompt, turnNotificationsEnabled: configuration.turnNotificationsEnabled, turnNotificationSound: configuration.turnNotificationSound, skillIds: configuration.skillIds };
+      if (configuration) view.chatConfiguration = { revision: configuration.revision, turnNotificationsEnabled: configuration.turnNotificationsEnabled, turnNotificationSound: configuration.turnNotificationSound, skillIds: configuration.skillIds };
     }
     if (row.agent.kind === 'custom' && row.agent.collaboration?.subAgentIds.length) {
       view.subAgents = await Promise.all(row.agent.collaboration.subAgentIds.map((id) => this.get(request, workspaceSlug, id, row.agent.id)));
@@ -89,6 +87,7 @@ export class AgentsService {
     const modelParameters = this.parameters(input.modelParameters);
     const collaboration = await this.validateCollaboration(team.id, input.collaboration ?? null, input.parentAgentId, `Agent ${JSON.stringify(name)} collaboration`);
     const runtime = await validateAgentRuntime(input.runtime);
+    if (runtime.kind === 'antigravity') requireAntigravityModel(model, providerId, collaboration?.publicModels);
     if ((!collaboration?.publicModels?.length && runtime.kind === 'native') || providerId) await this.validateModel(team.id, providerId, model);
     const validatedAssignments = await this.validateAssignments(team.id, input.skillIds, input.mcpServerIds);
     const skillIds = validatedAssignments.skillIds ?? [];
@@ -120,19 +119,16 @@ export class AgentsService {
 
       const isChat = existing.id === CHAT_AGENT_ID;
         // Chat Skills are captured from its revisioned configuration. User MCP servers remain unavailable to Chat.
-        const fields = ['providerId', 'model', 'modelParameters', ...(isChat ? ['runtime', 'skillIds', 'systemPrompt', 'summarizePrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'expectedConfigurationRevision'] : ['mcpServerIds'])];
+        const fields = ['providerId', 'model', 'modelParameters', ...(isChat ? ['skillIds', 'systemPrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'expectedConfigurationRevision'] : ['mcpServerIds'])];
         if (isChat && 'mcpServerIds' in input) throw new BadRequestException('Chat does not accept user MCP server selections.');
       if (Object.keys(input).some((key) => !fields.includes(key))) throw new BadRequestException('Unsupported Chat configuration field.');
-      if (isChat && input.runtime !== undefined && (await validateAgentRuntime(input.runtime)).kind !== 'native') throw new BadRequestException('Chat only supports the native runtime.');
-      const runtime = isChat ? { kind: 'native' as const } : await validateAgentRuntime(input.runtime === undefined ? existing.runtime : input.runtime);
       const modelParameters = this.parameters(input.modelParameters === undefined ? existing.modelParameters : input.modelParameters);
       const nextProviderId = input.providerId === undefined ? existing.providerId : input.providerId;
       const provider = await this.validateProvider(team.id, nextProviderId);
       const requestedModel = input.model === undefined ? existing.model.trim() : input.model.trim();
       if (provider && requestedModel && !provider.models.includes(requestedModel)) throw new BadRequestException('The selected model is not configured for this provider.');
-      const model = provider ? requestedModel || provider.models[0] || '' : runtime.kind === 'native' ? '' : requestedModel;
+      const model = provider ? requestedModel || provider.models[0] || '' : isChat || existing.runtime.kind === 'native' ? '' : requestedModel;
       if (input.systemPrompt !== undefined && (typeof input.systemPrompt !== 'string' || !input.systemPrompt.trim())) throw new BadRequestException('A system prompt must be non-empty text.');
-      if (input.summarizePrompt !== undefined && typeof input.summarizePrompt !== 'string') throw new BadRequestException('A summarize prompt must be text.');
       if (input.turnNotificationsEnabled !== undefined && typeof input.turnNotificationsEnabled !== 'boolean') throw new BadRequestException('The conversation notification switch must be true or false.');
       // A sound name reaches the macOS notification command as a quoted literal; only the names macOS
       // accepts are stored, and an empty name means a silent notification.
@@ -142,21 +138,20 @@ export class AgentsService {
       this.db.transaction((transaction) => {
         const [previous] = transaction.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, team.id)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
         if (isChat && input.expectedConfigurationRevision !== undefined && input.expectedConfigurationRevision !== previous?.revision) throw new ConflictException('Chat configuration changed; inspect the current revision before updating.');
-        transaction.update(agents).set({ providerId: nextProviderId ?? null, model, modelParameters, runtime, ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt.trim() }), updatedAt: new Date() }).where(eq(agents.id, agentId)).run();
+        transaction.update(agents).set({ providerId: nextProviderId ?? null, model, modelParameters, ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt.trim() }), updatedAt: new Date() }).where(eq(agents.id, agentId)).run();
         if (selections.mcpServerIds !== undefined) {
           transaction.delete(agentMcpServers).where(eq(agentMcpServers.agentId, agentId)).run();
           if (selections.mcpServerIds.length) transaction.insert(agentMcpServers).values(selections.mcpServerIds.map((mcpServerId) => ({ agentId, mcpServerId }))).run();
         }
         if (isChat) transaction.insert(chatConfigurations).values({
           workspaceId: team.id, revision: (previous?.revision ?? 0) + 1,
-          summarizePrompt: input.summarizePrompt === undefined ? previous?.summarizePrompt ?? '' : input.summarizePrompt,
           turnNotificationsEnabled: input.turnNotificationsEnabled ?? previous?.turnNotificationsEnabled ?? true,
           turnNotificationSound: input.turnNotificationSound === undefined ? previous?.turnNotificationSound ?? CHAT_TURN_NOTIFICATION_DEFAULT_SOUND : input.turnNotificationSound.trim(),
-          providerId: nextProviderId ?? null, model, modelParameters, runtime,
+          providerId: nextProviderId ?? null, model, modelParameters,
           skillIds: chatSkillIds ?? previous?.skillIds ?? [],
           mcpServerIds: [],
         }).run();
-      });
+      }, { behavior: 'immediate' });
       return this.get(request, workspaceSlug, agentId);
     }
 
@@ -167,6 +162,7 @@ export class AgentsService {
     const modelParameters = this.parameters(input.modelParameters === undefined ? existing.modelParameters : input.modelParameters);
     const collaboration = await this.validateCollaboration(team.id, input.collaboration === undefined ? existing.collaboration : input.collaboration, agentId, `Agent ${JSON.stringify(agentId)} collaboration`);
     const runtime = await validateAgentRuntime(input.runtime === undefined ? existing.runtime : input.runtime);
+    if (runtime.kind === 'antigravity') requireAntigravityModel(model, nextProviderId, collaboration?.publicModels);
     if ((!collaboration?.publicModels?.length && runtime.kind === 'native') || nextProviderId) await this.validateModel(team.id, nextProviderId, model);
     const ownedSkillIds = new Set(agentFiles(this.db)?.get(agentId)?.skills.map((skill) => skill.id) ?? []);
     const assignments = await this.validateAssignments(team.id, input.skillIds?.filter((id) => !ownedSkillIds.has(id)), input.mcpServerIds, true);
@@ -235,7 +231,7 @@ export class AgentsService {
 
   private mutate<T>(workspaceId: string, change: (tx: AgentFileTransaction) => T, selections?: Map<string, string[]>) {
     const catalog = agentFiles(this.db);
-    return catalog ? catalog.mutate(workspaceId, change, selections) : this.db.transaction(change);
+    return catalog ? catalog.mutate(workspaceId, change, selections) : this.db.transaction(change, { behavior: 'immediate' });
   }
 
   private requireScope(workspaceId: string, agentId: string, parentAgentId?: string) {
@@ -375,7 +371,7 @@ export class AgentsService {
       id: row.id,
       workspaceSlug,
       kind: row.kind,
-      runtime: row.id === CHAT_AGENT_ID ? { kind: 'native' } : row.runtime,
+      ...(row.id === CHAT_AGENT_ID ? {} : { runtime: row.runtime }),
       collaboration: row.collaboration,
       name: row.name,
       responsibility: row.responsibility,
@@ -385,9 +381,8 @@ export class AgentsService {
       modelParameters: row.modelParameters ?? {},
       providerId: row.providerId,
       providerName,
-      // Chat exposes only its protected platform Skill; legacy Chat Skill/MCP assignment rows are not shown.
-      skills: (assignments.skillsByAgent.get(row.id) ?? []).filter((skill) => row.id !== CHAT_AGENT_ID || WORKLITE_PROTECTED_SKILL_NAMES.includes(skill.name)),
-      mcpServers: row.id === CHAT_AGENT_ID ? [] : assignments.mcpServersByAgent.get(row.id) ?? [],
+      skills: assignments.skillsByAgent.get(row.id) ?? [],
+      mcpServers: assignments.mcpServersByAgent.get(row.id) ?? [],
       updatedAt: row.updatedAt.toISOString(),
     };
   }

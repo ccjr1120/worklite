@@ -12,7 +12,6 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ArtifactsRouteImport } from './routes/artifacts'
 import { Route as ChatRouteImport } from './routes/chat'
-import { Route as HomeRouteImport } from './routes/home'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as ModelProvidersRouteImport } from './routes/model-providers'
 import { Route as SettingsRouteRouteImport } from './routes/settings/route'
@@ -20,23 +19,15 @@ import { Route as AgentsIndexRouteImport } from './routes/agents/index'
 import { Route as AgentsAgentIdRouteImport } from './routes/agents/$agentId'
 import { Route as ArtifactsIndexRouteImport } from './routes/artifacts/index'
 import { Route as ArtifactsArtifactIdRouteImport } from './routes/artifacts/$artifactId'
-import { Route as CodingIndexRouteImport } from './routes/coding/index'
-import { Route as CodingCoderIdRouteImport } from './routes/coding/$coderId'
 import { Route as McpServersIndexRouteImport } from './routes/mcp-servers/index'
 import { Route as McpServersServerIdRouteImport } from './routes/mcp-servers/$serverId'
-import { Route as RunsRunIdRouteImport } from './routes/runs.$runId'
+import { Route as ModelProvidersClaudeCodeRouteImport } from './routes/model-providers_.claude-code'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings/appearance'
 import { Route as SettingsAuditLogRouteImport } from './routes/settings/audit-log'
 import { Route as SettingsUsageRouteImport } from './routes/settings/usage'
 import { Route as SkillsIndexRouteImport } from './routes/skills/index'
 import { Route as SkillsSkillIdRouteImport } from './routes/skills/$skillId'
-import { Route as WorkflowsIndexRouteImport } from './routes/workflows/index'
-import { Route as WorkflowsWorkflowIdRouteImport } from './routes/workflows/$workflowId'
-import { Route as CodingCoderIdIndexRouteImport } from './routes/coding/$coderId.index'
-import { Route as CodingCoderIdConfigRouteImport } from './routes/coding/$coderId.config'
-import { Route as CodingRunsRunIdRouteImport } from './routes/coding/runs/$runId'
-import { Route as WorkflowsWorkflowIdVersionsRouteImport } from './routes/workflows/$workflowId.versions'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -51,11 +42,6 @@ const ArtifactsRoute = ArtifactsRouteImport.update({
 const ChatRoute = ChatRouteImport.update({
   id: '/chat',
   path: '/chat',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HomeRoute = HomeRouteImport.update({
-  id: '/home',
-  path: '/home',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsRoute = LogsRouteImport.update({
@@ -93,16 +79,6 @@ const ArtifactsArtifactIdRoute = ArtifactsArtifactIdRouteImport.update({
   path: '/$artifactId',
   getParentRoute: () => ArtifactsRoute,
 } as any)
-const CodingIndexRoute = CodingIndexRouteImport.update({
-  id: '/coding/',
-  path: '/coding/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CodingCoderIdRoute = CodingCoderIdRouteImport.update({
-  id: '/coding/$coderId',
-  path: '/coding/$coderId',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const McpServersIndexRoute = McpServersIndexRouteImport.update({
   id: '/mcp-servers/',
   path: '/mcp-servers/',
@@ -113,11 +89,12 @@ const McpServersServerIdRoute = McpServersServerIdRouteImport.update({
   path: '/mcp-servers/$serverId',
   getParentRoute: () => rootRouteImport,
 } as any)
-const RunsRunIdRoute = RunsRunIdRouteImport.update({
-  id: '/runs/$runId',
-  path: '/runs/$runId',
-  getParentRoute: () => rootRouteImport,
-} as any)
+const ModelProvidersClaudeCodeRoute =
+  ModelProvidersClaudeCodeRouteImport.update({
+    id: '/model-providers_/claude-code',
+    path: '/model-providers/claude-code',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -148,94 +125,46 @@ const SkillsSkillIdRoute = SkillsSkillIdRouteImport.update({
   path: '/skills/$skillId',
   getParentRoute: () => rootRouteImport,
 } as any)
-const WorkflowsIndexRoute = WorkflowsIndexRouteImport.update({
-  id: '/workflows/',
-  path: '/workflows/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const WorkflowsWorkflowIdRoute = WorkflowsWorkflowIdRouteImport.update({
-  id: '/workflows/$workflowId',
-  path: '/workflows/$workflowId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CodingCoderIdIndexRoute = CodingCoderIdIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => CodingCoderIdRoute,
-} as any)
-const CodingCoderIdConfigRoute = CodingCoderIdConfigRouteImport.update({
-  id: '/config',
-  path: '/config',
-  getParentRoute: () => CodingCoderIdRoute,
-} as any)
-const CodingRunsRunIdRoute = CodingRunsRunIdRouteImport.update({
-  id: '/coding/runs/$runId',
-  path: '/coding/runs/$runId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const WorkflowsWorkflowIdVersionsRoute =
-  WorkflowsWorkflowIdVersionsRouteImport.update({
-    id: '/versions',
-    path: '/versions',
-    getParentRoute: () => WorkflowsWorkflowIdRoute,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/settings': typeof SettingsRouteRouteWithChildren
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/chat': typeof ChatRoute
-  '/home': typeof HomeRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
-  '/coding/$coderId': typeof CodingCoderIdRouteWithChildren
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
-  '/runs/$runId': typeof RunsRunIdRoute
+  '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
   '/settings/usage': typeof SettingsUsageRoute
   '/skills/$skillId': typeof SkillsSkillIdRoute
-  '/workflows/$workflowId': typeof WorkflowsWorkflowIdRouteWithChildren
   '/agents/': typeof AgentsIndexRoute
   '/artifacts/': typeof ArtifactsIndexRoute
-  '/coding/': typeof CodingIndexRoute
   '/mcp-servers/': typeof McpServersIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/skills/': typeof SkillsIndexRoute
-  '/workflows/': typeof WorkflowsIndexRoute
-  '/coding/$coderId/config': typeof CodingCoderIdConfigRoute
-  '/coding/runs/$runId': typeof CodingRunsRunIdRoute
-  '/workflows/$workflowId/versions': typeof WorkflowsWorkflowIdVersionsRoute
-  '/coding/$coderId/': typeof CodingCoderIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
-  '/home': typeof HomeRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
-  '/runs/$runId': typeof RunsRunIdRoute
+  '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
   '/settings/usage': typeof SettingsUsageRoute
   '/skills/$skillId': typeof SkillsSkillIdRoute
-  '/workflows/$workflowId': typeof WorkflowsWorkflowIdRouteWithChildren
   '/agents': typeof AgentsIndexRoute
   '/artifacts': typeof ArtifactsIndexRoute
-  '/coding': typeof CodingIndexRoute
   '/mcp-servers': typeof McpServersIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/skills': typeof SkillsIndexRoute
-  '/workflows': typeof WorkflowsIndexRoute
-  '/coding/$coderId/config': typeof CodingCoderIdConfigRoute
-  '/coding/runs/$runId': typeof CodingRunsRunIdRoute
-  '/workflows/$workflowId/versions': typeof WorkflowsWorkflowIdVersionsRoute
-  '/coding/$coderId': typeof CodingCoderIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -243,30 +172,21 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/chat': typeof ChatRoute
-  '/home': typeof HomeRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
   '/agents/$agentId': typeof AgentsAgentIdRoute
   '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
-  '/coding/$coderId': typeof CodingCoderIdRouteWithChildren
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
-  '/runs/$runId': typeof RunsRunIdRoute
+  '/model-providers_/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/audit-log': typeof SettingsAuditLogRoute
   '/settings/usage': typeof SettingsUsageRoute
   '/skills/$skillId': typeof SkillsSkillIdRoute
-  '/workflows/$workflowId': typeof WorkflowsWorkflowIdRouteWithChildren
   '/agents/': typeof AgentsIndexRoute
   '/artifacts/': typeof ArtifactsIndexRoute
-  '/coding/': typeof CodingIndexRoute
   '/mcp-servers/': typeof McpServersIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/skills/': typeof SkillsIndexRoute
-  '/workflows/': typeof WorkflowsIndexRoute
-  '/coding/$coderId/config': typeof CodingCoderIdConfigRoute
-  '/coding/runs/$runId': typeof CodingRunsRunIdRoute
-  '/workflows/$workflowId/versions': typeof WorkflowsWorkflowIdVersionsRoute
-  '/coding/$coderId/': typeof CodingCoderIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -275,87 +195,61 @@ export interface FileRouteTypes {
     | '/settings'
     | '/artifacts'
     | '/chat'
-    | '/home'
     | '/logs'
     | '/model-providers'
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
-    | '/coding/$coderId'
     | '/mcp-servers/$serverId'
-    | '/runs/$runId'
+    | '/model-providers/claude-code'
     | '/settings/appearance'
     | '/settings/audit-log'
     | '/settings/usage'
     | '/skills/$skillId'
-    | '/workflows/$workflowId'
     | '/agents/'
     | '/artifacts/'
-    | '/coding/'
     | '/mcp-servers/'
     | '/settings/'
     | '/skills/'
-    | '/workflows/'
-    | '/coding/$coderId/config'
-    | '/coding/runs/$runId'
-    | '/workflows/$workflowId/versions'
-    | '/coding/$coderId/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/chat'
-    | '/home'
     | '/logs'
     | '/model-providers'
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
     | '/mcp-servers/$serverId'
-    | '/runs/$runId'
+    | '/model-providers/claude-code'
     | '/settings/appearance'
     | '/settings/audit-log'
     | '/settings/usage'
     | '/skills/$skillId'
-    | '/workflows/$workflowId'
     | '/agents'
     | '/artifacts'
-    | '/coding'
     | '/mcp-servers'
     | '/settings'
     | '/skills'
-    | '/workflows'
-    | '/coding/$coderId/config'
-    | '/coding/runs/$runId'
-    | '/workflows/$workflowId/versions'
-    | '/coding/$coderId'
   id:
     | '__root__'
     | '/'
     | '/settings'
     | '/artifacts'
     | '/chat'
-    | '/home'
     | '/logs'
     | '/model-providers'
     | '/agents/$agentId'
     | '/artifacts/$artifactId'
-    | '/coding/$coderId'
     | '/mcp-servers/$serverId'
-    | '/runs/$runId'
+    | '/model-providers_/claude-code'
     | '/settings/appearance'
     | '/settings/audit-log'
     | '/settings/usage'
     | '/skills/$skillId'
-    | '/workflows/$workflowId'
     | '/agents/'
     | '/artifacts/'
-    | '/coding/'
     | '/mcp-servers/'
     | '/settings/'
     | '/skills/'
-    | '/workflows/'
-    | '/coding/$coderId/config'
-    | '/coding/runs/$runId'
-    | '/workflows/$workflowId/versions'
-    | '/coding/$coderId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -363,21 +257,15 @@ export interface RootRouteChildren {
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
   ArtifactsRoute: typeof ArtifactsRouteWithChildren
   ChatRoute: typeof ChatRoute
-  HomeRoute: typeof HomeRoute
   LogsRoute: typeof LogsRoute
   ModelProvidersRoute: typeof ModelProvidersRoute
   AgentsAgentIdRoute: typeof AgentsAgentIdRoute
-  CodingCoderIdRoute: typeof CodingCoderIdRouteWithChildren
   McpServersServerIdRoute: typeof McpServersServerIdRoute
-  RunsRunIdRoute: typeof RunsRunIdRoute
+  ModelProvidersClaudeCodeRoute: typeof ModelProvidersClaudeCodeRoute
   SkillsSkillIdRoute: typeof SkillsSkillIdRoute
-  WorkflowsWorkflowIdRoute: typeof WorkflowsWorkflowIdRouteWithChildren
   AgentsIndexRoute: typeof AgentsIndexRoute
-  CodingIndexRoute: typeof CodingIndexRoute
   McpServersIndexRoute: typeof McpServersIndexRoute
   SkillsIndexRoute: typeof SkillsIndexRoute
-  WorkflowsIndexRoute: typeof WorkflowsIndexRoute
-  CodingRunsRunIdRoute: typeof CodingRunsRunIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -401,13 +289,6 @@ declare module '@tanstack/react-router' {
       path: '/chat'
       fullPath: '/chat'
       preLoaderRoute: typeof ChatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/home': {
-      id: '/home'
-      path: '/home'
-      fullPath: '/home'
-      preLoaderRoute: typeof HomeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/logs': {
@@ -459,20 +340,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ArtifactsArtifactIdRouteImport
       parentRoute: typeof ArtifactsRoute
     }
-    '/coding/': {
-      id: '/coding/'
-      path: '/coding'
-      fullPath: '/coding/'
-      preLoaderRoute: typeof CodingIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/coding/$coderId': {
-      id: '/coding/$coderId'
-      path: '/coding/$coderId'
-      fullPath: '/coding/$coderId'
-      preLoaderRoute: typeof CodingCoderIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/mcp-servers/': {
       id: '/mcp-servers/'
       path: '/mcp-servers'
@@ -487,11 +354,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof McpServersServerIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/runs/$runId': {
-      id: '/runs/$runId'
-      path: '/runs/$runId'
-      fullPath: '/runs/$runId'
-      preLoaderRoute: typeof RunsRunIdRouteImport
+    '/model-providers_/claude-code': {
+      id: '/model-providers_/claude-code'
+      path: '/model-providers/claude-code'
+      fullPath: '/model-providers/claude-code'
+      preLoaderRoute: typeof ModelProvidersClaudeCodeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings/': {
@@ -536,48 +403,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SkillsSkillIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/workflows/': {
-      id: '/workflows/'
-      path: '/workflows'
-      fullPath: '/workflows/'
-      preLoaderRoute: typeof WorkflowsIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/workflows/$workflowId': {
-      id: '/workflows/$workflowId'
-      path: '/workflows/$workflowId'
-      fullPath: '/workflows/$workflowId'
-      preLoaderRoute: typeof WorkflowsWorkflowIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/coding/$coderId/': {
-      id: '/coding/$coderId/'
-      path: '/'
-      fullPath: '/coding/$coderId/'
-      preLoaderRoute: typeof CodingCoderIdIndexRouteImport
-      parentRoute: typeof CodingCoderIdRoute
-    }
-    '/coding/$coderId/config': {
-      id: '/coding/$coderId/config'
-      path: '/config'
-      fullPath: '/coding/$coderId/config'
-      preLoaderRoute: typeof CodingCoderIdConfigRouteImport
-      parentRoute: typeof CodingCoderIdRoute
-    }
-    '/coding/runs/$runId': {
-      id: '/coding/runs/$runId'
-      path: '/coding/runs/$runId'
-      fullPath: '/coding/runs/$runId'
-      preLoaderRoute: typeof CodingRunsRunIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/workflows/$workflowId/versions': {
-      id: '/workflows/$workflowId/versions'
-      path: '/versions'
-      fullPath: '/workflows/$workflowId/versions'
-      preLoaderRoute: typeof WorkflowsWorkflowIdVersionsRouteImport
-      parentRoute: typeof WorkflowsWorkflowIdRoute
-    }
   }
 }
 
@@ -613,51 +438,20 @@ const ArtifactsRouteWithChildren = ArtifactsRoute._addFileChildren(
   ArtifactsRouteChildren,
 )
 
-interface CodingCoderIdRouteChildren {
-  CodingCoderIdConfigRoute: typeof CodingCoderIdConfigRoute
-  CodingCoderIdIndexRoute: typeof CodingCoderIdIndexRoute
-}
-
-const CodingCoderIdRouteChildren: CodingCoderIdRouteChildren = {
-  CodingCoderIdConfigRoute: CodingCoderIdConfigRoute,
-  CodingCoderIdIndexRoute: CodingCoderIdIndexRoute,
-}
-
-const CodingCoderIdRouteWithChildren = CodingCoderIdRoute._addFileChildren(
-  CodingCoderIdRouteChildren,
-)
-
-interface WorkflowsWorkflowIdRouteChildren {
-  WorkflowsWorkflowIdVersionsRoute: typeof WorkflowsWorkflowIdVersionsRoute
-}
-
-const WorkflowsWorkflowIdRouteChildren: WorkflowsWorkflowIdRouteChildren = {
-  WorkflowsWorkflowIdVersionsRoute: WorkflowsWorkflowIdVersionsRoute,
-}
-
-const WorkflowsWorkflowIdRouteWithChildren =
-  WorkflowsWorkflowIdRoute._addFileChildren(WorkflowsWorkflowIdRouteChildren)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
   ArtifactsRoute: ArtifactsRouteWithChildren,
   ChatRoute: ChatRoute,
-  HomeRoute: HomeRoute,
   LogsRoute: LogsRoute,
   ModelProvidersRoute: ModelProvidersRoute,
   AgentsAgentIdRoute: AgentsAgentIdRoute,
-  CodingCoderIdRoute: CodingCoderIdRouteWithChildren,
   McpServersServerIdRoute: McpServersServerIdRoute,
-  RunsRunIdRoute: RunsRunIdRoute,
+  ModelProvidersClaudeCodeRoute: ModelProvidersClaudeCodeRoute,
   SkillsSkillIdRoute: SkillsSkillIdRoute,
-  WorkflowsWorkflowIdRoute: WorkflowsWorkflowIdRouteWithChildren,
   AgentsIndexRoute: AgentsIndexRoute,
-  CodingIndexRoute: CodingIndexRoute,
   McpServersIndexRoute: McpServersIndexRoute,
   SkillsIndexRoute: SkillsIndexRoute,
-  WorkflowsIndexRoute: WorkflowsIndexRoute,
-  CodingRunsRunIdRoute: CodingRunsRunIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

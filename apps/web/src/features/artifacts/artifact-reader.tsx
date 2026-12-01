@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from '@tanstack/react-router';
 import { ImageOff } from 'lucide-react';
 import type { ArtifactDetailView } from '@worklite/contracts';
 import { ArtifactMarkdown } from './artifact-markdown';
@@ -55,11 +54,6 @@ function ArtifactReader({ artifact }: { artifact: ArtifactDetailView }) {
         <div role="status" className="flex flex-wrap items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-subtle/60 px-4 py-3 text-[13px] leading-6">
           <ImageOff className="mt-1 size-4 shrink-0 text-warning" aria-hidden="true" />
           <p className="min-w-0 flex-1 text-foreground">{t('reader.unresolvedImages')}</p>
-          {artifact.runId ? (
-            <Link to="/runs/$runId" params={{ runId: artifact.runId }} className="shrink-0 font-medium text-brand-text underline-offset-2 hover:underline">
-              {t('reader.viewRun')}
-            </Link>
-          ) : null}
         </div>
       ) : null}
 

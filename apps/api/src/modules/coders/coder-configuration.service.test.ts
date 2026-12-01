@@ -81,14 +81,6 @@ describe('AgentTeamConfigurationService Skill capture', () => {
     await expect(configuration.update('workspace_personal', 'team_1', { roles: [planner(['sk_missing'])] }))
       .rejects.toThrow('A selected Skill was not found in this workspace.');
   });
-
-  it('rejects roles retired from the Router configuration', async () => {
-    const configuration = await setup();
-    for (const role of ['dispatcher', 'executor-manager', 'worktree-manager']) {
-      await expect(configuration.update('workspace_personal', 'team_1', { roles: [{ ...planner([]), role }] }))
-        .rejects.toThrow('Dispatcher, Executor Manager, and Worktree Manager roles are retired');
-    }
-  });
 });
 
 describe('Coder lifecycle', () => {

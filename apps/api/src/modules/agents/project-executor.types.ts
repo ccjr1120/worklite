@@ -1,6 +1,6 @@
 import type { AgentPlanStep, ModelParameters } from '@worklite/contracts';
 import { BadRequestException } from '@nestjs/common';
-import type { StoredProjectExecutor, StoredProjectExecutorLaunch } from '@worklite/db';
+import type { StoredAgentEngineLaunch, StoredProjectExecutor } from '@worklite/db';
 import type { GatewayCorrelation } from '@worklite/model-gateway';
 
 export type ProjectExecutorActivity = {
@@ -16,9 +16,16 @@ export type ProjectExecutorActivity = {
   itemId?: string;
   itemType?: string;
   summary?: string;
+  input?: string;
+  output?: string;
   text?: string;
   status?: 'running' | 'completed' | 'failed';
 };
+
+// Thrown by an executor adapter when its turn ended with no text and no accepted
+// report_background_task result. Distinct from a generic failure so a caller that can
+// resume the session (AgentRuntimeService) may nudge the model to deliver instead of failing.
+export class EmptyExecutorResultError extends Error {}
 
 export type ProjectExecutorSkill = {
   id: string;
@@ -41,7 +48,7 @@ export type ProjectExecutorMcpServer = {
 export type ProjectExecutorSteerPort = { deliver?: (text: string) => Promise<boolean> };
 
 export type ProjectExecutorRequest = {
-  owner: 'chat' | 'coder' | 'agent';
+  owner: 'coder' | 'agent';
   // Caller-owned, invocation-scoped evidence of an accepted result delivery.
   // Progress, stored data and results from an earlier invocation do not qualify.
   hasDeliveredResult?: () => boolean;
@@ -49,7 +56,7 @@ export type ProjectExecutorRequest = {
   // Present only for durable WorkLite Agent sessions. Resource paths remain stable across turns.
   runtimeSession?: { resumeId?: string; onSession: (id: string) => Promise<void> };
   resourceDirectory?: string;
-  launch: StoredProjectExecutorLaunch;
+  launch: StoredAgentEngineLaunch;
   // Public Gateway model id; null keeps the executor's own configured default.
   model: string | null;
   modelParameters?: ModelParameters;
@@ -80,7 +87,7 @@ export type ProjectExecutorRequest = {
    * `{"status":"waiting_for_input","pendingInput":{"question":...}}` text result,
    * and a new attempt re-runs the whole task with the answer appended to its input.
    */
-  onQuestion?: (question: string) => Promise<string | undefined>;
+  onQuestion?: (question: string, options?: string[]) => Promise<string | undefined>;
   approvalPolicy?: 'auto' | 'ask';
   onApproval?: (description: string) => Promise<boolean>;
 };
@@ -100,7 +107,7 @@ export type PreparedProjectExecution = {
 // model keeps the configured command word and is served through the Gateway's Responses endpoint.
 export const PROJECT_EXECUTOR_PROTOCOLS: Partial<Record<StoredProjectExecutor, readonly string[]>> = {
   claude: ['anthropic/messages'],
-  codex: ['openai/responses', 'codex/responses'],
+  codex: ['openai/responses', 'cli/responses'],
 };
 
 // A Gateway public model id is `<providerName>/<modelId>` (Provider names cannot contain "/"). Any other model
@@ -113,7 +120,7 @@ export function isGatewayPublicModel(model: string | null | undefined): boolean 
 
 // Chat and executors run on the same host as this API; the Gateway sidecar owns this port.
 export function localGatewayBaseUrl(): string {
-  return `http://127.0.0.1:${Number(process.env.PORTKEY_GATEWAY_PORT ?? 23392)}`;
+  return `http://127.0.0.1:${Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392)}`;
 }
 
 // Historical Codex launch words still support shell alias expansion. Accept only a

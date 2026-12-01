@@ -2,32 +2,47 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
-import type { StoredProjectExecutor, StoredProjectExecutorLaunch } from '@worklite/db';
+import type { AgentEngine } from '@worklite/contracts';
+import type { StoredAgentEngineLaunch, StoredProjectExecutor, StoredProjectExecutorLaunch } from '@worklite/db';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
+import { requireAntigravityModel } from './agent-runtime.configuration';
+import { AntigravityService } from './antigravity.service';
 import { ClaudeCodeService } from './claude-code.service';
 import { CodexAppServerService } from './codex-app-server.service';
 import { PROJECT_EXECUTOR_PROTOCOLS, isGatewayPublicModel, type AgentRuntimeCapabilities, type PreparedProjectExecution, type ProjectExecutorRequest, type ProjectExecutorSkill } from './project-executor.types';
 
 // Chat project tasks and the executor developer role share this boundary. Executors run natively in the project
-// directory; Codex App Server and Claude Code receive the same prepared prompt plus selected resources.
+// directory and receive the same prepared prompt plus selected resources.
 @Injectable()
 export class ProjectExecutorService {
   constructor(
     private readonly codex: CodexAppServerService,
     private readonly claude: ClaudeCodeService,
     private readonly resources: WorkspaceResourcesService,
+    private readonly antigravity: AntigravityService,
   ) {}
 
-  async captureLaunch(executor: StoredProjectExecutor, model: string | null): Promise<StoredProjectExecutorLaunch> {
-    if (executor === 'codex') {
-      return this.codex.captureLaunch(model);
+  captureLaunch(executor: StoredProjectExecutor, model: string | null): Promise<StoredProjectExecutorLaunch>;
+  captureLaunch(executor: AgentEngine, model: string | null): Promise<StoredAgentEngineLaunch>;
+  async captureLaunch(executor: AgentEngine, model: string | null): Promise<StoredAgentEngineLaunch> {
+    return this.adapter(executor).captureLaunch(model);
+  }
+
+  private adapter(executor: AgentEngine) {
+    switch (executor) {
+      case 'antigravity': return this.antigravity;
+      case 'codex': return this.codex;
+      case 'claude': return this.claude;
     }
-    return this.claude.captureLaunch(model);
   }
 
   // A native Codex model designation is left to the operator's own Codex configuration; a Gateway public
   // model must exist and speak a protocol the executor can reach through the Gateway.
-  async requireModel(workspaceId: string, executor: StoredProjectExecutor, model: string): Promise<void> {
+  async requireModel(workspaceId: string, executor: AgentEngine, model: string): Promise<void> {
+    if (executor === 'antigravity') {
+      requireAntigravityModel(model);
+      return;
+    }
     const protocols = PROJECT_EXECUTOR_PROTOCOLS[executor];
     if (!protocols) return;
     if (executor === 'codex' && !isGatewayPublicModel(model)) return;
@@ -38,8 +53,8 @@ export class ProjectExecutorService {
     }
   }
 
-  capabilities(executor: StoredProjectExecutor): AgentRuntimeCapabilities {
-    return (executor === 'codex' ? this.codex : this.claude).capabilities;
+  capabilities(executor: AgentEngine): AgentRuntimeCapabilities {
+    return this.adapter(executor).capabilities;
   }
 
   async execute(request: ProjectExecutorRequest): Promise<string> {
@@ -49,17 +64,15 @@ export class ProjectExecutorService {
       ...request,
       correlation: {
         ...request.correlation,
-        surface: request.correlation?.surface ?? (request.owner === 'agent' ? 'agent' : request.owner === 'coder' ? 'coder_project_task' : 'chat_project_task'),
-        executor: request.launch.executor,
+        surface: request.correlation?.surface ?? (request.owner === 'agent' ? 'agent' : 'coder_project_task'),
+        executor: request.launch.executor === 'antigravity' ? undefined : request.launch.executor,
       },
     };
     const directory = request.resourceDirectory ?? await mkdtemp(join(tmpdir(), `worklite-executor-${request.owner}-`));
     await mkdir(directory, { recursive: true, mode: 0o700 });
     try {
       const prepared = await prepare(directory, request);
-      return request.launch.executor === 'codex'
-        ? await this.codex.execute(request, prepared)
-        : await this.claude.execute(request, prepared);
+      return await this.adapter(request.launch.executor).execute(request, prepared);
     } finally {
       if (!request.resourceDirectory) await rm(directory, { recursive: true, force: true });
     }
@@ -67,15 +80,10 @@ export class ProjectExecutorService {
 }
 
 async function prepare(directory: string, request: ProjectExecutorRequest): Promise<PreparedProjectExecution> {
-  const chatRuntime = request.owner === 'chat' && Boolean(request.runtimeSession);
   let skillRoot: string | undefined;
   let pluginDirectory: string | undefined;
   // A durable session must forget deselected files, including when the new selection is empty.
   await rm(join(directory, 'plugin'), { recursive: true, force: true });
-  if (chatRuntime) {
-    for (const root of ['.agents/skills', '.claude/skills']) await rm(join(directory, root), { recursive: true, force: true });
-    for (const name of ['AGENTS.md', 'CLAUDE.md']) await writeInside(directory, name, request.systemPrompt);
-  }
   if (request.skills.length > 0) {
     pluginDirectory = join(directory, 'plugin');
     skillRoot = join(pluginDirectory, 'skills');
@@ -85,10 +93,6 @@ async function prepare(directory: string, request: ProjectExecutorRequest): Prom
       for (const file of skill.files) {
         const content = file.path === 'SKILL.md' ? withSkillFrontmatter(slug, skill, file.content) : file.content;
         await writeInside(join(skillRoot, slug), file.path, content);
-        if (chatRuntime) {
-          await writeInside(join(directory, '.agents/skills', slug), file.path, content);
-          await writeInside(join(directory, '.claude/skills', slug), file.path, content);
-        }
       }
     }
     if (request.launch.executor === 'claude') {
@@ -110,8 +114,8 @@ async function prepare(directory: string, request: ProjectExecutorRequest): Prom
   }
   return {
     directory,
-    skillRoot: chatRuntime && skillRoot ? join(directory, '.agents/skills') : skillRoot,
-    pluginDirectory: chatRuntime ? undefined : pluginDirectory,
+    skillRoot,
+    pluginDirectory,
     systemPrompt: [
       request.systemPrompt.trim(),
       references.length ? `Pinned read-only process reference files:\n${references.join('\n')}` : '',

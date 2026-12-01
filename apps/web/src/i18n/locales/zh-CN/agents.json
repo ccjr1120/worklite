@@ -5,6 +5,7 @@
   "name": "名称",
   "responsibility": "职责",
   "prompt": "提示词",
+  "antigravityModel": "Antigravity 模型 ID（留空使用 CLI 默认值）",
   "models": "模型（每行一个 provider/model，按顺序回退）",
   "subAgents": "子 Agent",
   "skills": "技能",

@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import type { AgentEngine } from '@worklite/contracts';
 import { agents, agentExecutions, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeInteractions, agentRuntimeEvents, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { AgentRuntimeService } from './agent-runtime.service';
-import type { ProjectExecutorRequest } from './project-executor.types';
+import { EmptyExecutorResultError, type ProjectExecutorRequest } from './project-executor.types';
 
 let db: Database;
 let root: string;
@@ -22,13 +23,13 @@ afterEach(async () => {
 
 async function setup(execute: (request: ProjectExecutorRequest) => Promise<string>) {
   root = await mkdtemp(join(process.cwd(), '.runtime-test-'));
-  vi.stubEnv('WORKLITE_AGENT_RUNTIME_DIR', root);
+  vi.stubEnv('WORKLITE_BG_TASKS_DIR', root);
   db = createDb(':memory:');
   await initializeDatabase(db);
   db.insert(agents).values({ id: 'agt_runtime', workspaceId, name: 'Test', responsibility: '', model: '' }).run();
   db.insert(agentExecutions).values({ id: sessionId, workspaceId, agentId: 'agt_runtime' }).run();
   const executor = {
-    captureLaunch: vi.fn(async (engine: 'claude' | 'codex', model: string | null) => ({ executor: engine, model, commandArguments: [] })),
+    captureLaunch: vi.fn(async (engine: AgentEngine, model: string | null) => ({ executor: engine, model, commandArguments: [] })),
     requireModel: vi.fn(async () => {}),
     execute: vi.fn(execute),
     capabilities: vi.fn(() => ({ resume: true, steer: true, liveQuestions: true })),
@@ -58,9 +59,11 @@ describe('AgentRuntimeService', () => {
     const [first, second] = executor.execute.mock.calls.map(([call]) => call);
     expect(first.runtimeSession?.resumeId).toBeUndefined();
     expect(second.runtimeSession?.resumeId).toBe('native-thread-1');
+    expect(first.resourceDirectory).toBeDefined();
+    expect(dirname(first.resourceDirectory!)).toBe(join(root, '.runtime', 'sessions'));
     expect(second.resourceDirectory).toBe(first.resourceDirectory);
     expect(second.input).toBe('second message');
-    expect(executor.captureLaunch).toHaveBeenCalledOnce();
+    expect(executor.captureLaunch).toHaveBeenCalledTimes(2);
     expect(db.select().from(agentRuntimeRuns).all().map((run) => run.status)).toEqual(['completed', 'completed']);
     const events = db.select().from(agentRuntimeEvents).all();
     expect(events.filter((event) => event.data.kind === 'settled')).toHaveLength(2);
@@ -196,6 +199,55 @@ describe('AgentRuntimeService', () => {
     await expect(running).resolves.toBe('Only investigate');
     await expect(runtime.steer(workspaceId, sessionId, 'Too late')).resolves.toBe(false);
     expect(deliver).toHaveBeenCalledOnce();
+  });
+
+  it('nudges a resumable session once after an empty result, then delivers from the nudge turn', async () => {
+    let turns = 0;
+    const executor = await setup(async (request) => {
+      turns += 1;
+      if (turns === 1) {
+        await request.runtimeSession!.onSession('native-thread');
+        throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
+      }
+      expect(request.input).toContain('report_background_task');
+      expect(request.runtimeSession?.resumeId).toBe('native-thread');
+      return 'Delivered after nudge.';
+    });
+    await expect(runtime.executeTurn(request())).resolves.toBe('Delivered after nudge.');
+    expect(executor.execute).toHaveBeenCalledTimes(2);
+    expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('completed');
+    const events = db.select().from(agentRuntimeEvents).all();
+    expect(events.some((event) => event.data.kind === 'activity' && event.data.phase === 'runtime.delivery_nudge')).toBe(true);
+  });
+
+  it('accumulates Antigravity usage when a single WorkLite run contains a delivery nudge', async () => {
+    await setup(async (turn) => {
+      await turn.runtimeSession!.onSession('agy-session');
+      await turn.onEvent?.({ phase: 'antigravity.usage', usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10, cacheReadTokens: 4 } });
+      if (!turn.runtimeSession?.resumeId) throw new EmptyExecutorResultError('Empty result');
+      return 'Delivered after nudge.';
+    });
+    await expect(runtime.executeTurn({ ...request(), runtime: 'antigravity' })).resolves.toBe('Delivered after nudge.');
+    expect(db.select().from(agentRuntimeRuns).get()?.usage).toEqual({
+      inputTokens: 16, outputTokens: 4, totalTokens: 20, cacheReadTokens: 8, cacheCreationTokens: null,
+    });
+  });
+
+  it('fails immediately on an empty result when no session was ever captured', async () => {
+    const executor = await setup(async () => { throw new EmptyExecutorResultError('Codex App Server returned an empty task result.'); });
+    await expect(runtime.executeTurn(request())).rejects.toThrow('empty task result');
+    expect(executor.execute).toHaveBeenCalledOnce();
+    expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('failed');
+  });
+
+  it('fails after a nudge that is also empty, without a third attempt', async () => {
+    const executor = await setup(async (request) => {
+      await request.runtimeSession!.onSession('native-thread');
+      throw new EmptyExecutorResultError('Codex App Server returned an empty task result.');
+    });
+    await expect(runtime.executeTurn(request())).rejects.toThrow('empty task result');
+    expect(executor.execute).toHaveBeenCalledTimes(2);
+    expect(db.select().from(agentRuntimeRuns).get()?.status).toBe('failed');
   });
 
   it('does not restart or switch backends after a failed execution', async () => {

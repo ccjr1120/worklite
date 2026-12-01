@@ -1,8 +1,5 @@
 import { generateText, wrapLanguageModel, type LanguageModel } from 'ai';
-import type { GatewayAgentMessage } from './index.ts';
-
-export type ContextCheckpoint = { messages: readonly GatewayAgentMessage[]; summary: string };
-export type ContextCheckpointWriter = (checkpoint: ContextCheckpoint) => Promise<string>;
+import type { ContextCheckpointWriter, GatewayAgentMessage } from './types.ts';
 
 export function isContextOverflow(error: unknown): boolean {
   const seen = new Set<unknown>();

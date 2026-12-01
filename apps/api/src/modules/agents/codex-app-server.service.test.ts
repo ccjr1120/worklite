@@ -10,11 +10,11 @@ describe('CodexAppServerService.captureLaunch', () => {
 });
 
 // A JSON-RPC peer exercises the real adapter without launching a model-backed process.
-function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean; closingText?: string } = {}) {
+function rpcPeer(control?: { method: string; params: Record<string, unknown> }, notifications: unknown[] = [], turnStatus = 'completed', options: { holdTurn?: boolean; holdInterrupt?: boolean; closingText?: string; resumedModel?: string; resumedProvider?: string } = {}) {
   const sent: Array<{ id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown }> = [];
   let receive!: (event: { type: string; data: string }) => void;
-  let complete!: (value: { status: string }) => void;
-  const completion = new Promise<{ status: string }>((resolve) => { complete = resolve; });
+  let complete!: (value: { status: string; exitCode?: number }) => void;
+  const completion = new Promise<{ status: string; exitCode?: number }>((resolve) => { complete = resolve; });
   const emit = (message: unknown) => receive({ type: 'stdout', data: `${JSON.stringify(message)}\n` });
   let interruptId: number | undefined;
   let cancelled = false;
@@ -32,7 +32,13 @@ function rpcPeer(control?: { method: string; params: Record<string, unknown> }, 
           sent.push(message);
           queueMicrotask(() => {
             if (message.method === 'initialize') emit({ id: message.id, result: { userAgent: 'codex/0.163.0' } });
-            if (message.method === 'thread/start' || message.method === 'thread/resume') emit({ id: message.id, result: { thread: { id: 'thread-1' } } });
+            if (message.method === 'thread/start' || message.method === 'thread/resume') {
+              emit({ id: message.id, result: {
+                thread: { id: 'thread-1' },
+                model: options.resumedModel ?? message.params.model,
+                modelProvider: options.resumedProvider ?? message.params.modelProvider,
+              } });
+            }
             if (message.method === 'turn/start') {
               emit({ id: message.id, result: { turn: { id: 'turn-1' } } });
               for (const notification of notifications) emit(notification);
@@ -51,7 +57,7 @@ function rpcPeer(control?: { method: string; params: Record<string, unknown> }, 
     },
     cancel: async () => { cancelled = true; complete({ status: 'cancelled' }); },
   };
-  return { sent, finish, acknowledgeInterrupt: () => emit({ id: interruptId, result: {} }), wasCancelled: () => cancelled, crash: () => complete({ status: 'failed' }), service: new CodexAppServerService(commands as never) };
+  return { sent, finish, acknowledgeInterrupt: () => emit({ id: interruptId, result: {} }), wasCancelled: () => cancelled, crash: () => complete({ status: 'failed', exitCode: 17 }), service: new CodexAppServerService(commands as never) };
 }
 
 function runtimeRequest(): import('./project-executor.types').ProjectExecutorRequest {
@@ -62,6 +68,23 @@ const prepared = { directory: '/tmp/materialized', systemPrompt: 'WorkLite', mcp
 
 const usageUpdate = (total: Record<string, unknown>, threadId = 'thread-1') => ({
   method: 'thread/tokenUsage/updated', params: { threadId, turnId: 'turn-1', tokenUsage: { total, last: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } },
+});
+
+it('records displayable reasoning summaries and complete tool evidence without encrypted reasoning', async () => {
+  const item = (value: Record<string, unknown>) => ({ method: 'item/completed', params: { threadId: 'thread-1', item: value } });
+  const peer = rpcPeer(undefined, [
+    item({ id: 'thinking', type: 'reasoning', summary: ['Check the list', 'Then verify'], encryptedContent: 'encrypted-secret' }),
+    item({ id: 'command', type: 'commandExecution', command: 'pnpm test', aggregatedOutput: 'Tests passed', exitCode: 0 }),
+    item({ id: 'mcp', type: 'mcpToolCall', server: 'tools', tool: 'read_file', arguments: { path: 'running-tasks.tsx' }, result: { text: 'source' } }),
+  ]);
+  const events: import('./project-executor.types').ProjectExecutorActivity[] = [];
+  await peer.service.execute({ ...runtimeRequest(), onEvent: (event) => { events.push(event); } }, prepared);
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ itemId: 'thinking', text: 'Check the list\nThen verify' }),
+    expect.objectContaining({ itemId: 'command', input: 'pnpm test', output: 'Tests passed' }),
+    expect.objectContaining({ itemId: 'mcp', input: JSON.stringify({ path: 'running-tasks.tsx' }, null, 2), output: JSON.stringify({ text: 'source' }, null, 2) }),
+  ]));
+  expect(JSON.stringify(events)).not.toContain('encrypted-secret');
 });
 
 describe('Codex executor-reported token usage', () => {
@@ -134,6 +157,15 @@ describe('Codex app-server durable sessions', () => {
     expect(second.sent.some((message) => message.method === 'thread/start')).toBe(false);
   });
 
+  it('rejects a saved-thread model mismatch before sending the new user input', async () => {
+    const peer = rpcPeer(undefined, [], 'completed', { resumedModel: 'old-provider/model', resumedProvider: 'worklite' });
+    const onSession = vi.fn(async () => {});
+    await expect(peer.service.execute({ ...runtimeRequest(), model: 'new-provider/model', runtimeSession: { resumeId: 'thread-1', onSession } }, prepared)).rejects.toThrow('Codex did not apply the configured Gateway model');
+    expect(peer.sent.find((message) => message.method === 'thread/resume')?.params).toMatchObject({ threadId: 'thread-1', model: 'new-provider/model', modelProvider: 'worklite' });
+    expect(peer.sent.some((message) => message.method === 'turn/start' || message.method === 'thread/start')).toBe(false);
+    expect(onSession).not.toHaveBeenCalled();
+  });
+
   it('answers each native question in the same turn instead of interrupting it', async () => {
     const peer = rpcPeer({ method: 'item/tool/requestUserInput', params: { questions: [{ id: 'branch', question: 'Which branch?' }, { id: 'tests', question: 'Run tests?' }] } });
     const asked: string[] = [];
@@ -160,7 +192,7 @@ it('does not hang on a pending question if the native process stops after comple
   let asked!: () => void;
   const questionStarted = new Promise<void>((resolve) => { asked = resolve; });
   const running = peer.service.execute({ ...runtimeRequest(), onQuestion: () => { asked(); return new Promise<string>((resolve) => { answer = resolve; }); } }, prepared);
-  const failure = expect(running).rejects.toThrow('stopped before completing');
+  const failure = expect(running).rejects.toThrow(/stopped before completing.*stderr for command command-1 \(exit code 17\)/);
   await questionStarted;
   peer.finish();
   peer.crash();
@@ -185,7 +217,7 @@ describe('Codex task result semantics', () => {
     await expect(peer.service.execute(runtimeRequest(), prepared)).resolves.toBe('Verified answer');
   });
 
-  it.each(['chat', 'agent'] as const)('requires result evidence for an empty %s session, even with commentary', async (owner) => {
+  it.each(['agent'] as const)('requires result evidence for an empty %s session, even with commentary', async (owner) => {
     const peer = rpcPeer(undefined, [message('Still investigating', 'commentary')], 'completed', { closingText: '' });
     await expect(peer.service.execute({ ...runtimeRequest(), owner, runtimeSession: { onSession: async () => {} } }, prepared)).rejects.toThrow('empty task result');
   });

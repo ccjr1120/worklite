@@ -46,7 +46,7 @@ if (value.startsWith('/workflows/')) {
   if (!workflow) throw new Error(byName.length > 1 ? 'Multiple Workflows share this name; navigate by workflowId.' : 'Workflow not found.');
   target = '/workflows/' + workflow.id;
 } else {
-  target = oneOf(value, 'target', ['home', 'chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log']);
+  target = oneOf(value, 'target', ['chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log']);
 }
 const action = await call('/navigation/resolve', { method: 'POST', body: { target } });
 print({ worklite: action });

@@ -3,6 +3,7 @@ packages:
   - packages/*
 
 onlyBuiltDependencies:
+  - bun
   - esbuild
   - better-sqlite3
   - msgpackr-extract

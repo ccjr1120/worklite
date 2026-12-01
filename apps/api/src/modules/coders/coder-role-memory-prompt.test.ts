@@ -10,7 +10,6 @@ function snapshot(): StoredAgentTeamVersionSnapshot {
     processVersion: '1',
     coderName: 'Test Coder',
     projectExecutorLaunches: {},
-    orchestrationVersion: 12,
     workingPractice: 'Prefer small reviewed changes.',
     roles: [
       { role: 'router', publicModelId: '', instructions: '', entryPoints: [], skills: [], mcpServers: [], toolNames: ['read', 'grep'] },

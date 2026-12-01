@@ -149,29 +149,10 @@ export const toolStrings = (description?: string) => ({ type: 'array', items: { 
 
 export const toolInput = (properties: Record<string, unknown> = {}, required: string[] = []) => ({ type: 'object', additionalProperties: false, properties, required });
 
-export const NAVIGATION_TARGETS = ['home', 'chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log'];
+export const NAVIGATION_TARGETS = ['chat', 'skills', 'mcp-servers', 'model-providers', 'logs', 'agents', 'settings-appearance', 'settings-usage', 'settings-audit-log'];
 
-export const ABSOLUTE_INSTANT = 'Absolute ISO-8601 instant with timezone, such as 2026-10-09T08:00:00+08:00.';
-
-const GATEWAY_SURFACES = ['chat', 'chat_project_task', 'agent', 'workflow', 'coder', 'coder_project_task', 'provider_test', 'external', 'unattributed'];
-
-export const GATEWAY_STATS_GROUP_BYS = ['surface', 'conversation', 'executor', 'coder', 'workflow', 'team_run', 'node_run', 'agent_run'];
-
-export const GATEWAY_ATTRIBUTION_TOOL_FILTERS = {
-  surface: { type: 'string', enum: [...GATEWAY_SURFACES], description: 'Platform feature the request came from. chat is the Chat model loop, chat_project_task its historical project tasks, coder a Coder role loop, coder_project_task a Coder role running on an execution engine, unattributed a request that reached the Gateway without attribution.' },
-  conversationId: toolString('Chat conversation (Agent execution) id; matches both its model loop and its project tasks.'),
-  agentRunId: toolString('Exact Agent invocation id (air_..., or aex_... for direct execution), or comma-separated ids. Does not implicitly include descendants.'),
-  agentExecutionId: toolString('Owning Agent execution id (aex_...); includes its model loops and executors across the invocation tree.'),
-  projectTaskId: toolString('Chat project task id.'),
-  executor: { type: 'string', enum: ['claude', 'codex'], description: 'Execution engine that issued the request.' },
-  coderId: toolString('Coder id from inspect_coders.'),
-  teamRunId: toolString('Coder Run id, or a comma-separated list of Run ids.'),
-  workflowId: toolString(),
-  workflowRunId: toolString(),
-  nodeRunId: toolString('Node id: a Coder role task attempt id (from inspect_coder_run tasks) or a Workflow node run id; accepts a comma-separated list.'),
-};
-
-export function readOnlyQueryScript(toolName: string, prefixes: readonly string[]): string {
+/** Path prefixes the query script refuses; execution details and logs belong to Chat's investigator. */
+export function readOnlyQueryScript(toolName: string, prefixes: readonly string[], denied: readonly { pattern: string; reason: string }[] = []): string {
   return `#!/usr/bin/env node
 import { call, exactKeys, input, print, requiredString } from './lib.mjs';
 
@@ -180,10 +161,11 @@ const MAX_OUTPUT_CHARS = 50000;
 const RESERVE_CHARS = 3000;
 const BACKSLASH = String.fromCharCode(92);
 const READ_PREFIXES = ${JSON.stringify(prefixes)};
+const DENIED_PATHS = ${JSON.stringify(denied)};
 const SENSITIVE_KEYS = new Set(['apikey', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'secret', 'clientsecret', 'password', 'passwd', 'credential', 'credentials', 'authorization', 'privatekey', 'accesskey', 'sessionkey', 'bearer', 'cookie', 'encryptedstorage', 'storagestate', 'encryptedkey', 'encryptionkey']);
 
 const raw = input();
-exactKeys(raw, ['method', 'path', 'query', 'cursor']);
+exactKeys(raw, ['method', 'path', 'query', 'cursor'${toolName === 'query_agents' ? ", 'fields'" : ''}]);
 if (raw.method !== undefined && raw.method !== 'GET') throw new Error('Only GET is allowed.');
 const path = requiredString(raw.path, 'path', 2000);
 const cursor = raw.cursor === undefined ? undefined : requiredString(raw.cursor, 'cursor', 2000);
@@ -217,7 +199,8 @@ for (const segment of path.slice(1).split('/')) {
 }
 const allowed = READ_PREFIXES.some((prefix) => path === prefix || path.indexOf(prefix + '/') === 0);
 if (!allowed) reject('path is outside the supported read-only prefixes.');
-if (path.slice(-7) === '/events') reject('Event streams are not supported; read a saved execution or history record instead.');
+if (path.slice(-7) === '/events') reject('Event streams are not supported.');
+for (const rule of DENIED_PATHS) if (new RegExp(rule.pattern, 'i').test(decodeURIComponent(path))) reject(rule.reason);
 
 function normalizeQuery(value) {
   if (value === undefined) return {};
@@ -242,7 +225,15 @@ function normalizeQuery(value) {
   }
   return normalized;
 }
-const query = normalizeQuery(raw.query);
+${toolName === 'query_agents' ? `const fields = raw.fields;
+if (fields !== undefined && (!Array.isArray(fields) || !fields.length || fields.length > 40 || fields.some((key) => typeof key !== 'string' || !key.trim()))) throw new Error('fields must contain 1 to 40 field names.');
+const segments = path.split('/').slice(1).map(decodeURIComponent);
+const config = segments[0] === 'agents' && (segments.length <= 2 || (segments[2] === 'sub-agents' && segments.length <= 4));
+const selected = fields ?? (config ? ['id', 'name', 'responsibility', 'model'] : undefined);
+function project(record) {
+  return record && typeof record === 'object' && selected ? Object.fromEntries(Object.entries(record).filter(([key]) => selected.includes(key))) : record;
+}
+` : ''}const query = normalizeQuery(raw.query);
 if (cursor !== undefined) query.cursor = cursor;
 const params = new URLSearchParams();
 for (const [key, value] of Object.entries(query)) params.set(key, String(value));
@@ -275,7 +266,7 @@ function redact(value, trail) {
   }
   return output;
 }
-const redacted = redact(body, '');
+const redacted = redact(${toolName === 'query_agents' ? 'Array.isArray(body) ? body.map(project) : project(body)' : 'body'}, '');
 const serialized = JSON.stringify(redacted);
 const meta = { method: 'GET', path, query, redactedFields };
 if (JSON.stringify(meta).length + serialized.length + RESERVE_CHARS <= MAX_OUTPUT_CHARS) {

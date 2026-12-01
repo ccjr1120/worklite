@@ -154,17 +154,21 @@ describe('scanLocalSkillRoot', () => {
     expect(result.skipped).toEqual([{ root: 'agents', rootPath: root, directory: 'not-a-skill', reason: 'The Skill package has no root SKILL.md.' }]);
   });
 
-  it('rejects unsupported top-level package paths with a clear reason', async () => {
+  it('accepts assets and any other directory or file as long as SKILL.md exists', async () => {
     const root = await temporaryRoot();
     await writeSkill(root, 'with-assets', {
       'SKILL.md': dinoSkill,
-      'assets/logo.txt': 'binary-ish',
+      'assets/id-card/logo.txt': 'logo',
+      'templates/a.md': 'template',
+      'NOTES.md': 'notes',
     });
+    await mkdir(join(root, 'with-assets', 'assets', 'img'), { recursive: true });
+    await writeFile(join(root, 'with-assets', 'assets', 'img', 'photo.jpg'), Buffer.from([0xff, 0xd8, 0, 1, 2]));
 
     const result = await scanLocalSkillRoot(root);
 
-    expect(result.packages).toEqual([]);
-    expect(result.skipped[0]?.reason).toContain('Unsupported Skill package path "assets"');
+    expect(result.skipped).toEqual([]);
+    expect(result.packages[0]?.files.map((file) => file.path)).toEqual(['NOTES.md', 'SKILL.md', 'assets/id-card/logo.txt', 'templates/a.md']);
   });
 
   it('refuses a symbolic-link package without following it', async () => {

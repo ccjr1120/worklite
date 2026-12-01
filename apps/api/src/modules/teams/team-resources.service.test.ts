@@ -109,7 +109,6 @@ function seedAgentTeam(mcpServerIds: string[], options: { capturedVersion?: bool
         processVersion: '1',
         coderName: 'Delivery',
         projectExecutorLaunches: {},
-        orchestrationVersion: 12,
         roles: [teamRole(mcpServerIds)],
         processFiles: [],
         recipeDefaults: { maxRepairRounds: 1 },
@@ -136,21 +135,19 @@ describe('WorkspaceResourcesService.platformSnapshot', () => {
     expect(snapshot.agents).toEqual([{ id: 'lead', name: 'lead', responsibility: 'lead' }]);
   });
 
-  it('advertises the general Chat terminal without a command allow-list', async () => {
+  it('advertises that Chat has no local command tool', async () => {
     const { resources } = await setup();
     vi.spyOn(resources, 'providers').mockResolvedValue([]);
 
     const snapshot = await resources.platformSnapshot(request, 'personal');
 
-    expect(snapshot.capabilities.troubleshooting.chatHostTools).toEqual(['run_host_command']);
-    expect(snapshot.capabilities.chatShell).toMatchObject({
-      available: true,
-      tool: 'run_host_command',
-      runtime: '/bin/zsh -lc',
-      commandPolicy: 'arbitrary local shell commands; no command allow-list',
-      automaticReplay: false,
-    });
-    expect(snapshot.capabilities.chatCapabilities.orchestration.localCommandTarget).toContain('run_host_command');
+    expect(snapshot.capabilities.chat.channels.map(({ id }) => id)).toEqual(['web', 'wechat', 'cli']);
+    expect(snapshot.capabilities.troubleshooting).not.toHaveProperty('chatHostTools');
+    expect(snapshot.capabilities.chat.agentDispatch).toMatchObject({ tool: 'run_bg_task', readProgress: 'read_background_progress' });
+    expect(JSON.stringify(snapshot.capabilities)).not.toContain('dispatch_task');
+    expect(snapshot.capabilities.troubleshooting.chatDirectTools).toEqual(['ask_question']);
+    expect(snapshot.capabilities).not.toHaveProperty('chatShell');
+    expect(JSON.stringify(snapshot.capabilities)).not.toContain('run_host_command');
   });
 });
 
@@ -165,15 +162,6 @@ describe('WorkspaceResourcesService.deleteMcpServer', () => {
     const result = await resources.deleteMcpServer(request, 'personal', SERVER_ID);
     expect(result).toEqual({ deleted: SERVER_ID, force: false, cleaned: { workflowDrafts: 0, agentTeamRoles: 0 } });
     expect(db!.select().from(mcpServers).where(eq(mcpServers.id, SERVER_ID)).all()).toHaveLength(0);
-  });
-
-  it('removes a legacy Chat assignment through the cascading foreign key without force', async () => {
-    const { resources } = await setup();
-    // The built-in Chat agent row is seeded by initializeDatabase.
-    db!.insert(agentMcpServers).values({ agentId: 'agt_system_helper_chat', mcpServerId: SERVER_ID }).run();
-    await resources.deleteMcpServer(request, 'personal', SERVER_ID);
-    expect(db!.select().from(mcpServers).where(eq(mcpServers.id, SERVER_ID)).all()).toHaveLength(0);
-    expect(db!.select().from(agentMcpServers).where(eq(agentMcpServers.mcpServerId, SERVER_ID)).all()).toHaveLength(0);
   });
 
   it('rejects a referenced server without force and reports every concrete location', async () => {
@@ -208,7 +196,7 @@ describe('WorkspaceResourcesService.deleteMcpServer', () => {
     expect(draft.currentRevisionId).not.toBe('wfr_base');
     const [revision] = db!.select().from(workflowEditRevisions).where(eq(workflowEditRevisions.id, draft.currentRevisionId!)).all();
     expect(revision.parentRevisionId).toBe('wfr_base');
-    expect(revision.source).toBe('migration');
+    expect(revision.source).toBe('system');
     expect(revision.snapshot).toEqual(draft.definition);
 
     const [team] = db!.select().from(coders).where(eq(coders.id, 'team_1')).all();

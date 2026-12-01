@@ -2,15 +2,15 @@ import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ProjectExecutorMcpServer } from './project-executor.types';
 
 type ChatRuntimeTool = { name: string; description: string; inputSchema: Record<string, unknown> };
-export type ChatRuntimeQuestion = { options?: string[]; action?: 'new_conversation' };
+export type ChatRuntimeQuestion = { options?: string[] };
 type AskChatRuntime = (question: string, details?: ChatRuntimeQuestion) => Promise<string>;
 type ChatRuntimeTools = {
   definitions: ChatRuntimeTool[];
-  execute: (name: string, input: Record<string, unknown>, ask: AskChatRuntime) => Promise<string>;
+  execute: (name: string, input: Record<string, unknown>, ask: AskChatRuntime) => Promise<string | CallToolResult>;
 };
 
 /** One turn, one bearer token, loopback only. Neither arguments nor the client select the conversation. */
@@ -35,7 +35,10 @@ export async function openChatRuntimeMcp(tools: ChatRuntimeTools, ask: AskChatRu
         return tools.execute(params.name, params.arguments ?? {}, ask);
       });
       queue = result.then(() => undefined, () => undefined);
-      try { return { content: [{ type: 'text', text: await result }] }; }
+      try {
+        const output = await result;
+        return typeof output === 'string' ? { content: [{ type: 'text', text: output }] } : output;
+      }
       catch (error) { return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Chat tool failed.' }] }; }
     });
     try {

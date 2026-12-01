@@ -1,22 +1,34 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HELP, parseArgs } from './cli/options.mjs';
+import { ApiClient, apiBaseUrl, readableError } from './cli/client.mjs';
+import { launchChat } from './cli/launch.mjs';
+import { terminalText } from './cli/terminal.mjs';
+import { formatSessions, listSessions, run } from './worklite-chat.mjs';
 
-const [command, ...args] = process.argv.slice(2);
-if (!command || command === '--help' || command === '-h') {
-  console.log('Usage: worklite <start|restart|chat>\n\n  start    Start the deployed version, or leave it running\n  restart  Restart the deployed version\n  chat     Open an interactive Chat session (--new for a new conversation)');
-} else if (command === 'chat') {
-  const chat = join(dirname(fileURLToPath(import.meta.url)), 'worklite-chat.mjs');
-  const result = spawnSync(process.execPath, [chat, ...args], { stdio: 'inherit' });
-  if (result.error) console.error(result.error.message);
-  process.exitCode = result.status ?? 1;
-} else if (!['start', 'restart'].includes(command) || args.length) {
-  console.error('Usage: worklite <start|restart|chat>');
-  process.exitCode = 1;
-} else {
-  const runner = join(dirname(fileURLToPath(import.meta.url)), 'upgrade-runner.mjs');
-  const result = spawnSync(process.execPath, [runner, command], { stdio: 'inherit' });
-  if (result.error) console.error(result.error.message);
-  process.exitCode = result.status ?? 1;
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) { console.log(HELP); return 0; }
+  if (options.command === 'chat') return launchChat(options, run);
+  if (options.command === 'start' || options.command === 'restart') {
+    const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'upgrade-runner.mjs'), options.command], { stdio: 'inherit' });
+    return new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1))); });
+  }
+  const client = new ApiClient(apiBaseUrl(options.apiUrl), { requestTimeout: options.timeout * 1000 });
+  if (options.command === 'status') {
+    await client.request('/health');
+    const status = { status: 'ok', apiUrl: client.baseUrl };
+    console.log(options.json ? JSON.stringify(status) : `WorkLite available\n${client.baseUrl}`);
+  } else if (options.command === 'sessions') {
+    const page = await listSessions(client, options);
+    console.log(options.json ? JSON.stringify(page) : formatSessions(page));
+    if (!options.json && page.nextCursor) console.log(`Next page: worklite sessions --cursor ${page.nextCursor}`);
+  }
+  return 0;
 }
+
+process.stdout.on('error', (error) => { if (error.code === 'EPIPE') process.exit(0); else throw error; });
+try { process.exitCode = await main(); }
+catch (error) { const failure = readableError(error); console.error(`Error: ${terminalText(failure.message)}`); process.exitCode = failure.exitCode; }

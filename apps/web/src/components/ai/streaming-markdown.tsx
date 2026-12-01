@@ -1,15 +1,8 @@
 import { Component, lazy, Suspense, type ReactNode } from 'react';
-import type { Components, UrlTransform } from 'streamdown';
+import type { StreamingMarkdownViewProps } from './streaming-markdown-view';
 import { cn } from '@/lib/utils';
 
-type StreamingMarkdownProps = {
-  content: string;
-  streaming?: boolean;
-  className?: string;
-  enabled?: boolean;
-  components?: Components;
-  urlTransform?: UrlTransform;
-};
+type StreamingMarkdownProps = StreamingMarkdownViewProps & { enabled?: boolean };
 
 const StreamingMarkdownView = lazy(() => import('./streaming-markdown-view'));
 
@@ -33,7 +26,7 @@ function StreamingMarkdown({
   className,
   enabled = true,
   components,
-  urlTransform,
+  createUrlTransform,
 }: StreamingMarkdownProps) {
   if (!enabled) {
     return <PlainTextMarkdown content={content} className={className} />;
@@ -43,7 +36,7 @@ function StreamingMarkdown({
   return (
     <MarkdownBoundary resetKey={content} fallback={plain}>
       <Suspense fallback={plain}>
-        <StreamingMarkdownView content={content} streaming={streaming} className={className} components={components} urlTransform={urlTransform} />
+        <StreamingMarkdownView content={content} streaming={streaming} className={className} components={components} createUrlTransform={createUrlTransform} />
       </Suspense>
     </MarkdownBoundary>
   );

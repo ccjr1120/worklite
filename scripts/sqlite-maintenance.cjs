@@ -3,7 +3,6 @@
 const { createRequire } = require('node:module');
 const { parentPort, workerData } = require('node:worker_threads');
 const { resolve } = require('node:path');
-const { deflateSync } = require('node:zlib');
 const Database = createRequire(resolve(__dirname, '../packages/db/package.json'))('better-sqlite3');
 const DAY = 86400000;
 const pause = () => new Promise((done) => setTimeout(done, 5));
@@ -42,12 +41,6 @@ function cursorState(db) {
 }
 function tableExists(db, name) {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
-}
-function pack(value) {
-  if (typeof value !== 'string' || value.length < 2048 || value.startsWith('worklite:z1:'))
-    return value;
-  const packed = 'worklite:z1:' + deflateSync(value).toString('base64');
-  return packed.length < value.length ? packed : value;
 }
 function pruneCommand(db, s, now) {
   if (!s.commandStreamRetentionMs) return { removed: 0, backlog: false };
@@ -132,17 +125,11 @@ function pruneEvents(db, s, now) {
     backlog = false;
   // Age events themselves: an active conversation must not retain every old turn forever.
   // Keep the last sequence as a reconnect watermark, plus the latest complete snapshot.
-  const eventKind = db
-    .prepare('PRAGMA table_info(agent_execution_events)')
-    .all()
-    .some((x) => x.name === 'kind')
-    ? 'kind'
-    : "json_extract(data,'$.kind')";
   const tables = [
     [
       'agent_execution_events',
       'execution_id',
-      `AND sequence <> (SELECT max(e.sequence) FROM agent_execution_events e WHERE e.execution_id=agent_execution_events.execution_id) AND NOT (${eventKind}='snapshot')`,
+      "AND sequence <> (SELECT max(e.sequence) FROM agent_execution_events e WHERE e.execution_id=agent_execution_events.execution_id) AND NOT (kind='snapshot')",
     ],
     [
       'workflow_run_events',
@@ -162,15 +149,6 @@ function pruneEvents(db, s, now) {
   ];
   for (const [table, , extra] of tables) {
     if (!tableExists(db, table)) continue;
-    // Before the migration, usage is still in the runtime events; never discard it.
-    if (
-      table === 'agent_runtime_events' &&
-      !db
-        .prepare('PRAGMA table_info(agent_runtime_runs)')
-        .all()
-        .some((x) => x.name === 'usage')
-    )
-      continue;
     const count = db
       .prepare(
         `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE created_at < ? ${extra} LIMIT ?)`,
@@ -181,21 +159,6 @@ function pruneEvents(db, s, now) {
   }
   return { removed, backlog };
 }
-function pruneActivityItems(db, s, now) {
-  if (!s.eventStreamRetentionMs || !tableExists(db, 'stored_json_items')) return 0;
-  return db
-    .prepare(
-      `DELETE FROM stored_json_items WHERE (owner_id,kind,position) IN (
-    SELECT i.owner_id,i.kind,i.position FROM stored_json_items i JOIN chat_codex_tasks p ON p.id=i.owner_id
-    WHERE i.kind='activity' AND p.status IN ('succeeded','failed','cancelled')
-      AND coalesce(json_extract(i.value,'$.createdAt'),strftime('%Y-%m-%dT%H:%M:%fZ',p.created_at/1000.0,'unixepoch')) < ?
-      AND coalesce(json_extract(i.value,'$.phase'),'') <> 'task.round_started'
-      AND coalesce(json_extract(i.value,'$.phase'),'') NOT LIKE 'steer.%'
-      AND i.position <> (SELECT max(position) FROM stored_json_items j WHERE j.owner_id=i.owner_id AND j.kind='activity') LIMIT ?
-  )`,
-    )
-    .run(new Date(now - s.eventStreamRetentionMs).toISOString(), s.rowsPerBatch).changes;
-}
 function pruneAge(db, table, column, window, batch, now) {
   if (!window || !tableExists(db, table)) return 0;
   return db
@@ -203,108 +166,6 @@ function pruneAge(db, table, column, window, batch, now) {
       `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column} < ? ORDER BY ${column} LIMIT ?)`,
     )
     .run(now - window, batch).changes;
-}
-// Lossless backfill is resumable and never touches a live execution/task. Legacy-safe
-// CLI passes skip it so a running older release can keep reading its database.
-function compactPayloads(db, batch) {
-  const state = cursorState(db);
-  let backlog = false,
-    changed = 0;
-  for (const [table, column, predicate] of [
-    ['agent_tool_calls', 'package_files', "status <> 'running'"],
-    ['agent_tool_calls', 'output', "status <> 'running'"],
-    ['chat_codex_tasks', 'snapshot', "status NOT IN ('running','waiting_for_input')"],
-    [
-      'agent_execution_events',
-      'data',
-      "EXISTS (SELECT 1 FROM agent_executions e WHERE e.id=agent_execution_events.execution_id AND e.status NOT IN ('running','waiting_for_input'))",
-    ],
-    ['agent_executions', 'capability_snapshot', "status NOT IN ('running','waiting_for_input')"],
-  ]) {
-    const key = table + column;
-    if (state[key] === false) continue;
-    const rows = db
-      .prepare(
-        `SELECT rowid, ${column} AS value FROM ${table} WHERE rowid > ? AND ${predicate} AND length(${column})>=2048 AND ${column} NOT LIKE 'worklite:z1:%' ${table === 'agent_execution_events' ? "AND CASE WHEN json_valid(data) THEN json_extract(data,'$.$workliteZ1') ELSE 'packed' END IS NULL" : ''} ORDER BY rowid LIMIT ?`,
-      )
-      .all(state[key] ?? 0, batch);
-    const put = db.prepare(`UPDATE ${table} SET ${column}=? WHERE rowid=? AND ${column}=?`);
-    for (const row of rows) {
-      let value = pack(row.value);
-      if (
-        table === 'agent_execution_events' &&
-        value !== row.value &&
-        value.startsWith('worklite:z1:')
-      )
-        value = JSON.stringify({
-          kind: JSON.parse(row.value).kind,
-          $workliteZ1: value.slice('worklite:z1:'.length),
-        });
-      if (value !== row.value) changed += put.run(value, row.rowid, row.value).changes;
-    }
-    state[key] = rows.length === batch ? rows.at(-1).rowid : false;
-    backlog ||= rows.length === batch;
-  }
-  // Normalize old inline arrays one owner at a time; guards prevent overwriting concurrent changes.
-  if (tableExists(db, 'stored_json_items'))
-    for (const [table, column, kind] of [
-      ['agent_executions', 'model_messages', 'model'],
-      ['agent_executions', 'display_messages', 'display'],
-      ['chat_codex_tasks', 'activities', 'activity'],
-    ]) {
-      const rows = db
-        .prepare(
-          `SELECT id, ${column} AS value FROM ${table} WHERE ${column} <> '[]' AND status NOT IN ('running','waiting_for_input','queued') LIMIT 5`,
-        )
-        .all();
-      const put = db.prepare(
-        'INSERT INTO stored_json_items(owner_id,kind,position,value) VALUES(?,?,?,?) ON CONFLICT(owner_id,kind,position) DO UPDATE SET value=excluded.value WHERE value<>excluded.value',
-      );
-      state.arrayProgress ??= new Map();
-      for (const row of rows) {
-        const key = kind + ':' + row.id;
-        let progress = state.arrayProgress.get(key);
-        if (!progress || progress.source !== row.value) progress = { source: row.value, offset: 0 };
-        const values = JSON.parse(row.value);
-        const encoded = [];
-        let bytes = 0,
-          offset = progress.offset;
-        while (offset < values.length && encoded.length < batch && bytes < 1024 * 1024) {
-          const value = JSON.stringify(values[offset]);
-          encoded.push({ position: offset++, value });
-          bytes += Buffer.byteLength(value);
-        }
-        const result = db.transaction(() => {
-          const current = db
-            .prepare(
-              `SELECT ${column} AS value FROM ${table} WHERE id=? AND status NOT IN ('running','waiting_for_input','queued')`,
-            )
-            .get(row.id);
-          if (!current || current.value !== row.value) return 'changed';
-          for (const item of encoded) put.run(row.id, kind, item.position, item.value);
-          if (offset === values.length) {
-            const trimmed = db
-              .prepare(
-                'DELETE FROM stored_json_items WHERE (owner_id,kind,position) IN (SELECT owner_id,kind,position FROM stored_json_items WHERE owner_id=? AND kind=? AND position>=? LIMIT ?)',
-              )
-              .run(row.id, kind, values.length, batch).changes;
-            if (trimmed >= batch) return 'trimming';
-            changed += db
-              .prepare(`UPDATE ${table} SET ${column}='[]' WHERE id=?`)
-              .run(row.id).changes;
-            return 'done';
-          }
-          return 'partial';
-        })();
-        if (result === 'done' || result === 'changed') state.arrayProgress.delete(key);
-        else {
-          state.arrayProgress.set(key, { source: row.value, offset });
-          backlog = true;
-        }
-      }
-      backlog ||= rows.length === 5;
-    }
-  return { changed, backlog };
 }
 async function pass(db, s = settings(), options = {}) {
   const now = options.now ?? Date.now();
@@ -317,7 +178,6 @@ async function pass(db, s = settings(), options = {}) {
     for (const [table, column] of [
       ['agent_tool_calls', 'command_execution_id'],
       ['coder_operations', 'command_id'],
-      ['chat_codex_operations', 'command_id'],
     ])
       if (tableExists(db, table))
         db.exec(`CREATE INDEX IF NOT EXISTS ${table}_command_retention_idx ON ${table}(${column})`);
@@ -347,10 +207,6 @@ async function pass(db, s = settings(), options = {}) {
     removed += events.removed;
     backlog ||= events.backlog;
     await pause();
-    const activities = pruneActivityItems(db, s, now);
-    removed += activities;
-    backlog ||= activities >= s.rowsPerBatch;
-    await pause();
     const logs = pruneAge(
       db,
       'api_request_logs',
@@ -361,32 +217,7 @@ async function pass(db, s = settings(), options = {}) {
     );
     removed += logs;
     backlog ||= logs >= s.rowsPerBatch;
-    if (!options.legacySafe) {
-      const compact = compactPayloads(db, Math.min(s.rowsPerBatch, 50));
-      changed += compact.changed;
-      backlog ||= compact.backlog;
-    }
   } else {
-    if (!options.legacySafe) {
-      const state = cursorState(db);
-      for (const column of ['request_body', 'response_body']) {
-        if (state[column] === false) continue;
-        const rows = db
-          .prepare(
-            `SELECT rowid,${column} AS value FROM gateway_request_logs WHERE rowid>? AND length(${column})>=2048 AND ${column} NOT LIKE 'worklite:z1:%' ORDER BY rowid LIMIT 50`,
-          )
-          .all(state[column] ?? 0);
-        const put = db.prepare(
-          `UPDATE gateway_request_logs SET ${column}=? WHERE rowid=? AND ${column}=?`,
-        );
-        for (const row of rows) {
-          const value = pack(row.value);
-          if (value !== row.value) changed += put.run(value, row.rowid, row.value).changes;
-        }
-        state[column] = rows.length === 50 ? rows.at(-1).rowid : false;
-        backlog ||= rows.length === 50;
-      }
-    }
     for (const [table, window] of [
       ['gateway_request_logs', s.gatewayLogRetentionMs],
       ['gateway_request_stats', s.gatewayStatsRetentionMs],
@@ -421,7 +252,7 @@ async function pass(db, s = settings(), options = {}) {
     checkpoint,
   };
 }
-module.exports = { settings, pass, pruneCommand, pruneEvents, pack };
+module.exports = { settings, pass, pruneCommand, pruneEvents };
 if (require.main === module && parentPort) {
   const db = new Database(workerData.path);
   let running = false;
@@ -443,7 +274,7 @@ if (require.main === module && parentPort) {
     path = args.find((x) => !x.startsWith('--'));
   if (!path) {
     console.error(
-      'Usage: node scripts/sqlite-maintenance.cjs <database> [--gateway] [--catch-up] [--legacy-safe]',
+      'Usage: node scripts/sqlite-maintenance.cjs <database> [--gateway] [--catch-up]',
     );
     process.exitCode = 1;
   } else
@@ -458,7 +289,6 @@ if (require.main === module && parentPort) {
         try {
           report = await pass(db, settings(), {
             kind: args.includes('--gateway') ? 'gateway' : 'main',
-            legacySafe: args.includes('--legacy-safe'),
             now,
           });
           retries = 0;

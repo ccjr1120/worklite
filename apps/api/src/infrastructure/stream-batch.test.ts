@@ -23,7 +23,7 @@ describe('stream coalescing', () => {
   });
   it('flushes on the delay and propagates persistence failures at the barrier', async () => {
     vi.useFakeTimers();
-    const write = vi.fn(async () => {
+    const write = vi.fn(async (_value: string) => {}).mockImplementationOnce(async () => {
       throw new Error('disk full');
     });
     const batch = new StreamBatch(
@@ -34,6 +34,8 @@ describe('stream coalescing', () => {
     batch.push('first');
     await vi.advanceTimersByTimeAsync(50);
     expect(write).toHaveBeenCalledOnce();
+    batch.push('second');
     await expect(batch.flush()).rejects.toThrow('disk full');
+    expect(write.mock.calls).toEqual([['first'], ['second']]);
   });
 });

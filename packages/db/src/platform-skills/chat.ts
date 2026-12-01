@@ -1,20 +1,19 @@
 import { toolInput, toolString, toolStrings } from './shared';
 import type { PlatformSkillModule } from './types';
-import { SEND_CHAT_MESSAGE_TOOL } from '@worklite/contracts';
+import { REPORT_BACKGROUND_TASK_TOOL } from '@worklite/contracts';
 
 export const chatSkill: PlatformSkillModule = {
   name: 'worklite-chat',
   description: 'Chat configuration, conversations and message delivery',
   ruleTopics: ["tooling","delivery","chat"],
   tools: [
-    ['scripts/inspect-chat.mjs', 'Read the protected Chat configuration: revision, runtime, Chat system prompt, conversation-completion host notification settings, Provider/model and Skill ids. Chat Skill ids are captured by value per turn; user MCP cannot be called directly by Chat. Its revision is the expectedConfigurationRevision for update_chat.', toolInput()],
-    ['scripts/update-chat.mjs', 'Save a new Chat configuration revision. Chat uses the native model loop. Skills and prompts apply from the next turn. Omitted fields keep their current value. turnNotificationsEnabled and turnNotificationSound control the macOS host notification posted when a conversation turn settles, and apply immediately rather than from the next turn. skillIds replaces the full Chat Skill id list: every id must exist in this workspace\'s Skill registry and be valid, or the call fails with no partial write; omit it to keep the current list. This tool still does not edit Chat-facing user MCP selection; Chat cannot call user MCP directly.', toolInput({
+    ['scripts/inspect-chat.mjs', 'Read the protected Chat configuration: revision, Chat system prompt, conversation-completion host notification settings, Provider/model and Skill ids. Chat Skill ids are captured by value per turn; user MCP cannot be called directly by Chat. Its revision is the expectedConfigurationRevision for update_chat.', toolInput()],
+    ['scripts/update-chat.mjs', 'Save a new Chat configuration revision. Skills and prompts apply from the next turn. Omitted fields keep their current value. turnNotificationsEnabled and turnNotificationSound control the macOS host notification posted when a conversation turn settles, and apply immediately rather than from the next turn. skillIds replaces the full Chat Skill id list: every id must exist in this workspace\'s Skill registry and be valid, or the call fails with no partial write; omit it to keep the current list. This tool still does not edit Chat-facing user MCP selection; Chat cannot call user MCP directly.', toolInput({
     expectedConfigurationRevision: { type: 'integer', minimum: 1, description: 'The revision returned by inspect_chat.' },
-    runtime: { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { type: 'string', enum: ['native'] } }, description: 'Chat only supports the native runtime.' },
     systemPrompt: toolString('The single Chat system prompt; replaces the current prompt.'),
     turnNotificationsEnabled: { type: 'boolean', description: 'Post a macOS system notification on the WorkLite host when a Chat conversation turn completes, fails or waits for user input. Enabled by default; it has no effect on a non-macOS host.' },
     turnNotificationSound: { type: 'string', description: 'System sound name for that notification (Glass, Ping, Hero, Submarine, Blow, Bottle, Frog, Funk, Morse, Pop, Purr, Sosumi, Tink); an empty string notifies silently.' },
-    providerId: { type: ['string', 'null'], description: 'Provider id from inspect_workspace, or null for the default.' },
+    providerId: { type: ['string', 'null'], description: 'Provider id from query_platform /gateway/providers, or null for the default.' },
     model: toolString('Model id offered by the selected Provider.'),
     skillIds: toolStrings('Full replacement list of Skill ids for Chat; every id must exist in this workspace and be valid. Omit to keep the current list.'),
   }, ['expectedConfigurationRevision'])],
@@ -40,7 +39,7 @@ export const chatSkill: PlatformSkillModule = {
   }, ['conversationId', 'message'])]
   ],
   runtimeTools: [
-    ['@runtime/send-chat-message', SEND_CHAT_MESSAGE_TOOL.name, SEND_CHAT_MESSAGE_TOOL.description, SEND_CHAT_MESSAGE_TOOL.inputSchema]
+    ['@runtime/report-background-task', REPORT_BACKGROUND_TASK_TOOL.name, REPORT_BACKGROUND_TASK_TOOL.description, REPORT_BACKGROUND_TASK_TOOL.inputSchema]
   ],
   files: [
     ['scripts/inspect-chat.mjs', `#!/usr/bin/env node
@@ -160,7 +159,7 @@ print({ worklite: { type: 'snapshot' }, data: { conversationId: id, delivered: q
     ['scripts/update-chat.mjs', `#!/usr/bin/env node
 import { call, exactKeys, input, print } from './lib.mjs';
 const body = input();
-exactKeys(body, ['runtime', 'expectedConfigurationRevision', 'systemPrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'providerId', 'model', 'skillIds']);
+exactKeys(body, ['expectedConfigurationRevision', 'systemPrompt', 'turnNotificationsEnabled', 'turnNotificationSound', 'providerId', 'model', 'skillIds']);
 if (!Number.isSafeInteger(body.expectedConfigurationRevision) || body.expectedConfigurationRevision < 1) throw new Error('expectedConfigurationRevision is required and must be an integer of at least 1; inspect the current Chat configuration revision before updating.');
 const data = await call('/agents/agt_system_helper_chat', { method: 'PATCH', body });
 print({ worklite: { type: 'snapshot' }, data });

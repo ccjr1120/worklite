@@ -15,11 +15,11 @@ export function upgradePhase(): string | undefined {
 }
 
 export function runtimeAdmissionClosed(): boolean {
-  return process.env.WORKLITE_PREFLIGHT === '1' || ['draining', 'frozen', 'switching', 'recovering'].includes(upgradePhase() ?? '');
+  return process.env.WORKLITE_PREFLIGHT === '1' || ['draining', 'frozen', 'switching'].includes(upgradePhase() ?? '');
 }
 
 export function runtimeWritesFrozen(): boolean {
-  return ['frozen', 'switching', 'recovering'].includes(upgradePhase() ?? '');
+  return ['frozen', 'switching'].includes(upgradePhase() ?? '');
 }
 
 export function assertRuntimeAdmission(): void {
