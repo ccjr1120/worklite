@@ -73,6 +73,33 @@ describe('background Agent dispatch from Chat', () => {
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
   });
 
+  it('toggles reporting for the exact owned task through Chat without interrupting its turn', async () => {
+    const { internal } = await setup();
+    vi.spyOn(service, 'schedule').mockImplementation(() => {});
+    vi.spyOn(service as unknown as { resumeAfterToolCalls: () => Promise<void> }, 'resumeAfterToolCalls').mockResolvedValue();
+    const workspaceId = 'workspace_personal';
+    const execute = (id: string) => internal.executeToolCall({}, 'personal', workspaceId, CHAT_AGENT_ID, 'chat', id);
+    await execute('dispatch');
+    const taskId = db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.dispatchReceipt!.executionId;
+    const binding = () => db.select().from(auditLogs).where(and(eq(auditLogs.resource, taskId), eq(auditLogs.action, 'chat_agent.dispatched'))).get()!;
+    const task = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, taskId)).get()!;
+    const running = task();
+    const toggle = async (id: string, enabled: boolean) => {
+      db.insert(agentToolCalls).values({ id, workspaceId, executionId: 'chat', agentId: CHAT_AGENT_ID, toolCallId: id,
+        toolName: 'builtin', mcpToolName: 'set_background_reporting', input: { taskId, enabled }, workingDirectory: '' }).run();
+      await execute(id);
+      return JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!.output);
+    };
+    expect(await toggle('off', false)).toEqual({ taskId, enabled: false, onCompletion: 'silent' });
+    expect(binding().metadata.onCompletion).toBe('silent');
+    expect(await toggle('on', true)).toEqual({ taskId, enabled: true, onCompletion: 'follow_up' });
+    expect(task()).toEqual(running);
+    db.insert(chatConversationSessions).values({ id: 'other', workspaceId }).run();
+    db.update(agentExecutions).set({ conversationId: 'other' }).where(eq(agentExecutions.id, taskId)).run();
+    expect(await toggle('wrong-owner', false)).toHaveProperty('failure');
+    expect(binding().metadata.onCompletion).toBe('follow_up');
+  });
+
   it('forwards child-control instructions to the original Agent without continuing or cancelling its execution', async () => {
     const { internal, collaboration } = await setup();
     db.insert(agentExecutions).values({ id: 'owning-execution', workspaceId: 'workspace_personal', agentId: 'lead', status: 'running' }).run();

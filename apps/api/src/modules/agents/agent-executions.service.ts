@@ -1,10 +1,10 @@
-import { ANSWER_BACKGROUND_QUESTION, ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS } from './chat-investigation.service';
+import { ANSWER_BACKGROUND_QUESTION, ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING } from './chat-investigation.service';
 import { backgroundChatQuestions, compactChatBackgroundProgress, readChatBackgroundProgress, readPreviousAgentProgress, findChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
 import type { ChatBackgroundTask, TransferChatCoderRequest } from '@worklite/contracts';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
-import { deliverChatTaskResult, queueChatTaskNotice } from './chat-task-notice';
+import { deliverChatTaskResult, queueChatTaskNotice, setBackgroundReporting } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
@@ -971,7 +971,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableMcpTools = mcpTools;
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
-      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL,
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL,
         ...providerRuntimeTools, ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
     const platformModules = chatPlatformToolModules([
@@ -1420,6 +1420,11 @@ export class AgentExecutionsService implements OnModuleInit {
           output = { scheduleId: input.scheduleId, enabled: false };
         } else throw new BadRequestException('List, update or stop an exact scheduleId.');
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === SET_BACKGROUND_REPORTING.name) {
+        if (platformInputIssues(call.input, SET_BACKGROUND_REPORTING.inputSchema).length) throw new BadRequestException('Expected a taskId and a boolean enabled flag.');
+        const { taskId, enabled } = call.input as { taskId: string; enabled: boolean };
+        const reporting = setBackgroundReporting(this.db, workspaceId, executionId, taskId, enabled);
+        result = { status: 'completed', output: JSON.stringify(reporting), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_BACKGROUND_PROGRESS.name) {
         if (platformInputIssues(call.input, READ_BACKGROUND_PROGRESS.inputSchema).length) throw new BadRequestException('Invalid background progress request.');
         const input = call.input as { conversationId?: string; taskId?: string; previousAgent?: string };
@@ -1625,9 +1630,8 @@ export class AgentExecutionsService implements OnModuleInit {
         return JSON.stringify({ ...receipt, agentId, executionId: targetExecutionId, message: '已告知对应 Agent，由它自行控制子实例；消息排队不代表控制已完成。' });
       }
       if (target.status === 'cancelled' && input.resumeCancelled !== true) throw new BadRequestException('This task was cancelled. Set resumeCancelled=true only when the user explicitly requests resuming it.');
-      const binding = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
       const root = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${agentId}`)).get();
-      const invocationId = typeof asRecord(binding?.metadata)?.invocationId === 'string' ? asRecord(binding!.metadata)!.invocationId as string : root?.id ?? targetExecutionId;
+      let invocationId = root?.id ?? targetExecutionId;
       const message = await this.withAttachmentPaths(workspaceId, conversationId, lastUser, dispatchText);
       const background = await this.continue(request, workspaceSlug, agentId, targetExecutionId, { message }, (tx) => {
         assertConversationActive(tx, workspaceId, conversationId);
@@ -1635,8 +1639,16 @@ export class AgentExecutionsService implements OnModuleInit {
         const owner = tx.select({ conversationId: agentExecutions.conversationId }).from(agentExecutions).where(eq(agentExecutions.id, targetExecutionId)).get();
         if (owner?.conversationId && owner.conversationId !== conversationId) throw new ConflictException('An execution belongs to its original conversation.');
         tx.update(agentExecutions).set({ conversationId }).where(eq(agentExecutions.id, targetExecutionId)).run();
+        const binding = tx.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
+        if (typeof binding?.metadata.invocationId === 'string') invocationId = binding.metadata.invocationId;
         bindCall(tx, targetExecutionId, invocationId);
-        const metadata = { ...(binding?.metadata.scheduleId ? { scheduleId: binding.metadata.scheduleId } : {}), conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId, onCompletion: input.onCompletion ?? binding?.metadata.onCompletion ?? onCompletion };
+        const metadata = {
+          conversationId, toolCallId: call.id, agentId, agentName: agent.name, invocationId,
+          onCompletion: input.onCompletion ?? binding?.metadata.onCompletion ?? onCompletion,
+          ...(binding?.metadata.scheduleId ? { scheduleId: binding.metadata.scheduleId } : {}),
+          ...(input.onCompletion === undefined && binding?.metadata.resumeOnCompletion
+            ? { resumeOnCompletion: binding.metadata.resumeOnCompletion } : {}),
+        };
         if (binding) tx.update(auditLogs).set({ metadata }).where(eq(auditLogs.id, binding.id)).run();
         else tx.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId, action: 'chat_agent.dispatched', resource: targetExecutionId, metadata }).run();
       });

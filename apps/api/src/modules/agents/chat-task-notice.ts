@@ -1,8 +1,9 @@
+import { NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type AgentExecutionStatus, type ChatBackgroundTask } from '@worklite/contracts';
-import { appendExecutionMessages, executionUpdates, type StoredAgentDisplayMessage, agentExecutionColumns, agentExecutions, agents, auditLogs, type Database } from '@worklite/db';
-import { openConversationReportWindow } from '../connections/chat-channel-routing';
+import { appendExecutionMessages, executionUpdates, type StoredAgentDisplayMessage, agentExecutionColumns, agentExecutions, agents, auditLogs, chatSubmissions, displayMessagesColumn, type Database } from '@worklite/db';
+import { closeTaskProgressWindows, openConversationReportWindow } from '../connections/chat-channel-routing';
 import { conversationState } from './chat-conversation-lifecycle';
 
 /**
@@ -71,6 +72,37 @@ export function deliverChatTaskResult(tx: Transaction, workspaceId: string, exec
     updatedAt: now,
   })).where(eq(agentExecutions.id, executionId)).run();
   openConversationReportWindow(tx, workspaceId, executionId, previous, id, undefined, 1);
+}
+
+export function setBackgroundReporting(db: Database, workspaceId: string, conversationId: string, taskId: string, enabled: boolean) {
+  return db.transaction((tx) => {
+    const binding = tx.select({ id: auditLogs.id, metadata: auditLogs.metadata }).from(agentExecutions)
+      .innerJoin(auditLogs, and(eq(auditLogs.resource, agentExecutions.id), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched')))
+      .where(and(eq(agentExecutions.id, taskId), eq(agentExecutions.workspaceId, workspaceId),
+        eq(agentExecutions.conversationId, conversationId), ne(agentExecutions.agentId, CHAT_AGENT_ID))).get();
+    if (!binding) throw new NotFoundException('Background task not found in this conversation.');
+
+    const { resumeOnCompletion, ...metadata } = binding.metadata;
+    const deliveryMode = metadata.onCompletion === 'silent' ? resumeOnCompletion : metadata.onCompletion;
+    const resumed = deliveryMode === 'deliver' ? 'deliver' : 'follow_up';
+    const onCompletion = enabled ? resumed : 'silent';
+    tx.update(auditLogs).set({ metadata: { ...metadata, onCompletion, ...(enabled ? {} : { resumeOnCompletion: resumed }) } })
+      .where(eq(auditLogs.id, binding.id)).run();
+    if (!enabled) {
+      const chat = tx.select({ queued: agentExecutions.queuedMessages }).from(agentExecutions).where(eq(agentExecutions.id, conversationId)).get()!;
+      const queuedMessages = chat.queued.filter((entry) => entry.taskNotice?.taskId !== taskId && entry.directResult?.taskId !== taskId);
+      if (queuedMessages.length !== chat.queued.length) tx.update(agentExecutions).set({ queuedMessages }).where(eq(agentExecutions.id, conversationId)).run();
+      closeTaskProgressWindows(tx, workspaceId, conversationId, taskId);
+      // A direct result may already be in Chat history while its channel delivery is still pending.
+      tx.update(chatSubmissions).set({ settled: true }).where(and(eq(chatSubmissions.workspaceId, workspaceId),
+        eq(chatSubmissions.executionId, conversationId), eq(chatSubmissions.settled, false),
+        sql`json_extract(${chatSubmissions.reference}, '$.agentMessageId') in (
+          select json_extract(message.value, '$.id') from ${agentExecutions}, json_each(${displayMessagesColumn}) as message
+          where ${agentExecutions.id} = ${conversationId} and json_extract(message.value, '$.agentMessage.backgroundTaskId') = ${taskId}
+        )`)).run();
+    }
+    return { taskId, enabled, onCompletion };
+  }, { behavior: 'immediate' });
 }
 
 /**

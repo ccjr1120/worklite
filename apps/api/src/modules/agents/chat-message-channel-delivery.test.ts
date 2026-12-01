@@ -4,6 +4,8 @@ import { createDb, initializeDatabase, agents, agentExecutions, agentExecutionCo
 import { eq } from 'drizzle-orm';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { ChatConversationsService } from './chat-conversations.service';
+import { queueChatTaskNotice, setBackgroundReporting } from './chat-task-notice';
+import { findChatBackgroundTask, readChatBackgroundProgress } from './chat-background-tasks';
 import { openConversationReportWindow } from '../connections/chat-channel-routing';
 import { WechatService } from '../connections/wechat/wechat.service';
 
@@ -72,6 +74,48 @@ describe('structured delivery windows', () => {
     expect(first.execution!.messages.map((message) => message.content)).toEqual(['微信问题', '微信回复\n![图片](/api/chat/attachments/image/content)']);
     expect(db.select().from(externalChats).all()).toHaveLength(1);
     expect(db.select().from(chatSubmissions).all()).toEqual([]);
+  });
+
+  it('withdraws only the muted task’s pending deliveries and restores its previous mode for future reports', async () => {
+    db.insert(agents).values({ id: 'agent', workspaceId, name: 'Coder', responsibility: '', model: '' }).run();
+    const channel = new ChatMessageChannelService(db);
+    const progress = (taskId: string, title: string) => channel.send({ workspaceId, executionId: taskId }, {
+      format: 'progress', payload: { items: [{ id: 'step', kind: 'task', title, status: 'running' }] },
+    });
+    for (const taskId of ['worker', 'other']) {
+      db.insert(agentExecutions).values({ id: taskId, workspaceId, agentId: 'agent', conversationId: executionId }).run();
+      db.insert(auditLogs).values({ id: 'bind-' + taskId, workspaceId, action: 'chat_agent.dispatched', resource: taskId, metadata: { onCompletion: 'deliver' } }).run();
+      await progress(taskId, 'Before');
+    }
+    const openWindows = () => db.select().from(chatSubmissions).where(eq(chatSubmissions.settled, false)).all();
+    expect(openWindows()).toHaveLength(2);
+    // The first completion is already in Chat but has not yet gone out over WeChat.
+    db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, executionId)).run();
+    const notice = (status: 'running' | 'completed') => {
+      db.update(agentExecutions).set({ status }).where(eq(agentExecutions.id, 'worker')).run();
+      return queueChatTaskNotice(db, workspaceId, findChatBackgroundTask(db, workspaceId, 'worker')!);
+    };
+    notice('completed');
+    expect(openWindows()).toHaveLength(3);
+    notice('running');
+    const queued = ['worker', 'other'].map((taskId) => ({ id: taskId, message: taskId, taskNotice: { taskId }, mode: 'follow_up' as const, createdAt: new Date().toISOString() }));
+    db.update(agentExecutions).set({ queuedMessages: queued }).where(eq(agentExecutions.id, executionId)).run();
+    const toggle = (enabled: boolean) => setBackgroundReporting(db, workspaceId, executionId, 'worker', enabled);
+    toggle(false);
+    toggle(false);
+    expect((await get()).queuedMessages).toEqual([queued[1]]);
+    expect(openWindows().map((row) => row.reference)).toEqual([expect.objectContaining({ taskProgress: expect.objectContaining({ taskId: 'other' }) })]);
+    await progress('worker', 'While muted');
+    expect(readChatBackgroundProgress(db, workspaceId, executionId, 'worker').items[0]?.items[0]?.title).toBe('While muted');
+    expect(notice('completed')).toBeUndefined();
+    expect(toggle(true).onCompletion).toBe('deliver');
+    expect(notice('completed')).toBeUndefined();
+    expect(openWindows()).toHaveLength(1);
+    notice('running');
+    await progress('worker', 'After');
+    expect(openWindows()).toHaveLength(2);
+    expect(notice('completed')).toEqual({ chatStatus: 'completed' });
+    expect((await get()).queuedMessages?.at(-1)).toMatchObject({ directResult: { taskId: 'worker' } });
   });
 
   it('retains silent progress, results and questions without creating a channel delivery', async () => {

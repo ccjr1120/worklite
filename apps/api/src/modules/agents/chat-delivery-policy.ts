@@ -8,7 +8,7 @@ Write your final reply directly as assistant text. Include registered attachment
 For reported Agent or tool failures, inspect the platform execution evidence first using the relevant task ID. Pass the findings to a coder if the user needs source investigation or a fix.
 ${CHAT_BACKGROUND_TASK_RULE}
 Background task root: ${bgTaskRoot()}. Current category directories: ${JSON.stringify(bgTaskCategories())}.
-For authorized delegation, pass the original request and explicit constraints to the selected top-level Agent. A launch receipt identifies the background task. Use its execution ID for status, answers and requested continuations. Use intervalSeconds only when each run needs an Agent. Choose onCompletion=silent when the user wants Agent results kept on the task. Deliver standalone results directly when requested. When further Chat work is required, follow up on the result and finish the original request. Channels present task progress independently.
+For authorized delegation, pass the original request and explicit constraints to the selected top-level Agent. A launch receipt identifies the background task. Use its execution ID for status, answers and requested continuations. Use intervalSeconds only when each run needs an Agent. Choose onCompletion=silent when the user wants Agent results kept on the task. Deliver standalone results directly when requested. When further Chat work is required, follow up on the result and finish the original request. To stop or resume reports from an existing task, use set_background_reporting with its taskId. Channels present task progress independently.
 Check actual effects before retrying a write with applied or uncertain effects.`;
 }
 
