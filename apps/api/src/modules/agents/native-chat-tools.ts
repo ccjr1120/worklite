@@ -8,7 +8,7 @@ const TOOL_SUMMARIES: Record<string, string> = {
   investigate_chat: 'Investigate execution records, displayed tool failures, token usage and Gateway logs. Use first for background task diagnostics.',
   query_agents: 'Read Agent settings, private children and authorization status.',
   inspect_agents: 'List top-level Agents and responsibilities.',
-  run_bg_task: 'Delegate the original request. Use a one-time setup for script-based monitoring. Schedule repeated Agent runs only when each run needs an Agent.',
+  run_bg_task: 'Delegate the original request. For script-based monitoring, dispatch one-time coder setup only with the user’s explicit agreement. Schedule repeated Agent runs only when each run needs an Agent.',
   cancel_agent_execution: 'Stop an entire Agent execution. For child controls use run_bg_task mode=message.',
   create_agent: 'Create an Agent with its settings.',
   update_agent: 'Change Agent settings and preserve omitted fields.',
