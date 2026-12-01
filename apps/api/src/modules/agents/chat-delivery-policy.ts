@@ -11,6 +11,7 @@ For authorized delegation, pass the original request and explicit constraints to
 Check actual effects before retrying a write with applied or uncertain effects.`;
 
 const CHAT_DELIVERY_POLICY = `Background task reporting policy:
+When authoring a script for a WorkLite background task, write a single-run entry point, test it once and hand back the path and invocation. Leave activation, recurring schedules and Chat notification settings to WorkLite. A cadence in the delegated prompt is context for the caller. Even if the work order asks you to verify a timed run, limit this script-authoring task to one invocation and return control to Chat. Never install host timers or launch a persistent loop for this authoring task. Pass this same scope to any child doing the work.
 Use report_background_task to save information on your task. Chat can read it through read_background_progress.
 Expression is yours; execution status and dispatch notices belong to the platform. Never claim a state transition by prose.
 Default timing: progress for meaningful progress or a direction change; question when a decision is required; result for final delivery; note for clarification; artifact for files/images.

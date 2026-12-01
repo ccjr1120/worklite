@@ -152,6 +152,8 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).toContain('ask only for its purpose');
     expect(request.systemPrompt).toContain("wait for the user's answer before dispatching");
     expect(request.systemPrompt).toContain('without a recurring Agent schedule');
+    expect(request.systemPrompt).toContain('leave scheduling to WorkLite');
+    expect(request.systemPrompt).toContain('ready but unscheduled');
     expect(request.systemPrompt).toContain('a silently updated status.json');
     expect(request.systemPrompt).not.toContain('search_memories');
     expect(request.systemPrompt).not.toContain('run_bg_task');
