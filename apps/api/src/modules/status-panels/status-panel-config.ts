@@ -1,4 +1,7 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { githubActionsQuerySchema } from './providers/github-actions';
 import { homedir } from 'node:os';
 import { extname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -48,6 +51,46 @@ const panelSchema = z.object({
   rules: z.array(ruleSchema).max(20).default([]),
   items: z.array(z.object({ id: identifier, title: z.string().min(1).max(120), source: z.unknown() }).strict()).min(1).max(50),
 }).strict();
+
+const chatPanel = panelSchema.pick({ id: true, title: true }).extend({
+  useLocalGh: z.boolean().optional().describe('Use the local GitHub CLI login for a private repository when the server GitHub token is unset.'),
+  items: z.array(panelSchema.shape.items.element.extend({ source: githubActionsQuerySchema })).min(1).max(50),
+});
+export const chatStatusPanelInput = z.toJSONSchema(chatPanel, { target: 'draft-7' });
+
+export function saveChatStatusPanel(raw: unknown, intervalSeconds: unknown, directory: string, providers: ReadonlyMap<string, StatusProvider>) {
+  const { useLocalGh, items, ...identity } = chatPanel.parse(raw);
+  const text = JSON.stringify({
+    ...identity, refreshSeconds: intervalSeconds, provider: 'github-actions', auth: { tokenEnv: 'WORKLITE_STATUS_GITHUB_TOKEN' },
+    items: items.map(item => ({ ...item, source: { ...item.source, ...(useLocalGh && { useLocalGh: true }) } })),
+    columns: [
+      { field: 'workflow', label: 'Workflow' }, { field: 'status', label: 'Status', display: 'badge' },
+      { field: 'sha', label: 'Commit', display: 'shortSha', link: 'commit' },
+    ],
+  }, null, 2);
+  const config = parseStatusPanel(text, providers, '');
+  const existing = () => loadStatusPanels(directory, providers).panels.find(panel => panel.id === config.id);
+  const match = (panel: StatusPanelConfig | undefined) => {
+    if (!panel || !isDeepStrictEqual({ ...panel, fingerprint: '' }, config)) {
+      throw new Error(`Status panel "${config.id}" already exists with a different configuration.`);
+    }
+  };
+  const prior = existing();
+  if (prior) match(prior);
+  else {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const staged = join(directory, randomUUID() + '.tmp');
+    try {
+      writeFileSync(staged, text, { flag: 'wx', mode: 0o600 });
+      try { linkSync(staged, join(directory, config.id + '.json')); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        match(existing());
+      }
+    } finally { rmSync(staged, { force: true }); }
+  }
+  return { kind: 'status', status: 'scheduled', panelId: config.id, intervalSeconds: config.refreshSeconds, snapshotPath: '/api/status-panels/' + config.id };
+}
 
 export type StatusRule = z.infer<typeof ruleSchema>;
 

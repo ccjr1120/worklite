@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { StatusItemStatus } from '@worklite/contracts';
 import type { StatusProvider } from '../status-provider';
@@ -7,15 +9,21 @@ const WORKFLOW = /^(?:[A-Za-z0-9_.-]+\.ya?ml|\d{1,20})$/;
 // eslint-disable-next-line no-control-regex -- Reject control characters in branch names.
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
-const sourceSchema = z.object({
+export const githubActionsQuerySchema = z.object({
   repo: z.string().regex(REPO, 'repo must look like owner/repo').refine((value) => !value.split('/').some((part) => part === '.' || part === '..'), 'repo must look like owner/repo'),
-  workflow: z.string().regex(WORKFLOW, 'workflow must be a workflow file name such as deploy.yml, or a numeric id'),
-  branch: z.string().min(1).max(255).refine((value) => !CONTROL.test(value), 'branch contains control characters'),
+  workflow: z.string().regex(WORKFLOW, 'workflow must be a workflow file name such as deploy.yml, or a numeric id').optional(),
+  branch: z.string().min(1).max(255).refine((value) => !CONTROL.test(value), 'branch contains control characters').optional(),
+  event: z.enum(['push', 'pull_request', 'workflow_dispatch', 'schedule']).optional(),
+  status: z.enum(['success', 'failure', 'in_progress', 'queued', 'completed']).optional(),
 }).strict();
+const sourceSchema = githubActionsQuerySchema.extend({ useLocalGh: z.boolean().optional() });
+const exec = promisify(execFile);
 type GithubActionsSource = z.infer<typeof sourceSchema>;
 
 const runSchema = z.object({
   id: z.number().int().positive(),
+  name: z.string().nullish(),
+  head_branch: z.string().nullish(),
   run_number: z.number().optional(),
   event: z.string().optional(),
   status: z.string().nullable(),
@@ -42,7 +50,10 @@ const MAX_BODY = 1_000_000;
 
 export function githubRunsUrl(source: GithubActionsSource): string {
   const [owner, repo] = source.repo.split('/') as [string, string];
-  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(source.workflow)}/runs?branch=${encodeURIComponent(source.branch)}&per_page=1&exclude_pull_requests=true`;
+  const path = source.workflow ? `workflows/${encodeURIComponent(source.workflow)}/runs` : 'runs';
+  const filters = Object.entries({ branch: source.branch, event: source.event, status: source.status })
+    .flatMap(([key, value]) => value ? [key + '=' + encodeURIComponent(value)] : []);
+  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/${path}?${[...filters, 'per_page=1', 'exclude_pull_requests=true'].join('&')}`;
 }
 
 export function mapGithubStatus(status: string | null, conclusion: string | null | undefined, overrides: Readonly<Record<string, StatusItemStatus>>): StatusItemStatus {
@@ -87,10 +98,23 @@ export const githubActionsProvider: StatusProvider = {
     const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'worklite-status-panels' };
     if (context.token) headers.Authorization = `Bearer ${context.token}`;
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(TIMEOUT_MS)]);
-    // `redirect: 'error'` keeps the Authorization header from following a redirect to another host.
-    const response = await context.fetch(githubRunsUrl(source), { method: 'GET', headers, redirect: 'error', signal });
-    if (!response.ok) throw new Error(`GitHub responded with HTTP ${response.status}`);
-    const text = await readBounded(response);
+    const url = githubRunsUrl(source);
+    let text: string;
+    if (source.useLocalGh && !context.token) {
+      // gh reads its own credential store. Only a validated Actions GET path is passed to the CLI.
+      try {
+        const { stdout } = await exec('gh', ['api', '--hostname', 'github.com', '--method', 'GET', url.slice('https://api.github.com/'.length)], {
+          signal, timeout: TIMEOUT_MS, maxBuffer: MAX_BODY, env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+        });
+        text = stdout;
+      } catch {
+        throw new Error('GitHub CLI could not read workflow runs. Check gh installation, login and repository access.');
+      }
+    } else {
+      const response = await context.fetch(url, { method: 'GET', headers, redirect: 'error', signal });
+      if (!response.ok) throw new Error(`GitHub responded with HTTP ${response.status}`);
+      text = await readBounded(response);
+    }
     let json: unknown;
     try { json = JSON.parse(text); } catch { throw new Error('GitHub returned an unexpected response'); }
     const body = responseSchema.safeParse(json);
@@ -113,7 +137,7 @@ export const githubActionsProvider: StatusProvider = {
       },
       fields: {
         commitMessage: message, sha, runNumber: run.run_number ?? null, event: run.event ?? null,
-        rawStatus: run.status, conclusion: run.conclusion ?? null, repo: source.repo, workflow: source.workflow, branch: source.branch,
+        rawStatus: run.status, conclusion: run.conclusion ?? null, repo: source.repo, workflow: run.name ?? source.workflow ?? null, branch: run.head_branch ?? source.branch ?? null,
       },
       links,
     };

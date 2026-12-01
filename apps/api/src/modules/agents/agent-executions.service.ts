@@ -25,6 +25,7 @@ import { nativeToolPolicy } from './native-tool-policy';
 import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { agentInvocationDisplays } from './agent-invocation-display';
 import { prepareBgTaskDirectory } from './bg-task-directory';
+import { StatusPanelsService } from '../status-panels/status-panels.service';
 import { resolveBgTaskKind, runNonAgentBgTask } from './bg-task-kinds';
 import { nextCronRun, normalizeScheduleRule, type CronRule } from './schedule-rule';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
@@ -199,6 +200,7 @@ export class AgentExecutionsService implements OnModuleInit {
     private readonly messageChannel?: ChatMessageChannelService,
     private readonly investigation?: ChatInvestigationService,
     private readonly localClaudeProxy?: LocalClaudeProxyService,
+    private readonly statusPanels?: StatusPanelsService,
   ) {}
 
   private fallbackMessageChannel?: ChatMessageChannelService;
@@ -1185,7 +1187,11 @@ export class AgentExecutionsService implements OnModuleInit {
           }));
           let failure: PlatformFailure | null = rejection ? platformFailure('admission', priorToolCalls.length + index >= maxToolCalls ? 'TOOL_BUDGET_EXHAUSTED' : 'TOOL_NOT_ADMITTED', 'not_started', { evidence: { reason: rejection } }) : null;
           if (!rejection && agent.id === CHAT_AGENT_ID && builtinDefinition && requestedCall.toolName !== 'skill_script') {
-            const fields = platformInputIssues(modelCall.input, builtinDefinition.inputSchema);
+            const taskKind = asRecord(modelCall.input)?.kind ?? 'agent';
+            const schema = builtinDefinition.name === 'run_bg_task' && taskKind === 'agent'
+              ? { ...builtinDefinition.inputSchema, required: ['agentId', 'task', 'mode'] }
+              : builtinDefinition.inputSchema;
+            const fields = platformInputIssues(modelCall.input, schema);
             if (fields.length) {
               failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', { fields });
               rejection = JSON.stringify(failure);
@@ -1571,7 +1577,9 @@ export class AgentExecutionsService implements OnModuleInit {
     assertConversationActive(this.db, workspaceId, conversationId);
     const input = asRecord(call.input);
     const kind = resolveBgTaskKind(input ?? undefined);
-    if (kind !== 'agent') return runNonAgentBgTask(kind, input!);
+    if (kind !== 'agent') return runNonAgentBgTask(kind, input!, this.statusPanels);
+    if (input?.panel !== undefined) throw new BadRequestException('Use kind=status to schedule a status panel.');
+    if (input?.task === undefined) throw new BadRequestException('Agent delegation requires a task.');
     if (input?.mode !== 'new' && input?.mode !== 'continue' && input?.mode !== 'message') throw new BadRequestException('Choose mode=new for independent work, mode=continue for the same task, or mode=message to ask the owning Agent to control its children. Read saved records for status/explanation; cancel_agent_execution stops the entire task.');
     if (input.mode === 'continue' && (typeof input.continuationReason !== 'string' || !input.continuationReason.trim())) throw new BadRequestException('continuationReason must explain which existing task is being continued and what changed.');
     if (input.mode === 'new' && input.executionId !== undefined) throw new BadRequestException('New tasks cannot carry executionId. Pass only necessary background or result references.');

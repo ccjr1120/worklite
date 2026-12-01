@@ -8,6 +8,7 @@ import type { ConfigService } from '@nestjs/config';
 import { ChatAttachmentsService } from './chat-attachments.service';
 import { parseAttachmentBlock } from './chat-attachment-paths';
 
+import { StatusPanelsService } from '../status-panels/status-panels.service';
 import { CHAT_AGENT_ID, type AgentExecutionStatus } from '@worklite/contracts';
 import type { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentExecutionsService } from './agent-executions.service';
@@ -639,6 +640,39 @@ describe('run_bg_task kinds and calendar schedules', () => {
     expect(task).toMatchObject({ running: false, activeExecutionId: null, lastStatus: 'completed' });
     expect(task.nextRunAt!.toISOString()).toMatch(/T09:00:00\.000Z$/);
     expect(task.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('schedules a native status panel through Chat, refreshes it and safely replays the request', async () => {
+    const { internal, collaboration } = await setup();
+    const directory = mkdtempSync(join(tmpdir(), 'chat-native-status-'));
+    const panels = new StatusPanelsService({ notify: vi.fn() } as never);
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ workflow_runs: [{
+      id: 42, status: 'completed', conclusion: 'success', name: 'Ship', head_branch: 'daily', head_sha: 'abcdef1',
+    }] })));
+    let time = 10_000;
+    Object.assign(panels.options, { directory, fetch, now: () => time });
+    Object.assign(service, { statusPanels: panels });
+    const panel = { id: 'rex-hub', title: 'Rex Hub', items: [{ id: 'latest', title: 'Latest run', source: { repo: 'acme/rex-hub' } }] };
+    const input = { kind: 'status', mode: 'new', intervalSeconds: 60, panel };
+    try {
+      db.update(agentToolCalls).set({ input }).where(eq(agentToolCalls.id, 'dispatch')).run();
+      await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
+      const receipt = JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output);
+      expect(receipt).toMatchObject({ kind: 'status', status: 'scheduled', panelId: 'rex-hub', intervalSeconds: 60 });
+      await vi.waitFor(() => expect(panels.get('rex-hub')?.items[0]?.fields).toMatchObject({ sha: 'abcdef1', branch: 'daily', workflow: 'Ship' }));
+      expect(await panels.scheduleFromChat(panel, 60)).toEqual(receipt);
+      await expect(panels.scheduleFromChat(panel, 120)).rejects.toThrow(/different configuration/);
+      await expect(panels.scheduleFromChat({ ...panel, id: '../bad' }, 60)).rejects.toThrow();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      time += 60_000;
+      await panels.tick();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(collaboration.run).not.toHaveBeenCalled();
+      expect(db.select().from(scheduledAgentTasks).all()).toEqual([]);
+    } finally {
+      panels.onModuleDestroy();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('runs a non-Agent kind without delegating', async () => {

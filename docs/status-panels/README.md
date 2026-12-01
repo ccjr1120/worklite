@@ -2,6 +2,14 @@
 
 Status Panel 是只读的状态监控，由 WorkLite 的定时调度器驱动。每个文件定义一个后台任务（`kind: status`），按间隔取数，再由 `GET /api/status-panels` 与 `GET /api/status-panels/:id` 返回快照和刷新状态。前端数据入口为 `api.statusPanels()` 和 `api.statusPanel(id)`。
 
+Chat 可用 `run_bg_task` 创建面板。以下输入每 60 秒读取指定仓库最近一次工作流运行。回执包含面板 ID、间隔和快照路径。重复提交相同配置会复用面板，同 ID 的不同配置会返回冲突。
+
+```json
+{"kind":"status","mode":"new","intervalSeconds":60,"panel":{"id":"repo-actions","title":"GitHub Actions","items":[{"id":"latest","title":"最近运行","source":{"repo":"owner/repo"}}]}}
+```
+
+私有仓库可在 `panel` 里设 `useLocalGh: true`。后端优先使用 `WORKLITE_STATUS_GITHUB_TOKEN`，未配置时通过本机已登录的 GitHub CLI 读取。删除对应配置文件后，调度器会在下一次检查时移除该面板。
+
 ## 配置目录与加载
 
 - 目录：`~/.worklite/status-panels`，可用 `WORKLITE_STATUS_PANELS_DIR` 覆盖（后端进程环境）。
@@ -32,7 +40,7 @@ Status Panel 是只读的状态监控，由 WorkLite 的定时调度器驱动。
 
 ## github-actions
 
-把每个条目的 `repo`、`workflow`、`branch` 改为真实仓库、工作流文件名、部署分支。Provider 读取该工作流在该分支的最新一次运行。[GitHub Actions Workflow Runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+把每个条目的 `repo`、`workflow`、`branch` 改为真实仓库、工作流文件名、部署分支。省略 workflow 可读取整个仓库，省略 branch 可读取所有分支。可填写 event 和 status 筛选运行，例如用 push、success 查询指定发布流水线最近一次成功推送。[GitHub Actions Workflow Runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
 
 - 私有仓库使用细粒度令牌，范围限定到被监控的仓库，权限为 Actions: read。将令牌放进 WorkLite API 进程环境，示例读取 `WORKLITE_STATUS_GITHUB_TOKEN`。公开仓库可省略 `auth`。请求带 10 秒超时，不跟随重定向，响应限 1 MB。
 - 状态：`queued/waiting/pending/requested` → `queued`；`in_progress` → `running`；`success` → `success`；`failure/timed_out/startup_failure` → `failed`；`cancelled/skipped/neutral/stale/action_required` 默认 `unknown`，可用 `statusMap` 覆盖（键是 GitHub 的 `status` 或 `conclusion`）。没有运行记录时为 `unknown`。

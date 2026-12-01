@@ -1,23 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 
-/**
- * run_bg_task kinds. `agent` (the default) delegates work to an Agent and is handled by
- * AgentExecutionsService. Every other kind registers a handler here that runs without an Agent.
- * To add a kind: register a handler, add its name to the tool schema enum, and document its input.
- * File-backed handlers must use prepareBgTaskDirectory with the chosen category and task name.
- */
-type BgTaskKindHandler = {
-  /** Runs the task and returns the JSON-serializable tool result. */
-  run(input: Record<string, unknown>): Record<string, unknown>;
-};
+import type { StatusPanelsService } from '../status-panels/status-panels.service';
 
-const BG_TASK_KINDS = ['agent', 'noop'] as const;
+const BG_TASK_KINDS = ['agent', 'status', 'noop'] as const;
 type BgTaskKind = (typeof BG_TASK_KINDS)[number];
-
-const handlers: Record<Exclude<BgTaskKind, 'agent'>, BgTaskKindHandler> = {
-  // Completes immediately without side effects; useful to verify dispatch wiring.
-  noop: { run: (input) => ({ kind: 'noop', status: 'completed', background: false, ...(typeof input.task === 'string' ? { task: input.task } : {}) }) },
-};
 
 export function resolveBgTaskKind(input: Record<string, unknown> | undefined): BgTaskKind {
   const kind = input?.kind ?? 'agent';
@@ -25,8 +11,14 @@ export function resolveBgTaskKind(input: Record<string, unknown> | undefined): B
   return kind as BgTaskKind;
 }
 
-/** Runs a non-Agent kind. Non-Agent kinds are one-time and cannot be scheduled. */
-export function runNonAgentBgTask(kind: Exclude<BgTaskKind, 'agent'>, input: Record<string, unknown>): string {
-  if (['intervalSeconds', 'cron', 'dailyAt', 'weekdays', 'timezone'].some((key) => input[key] !== undefined)) throw new BadRequestException(`kind=${kind} cannot be scheduled.`);
-  return JSON.stringify(handlers[kind].run(input));
+export async function runNonAgentBgTask(kind: Exclude<BgTaskKind, 'agent'>, input: Record<string, unknown>, panels?: StatusPanelsService): Promise<string> {
+  if (kind === 'status') {
+    if (input.mode !== 'new' || Object.keys(input).some(key => !['kind', 'mode', 'panel', 'intervalSeconds'].includes(key))) {
+      throw new BadRequestException('Use kind=status with mode=new, panel and optional intervalSeconds (30–86400).');
+    }
+    if (!panels) throw new Error('Status panel scheduler is unavailable.');
+    return JSON.stringify(await panels.scheduleFromChat(input.panel, input.intervalSeconds));
+  }
+  if (['intervalSeconds', 'cron', 'dailyAt', 'weekdays', 'timezone'].some(key => input[key] !== undefined)) throw new BadRequestException(`kind=${kind} cannot be scheduled.`);
+  return JSON.stringify({ kind, status: 'completed', background: false, ...(typeof input.task === 'string' ? { task: input.task } : {}) });
 }

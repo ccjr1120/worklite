@@ -1171,7 +1171,8 @@ describe('native Chat tools', () => {
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     const selected = gateway.generateAgentStep.mock.calls[1][0];
     expect(names(selected)).toEqual(['run_bg_task', 'load_tool']);
-    expect(selected.builtinTools[0].inputSchema.required).toEqual(['agentId', 'task', 'mode']);
+    expect(selected.builtinTools[0].inputSchema.required).toEqual(['mode']);
+    expect(selected.builtinTools[0].inputSchema.properties.kind.enum).toContain('status');
     const history = db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages;
     expect(JSON.stringify(history)).toContain('load_tool');
   });

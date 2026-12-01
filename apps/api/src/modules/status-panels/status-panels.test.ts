@@ -104,6 +104,12 @@ describe('github-actions provider', () => {
     expect(result.links.run).toBe('https://github.com/acme/web/actions/runs/9');
   });
 
+  it('reads repository-wide runs or a successful deployment push on the selected branch', () => {
+    expect(githubRunsUrl({ repo: 'acme/web' })).toBe('https://api.github.com/repos/acme/web/actions/runs?per_page=1&exclude_pull_requests=true');
+    expect(githubRunsUrl({ repo: 'acme/web', workflow: 'ship.yml', branch: 'daily', event: 'push', status: 'success' }))
+      .toContain('/actions/workflows/ship.yml/runs?branch=daily&event=push&status=success&per_page=1');
+  });
+
   it('maps statuses with overridable defaults and reports empty or failing responses', async () => {
     expect(mapGithubStatus('completed', 'cancelled', {})).toBe('unknown');
     expect(mapGithubStatus('completed', 'cancelled', { cancelled: 'failed' })).toBe('failed');

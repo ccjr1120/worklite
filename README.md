@@ -145,7 +145,7 @@ Chat 派发 `run_bg_task` 时通过 `onCompletion` 决定上报方式。`deliver
 
 在 `mode=new` 时填写 `intervalSeconds` 即可立即运行第一轮，各轮结束后按指定间隔创建新的 bg task。需要按具体时刻触发时改用 calendar 规则：`cron`（5 段表达式，按 `timezone` 时区求值）或 `dailyAt`（`"09:00"`，可配 `weekdays`），首轮在这些规则的下一匹配时刻开始，而不是立即开始。intervalSeconds 与 calendar 规则互斥，calendar 派发只返回 `scheduleId` 和 `nextRunAt`，尚未生成执行。夏令时跳过的墙上时间当天不触发，重复的墙上时间只触发一次。每轮使用同一上报方式，调度器每 10 秒检查一次。Chat 可用 `manage_agent_schedule` 列出本对话的定时任务、用 `update` 改写其定时规则（`intervalSeconds` 或 calendar 规则），或 `stop` 停止后续轮次。
 
-`run_bg_task` 用 `kind` 区分任务类型，默认 `agent`（委派给 Agent）。非 Agent 类型在 `bg-task-kinds.ts` 中注册处理器，不能定时；目前提供 `noop` 占位类型，用于验证派发链路。看板可请求 `GET /api/chat/conversations/:id/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/conversations/:id/background-tasks/progress?taskId=…` 读取结果。
+`run_bg_task` 用 `kind` 区分任务类型，默认 `agent`（委派给 Agent）。`kind=status` 用原生状态面板定时刷新 GitHub Actions，通过回执的 `snapshotPath` 读取快照。测试类型 `noop` 仅执行一次。看板可请求 `GET /api/chat/conversations/:id/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/conversations/:id/background-tasks/progress?taskId=…` 读取结果。
 
 微信发送 Chat 自己的文本和原生附件，正文按 3500 UTF-8 字节分片。
 

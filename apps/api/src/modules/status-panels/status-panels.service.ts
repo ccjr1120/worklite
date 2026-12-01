@@ -3,7 +3,7 @@ import { STATUS_ITEM_STATUSES, type StatusHighlightTone, type StatusItem, type S
 import { runtimeAdmissionClosed } from '../../infrastructure/runtime-upgrade-state';
 import { HostNotificationsService } from '../notifications/host-notifications.service';
 import { loadStatusProviders } from './provider-plugins';
-import { loadStatusPanels, ruleMatches, statusPanelsDirectory, type StatusPanelConfig } from './status-panel-config';
+import { loadStatusPanels, saveChatStatusPanel, ruleMatches, statusPanelsDirectory, type StatusPanelConfig } from './status-panel-config';
 import type { StatusFetch, StatusProvider } from './status-provider';
 
 type PanelState = {
@@ -43,6 +43,13 @@ export class StatusPanelsService implements OnModuleDestroy {
   constructor(private readonly notifications: HostNotificationsService) {}
 
   onModuleDestroy(): void { this.abort.abort(); }
+
+  async scheduleFromChat(panel: unknown, intervalSeconds: unknown) {
+    this.providers ??= loadStatusProviders(this.options.directory, this.logger);
+    const receipt = saveChatStatusPanel(panel, intervalSeconds, this.options.directory, await this.providers);
+    await this.tick();
+    return receipt;
+  }
 
   /**
    * Re-reads panel files (edits apply within one tick) and starts a background refresh for every due panel.
