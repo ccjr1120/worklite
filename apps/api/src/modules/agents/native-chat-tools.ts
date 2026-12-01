@@ -6,12 +6,12 @@ import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
 const TOOL_SUMMARIES: Record<string, string> = {
   investigate_chat: 'Investigate execution records, displayed tool failures, token usage and Gateway logs. Use first for background task diagnostics.',
-  query_agents: 'Read Agent settings, private children and authorization status.',
+  query_agents: 'Read Agent settings. Request collaboration and skills to verify installed tools.',
   inspect_agents: 'List top-level Agents and responsibilities.',
   run_bg_task: 'Delegate the original request or schedule native GitHub Actions monitoring with kind=status. For script monitoring, dispatch authoring and a one-shot test only with explicit agreement. Chat owns scheduling and reporting. Schedule repeated Agent runs only when each run needs an Agent.',
   cancel_agent_execution: 'Stop an entire Agent execution. For child controls use run_bg_task mode=message.',
   create_agent: 'Create an Agent with its settings.',
-  update_agent: 'Change Agent settings and preserve omitted fields.',
+  update_agent: 'Patch prompt, model, runtime or existing assignments. Preserve omitted settings.',
   delete_agent: 'Delete an Agent and its descendants.',
 };
 

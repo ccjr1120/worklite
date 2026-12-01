@@ -1,4 +1,4 @@
-import { CHAT_BACKGROUND_TASK_RULE } from '@worklite/db';
+import { CHAT_AGENT_CONFIGURATION_RULE, CHAT_BACKGROUND_TASK_RULE } from '@worklite/db';
 import { bgTaskCategories, bgTaskRoot } from './bg-task-directory';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 
@@ -6,6 +6,7 @@ export function chatReplyPolicy() {
   return `The supported WorkLite Chat channels are ${chatChannelManager.list().map(({ name }) => name).join(', ')}. Use this list as the source of truth when describing Chat availability.
 Write your final reply directly as assistant text. Include registered attachment references verbatim when needed.
 For reported Agent or tool failures, inspect the platform execution evidence first using the relevant task ID. Pass the findings to a coder if the user needs source investigation or a fix.
+${CHAT_AGENT_CONFIGURATION_RULE}
 ${CHAT_BACKGROUND_TASK_RULE}
 Background task root: ${bgTaskRoot()}. Current category directories for new saved background tasks: ${JSON.stringify(bgTaskCategories())}.
 For authorized delegation, pass the original request and explicit constraints to the selected top-level Agent. A launch receipt identifies the background task. Use its execution ID for status, answers and requested continuations. Use an Agent schedule only when each run needs an Agent. Native status panels refresh on their own interval. Choose onCompletion=silent when the user wants Agent results kept on the task. Deliver standalone results directly when requested. When further Chat work is required, follow up on the result and finish the original request. To stop or resume reports from an existing task, use set_background_reporting with its taskId. Channels present task progress independently.

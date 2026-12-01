@@ -149,6 +149,9 @@ describe('Chat tool execution', () => {
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: GatewayToolDefinition[] };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
+    expect(request.systemPrompt).toContain('A clear request to configure an existing Agent authorizes the requested change. Proceed without another confirmation');
+    expect(request.systemPrompt).toContain('Keep Agent-owned preferences and memories scoped to the named Agent. Enabling long-term memory for an Agent requires persistent read and write tools scoped to that Agent.');
+    expect(request.systemPrompt).toContain('Enable memory even if the user wants to provide entries later.');
     expect(request.systemPrompt).toContain('Ask for a storage category only when setting up a new saved background task');
     expect(request.systemPrompt).toContain('Proceed directly with one-time Agent dispatches (including mode=new), edits to existing Agent packages such as installing private Skills, and updates or continuations of existing tasks.');
     expect(request.systemPrompt).toContain('For a new saved background task, first ask the user to choose its storage category unless they already named it for this task.');
@@ -165,6 +168,9 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).not.toContain('inputSchema');
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(CORE_CHAT_TOOLS);
     expect(CHAT_RULES.agents.content).toContain(CHAT_DELEGATION_RULE);
+    expect(CHAT_RULES.agents.content).toContain('collaboration.privateTools field lists installed private tools');
+    expect(CHAT_RULES.agents.content).toContain('delegate the entire authorized change in one run_bg_task with onCompletion=follow_up');
+    expect(CHAT_RULES.memory.content).toContain('Route requests about a specific Agent’s memory or preferences to that Agent’s configuration or private memory.');
     expect(CHAT_RULES.agents.content).toContain('cancellation does not delete the instance');
     expect(CHAT_RULES.agents.content).toContain('the same execution reads the current Agent model and Provider settings');
   });
