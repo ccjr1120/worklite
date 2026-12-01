@@ -219,6 +219,15 @@ describe('Chat background task lifecycle', () => {
       db.insert(agentExecutions).values({ id: `aex_${index}`, workspaceId, conversationId: first.id, agentId: 'agent', status: index === 0 ? 'running' : 'completed', createdAt: new Date(0) }).run();
       db.insert(auditLogs).values({ id: `binding_${index}`, workspaceId, action: 'chat_agent.dispatched', resource: `aex_${index}`, metadata: { conversationId: first.id } }).run();
     }
+    const global = await conversations.backgroundTasks(request);
+    expect(global.items).toHaveLength(50);
+    await expect(conversations.backgroundTasks(request, first.id, global.nextCursor!)).rejects.toThrow('Invalid background task cursor');
+    expect(readChatBackgroundProgress(db, workspaceId, undefined, undefined, true).items.map(item => item.taskId)).toEqual(['aex_0']);
+    const progress = readChatBackgroundProgress(db, workspaceId);
+    expect(progress.nextOffset).toBe(6);
+    const more = readChatBackgroundProgress(db, workspaceId, undefined, undefined, false, progress.nextOffset);
+    expect(more.items.some(item => progress.items.some(previous => previous.taskId === item.taskId))).toBe(false);
+    expect(readChatBackgroundProgress(db, 'other_workspace').items).toEqual([]);
     const page = await conversations.backgroundTasks(request, first.id);
     expect(page.items).toHaveLength(50);
     expect(page.items.every((task) => task.kind === 'agent' && task.conversationId === first.id)).toBe(true);

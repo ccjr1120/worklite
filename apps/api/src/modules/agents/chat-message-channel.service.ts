@@ -86,7 +86,8 @@ export class ChatMessageChannelService {
       if (execution.turnUserMessageId !== owner.turnId) return rejected('turn_changed');
       const isChat = execution.agentId === CHAT_AGENT_ID;
       const conversationId = execution.conversationId ?? (isChat ? execution.id : null);
-      if (conversationId && conversationState(tx, source.workspaceId, conversationId) !== 'active') return rejected('conversation_closed');
+      const canDeliver = conversationId && conversationState(tx, source.workspaceId, conversationId) === 'active';
+      if (isChat && !canDeliver) return rejected('conversation_closed');
       const late = ['completed', 'failed', 'cancelled'].includes(execution.status);
       if (late && (input.format === 'result' || input.format === 'question')) return rejected('execution_terminal');
       if (input.format === 'question' && execution.pendingQuestion) return rejected('question_already_pending');
@@ -134,7 +135,7 @@ export class ChatMessageChannelService {
       const existing = execution.displayMessages.find((item) => item.id === previousId);
       if (existing?.agentMessage && existing.agentMessage.seq >= seq) return rejected('out_of_order', seq);
       if (progressTaskId && progressUpdate) saveChatTaskProgress(tx, source.workspaceId, execution.id, progressUpdate, now);
-      if (progressUpdate && conversationId && execution.status === 'running' && reportsTaskProgress(tx, source.workspaceId, execution.id)) {
+      if (progressUpdate && canDeliver && execution.status === 'running' && reportsTaskProgress(tx, source.workspaceId, execution.id)) {
         const text = `@${agentName}\n${taskProgressLine(progressUpdate.items.at(-1)!)}`;
         queueTaskProgressWindow(tx, source.workspaceId, conversationId, { taskId: execution.id, turnId: owner.turnId, text }, seq, now);
       }
@@ -229,7 +230,7 @@ export class ChatMessageChannelService {
         throw new ConflictException('This execution is no longer waiting for that question.');
       }
       const conversationId = owner.conversationId ?? executionId;
-      if (conversationState(tx, workspaceId, conversationId) !== 'active') throw new ConflictException('This Chat conversation is closed.');
+      if (owner.agentId === CHAT_AGENT_ID && conversationState(tx, workspaceId, conversationId) !== 'active') throw new ConflictException('This Chat conversation is closed.');
       if (!waiter && !this.asking.has(executionId)) throw new ConflictException('This question has no active Agent session.');
       const now = new Date();
       tx.update(agentExecutions).set(executionUpdates(executionId, { status: 'running', pendingQuestion: null, updatedAt: now,

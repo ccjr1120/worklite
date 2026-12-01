@@ -749,9 +749,10 @@ describe('native Chat tools', () => {
       await advance(service);
       await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'aex_budget')).get()?.status).toBe('completed'));
       const calls = new Map(db.select().from(agentToolCalls).all().map(call => [call.toolCallId, call]));
-      for (const id of ['current', 'unknown']) expect(JSON.parse(calls.get(id)!.output).items).toEqual([]);
-      expect(JSON.parse(calls.get('previous_task')!.output)).toMatchObject({ conversationId: 'previous', items: [
-        { taskId: 'match', agentName: 'coder', finalReply: '/match/check.sh' },
+      expect(JSON.parse(calls.get('current')!.output).items).toHaveLength(5);
+      expect(JSON.parse(calls.get('unknown')!.output).items).toEqual([]);
+      expect(JSON.parse(calls.get('previous_task')!.output)).toMatchObject({ conversationId: 'later', items: [
+        { taskId: 'future', agentName: 'coder', finalReply: '/future/check.sh' },
       ] });
       expect(calls.get('category')?.status).toBe('completed');
       expect(readdirSync(join(root, 'status'))).toEqual([]);

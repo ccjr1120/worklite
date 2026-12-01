@@ -109,42 +109,33 @@ describe('persistent Chat session lifecycle', () => {
     expect(conversationState(db, workspaceId, 'chat')).toBe('active');
   });
 
-  it('terminates the full tree, retracts outbox and questions, retains history and completed evidence', async () => {
-    const { answer } = await ask();
-    const rejected = expect(answer).rejects.toBeDefined();
+  it('closes the chat outbox while tasks keep running, reporting and accepting answers', async () => {
+    const { answer, questionId } = await ask();
     db.insert(chatSubmissions).values({ id: 'queued', workspaceId, executionId: 'chat', target: { kind: 'conversation' }, message: '' }).run();
-    await expect(service.terminateConversation(request, 'personal', 'chat')).resolves.toEqual({ conversationId: 'chat', state: 'terminated' });
-    await rejected;
-    for (const id of ['worker', 'sibling']) expect(read(id)).toMatchObject({ status: 'cancelled', pendingQuestion: null });
-    expect(read('finished').status).toBe('completed');
-    expect(read('chat').displayMessages[0]!.content).toBe('Saved history');
-    expect(read('other').status).toBe('completed');
+    await service.terminateConversation(request, 'personal', 'chat');
+    expect(conversationState(db, workspaceId, 'chat')).toBe('terminated');
     expect(db.select().from(chatSubmissions).get()!.settled).toBe(true);
-    expect(() => assertConversationActive(db, workspaceId, 'worker')).toThrow('closed');
-    const restarted = new ChatMessageChannelService(db);
-    for (const format of ['note', 'progress', 'result', 'question'] as const) {
-      const payload = format === 'progress' ? { items: [{ id: 'worker', kind: 'agent', title: 'Worker', status: 'running' }] } : format === 'question' ? { question: 'Late?' } : { text: 'Late' };
-      expect(await restarted.send({ workspaceId, executionId: 'worker' }, { format, payload })).toMatchObject({ status: 'rejected', reason: 'conversation_closed' });
-    }
-    await expect(service.continue(request, 'personal', 'worker-agent', 'worker', { message: 'Resume' })).rejects.toThrow('closed');
+    expect(read('chat').displayMessages[0]!.content).toBe('Saved history');
+    expect(() => assertConversationActive(db, workspaceId, 'chat')).toThrow('closed');
+    expect(read('sibling').status).toBe('running');
+    expect(readChatBackgroundProgress(db, workspaceId, undefined, 'worker').items[0]?.pendingQuestion?.id).toBe(questionId);
+    await service.answer(request, 'personal', 'worker-agent', 'worker', { questionId, answer: 'Two' });
+    expect(JSON.parse(await answer)).toMatchObject({ answer: 'Two' });
+    expect(await channel.send({ workspaceId, executionId: 'worker' }, {
+      format: 'progress', payload: { items: [{ id: 'worker', kind: 'agent', title: 'Worker', status: 'running' }] },
+    })).toMatchObject({ status: 'accepted' });
+    expect(readChatBackgroundProgress(db, workspaceId, undefined, 'worker').items[0]?.items).toHaveLength(1);
+    expect(db.select().from(chatSubmissions).all()).toHaveLength(1);
     await expect(service.terminateConversation(request, 'personal', 'chat')).resolves.toMatchObject({ state: 'terminated' });
   });
 
-  it('does not report terminal success until every runtime has stopped; a failed stop remains fenced and retryable', async () => {
+  it('retries failed Chat cleanup independently of its background tasks', async () => {
     const internal = service as unknown as { cancelTurn: (...args: unknown[]) => Promise<unknown> };
-    const original = internal.cancelTurn.bind(service);
-    let fail = true;
-    const stop = vi.spyOn(internal, 'cancelTurn').mockImplementation(async (...args) => {
-      if (args[3] === 'worker' && fail) throw new Error('cleanup failed');
-      return original(...args);
-    });
+    const stop = vi.spyOn(internal, 'cancelTurn').mockRejectedValueOnce(new Error('cleanup failed'));
     await expect(service.terminateConversation(request, 'personal', 'chat')).rejects.toThrow('cleanup failed');
-    expect(stop.mock.calls.map((args) => args[3])).toEqual(expect.arrayContaining(['chat', 'worker', 'sibling']));
+    expect(stop.mock.calls.map((args) => args[3])).toEqual(['chat']);
     expect(conversationState(db, workspaceId, 'chat')).toBe('terminating');
-    expect(read('worker').status).toBe('cancelled');
-    expect(read('sibling').status).toBe('cancelled');
-    expect(() => assertConversationActive(db, workspaceId, 'worker')).toThrow('closed');
-    fail = false;
+    expect(read('worker').status).toBe('running');
     await expect(service.terminateConversation(request, 'personal', 'chat')).resolves.toMatchObject({ state: 'terminated' });
   });
 

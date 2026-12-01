@@ -242,6 +242,7 @@ export type ChatBackgroundTaskProgress = {
 
 export type ChatBackgroundProgressResponse = {
   items: ChatBackgroundTaskProgress[];
+  nextOffset?: number;
   hasMore: boolean;
 };
 

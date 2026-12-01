@@ -54,6 +54,8 @@ describe('background Agent dispatch from Chat', () => {
     const schedule = () => db.select().from(scheduledAgentTasks).get()!;
     expect(schedule()).toMatchObject({ id: scheduleId, activeExecutionId: executionId, running: true, intervalSeconds: 120 });
     const timer = () => new AgentSchedulesService(db, service, { tick: async () => {} } as never);
+    await service.terminateConversation({} as never, 'personal', 'chat');
+    const other = await service.createConversation({} as never, 'personal');
     await timer().tick();
     expect(schedule().activeExecutionId).toBe(executionId);
     db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, executionId)).run();
@@ -65,10 +67,10 @@ describe('background Agent dispatch from Chat', () => {
     expect(nextId).toBeTruthy();
     expect(nextId).not.toBe(executionId);
     const views = new ChatConversationsService(db, { getWorkspace: async () => ({ id: workspaceId }) } as never, service, {} as never);
-    expect((await views.backgroundTasks({} as never, 'chat', undefined, scheduleId)).items.map((item) => item.id)).toEqual([nextId, executionId]);
+    expect((await views.backgroundTasks({} as never, undefined, undefined, scheduleId)).items.map((item) => item.id)).toEqual([nextId, executionId]);
     expect(db.select().from(auditLogs).where(eq(auditLogs.resource, nextId!)).all()).toContainEqual(expect.objectContaining({ action: 'chat_agent.dispatched', metadata: expect.objectContaining({ onCompletion: 'silent', scheduleId }) }));
-    db.insert(agentToolCalls).values({ id: 'stop', workspaceId, executionId: 'chat', agentId: CHAT_AGENT_ID, toolCallId: 'stop', toolName: 'builtin', mcpToolName: 'manage_agent_schedule', workingDirectory: '', input: { action: 'stop', scheduleId } }).run();
-    await execute('stop');
+    db.insert(agentToolCalls).values({ id: 'stop', workspaceId, executionId: other.id, agentId: CHAT_AGENT_ID, toolCallId: 'stop', toolName: 'builtin', mcpToolName: 'manage_agent_schedule', workingDirectory: '', input: { action: 'stop', scheduleId } }).run();
+    await internal.executeToolCall({}, 'personal', workspaceId, CHAT_AGENT_ID, other.id, 'stop');
     expect(schedule().enabled).toBe(false);
     expect(schedule().activeExecutionId).toBe(nextId);
     expect(gateway.generateAgentStep).not.toHaveBeenCalled();
@@ -95,10 +97,10 @@ describe('background Agent dispatch from Chat', () => {
     expect(binding().metadata.onCompletion).toBe('silent');
     expect(await toggle('on', true)).toEqual({ taskId, enabled: true, onCompletion: 'follow_up' });
     expect(task()).toEqual(running);
-    db.insert(chatConversationSessions).values({ id: 'other', workspaceId }).run();
-    db.update(agentExecutions).set({ conversationId: 'other' }).where(eq(agentExecutions.id, taskId)).run();
-    expect(await toggle('wrong-owner', false)).toHaveProperty('failure');
-    expect(binding().metadata.onCompletion).toBe('follow_up');
+    const other = await service.createConversation({} as never, 'personal');
+    db.update(agentExecutions).set({ conversationId: other.id }).where(eq(agentExecutions.id, taskId)).run();
+    expect(await toggle('cross-chat', false)).toMatchObject({ enabled: false, onCompletion: 'silent' });
+    expect(binding().metadata.onCompletion).toBe('silent');
   });
 
   it('forwards child-control instructions to the original Agent without continuing or cancelling its execution', async () => {
@@ -144,13 +146,19 @@ describe('background Agent dispatch from Chat', () => {
       status: 'completed', conversationStatus: 'waiting_for_input', pendingQuestion: null, messages: [],
     });
 
+    const other = await service.createConversation({} as never, 'personal', 'cli');
     vi.spyOn(service as unknown as { resumeAfterToolCalls: () => Promise<void> }, 'resumeAfterToolCalls').mockResolvedValue();
     const call = async (id: string, tool: string, input: Record<string, unknown>) => {
-      db.insert(agentToolCalls).values({ id, executionId: 'chat', workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID,
+      db.insert(agentToolCalls).values({ id, executionId: other.id, workspaceId: 'workspace_personal', agentId: CHAT_AGENT_ID,
         toolCallId: id, toolName: 'builtin', mcpToolName: tool, workingDirectory: '', input, status: 'running' }).run();
-      await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', id);
+      await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, other.id, id);
       return JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!.output);
     };
+    const monitor = { id: 'actions', title: 'Actions', refreshSeconds: 60 };
+    Object.assign(service, { statusPanels: { list: () => ({ panels: [monitor] }) } });
+    expect(await call('active', 'read_background_progress', { activeOnly: true })).toMatchObject({
+      items: [{ taskId, status: 'waiting_for_input' }], schedules: [], statusMonitors: [monitor],
+    });
     expect(await call('read', 'read_background_progress', { taskId })).toMatchObject({ items: [
       { taskId, status: 'waiting_for_input', pendingQuestion: { id: questionId, question: 'Which branch?', options: ['main', 'release'] } },
     ] });

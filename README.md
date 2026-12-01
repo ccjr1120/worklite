@@ -129,23 +129,23 @@ collaboration:
 
 ## Chat 会话生命周期
 
-会话与当前模型轮次分别保存：`chat_conversation_sessions` 保存 `active / terminating / terminated`，执行通过 `conversationId` 绑定母会话。`POST /api/chat/conversations` 创建空会话，不调用模型、不影响已有会话；`POST /api/chat/conversations/:id/terminate` 接收会话 ID，先统一封锁全部执行与出站，再停止并等待各运行时清理，收回待答，最后标记已终止。清理失败会保留整会话封锁，重试同一接口或重启后继续清理，不返回部分成功。历史保留只读，已完成执行的状态和结果不被取消覆盖。
+会话与当前模型轮次分别保存：`chat_conversation_sessions` 保存 `active / terminating / terminated`，后台任务的 `conversationId` 指定报告投递的会话。`POST /api/chat/conversations` 创建空会话，`POST /api/chat/conversations/:id/terminate` 结束该 Chat 轮次并关闭投递。工作区内的后台执行、任务提问和定时计划继续运行，可从其他会话按任务 ID 处理。
 
 `ChatChannelManager` 统一维护渠道目录和单向可见性：Web 展示 Web 与微信会话的原始消息、回复和附件；微信只投递微信会话的输出。查看会话不会创建微信路由，也不会复制消息或再次调用模型。跨渠道提交仍被拒绝，Web 查看微信会话不会将 Web 输入发送到微信；已有微信路由即使误绑 Web 会话，出站也会被管理器拦截。
 
 渠道通过 `ChatDispatchService.registerChannel(instanceId)` 获取自己的 Chat 端口，提供创建、入站、派发、终止与统一输出订阅。Web 默认使用 `web`；微信使用 `wechat`，开新对话前先终止旧会话，关闭提示由微信自己发送。`POST /api/chat/conversations/:id/input` 接受 Chat 定义的入站信封：`message`（文本和附件引用）、`answer`、`authorization_result`、`reconnect_result`。回答和恢复结果必须绑定原 `questionId`。原 `/api/chat/dispatch` 继续兼容；渠道负责渲染、传输与重试，订阅异常不会阻断其他订阅者。
 
-Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获。继续同一执行开启新一轮时，使用 Agent 当前配置的模型、Provider 和模型参数。引擎会话沿用原引擎和会话 ID，无法恢复会话或使用所选模型时会报错。投递给正在运行轮次的消息沿用该轮模型。Chat 自身每轮重新装配共享配置。后台 Agent 提问时，待答记录保存在该任务。收到回答后继续原执行。取消单执行会撤回其待答记录，终止整会话会撤回全部待答并停止后续投递。
+Agent 的运行引擎、指令、Skills、私有工具、可达子 Agent 和 MCP 配置在执行启动时捕获。继续同一执行开启新一轮时，使用 Agent 当前配置的模型、Provider 和模型参数。引擎会话沿用原引擎和会话 ID，无法恢复会话或使用所选模型时会报错。投递给正在运行轮次的消息沿用该轮模型。Chat 自身每轮重新装配共享配置。后台 Agent 提问时，待答记录保存在该任务。收到回答后继续原执行。取消单执行会撤回其待答记录，关闭会话后仍可通过任务 ID 回答后台任务的待答。
 
 ## 后台任务上报
 
-后台任务记录 Chat 派发后即可继续对话的独立 Agent 工作。Chat 自身的运行状态由当前对话轮次记录。后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 按任务 ID 主动读取。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
+后台任务记录 Chat 派发后即可继续对话的独立 Agent 工作。Chat 自身的运行状态由当前对话轮次记录。后台 Agent 用 `report_background_task` 把进度、结果、附件和待答问题写入各自的任务记录。Chat 用 `read_background_progress` 跨会话查看整个工作区，包括运行中的 Agent 任务、启用的定时计划和状态监控；按任务 ID 可读取报告。任务状态由平台维护。Chat 自己需要用户决定时调用 `ask_question`。用户回答后台任务的问题后，Chat 可用 `answer_background_question` 把回答交给原任务。
 
 Chat 派发 `run_bg_task` 时通过 `onCompletion` 决定上报方式。`deliver` 直接交付完成结果，`follow_up` 唤起 Chat 处理后续工作，`silent` 把进度、结果、失败和待答问题保存在任务内，供主动查询。静默任务的待答问题会暂停该任务。
 
-在 `mode=new` 时填写 `intervalSeconds` 即可立即运行第一轮，各轮结束后按指定间隔创建新的 bg task。需要按具体时刻触发时改用 calendar 规则：`cron`（5 段表达式，按 `timezone` 时区求值）或 `dailyAt`（`"09:00"`，可配 `weekdays`），首轮在这些规则的下一匹配时刻开始，而不是立即开始。intervalSeconds 与 calendar 规则互斥，calendar 派发只返回 `scheduleId` 和 `nextRunAt`，尚未生成执行。夏令时跳过的墙上时间当天不触发，重复的墙上时间只触发一次。每轮使用同一上报方式，调度器每 10 秒检查一次。Chat 可用 `manage_agent_schedule` 列出本对话的定时任务、用 `update` 改写其定时规则（`intervalSeconds` 或 calendar 规则），或 `stop` 停止后续轮次。
+在 `mode=new` 时填写 `intervalSeconds` 即可立即运行第一轮，各轮结束后按指定间隔创建新的 bg task。需要按具体时刻触发时改用 calendar 规则：`cron`（5 段表达式，按 `timezone` 时区求值）或 `dailyAt`（`"09:00"`，可配 `weekdays`），首轮在这些规则的下一匹配时刻开始，而不是立即开始。intervalSeconds 与 calendar 规则互斥，calendar 派发只返回 `scheduleId` 和 `nextRunAt`，尚未生成执行。夏令时跳过的墙上时间当天不触发，重复的墙上时间只触发一次。每轮使用同一上报方式，调度器每 10 秒检查一次。Chat 可用 `manage_agent_schedule` 列出工作区的定时任务、用 `update` 改写其定时规则（`intervalSeconds` 或 calendar 规则），或 `stop` 停止后续轮次。
 
-`run_bg_task` 用 `kind` 区分任务类型，默认 `agent`（委派给 Agent）。`kind=status` 用原生状态面板定时刷新 GitHub Actions，通过回执的 `snapshotPath` 读取快照。测试类型 `noop` 仅执行一次。看板可请求 `GET /api/chat/conversations/:id/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/conversations/:id/background-tasks/progress?taskId=…` 读取结果。
+`run_bg_task` 用 `kind` 区分任务类型，默认 `agent`（委派给 Agent）。`kind=status` 用原生状态面板定时刷新 GitHub Actions，通过回执的 `snapshotPath` 读取快照。测试类型 `noop` 仅执行一次。看板可请求 `GET /api/chat/background-tasks?scheduleId=…` 获取每轮执行，再按 `executionId` 请求 `GET /api/chat/background-tasks/progress?taskId=…` 读取结果。
 
 微信发送 Chat 自己的文本和原生附件，正文按 3500 UTF-8 字节分片。
 

@@ -39,7 +39,7 @@ export class AgentSchedulesService implements OnModuleInit, OnModuleDestroy {
         .innerJoin(workspaces, eq(workspaces.id, scheduledAgentTasks.workspaceId))
         .innerJoin(agents, and(eq(agents.id, scheduledAgentTasks.agentId), eq(agents.workspaceId, scheduledAgentTasks.workspaceId)))
         .innerJoin(chatConversationSessions, and(eq(chatConversationSessions.id, scheduledAgentTasks.conversationId), eq(chatConversationSessions.workspaceId, scheduledAgentTasks.workspaceId)))
-        .where(and(eq(chatConversationSessions.state, 'active'), eq(scheduledAgentTasks.enabled, true), eq(scheduledAgentTasks.running, false), lte(scheduledAgentTasks.nextRunAt, new Date()))).all();
+        .where(and(eq(scheduledAgentTasks.enabled, true), eq(scheduledAgentTasks.running, false), lte(scheduledAgentTasks.nextRunAt, new Date()))).all();
       for (const { task, slug, conversationId, agentName, runtime, collaboration } of due) {
         if (runtimeAdmissionClosed()) break;
         const claim = and(eq(scheduledAgentTasks.id, task.id), eq(scheduledAgentTasks.enabled, true),

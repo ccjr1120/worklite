@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { and, desc, eq, inArray, isNotNull, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type ChatBackgroundTask, type AgentToolCallView, type ChatBackgroundProgressResponse, type ChatBackgroundTaskProgress, type ChatProgressReport } from '@worklite/contracts';
-import { displayMessagesColumn, agentExecutions, agentToolCalls, agents, auditLogs, chatConversationSessions, chatTaskProgress, type Database } from '@worklite/db';
+import { displayMessagesColumn, agentExecutions, agentToolCalls, agents, auditLogs, chatTaskProgress, type Database } from '@worklite/db';
 
 type Reader = Pick<Database, 'select'>;
 type AgentTaskReader = Pick<Database, 'selectDistinct'>;
@@ -80,23 +80,23 @@ export function restartedChatAgentBackgroundExecutions(db: AgentTaskReader) {
 type TaskPosition = { createdAt: number; rowid: number };
 const TASK_PAGE_SIZE = 50;
 
-export function listChatBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationId: string, cursor?: string, scheduleId?: string) {
+export function listChatBackgroundTasks(db: AgentTaskReader, workspaceId: string, conversationId?: string, cursor?: string, scheduleId?: string) {
   let before: TaskPosition | undefined;
   if (cursor !== undefined) {
     try {
       const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-      if (parsed.id !== conversationId || parsed.scheduleId !== scheduleId || !Number.isSafeInteger(parsed.before) || parsed.before <= 0 || !Number.isSafeInteger(parsed.createdAt)) throw new Error();
+      if (parsed.workspaceId !== workspaceId || parsed.id !== conversationId || parsed.scheduleId !== scheduleId || !Number.isSafeInteger(parsed.before) || parsed.before <= 0 || !Number.isSafeInteger(parsed.createdAt)) throw new Error();
       before = { rowid: parsed.before, createdAt: parsed.createdAt };
     } catch { throw new BadRequestException('Invalid background task cursor.'); }
   }
   const olderThan = before ? sql`(${agentExecutions.createdAt}, ${agentRowId}) < (${before.createdAt}, ${before.rowid})` : undefined;
-  const rows = chatAgentTaskRows(db, workspaceId, eq(agentConversationId, conversationId), olderThan,
+  const rows = chatAgentTaskRows(db, workspaceId, conversationId ? eq(agentConversationId, conversationId) : undefined, olderThan,
     scheduleId ? sql`json_extract(${auditLogs.metadata}, '$.scheduleId') = ${scheduleId}` : undefined)
     .orderBy(desc(agentExecutions.createdAt), desc(agentRowId)).limit(TASK_PAGE_SIZE + 1).all();
   const page = rows.slice(0, TASK_PAGE_SIZE);
   const last = page.at(-1);
   return { items: page.map(chatAgentTaskView), nextCursor: last && rows.length > TASK_PAGE_SIZE
-    ? Buffer.from(JSON.stringify({ id: conversationId, scheduleId, before: last.rowid, createdAt: last.createdAt.getTime() })).toString('base64url') : null };
+    ? Buffer.from(JSON.stringify({ workspaceId, id: conversationId, scheduleId, before: last.rowid, createdAt: last.createdAt.getTime() })).toString('base64url') : null };
 }
 
 type ProgressTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -115,34 +115,27 @@ export function saveChatTaskProgress(tx: ProgressTransaction, workspaceId: strin
     .onConflictDoUpdate({ target: chatTaskProgress.executionId, set: latest }).run();
 }
 
-export function readPreviousAgentProgress(db: Reader & AgentTaskReader, workspaceId: string, conversationId: string, agent: string) {
-  const sessions = chatConversationSessions;
-  const current = db.select({ instanceId: sessions.instanceId, createdAt: sessions.createdAt, rowid: sql<number>`${sessions}.rowid` })
-    .from(sessions).where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.id, conversationId))).get();
-  if (!current) return { items: [], hasMore: false };
-  const conversations = db.select({ id: sessions.id }).from(sessions).where(and(
-    eq(sessions.workspaceId, workspaceId), eq(sessions.instanceId, current.instanceId),
-    sql`(${sessions.createdAt}, ${sessions}.rowid) <= (${current.createdAt.getTime()}, ${current.rowid})`,
-  ));
+export function readPreviousAgentProgress(db: Reader & AgentTaskReader, workspaceId: string, agent: string) {
   const matchingAgents = db.select({ id: agents.id }).from(agents).where(and(eq(agents.workspaceId, workspaceId),
     sql`(${agents.id} = ${agent} or ${agents.name} = ${agent} collate nocase)`));
-  const task = chatAgentTaskRows(db, workspaceId, inArray(agentConversationId, conversations), inArray(agentExecutions.agentId, matchingAgents))
+  const task = chatAgentTaskRows(db, workspaceId, inArray(agentExecutions.agentId, matchingAgents))
     .orderBy(desc(agentExecutions.createdAt), desc(agentRowId)).limit(1).get();
   if (!task?.conversationId) return { items: [], hasMore: false };
   return { conversationId: task.conversationId, ...readChatBackgroundProgress(db, workspaceId, task.conversationId, task.id) };
 }
 
-export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspaceId: string, conversationId: string, taskId?: string): ChatBackgroundProgressResponse {
+export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspaceId: string, conversationId?: string, taskId?: string, activeOnly = false, offset = 0): ChatBackgroundProgressResponse {
   const limit = 6;
   const activeFirst = (status: SQLWrapper) => sql`case when ${status} in ('running', 'waiting_for_input') then 0 else 1 end`;
   const tasks = db.selectDistinct({ taskId: agentExecutions.id, rowid: agentRowId, agentId: agentExecutions.agentId,
     status: agentExecutions.status, error: agentExecutions.error, updatedAt: agentExecutions.updatedAt,
-    task: sql<string | null>`substr(json_extract(${agentToolCalls.input}, '$.task'), 1, 240)`,
+    task: sql<string | null>`substr(coalesce(json_extract(${agentToolCalls.input}, '$.task'), json_extract(${displayMessagesColumn}, '$[0].content')), 1, 240)`,
   }).from(auditLogs).innerJoin(agentExecutions, agentTaskBinding)
     .leftJoin(agentToolCalls, and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.id, sql`json_extract(${auditLogs.metadata}, '$.toolCallId')`)))
-    .where(and(eq(auditLogs.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentConversationId, conversationId),
+    .where(and(eq(auditLogs.workspaceId, workspaceId), ne(agentExecutions.agentId, CHAT_AGENT_ID), conversationId ? eq(agentConversationId, conversationId) : undefined,
+      activeOnly ? inArray(agentExecutions.status, ['running', 'waiting_for_input']) : undefined,
       taskId ? sql`(${agentExecutions.id} = ${taskId} or json_extract(${auditLogs.metadata}, '$.invocationId') = ${taskId})` : undefined))
-    .orderBy(activeFirst(agentExecutions.status), desc(agentExecutions.updatedAt), desc(agentRowId)).limit(limit + 1).all();
+    .orderBy(activeFirst(agentExecutions.status), desc(agentExecutions.updatedAt), desc(agentRowId)).limit(limit + 1).offset(offset).all();
   const page = tasks.slice(0, limit);
   const names = new Map(page.length ? db.select({ id: agents.id, name: agents.name }).from(agents)
     .where(and(eq(agents.workspaceId, workspaceId), inArray(agents.id, page.map((task) => task.agentId)))).all().map((agent) => [agent.id, agent.name]) : []);
@@ -159,6 +152,7 @@ export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspa
         ...(focused && task.taskId === focused.taskId ? details : undefined) };
     }),
     hasMore: tasks.length > limit,
+    ...(tasks.length > limit ? { nextOffset: offset + limit } : {}),
   };
 }
 

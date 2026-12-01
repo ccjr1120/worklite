@@ -54,8 +54,9 @@ export class ChatConversationsService {
           bound)).orderBy(desc(agentExecutions.updatedAt), desc(agentExecutions.id));
       return limit === undefined ? statement : statement.limit(limit);
     });
-    const activeBackground = await activeChatBackgroundExecutionIds(this.db, workspace.id, rows.map((row) => row.id));
-    const waiting = new Set(backgroundChatQuestions(this.db, workspace.id, rows.map((row) => row.id)).map((row) => row.conversationId));
+    const openIds = rows.filter(row => !row.state || row.state === 'active').map(row => row.id);
+    const activeBackground = await activeChatBackgroundExecutionIds(this.db, workspace.id, openIds);
+    const waiting = new Set(backgroundChatQuestions(this.db, workspace.id, openIds).map((row) => row.conversationId));
     const items: ChatConversation[] = rows.map((row) => ({
       id: row.id, state: row.state ?? 'active', executionId: row.id, title: row.title, status: chatConversationStatus(row.status, activeBackground.has(row.id), waiting.has(row.id)),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
@@ -132,19 +133,23 @@ export class ChatConversationsService {
     };
   }
 
-  async backgroundTasks(request: Request, id: string, cursor?: string, scheduleId?: string) {
+  async backgroundTasks(request: Request, id?: string, cursor?: string, scheduleId?: string) {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
-      .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
-    if (!conversation) throw new NotFoundException('Chat conversation not found.');
+    if (id) {
+      const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
+      if (!conversation) throw new NotFoundException('Chat conversation not found.');
+    }
     return listChatBackgroundTasks(this.db, workspace.id, id, cursor, scheduleId);
   }
 
-  async backgroundProgress(request: Request, id: string, taskId?: string) {
+  async backgroundProgress(request: Request, id?: string, taskId?: string) {
     const workspace = await this.workspaces.getWorkspace(request, 'personal');
-    const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
-      .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
-    if (!conversation) throw new NotFoundException('Chat conversation not found.');
+    if (id) {
+      const conversation = this.db.select({ id: agentExecutions.id }).from(agentExecutions)
+        .where(and(eq(agentExecutions.workspaceId, workspace.id), eq(agentExecutions.agentId, CHAT_AGENT_ID), eq(agentExecutions.id, id))).get();
+      if (!conversation) throw new NotFoundException('Chat conversation not found.');
+    }
     return readChatBackgroundProgress(this.db, workspace.id, id, taskId);
   }
 

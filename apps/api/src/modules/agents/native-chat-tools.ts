@@ -110,6 +110,7 @@ function compactPastReport(part: ToolResult): ToolResult {
   if (boundary < 0) return part;
   try {
     const progress: ChatBackgroundProgressResponse & { conversationId?: string } = JSON.parse(text.slice(boundary + 2));
+    if ('schedules' in progress || 'statusMonitors' in progress) return part;
     const task = progress.items.length === 1 && progress.items[0];
     if (!task || task.status !== 'completed' || !task.taskId || task.pendingQuestion) return part;
     const report = task.reports?.filter((entry) => entry.format === 'result').at(-1);

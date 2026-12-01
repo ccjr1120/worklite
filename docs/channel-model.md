@@ -52,7 +52,7 @@ Web 和交互式 CLI 在原有 Agent 调用行更新任务，微信合并投递�
 ### 链路
 
 1. **创建**：Chat 的 `run_bg_task` 工具调用 `AgentExecutionsService.dispatchBackgroundAgent`（`agent-executions.service.ts`），原始工具参数保存在调用记录中。`kind=agent`（默认）走该链路；其他 kind 由 `bg-task-kinds.ts` 的处理器直接执行，不产生 Agent 执行。带 calendar 规则（`cron`/`dailyAt`）的派发只写入 `scheduled_agent_tasks` 并返回 `scheduleId` 与 `nextRunAt`，首次到点后由 `agent-schedules.service.ts` 走同一受理链路。任务受理事务同时保存工具结果、派发回执和独立执行，并写入 `chat_agent.dispatched` 审计记录作为任务与会话的绑定。任务状态只存放在该执行（`agent_executions`）上，进展存放在 `chat_task_progress`，报告、问题和结果经 `report_background_task` 写入任务自己的消息。
-2. **状态发布**：任何状态写入都经 `publishSnapshotForExecution`。对非 Chat 执行，它向所属 Chat 写入 `background_task` 事件（供 `GET /chat/conversations/:id/background-tasks` 读取，不是渠道卡片），然后调用 `queueChatTaskNotice`（`chat-task-notice.ts`）。
+2. **状态发布**：任何状态写入都经 `publishSnapshotForExecution`。对非 Chat 执行，它向所属 Chat 写入 `background_task` 事件（供 `GET /chat/background-tasks?conversationId=…` 读取，不是渠道卡片），然后调用 `queueChatTaskNotice`（`chat-task-notice.ts`）。
 3. **触发 Chat**：`queueChatTaskNotice` 在同一事务内记录任务最后观察到的状态，有可直接交付的结果时，将其作为所属会话的回复，并为绑定渠道创建投递记录。Chat 正在处理其他消息时，待该轮结束后交付。其他进入通知状态的任务向 Chat 的 `queuedMessages` 追加一条 `follow_up` 消息。Chat 空闲（`completed`）时 `schedule` 立即起一轮；运行中则在当前轮次结束时由既有排队机制消费。Chat 处于失败、取消或等待回答时，消息保留在队列，下一轮开始前一并处理；取消会话会清空队列。
 4. **Chat 如何知道详情**：列表提供 Agent、派发要求和真实执行状态，失败时附上错误摘要。需要详情时 Chat 调用 `read_background_progress`（传任务 ID 返回当前执行轮次的最近报告、最终回复和待回答问题，且各项有长度上限），回答任务提问用 `answer_background_question`。已答复一轮后，下一轮重放历史时将较长的完成报告缩为结论和任务 ID，保留原始报告供再次查询。
 5. **展示**：Web 和交互式 CLI 的派发行展示 Agent、任务、执行状态及最近上报的一步进展。微信在首次上报后等 10 秒合并更新，此后同一任务轮次的进展通知间隔至少 60 秒。相同文本、已结束或已转交给其他会话的任务不重复投递。任务问题和结果走原有交付通道。CLI 没有 `/reply`；任务提问由 Chat 转述，用户的答案由 Chat 提交。

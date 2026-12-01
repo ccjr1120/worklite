@@ -30,11 +30,11 @@ export class ChatDispatchController {
   @Get('conversations/:id')
   get(@Req() request: Request, @Param('id') id: string) { return this.conversations.get(request, id); }
 
-  @Get('conversations/:id/background-tasks')
-  backgroundTasks(@Req() request: Request, @Param('id') id: string, @Query('cursor') cursor?: string, @Query('scheduleId') scheduleId?: string) { return this.conversations.backgroundTasks(request, id, cursor, scheduleId); }
+  @Get('background-tasks')
+  backgroundTasks(@Req() request: Request, @Query('conversationId') id?: string, @Query('cursor') cursor?: string, @Query('scheduleId') scheduleId?: string) { return this.conversations.backgroundTasks(request, id, cursor, scheduleId); }
 
-  @Get('conversations/:id/background-tasks/progress')
-  backgroundProgress(@Req() request: Request, @Param('id') id: string, @Query('taskId') taskId?: string) { return this.conversations.backgroundProgress(request, id, taskId); }
+  @Get('background-tasks/progress')
+  backgroundProgress(@Req() request: Request, @Query('conversationId') id?: string, @Query('taskId') taskId?: string) { return this.conversations.backgroundProgress(request, id, taskId); }
 
   @Get('conversations/:id/records')
   records(@Req() request: Request, @Param('id') id: string) { return this.conversations.records(request, id); }

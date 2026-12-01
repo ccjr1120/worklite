@@ -57,7 +57,7 @@ describe('split platform read Skills', () => {
     ['query_platform', { path: '/gateway/stats' }],
     ['query_platform', { path: '/gateway/local-claude-proxy' }],
     ['query_platform', { path: '/chat/conversations/aex_chat/records/entries' }],
-    ['query_platform', { path: '/chat/conversations/aex_chat/background-tasks/progress' }],
+    ['query_platform', { path: '/chat/background-tasks/progress' }],
     ['query_platform', { path: '/audit-logs' }],
     ['query_platform', { path: '/api-request-logs' }],
     ['query_agents', { path: '/agents/%2e%2e/settings' }],

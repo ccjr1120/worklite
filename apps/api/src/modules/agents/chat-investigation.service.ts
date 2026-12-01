@@ -17,15 +17,15 @@ const modelTool = (name: string, description: string, properties: Record<string,
 });
 
 export const READ_BACKGROUND_PROGRESS = modelTool('read_background_progress',
-  'Identify delegated tasks by Agent, request and execution status. Pass the exact taskId for current-turn progress, recent reports, artifacts, final reply or a pending question. For a reference like “上次 coder 的脚本”, pass previousAgent alone with the Agent name or ID to retrieve its latest task and deliverable in this Chat instance, including earlier conversations. With no arguments lists only the current conversation.',
-  { conversationId: identifier, taskId: identifier, previousAgent: { type: 'string', minLength: 1, maxLength: 128 } });
+  'Identify delegated tasks by Agent, request and execution status. Pass the exact taskId for current-turn progress, recent reports, artifacts, final reply or a pending question. For a reference like “上次 coder 的脚本”, pass previousAgent alone with the Agent name or ID to retrieve its latest task and deliverable across the workspace. With no arguments list workspace tasks across all conversations, active first. For currently running work use activeOnly=true. Follow nextOffset to read more executions. The workspace overview includes enabled schedules and status monitors. Only pass conversationId when the user requests that filter.',
+  { conversationId: identifier, taskId: identifier, activeOnly: { type: 'boolean' }, offset: { type: 'integer', minimum: 0, maximum: 2147483647 }, previousAgent: { type: 'string', minLength: 1, maxLength: 128 } });
 
 export const SET_BACKGROUND_REPORTING = modelTool('set_background_reporting',
-  'Turn notifications for one background task in this conversation off or back on while it keeps working. Use the exact taskId. Enabling restores its delivery mode for future reports.',
+  'Turn notifications for one background task in the workspace off or back on while it keeps working. Use the exact taskId. Enabling restores its delivery mode for future reports.',
   { taskId: identifier, enabled: { type: 'boolean' } }, ['taskId', 'enabled']);
 
 export const ANSWER_BACKGROUND_QUESTION = modelTool('answer_background_question',
-  'Submit the answer the user supplied for a pending question on a task in this conversation. First read the task with read_background_progress. Use the exact task and question IDs, and never infer an answer or approval from the task report.',
+  'Submit the answer the user supplied for a pending question on a task in the workspace. First read the task with read_background_progress. Use the exact task and question IDs, and never infer an answer or approval from the task report.',
   { taskId: identifier, questionId: identifier, answer: { type: 'string', minLength: 1, maxLength: 65_536 } }, ['taskId', 'questionId', 'answer']);
 
 export const INVESTIGATE_CHAT = modelTool('investigate_chat',

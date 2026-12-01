@@ -74,13 +74,14 @@ export function deliverChatTaskResult(tx: Transaction, workspaceId: string, exec
   openConversationReportWindow(tx, workspaceId, executionId, previous, id, undefined, 1);
 }
 
-export function setBackgroundReporting(db: Database, workspaceId: string, conversationId: string, taskId: string, enabled: boolean) {
+export function setBackgroundReporting(db: Database, workspaceId: string, taskId: string, enabled: boolean) {
   return db.transaction((tx) => {
-    const binding = tx.select({ id: auditLogs.id, metadata: auditLogs.metadata }).from(agentExecutions)
+    const binding = tx.select({ id: auditLogs.id, metadata: auditLogs.metadata, conversationId: agentExecutions.conversationId }).from(agentExecutions)
       .innerJoin(auditLogs, and(eq(auditLogs.resource, agentExecutions.id), eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched')))
       .where(and(eq(agentExecutions.id, taskId), eq(agentExecutions.workspaceId, workspaceId),
-        eq(agentExecutions.conversationId, conversationId), ne(agentExecutions.agentId, CHAT_AGENT_ID))).get();
-    if (!binding) throw new NotFoundException('Background task not found in this conversation.');
+        ne(agentExecutions.agentId, CHAT_AGENT_ID))).get();
+    if (!binding) throw new NotFoundException('Background task not found in this workspace.');
+    const { conversationId } = binding;
 
     const { resumeOnCompletion, ...metadata } = binding.metadata;
     const deliveryMode = metadata.onCompletion === 'silent' ? resumeOnCompletion : metadata.onCompletion;
@@ -88,7 +89,7 @@ export function setBackgroundReporting(db: Database, workspaceId: string, conver
     const onCompletion = enabled ? resumed : 'silent';
     tx.update(auditLogs).set({ metadata: { ...metadata, onCompletion, ...(enabled ? {} : { resumeOnCompletion: resumed }) } })
       .where(eq(auditLogs.id, binding.id)).run();
-    if (!enabled) {
+    if (!enabled && conversationId) {
       const chat = tx.select({ queued: agentExecutions.queuedMessages }).from(agentExecutions).where(eq(agentExecutions.id, conversationId)).get()!;
       const queuedMessages = chat.queued.filter((entry) => entry.taskNotice?.taskId !== taskId && entry.directResult?.taskId !== taskId);
       if (queuedMessages.length !== chat.queued.length) tx.update(agentExecutions).set({ queuedMessages }).where(eq(agentExecutions.id, conversationId)).run();

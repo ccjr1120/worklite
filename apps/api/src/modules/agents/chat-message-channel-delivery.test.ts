@@ -100,7 +100,7 @@ describe('structured delivery windows', () => {
     notice('running');
     const queued = ['worker', 'other'].map((taskId) => ({ id: taskId, message: taskId, taskNotice: { taskId }, mode: 'follow_up' as const, createdAt: new Date().toISOString() }));
     db.update(agentExecutions).set({ queuedMessages: queued }).where(eq(agentExecutions.id, executionId)).run();
-    const toggle = (enabled: boolean) => setBackgroundReporting(db, workspaceId, executionId, 'worker', enabled);
+    const toggle = (enabled: boolean) => setBackgroundReporting(db, workspaceId, 'worker', enabled);
     toggle(false);
     toggle(false);
     expect((await get()).queuedMessages).toEqual([queued[1]]);
