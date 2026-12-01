@@ -36,9 +36,9 @@ function taskElapsedText(createdAt, now) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-function statusPanelText(panel) {
-  const entries = panel.items.map((item) => {
-    const fields = panel.columns.filter((column) => column.field !== 'title').map((column) => {
+function statusPanelItems(panel) {
+  return panel.items.map((item) => {
+    const fields = panel.columns.filter((column) => column.field !== 'title' && column.field !== 'status').map((column) => {
       let value = item[column.field] ?? item.timestamps?.[column.field] ?? item.fields?.[column.field];
       if (value == null || value === '') return '';
       if (column.display === 'shortSha') value = String(value).slice(0, 7);
@@ -48,9 +48,9 @@ function statusPanelText(panel) {
       }
       return `${singleLine(column.label)}: ${singleLine(String(value))}`;
     }).filter(Boolean);
-    return [singleLine(item.title), fields.join(' · '), singleLine(item.error)].filter(Boolean).join('\n');
+    return { status: singleLine(item.status) || 'unknown', title: singleLine(item.title), fields: fields.join(' · '),
+      commit: singleLine(item.fields?.commitMessage), error: singleLine(item.error) };
   });
-  return entries.join('\n\n') || (panel.state === 'pending' ? 'Waiting for first refresh…' : 'No status items.');
 }
 
 function takeCells(value, width) {
@@ -982,8 +982,34 @@ export class OpenTuiTerminal extends ChatPane {
     this.taskTab = tab;
     this.resize();
   }
+  statusDotColor(status) {
+    const c = this.colors;
+    return status === 'success' ? c.success : status === 'failed' ? c.error : status === 'running' || status === 'queued' ? c.warning : c.muted;
+  }
+  renderStatusBody(card, panel) {
+    const width = Math.max(1, Math.floor((this.renderer.width * 4) / 10) - 5);
+    const items = statusPanelItems(panel);
+    const key = JSON.stringify([width, panel.state, items]);
+    if (card.key === key) return;
+    card.key = key;
+    for (const child of card.body.getChildren()) { card.body.remove(child); child.destroyRecursively(); }
+    const add = (content, fg) => card.body.add(new TextRenderable(this.renderer, { content, fg, width: '100%', flexShrink: 0 }));
+    items.forEach((item, index) => {
+      if (index) add('', this.colors.text);
+      const row = new BoxRenderable(this.renderer, { width: '100%', flexShrink: 0, flexDirection: 'row' });
+      // Text has no aria-label/title in a terminal; the status word is kept in the row label instead of a visible column.
+      row.add(new TextRenderable(this.renderer, { content: '● ', fg: this.statusDotColor(item.status), width: 2, flexShrink: 0 }));
+      row.add(new TextRenderable(this.renderer, { content: truncateEnd(item.title, width - 2), fg: this.colors.text, flexGrow: 1 }));
+      card.body.add(row);
+      if (item.fields) add(truncateEnd(item.fields, width), this.colors.text);
+      if (item.commit) add(truncateEnd(item.commit, width), this.colors.muted);
+      if (item.error) add(truncateEnd(item.error, width), this.colors.error);
+    });
+    if (!items.length) add(panel.state === 'pending' ? 'Waiting for first refresh…' : 'No status items.', this.colors.text);
+  }
   setStatusPanels(panels) {
     if (this.closed) return;
+    this.statusPanels = panels;
     this.panelNotice.visible = !panels?.length;
     this.panelNotice.content = panels ? 'No status monitors.' : 'Status unavailable. Retrying…';
     if (!panels) return;
@@ -998,14 +1024,13 @@ export class OpenTuiTerminal extends ChatPane {
         const box = new BoxRenderable(this.renderer, { width: '100%', flexShrink: 0, flexDirection: 'column',
           border: true, borderStyle: 'rounded', borderColor: this.colors.border, paddingX: 1 });
         const heading = new TextRenderable(this.renderer, { width: '100%', fg: this.colors.accent, attributes: 1, flexShrink: 0 });
-        const body = new TextRenderable(this.renderer, { width: '100%', fg: this.colors.text, wrapMode: 'word', flexShrink: 0 });
+        const body = new BoxRenderable(this.renderer, { width: '100%', flexShrink: 0, flexDirection: 'column' });
         box.add(heading); box.add(body);
-        card = { box, heading, body }; this.panelCards.set(panel.id, card);
+        card = { box, heading, body, key: '' }; this.panelCards.set(panel.id, card);
       }
       const title = singleLine(panel.title);
       if (card.heading.plainText !== title) card.heading.content = title;
-      const content = statusPanelText(panel);
-      if (card.body.plainText !== content) card.body.content = content;
+      this.renderStatusBody(card, panel);
       if (this.statusScroll.getChildren()[index + 1] !== card.box) this.statusScroll.add(card.box, index + 1);
     });
   }
@@ -1041,6 +1066,7 @@ export class OpenTuiTerminal extends ChatPane {
     }
     this.updateTaskLabels(listWidth, sidebarContentWidth);
     this.resizeTaskPanels();
+    for (const panel of this.statusPanels ?? []) { const card = this.panelCards.get(panel.id); if (card) this.renderStatusBody(card, panel); }
     this.sidebar.visible = this.renderer.width >= 100 && this.renderer.height >= 8;
     this.layoutChats();
   }

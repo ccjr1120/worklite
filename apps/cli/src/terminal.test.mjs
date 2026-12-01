@@ -1073,14 +1073,17 @@ test('status boards open by default and refresh independently of the selected ta
   const monitor = {
     id: 'deploy', title: 'rex-hub-workflow-monitor', state: 'ready',
     columns: [{ field: 'workflow', label: 'Workflow' }, { field: 'status', label: 'Status' }, { field: 'sha', label: 'Commit', display: 'shortSha' }],
-    items: [{ title: 'Latest run', status: 'running', fields: { workflow: 'Ship', sha: 'abcdef123456' } }],
+    items: [{ title: 'Latest run', status: 'running', fields: { workflow: 'Ship', sha: 'abcdef123456', commitMessage: 'Fix the build '.repeat(30) } }],
   };
   ui.setText('草稿'); ui.setCoders([{ id: 'worker', name: 'Build worker', status: 'running' }]);
   const pending = { id: 'second', title: 'Second monitor', state: 'pending', columns: [], items: [] };
   ui.setStatusPanels([monitor, pending]); await flush();
   expect(captureCharFrame()).toContain('Status Running Task');
   expect(captureCharFrame()).toContain('rex-hub-workflow-monitor');
-  expect(captureCharFrame()).toContain('Workflow: Ship · Status: running · Commit: abcdef1');
+  expect(captureCharFrame()).toContain('Workflow: Ship · Commit: abcdef1');
+  expect(captureCharFrame()).toContain('Fix the build Fix');
+  expect(captureCharFrame()).toContain('...');
+  expect(ui.panelCards.get('deploy').body.getChildren()[0].getChildren()[0].fg).toEqual(RGBA.fromHex(ui.colors.warning));
   expect(captureCharFrame()).toContain('Waiting for first refresh');
   expect(captureCharFrame()).not.toContain('Build worker');
   const card = ui.panelCards.get('deploy');
@@ -1093,7 +1096,7 @@ test('status boards open by default and refresh independently of the selected ta
   resize(99, 24); await flush(); resize(180, 24); await flush();
   expect(captureCharFrame()).toContain('Build worker');
   mockInput.pressKey('F2'); await flush();
-  expect(captureCharFrame()).toContain('Status: success');
+  expect(captureCharFrame()).toContain('Latest run');
   expect(captureCharFrame()).not.toContain(pending.title);
   expect(ui.panelCards.get('deploy')).toBe(card);
   ui.setStatusPanels(undefined); await flush();
