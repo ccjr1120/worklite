@@ -6,7 +6,7 @@ export const skillsSkill: PlatformSkillModule = {
   description: 'Shared Skill packages',
   ruleTopics: [],
   tools: [
-    ['scripts/create-skill.mjs', 'Create a Skill package. The files must include a root SKILL.md containing the instructions; text files may also live under scripts/ (executable only with a shebang) and references/.', toolInput({
+    ['scripts/create-skill.mjs', 'Create a Skill package. The files must include a root SKILL.md containing the instructions; text files may live in any other path (scripts/ files are executable only with a shebang).', toolInput({
     name: toolString(),
     files: { type: 'array', minItems: 1, maxItems: 100, items: toolInput({ path: toolString('Relative path, such as SKILL.md or scripts/run.sh.'), content: toolString() }, ['path', 'content']) },
   }, ['name', 'files'])]
