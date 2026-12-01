@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -149,6 +149,8 @@ describe('Chat tool execution', () => {
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: GatewayToolDefinition[] };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
+    expect(request.systemPrompt).toContain('first ask the user to choose its storage category');
+    expect(request.systemPrompt).toContain('Current category directories:');
     expect(request.systemPrompt).toContain('ask only for its purpose');
     expect(request.systemPrompt).toContain("wait for the user's answer before dispatching");
     expect(request.systemPrompt).toContain('without a recurring Agent schedule');
@@ -685,6 +687,30 @@ describe('native Chat tools', () => {
     db.update(agentExecutions).set({ capabilitySnapshot: { ...snapshot, skills } }).run();
     return skills;
   }
+
+  it('prepares the selected category and returns the task directory through Chat', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'chat-bg-directory-'));
+    tempDirectories.push(root);
+    vi.stubEnv('WORKLITE_BG_TASKS_DIR', root);
+    try {
+      const { db, service } = await setup(0);
+      captureModules(db);
+      const name = 'prepare_bg_task_directory';
+      gateway.generateAgentStep
+        .mockResolvedValueOnce(step('load_prepare', 'load_tool', { name }))
+        .mockResolvedValueOnce(step('prepare', name, { category: '监控', taskName: 'rex-hub' }))
+        .mockResolvedValueOnce(done);
+      await advance(service);
+      await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+      const directory = join(root, '监控', 'rex-hub');
+      expect(statSync(directory).isDirectory()).toBe(true);
+      const [initial, , after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
+      expect(initial.systemPrompt).toContain('Current category directories: ["agents"]');
+      expect(JSON.stringify(after.messages)).toContain(directory);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('reuses the loaded web search schema in a later user turn', async () => {
     const { db, service } = await setup(0);

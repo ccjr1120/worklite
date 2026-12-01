@@ -60,7 +60,7 @@ describe('AgentRuntimeService', () => {
     expect(first.runtimeSession?.resumeId).toBeUndefined();
     expect(second.runtimeSession?.resumeId).toBe('native-thread-1');
     expect(first.resourceDirectory).toBeDefined();
-    expect(dirname(first.resourceDirectory!)).toBe(join(root, 'sessions'));
+    expect(dirname(first.resourceDirectory!)).toBe(join(root, '.runtime', 'sessions'));
     expect(second.resourceDirectory).toBe(first.resourceDirectory);
     expect(second.input).toBe('second message');
     expect(executor.captureLaunch).toHaveBeenCalledTimes(2);

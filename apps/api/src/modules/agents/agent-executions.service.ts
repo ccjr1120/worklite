@@ -6,7 +6,7 @@ import { chatChannelManager } from '../connections/chat-channel-manager';
 import { assertConversationActive, conversationState } from './chat-conversation-lifecycle';
 import { deliverChatTaskResult, queueChatTaskNotice } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
-import { CHAT_REPLY_POLICY, chatDeliveryPolicy } from './chat-delivery-policy';
+import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
@@ -24,6 +24,7 @@ import { NativeAgentLoop } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
 import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { agentInvocationDisplays } from './agent-invocation-display';
+import { prepareBgTaskDirectory } from './bg-task-directory';
 import { resolveBgTaskKind, runNonAgentBgTask } from './bg-task-kinds';
 import { nextCronRun, normalizeScheduleRule, type CronRule } from './schedule-rule';
 import { activeChatBackgroundExecutionIds, chatConversationStatus } from './chat-conversation-status';
@@ -984,7 +985,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = (agent.id === CHAT_AGENT_ID ? [] : availableSkillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
-      agent.id === CHAT_AGENT_ID ? CHAT_REPLY_POLICY : chatDeliveryPolicy(assignedSkills),
+      agent.id === CHAT_AGENT_ID ? chatReplyPolicy() : chatDeliveryPolicy(assignedSkills),
       agent.systemPrompt.trim(),
       skillInstructions ? `Assigned Skill instructions:\n\n${skillInstructions}` : '',
       agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
@@ -1389,6 +1390,9 @@ export class AgentExecutionsService implements OnModuleInit {
         const skill = capturedSkills.find((item) => item.id === skillId && !isProtectedPlatformSkillId(workspaceId, item.id));
         if (!skill) throw new BadRequestException('This workspace Skill is not assigned to Chat.');
         result = { status: 'completed', output: skill.instructions, result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'prepare_bg_task_directory') {
+        const { category, taskName } = call.input as { category: string; taskName: string };
+        result = { status: 'completed', output: JSON.stringify(prepareBgTaskDirectory(category, taskName)), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'manage_agent_schedule') {
         const input = asRecord(call.input);
         const scope = and(eq(scheduledAgentTasks.workspaceId, workspaceId), eq(scheduledAgentTasks.conversationId, executionId));

@@ -89,8 +89,8 @@ CLI 回归测试：`pnpm test:cli`，包含 Node 子进程和 HTTP/SSE 测试，
 后台任务的本地文件统一放在 `~/.worklite/bg-tasks/`，可通过 `WORKLITE_BG_TASKS_DIR` 指定根目录。
 
 - `agents/<名称>/` 保存 Agent 配置、工具、记忆、子 Agent 和包内产物。启动时从这里加载 Agent。
-- `sessions/session-*/` 保存执行引擎恢复 Agent 会话所需的本地资源。
-- 其他需要本地文件的后台任务按类型使用同级目录，例如 `github-workflow/` 可存放部署监控脚本、配置和状态。
+- 其他任务使用 `<类别>/<任务名>/`，脚本、配置和状态都放在任务名目录内。Chat 在创建任务前请用户选择已有类别或指定新类别。选择类别之后，才会处理编写或派发。
+- `.runtime/sessions/session-*/` 保存执行引擎恢复会话所需的内部资源。类别列表只展示可见的类别目录。
 
 任务执行记录和调度由 WorkLite 的共享数据库管理；被监控项目的工作目录独立指定。
 

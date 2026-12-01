@@ -134,7 +134,7 @@ export class AgentRuntimeService implements OnModuleInit, OnModuleDestroy {
       : capturedLaunch;
     request.signal.throwIfAborted();
     if (!session) {
-      const root = join(bgTaskRoot(), 'sessions');
+      const root = join(bgTaskRoot(), '.runtime', 'sessions');
       await mkdir(root, { recursive: true, mode: 0o700 });
       const resourceDirectory = await mkdtemp(join(root, 'session-'));
       try {
