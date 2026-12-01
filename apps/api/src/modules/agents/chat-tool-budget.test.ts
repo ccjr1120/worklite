@@ -149,8 +149,10 @@ describe('Chat tool execution', () => {
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: GatewayToolDefinition[] };
     expect(request.systemPrompt).not.toContain(CHAT_DELEGATION_RULE);
     expect(request.systemPrompt).toContain('You are Chat.');
-    expect(request.systemPrompt).toContain('first ask the user to choose its storage category');
-    expect(request.systemPrompt).toContain('Current category directories:');
+    expect(request.systemPrompt).toContain('Ask for a storage category only when setting up a new saved background task');
+    expect(request.systemPrompt).toContain('Proceed directly with one-time Agent dispatches (including mode=new), edits to existing Agent packages such as installing private Skills, and updates or continuations of existing tasks.');
+    expect(request.systemPrompt).toContain('For a new saved background task, first ask the user to choose its storage category unless they already named it for this task.');
+    expect(request.systemPrompt).toContain('Current category directories for new saved background tasks:');
     expect(request.systemPrompt).toContain('ask only for its purpose');
     expect(request.systemPrompt).toContain("wait for the user's answer before dispatching");
     expect(request.systemPrompt).toContain('without a recurring Agent schedule');
@@ -705,7 +707,7 @@ describe('native Chat tools', () => {
       const directory = join(root, '监控', 'rex-hub');
       expect(statSync(directory).isDirectory()).toBe(true);
       const [initial, , after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
-      expect(initial.systemPrompt).toContain('Current category directories: ["agents"]');
+      expect(initial.systemPrompt).toContain('Current category directories for new saved background tasks: ["agents"]');
       expect(JSON.stringify(after.messages)).toContain(directory);
     } finally {
       vi.unstubAllEnvs();
