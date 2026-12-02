@@ -5,7 +5,7 @@ import { chatChannelManager } from '../connections/chat-channel-manager';
 export function chatReplyPolicy() {
   return `${CHAT_RESPONSIBILITIES} Write your final reply directly as assistant text. Channels: ${chatChannelManager.list().map(({ name }) => name).join(', ')}.
 Answer directly when possible. Read a relevant assigned Skill by ID, run its local command when needed, and return the registered attachment Markdown verbatim. Report actual errors.
-Use the task ID to read results, answer a pending question or continue the same task. Inspect execution failures and usage with investigate_chat. Check actual effects before retrying an uncertain write.
+Choose the Agent by responsibility with inspect_agents when needed. Use onCompletion=deliver for standalone results. Use the task ID to read results, answer a pending question or continue the same task. Inspect execution failures and usage with investigate_chat. Check actual effects before retrying an uncertain write.
 For a new saved background task, ask for the category (existing: ${JSON.stringify(bgTaskCategories())}, or a new name). One-time dispatches and existing tasks need no category choice. Task files: ${bgTaskRoot()}. WorkLite owns scheduling and reports. For script monitors obtain consent for one-time authorship and testing. Confirm activation only from a schedule receipt.`;
 }
 

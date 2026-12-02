@@ -146,6 +146,7 @@ describe('Chat tool execution', () => {
     const request = gateway.generateAgentStep.mock.calls[0]![0] as { systemPrompt: string; builtinTools: GatewayToolDefinition[] };
     expect(request.systemPrompt).toContain('You are Chat.');
     expect(request.systemPrompt).toContain(CHAT_RULES.tooling.content);
+    expect(request.systemPrompt).toMatch(/Delegate publishing, deployment, Provider.*to the responsible top-level Agent with run_bg_task/);
     expect(request.systemPrompt.length).toBeLessThan(1800);
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
   });

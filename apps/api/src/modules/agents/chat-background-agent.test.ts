@@ -195,14 +195,18 @@ describe('background Agent dispatch from Chat', () => {
     await vi.waitFor(() => expect(events.at(-1)).toBe('Validating'));
   });
 
-  it.each([false, true])('delivers the conclusion once with zero Chat calls, including when busy=%s', async (busy) => {
-    const { internal, finish } = await setup();
-    db.update(agentToolCalls).set({ input: { agentId: 'lead', task: 'Investigate', mode: 'new', onCompletion: 'deliver' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
+  it.each([false, true])('delegates platform management and delivers its result once with zero additional Chat calls, including when busy=%s', async (busy) => {
+    const { internal, finish, collaboration } = await setup();
+    const task = 'Verify the deployment and configure the staging Provider. Keep production unchanged.';
+    db.update(agentToolCalls).set({ input: { agentId: 'lead', task, mode: 'new', onCompletion: 'deliver' } }).where(eq(agentToolCalls.id, 'dispatch')).run();
     await internal.executeToolCall({}, 'personal', 'workspace_personal', CHAT_AGENT_ID, 'chat', 'dispatch');
     const taskId = JSON.parse(db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!.output).executionId;
+    await vi.waitFor(() => expect(collaboration.run.mock.calls[0]?.slice(1, 4)).toEqual([
+      taskId, 'lead', { conversation: expect.arrayContaining([expect.objectContaining({ role: 'user', content: expect.stringContaining(task) })]) },
+    ]));
     const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
     const detail = 'Unabridged evidence. '.repeat(100);
-    await channel.send({ workspaceId: 'workspace_personal', executionId: taskId }, { format: 'result', payload: { text: detail, summary: 'Build passed.' } });
+    await channel.send({ workspaceId: 'workspace_personal', executionId: taskId }, { format: 'result', payload: { text: detail, summary: 'Staging Provider verified.' } });
     const chat = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!;
     if (busy) db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
     finish('Finished');
@@ -212,7 +216,7 @@ describe('background Agent dispatch from Chat', () => {
       db.update(agentExecutions).set({ status: 'completed' }).where(eq(agentExecutions.id, 'chat')).run();
       service.schedule({} as never, 'personal', 'chat');
     }
-    await vi.waitFor(() => expect(chat().displayMessages.map((message) => message.content)).toEqual(['Build passed.']));
+    await vi.waitFor(() => expect(chat().displayMessages.map((message) => message.content)).toEqual(['Staging Provider verified.']));
     await service.publishSnapshotForExecution('workspace_personal', taskId);
     expect(chat().status).toBe('completed');
     expect(chat().queuedMessages).toEqual([]);

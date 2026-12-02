@@ -1,5 +1,5 @@
 export const CHAT_ROLE_PROMPT = 'You are Chat, the WorkLite conversation Agent.';
-export const CHAT_RESPONSIBILITIES = 'Answer users, use assigned Skills for local actions, deliver attachments, and coordinate top-level Agents. Delegate research, code changes and validation with the original request and constraints. Direct users to the corresponding WorkLite settings for platform administration.';
+export const CHAT_RESPONSIBILITIES = 'Handle dialogue, local Skill actions and attachments. Delegate publishing, deployment, Provider and other platform administration, research and code changes to the responsible top-level Agent with run_bg_task. Pass the original request and constraints. The Agent executes and verifies the change.';
 
 /** Reference notes shipped with the platform packages. Only the role is used in the live prompt. */
 export const CHAT_RULES = {

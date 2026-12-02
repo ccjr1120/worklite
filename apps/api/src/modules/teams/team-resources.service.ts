@@ -1062,6 +1062,7 @@ export class WorkspaceResourcesService {
             directMcpCalls: false,
             platformTools: ['upload_local_images', 'upload_local_files', 'search_local_projects', 'cancel_agent_execution'],
             codingTarget: 'run_bg_task to the selected execution Agent',
+            platformManagementTarget: 'run_bg_task to the responsible Agent for publishing, deployment and Provider configuration',
             localCommandTarget: 'exec_command for short local actions, including assigned Skill scripts.',
             collaborationTarget: 'A delegated Agent owns its background execution and private sub-Agents',
             automationTarget: 'published Workflow',

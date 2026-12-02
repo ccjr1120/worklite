@@ -159,7 +159,7 @@ Chat 每次请求保留当前轮的用户指令、追加消息和工具结果。
 
 Chat 在空输入框中提供推荐输入：新对话可从梳理目标开始；任务运行中可追问进展，结束后可检查结果、排查失败或讨论下一步。同一对话中的多个任务会一起参与推荐，已结束任务不会从上下文中移除。按 Tab 将推荐填入草稿，按 Enter 发送，按 Esc 忽略；任务状态变化后可产生新的推荐。
 
-Chat 通过配置的 Provider 和模型使用内置模型循环。Chat 没有运行时选项，配置接口、Skill 和执行快照均不包含 `runtime`。每轮捕获当前选择的 Skills、提示词和模型配置；Chat 直接使用对话、本机操作、附件、任务派发和跟进工具。截图等本机任务可以读取已选 Skill，执行其命令，再返回登记后的图片。专业工作交给相应 Agent，平台管理使用对应设置页面。Chat 需要先配置 Provider 和模型。
+Chat 通过配置的 Provider 和模型使用内置模型循环。Chat 没有运行时选项，配置接口、Skill 和执行快照均不包含 `runtime`。每轮捕获当前选择的 Skills、提示词和模型配置；Chat 直接使用对话、本机操作、附件、任务派发和跟进工具。截图等本机任务可以读取已选 Skill，执行其命令，再返回登记后的图片。发布、部署、Provider 配置等管理请求按职责派给顶层 Agent，由它使用已配置的能力执行、核验并返回结果。Chat 需要先配置 Provider 和模型。
 
 Codex App Server 和 Claude Agent SDK 是内置 Agent 运行时，无需插件配置。Codex 使用主机上可用的 `codex` 命令和 `CODEX_HOME`（默认 `~/.codex`）配置；显式选择 Gateway 模型时注入本次执行的 Responses Provider。旧会话保留已捕获的启动配置。Codex 的 `service_tier = "fast"` 会在本次进程中覆盖为上游接受的 `priority`，不会修改用户的 `config.toml`。Claude 默认配置位于 `~/.worklite/claude`；也可直接选择 `anthropic/messages` 的 Gateway 模型。
 
