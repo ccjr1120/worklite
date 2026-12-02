@@ -1071,7 +1071,7 @@ test('global coders retain progress across conversation reset and show owners in
   expect(ui.agentRows.size).toBe(0); expect(ui.selectedAgentId).toBeUndefined();
 }, { width: 120, height: 24 }));
 
-test('status boards open by default and refresh independently of the selected tab and draft', () => screen(async ({ ui, flush, resize, mockInput, mockMouse, captureCharFrame }) => {
+test('agents tab opens by default; status boards refresh independently of the selected tab and draft', () => screen(async ({ ui, flush, resize, mockInput, mockMouse, captureCharFrame }) => {
   const monitor = {
     id: 'deploy', title: 'rex-hub-workflow-monitor', state: 'ready',
     columns: [{ field: 'workflow', label: 'Workflow' }, { field: 'status', label: 'Status' }, { field: 'sha', label: 'Commit', display: 'shortSha' }],
@@ -1080,7 +1080,11 @@ test('status boards open by default and refresh independently of the selected ta
   ui.setText('草稿'); ui.setCoders([{ id: 'worker', name: 'Build worker', status: 'running' }]);
   const pending = { id: 'second', title: 'Second monitor', state: 'pending', columns: [], items: [] };
   ui.setStatusPanels([monitor, pending]); await flush();
-  expect(ui.taskTabs.get('status').content.chunks[0].text).toBe('Running Task'); expect(captureCharFrame()).not.toContain('Status Running Task');
+  expect(ui.taskTab).toBe('agents');
+  expect(ui.taskTabs.get('status').content.chunks[0].text).toBe('Status'); expect(ui.taskTabs.get('agents').content.chunks[0].text).toBe('Running Task');
+  expect(captureCharFrame()).toContain('Build worker'); expect(captureCharFrame()).not.toContain('rex-hub-workflow-monitor');
+  const statusTab = ui.taskTabs.get('status');
+  await mockMouse.click(statusTab.x + 1, statusTab.y); await flush();
   expect(captureCharFrame()).toContain('rex-hub-workflow-monitor');
   expect(captureCharFrame()).toContain('Workflow: Ship · Commit: abcdef1');
   expect(captureCharFrame()).toContain('Fix the build Fix');

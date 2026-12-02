@@ -235,6 +235,7 @@ test('simultaneous live sessions route sends, replies, cancellation and queues t
     expect(lower.sessionId).toBe('chat-fresh');
     expect(new SessionStore(baseUrl, directory).load()).toBe('chat-top');
     expect(coderPolls).toBe(1); expect(panelPolls).toBe(1);
+    upper.selectTaskTab('status'); await flush();
     expect(captureCharFrame()).toContain('Release monitor');
     await enter('/exit');
     expect(await running).toBe(0);

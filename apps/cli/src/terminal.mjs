@@ -805,7 +805,7 @@ export class OpenTuiTerminal extends ChatPane {
     this.panes = [this];
     this.splitOpen = false;
     this.completedItems = [];
-    this.taskTab = 'status';
+    this.taskTab = 'agents';
     this.buildWorkspace();
   }
   get whenClosed() { return this.renderer.closed; }
@@ -820,7 +820,7 @@ export class OpenTuiTerminal extends ChatPane {
     });
     const tabs = new BoxRenderable(r, { flexDirection: 'row', height: 1, flexShrink: 0, gap: 1 });
     this.taskTabs = new Map();
-    for (const [id, label] of [['status', 'Running Task'], ['agents', 'Running Task']]) {
+    for (const [id, label] of [['status', 'Status'], ['agents', 'Running Task']]) {
       const tab = new TextRenderable(r, { content: label, height: 1, paddingX: 1, selectable: false });
       tab.onMouseDown = (event) => { if (event.button === 0) { event.preventDefault(); this.selectTaskTab(id); } };
       tabs.add(tab); this.taskTabs.set(id, tab);
