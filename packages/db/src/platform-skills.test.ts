@@ -19,7 +19,7 @@ describe('module platform Skills', () => {
       else if (scripts.has(file.path)) expect(file).toEqual(scripts.get(file.path));
       scripts.set(file.path, file);
     }
-    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('49d4b8a5707794ebf6dd4962c1e72f39ef1f779126afa727211a3f4d18f83673');
+    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('225785f1eb5771af8d948235ce9e941a0a459cee4781409a11710c4b4d62a9df');
     const agents = packages.find((pkg) => pkg.name === 'worklite-agents')!;
     expect(agents.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(packages.filter((pkg) => pkg.files.some((file) => file.path === 'scripts/delete-agent.mjs'))).toHaveLength(1);
