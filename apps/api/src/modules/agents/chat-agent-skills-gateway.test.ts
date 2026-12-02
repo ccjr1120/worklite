@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createModelGateway, type GatewayToolDefinition, type ModelProviderConfig } from '@worklite/model-gateway';
 import { CHAT_AGENT_TOOLS } from './agent-collaboration.service';
-import { chatToolLoader } from './native-chat-tools';
 
 const bgTaskTool = CHAT_AGENT_TOOLS.find((tool) => tool.name === 'run_bg_task')!;
-const loadTool = chatToolLoader([bgTaskTool], []);
-const request = (provider: ModelProviderConfig, builtinTools: GatewayToolDefinition[] = [loadTool]) => createModelGateway().generateAgentStep({
+const request = (provider: ModelProviderConfig, builtinTools: GatewayToolDefinition[] = [bgTaskTool]) => createModelGateway().generateAgentStep({
   candidates: [{ provider, model: 'model' }], systemPrompt: 'You are Chat.',
   messages: [{ role: 'user', content: 'Start a task.' }], skillScripts: [], builtinTools,
 });
@@ -17,7 +15,7 @@ describe('Chat tool provider transport', () => {
     { id: 'p', adapter: 'openai', operation: 'responses', apiKey: 'key' },
     { id: 'p', adapter: 'openai', operation: 'chat/completions', apiKey: 'key' },
     { id: 'p', adapter: 'anthropic', operation: 'messages', apiKey: 'key' },
-  ] satisfies ModelProviderConfig[])('exposes only the loader and metadata on the initial $adapter/$operation request', async (provider) => {
+  ] satisfies ModelProviderConfig[])('exposes the direct task contract on the initial $adapter/$operation request', async (provider) => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
@@ -27,13 +25,12 @@ describe('Chat tool provider transport', () => {
     const { tools, ...conversation } = bodies[0];
     type Definition = { name: string };
     const definitions = (tools as Array<Definition & { function?: Definition }>).map((tool) => tool.function ?? tool);
-    expect(definitions.map((tool) => tool.name)).toEqual(['load_tool']);
-    expect(JSON.stringify(tools)).toContain('run_bg_task: Delegate the original request');
-    expect(JSON.stringify(tools)).not.toMatch(/continuationReason|agentId/);
+    expect(definitions.map((tool) => tool.name)).toEqual(['run_bg_task']);
+    expect(JSON.stringify(tools)).toContain('agentId');
     expect(JSON.stringify(conversation)).not.toContain('run_bg_task');
   });
 
-  it('adapts an actual call only when its params are exposed and rejects a direct bypass', async () => {
+  it('accepts a direct call only when its schema is exposed', async () => {
     const input = { agentId: 'chosen', task: 'Original request', mode: 'new' };
     const chunk = (delta: unknown, finish_reason: string | null) => `data: ${JSON.stringify({ id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
@@ -42,7 +39,7 @@ describe('Chat tool provider transport', () => {
       { status: 200, headers: { 'content-type': 'text/event-stream' } },
     )));
     const provider = { id: 'p', adapter: 'openai', operation: 'chat/completions', apiKey: 'key' } as const;
-    const denied = await request(provider);
+    const denied = await request(provider, []);
     expect(denied.toolCalls).toMatchObject([{ toolCallId: 'real_call', toolName: 'run_bg_task', input, normalizationFailure: 'INVALID_TOOL_REQUEST' }]);
     const allowed = await request(provider, [bgTaskTool]);
     expect(allowed.toolCalls).toEqual([{ toolCallId: 'real_call', toolName: 'run_bg_task', input }]);

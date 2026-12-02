@@ -135,17 +135,17 @@ describe('WorkspaceResourcesService.platformSnapshot', () => {
     expect(snapshot.agents).toEqual([{ id: 'lead', name: 'lead', responsibility: 'lead' }]);
   });
 
-  it('advertises that Chat has no local command tool', async () => {
+  it('advertises direct local actions and the limited Chat platform tool set', async () => {
     const { resources } = await setup();
     vi.spyOn(resources, 'providers').mockResolvedValue([]);
 
     const snapshot = await resources.platformSnapshot(request, 'personal');
 
     expect(snapshot.capabilities.chat.channels.map(({ id }) => id)).toEqual(['web', 'wechat', 'cli']);
-    expect(snapshot.capabilities.troubleshooting).not.toHaveProperty('chatHostTools');
+    expect(snapshot.capabilities.chatCapabilities.orchestration.directHostTools).toEqual(['exec_command']);
     expect(snapshot.capabilities.chat.agentDispatch).toMatchObject({ tool: 'run_bg_task', readProgress: 'read_background_progress' });
     expect(JSON.stringify(snapshot.capabilities)).not.toContain('dispatch_task');
-    expect(snapshot.capabilities.troubleshooting.chatDirectTools).toEqual(['ask_question']);
+    expect(snapshot.capabilities.troubleshooting.chatPlatformTools).toContain('Direct tools');
     expect(snapshot.capabilities).not.toHaveProperty('chatShell');
     expect(JSON.stringify(snapshot.capabilities)).not.toContain('run_host_command');
   });

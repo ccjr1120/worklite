@@ -4,7 +4,7 @@ import type { PlatformSkillModule } from './types';
 export const deploymentSkill: PlatformSkillModule = {
   name: 'worklite-deployment',
   description: 'WorkLite upgrades and deployment',
-  ruleTopics: ["deployment"],
+  ruleTopics: [],
   tools: [
     ['scripts/propose-upgrade.mjs', 'Record a non-executing upgrade proposal that snapshots the current project into an immutable release manifest. Inspect the producing Codex task or Coder Run and its changes first. It does not deploy.', toolInput({
     summary: toolString('What the release contains and why.'),

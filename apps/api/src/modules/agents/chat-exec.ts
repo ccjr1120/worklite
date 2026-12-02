@@ -12,7 +12,7 @@ const MAX_COMMAND_CHARS = 8_000;
 
 export const EXEC_COMMAND_TOOL: GatewayToolDefinition = {
   name: 'exec_command',
-  description: `Run one shell command on the WorkLite host and return its result. The working directory must be an existing directory inside the user's home directory or the system temp directory (default ~/.worklite; use ~/.worklite/skills/<skill> to run a Skill's scripts/ files, or a project directory under ~ to work on a repository). Commands time out after timeoutMs (default ${DEFAULT_EXEC_TIMEOUT_MS}, max ${MAX_EXEC_TIMEOUT_MS}); stdout and stderr are each truncated to ${MAX_EXEC_STREAM_CHARS} characters. Privilege escalation and destructive system commands are refused. Do not start long-running or background processes. Report a non-zero exitCode or timedOut honestly.`,
+  description: 'Run a short shell command on the local WorkLite host. Use the Skill directory as cwd for its scripts. Check exitCode and timedOut.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['command'],
     properties: {

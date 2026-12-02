@@ -66,9 +66,7 @@ describe('initializeDatabase restart recovery', () => {
       expect(text).toContain('Use each returned markdown verbatim');
       expect(text).toContain('10 MB each and 40 MB total');
       expect(text).toContain('never invent URLs');
-      expect(text).toContain("Reply format: write Chat's final reply directly as channel-independent Markdown text");
-      expect(text).toContain('Channel bindings, formatting, transport byte limits');
-      expect(text).toContain('do not generate another launch acknowledgement');
+      expect(text).toContain('Write the final reply as assistant text');
       expect(text).not.toContain('When the current delivery channel is wechat');
     }
   });
@@ -82,8 +80,6 @@ describe('initializeDatabase restart recovery', () => {
     for (const text of [ruleReferences()]) {
       expect(text).toContain('upload_local_files');
       expect(text).toContain('20 MB each and 40 MB total');
-      expect(text).toContain('/content?download=true');
-      expect(text).toContain('native playback depends on the adapter');
     }
   });
 
@@ -280,12 +276,9 @@ describe('initializeDatabase restart recovery', () => {
     expect(platformFile('scripts/update-agent.mjs').content).toContain("method: 'PATCH'");
   });
 
-  it('synchronizes ownership routes and cascade deletion rules in Chat references and its tools', async () => {
+  it('documents cascade deletion on the Agent package tool', async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
-    expect(ruleReferences()).toContain('only top-level user-managed Agents');
-    expect(ruleReferences()).toContain('GET/PATCH/DELETE /agents/:parentId/sub-agents/:childId');
-    expect(ruleReferences()).toContain('Deleting an Agent cascades through all its descendants');
     const tools = JSON.parse(platformFile('scripts/tools.json').content);
     expect(tools['scripts/delete-agent.mjs'].description).toContain('all owned descendants are deleted in the same operation');
     expect(tools['scripts/delete-agent.mjs'].description).not.toContain('owned children removed first');
@@ -318,7 +311,6 @@ describe('initializeDatabase restart recovery', () => {
     expect(tools['scripts/save-memory.mjs'].inputSchema.required).toEqual(['content']);
     expect(tools['scripts/update-memory.mjs'].inputSchema.properties.category.enum).toEqual(categories);
     expect(tools['scripts/update-memory.mjs'].inputSchema.required).toEqual(['memoryId']);
-    expect(ruleReferences()).toContain('search_memories');
     expect(tools['scripts/search-memories.mjs'].inputSchema.required).toEqual(['query']);
     expect(platformFile('scripts/search-memories.mjs').content).toContain("'/chat/memories?'");
   });
@@ -362,18 +354,6 @@ describe('initializeDatabase restart recovery', () => {
     expect(tools['scripts/list-local-project-aliases.mjs'].inputSchema.required ?? []).toEqual([]);
     // The model must not invent mappings: only user-stated ones are recorded.
     expect(content.get('scripts/tools.json')).toContain('never guess a mapping');
-    expect(ruleReferences()).toContain('set_local_project_alias');
-    expect(ruleReferences()).toContain('explicitly supplied by the user');
-    expect(ruleReferences()).toContain('set_local_project_alias');
-    expect(ruleReferences()).toContain('never guessed or bulk-generated');
-  });
-
-  it('documents the unified Agents page as the task configuration destination', () => {
-    const skill = ruleReferences();
-    expect(skill).toContain('/agents');
-    expect(skill).not.toContain('/coding');
-    expect(skill).not.toContain('/workflows');
-    expect(skill).toContain('do not call search_local_projects to look for a same-named repository');
   });
 
   it('removes dispatch_task and keeps native Agent management tools', () => {
@@ -388,8 +368,6 @@ describe('initializeDatabase restart recovery', () => {
     db = createDb(':memory:'); await initializeDatabase(db);
     expect(ruleReferences()).toContain('run_bg_task');
     expect(ruleReferences()).toContain('projectDirectory');
-    expect(ruleReferences()).toContain('promptly delegate the original user request');
-    expect(ruleReferences()).toContain('promptly delegate the original user request');
     expect(ruleReferences()).not.toMatch(/\bdispatch_task\b|\binspect_coders\b/);
   });
 
@@ -417,11 +395,9 @@ describe('initializeDatabase restart recovery', () => {
     expect(tools['scripts/query-platform.mjs'].name).toBe('query_platform');
     expect(tools['scripts/query-platform.mjs'].inputSchema.required).toEqual(['path']);
     expect(tools['scripts/query-platform.mjs'].inputSchema.properties.method.enum).toEqual(['GET']);
-    expect(ruleReferences()).toContain('query_platform');
-    expect(ruleReferences()).toContain('/platform/snapshot for a workspace overview');
   });
 
-  it('does not publish a local command tool and routes local machine work to Agents', async () => {
+  it('distinguishes direct local execution from Agent delegation', async () => {
     db = createDb(':memory:');
     await initializeDatabase(db);
 
@@ -433,11 +409,8 @@ describe('initializeDatabase restart recovery', () => {
     expect(Object.values(tools).map((tool) => tool.name)).not.toContain('run_host_command');
     expect(tools['__runtime__/run-host-command']).toBeUndefined();
     expect(rules).not.toContain('run_host_command');
-    expect(rules).toContain('Chat has no local command capability');
+    expect(rules).toContain('use exec_command from a local Web or CLI conversation');
     expect(rules).toContain('search_local_projects');
-    expect(rules).toContain('list_local_project_aliases');
-    expect(rules).toContain('Delegate every other local machine question');
-    expect(rules).toContain('build/test validation also belong to an appropriate Agent');
     expect(rules).not.toMatch(/whitelist|restricted run_host_command|General read, glob, grep and bash|no bash|no direct read/i);
   });
 
@@ -466,10 +439,5 @@ describe('initializeDatabase restart recovery', () => {
     expect(content.get('scripts/discover-provider-models.mjs')).not.toMatch(/apiKey|api_key|encrypted/i);
     expect(content.get('scripts/update-provider-models.mjs')).toContain("method: 'PATCH'");
     expect(content.get('scripts/update-provider-models.mjs')).not.toMatch(/apiKey|api_key|encrypted/i);
-    expect(ruleReferences()).toContain('discover_provider_models');
-    expect(ruleReferences()).toContain('update_provider_models');
-    expect(ruleReferences()).toContain('discover_provider_models(providerId)');
-    expect(ruleReferences()).toContain('update_provider_models(providerId, addModels)');
-    expect(ruleReferences()).toContain('never request or return API keys');
   });
 });

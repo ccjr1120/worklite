@@ -4,7 +4,7 @@ import type { PlatformSkillModule } from './types';
 export const memorySkill: PlatformSkillModule = {
   name: 'worklite-memory',
   description: 'Durable workspace memories',
-  ruleTopics: ["memory"],
+  ruleTopics: [],
   tools: [
     ['scripts/search-memories.mjs', 'Search saved facts and preferences by keyword. Filter by category when useful. All keywords must match literally, case-insensitively. Use this on demand before relying on earlier facts; no memories are injected at turn start.', toolInput({
     query: { type: 'string', minLength: 1, maxLength: 240, description: 'Relevant project or topic keywords, separated by spaces.' },

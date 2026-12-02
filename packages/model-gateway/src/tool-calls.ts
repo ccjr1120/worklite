@@ -1,5 +1,5 @@
 import { InvalidToolInputError, JSONParseError } from 'ai';
-import type { AgentStepResult, GatewayToolDefinition, WorkflowAgentToolCall } from './types.ts';
+import type { AgentStepResult, WorkflowAgentToolCall } from './types.ts';
 import { ModelGatewayError } from './errors.ts';
 import { asRecord } from './json-utils.ts';
 
@@ -73,21 +73,6 @@ function requiredString(value: unknown, maxLength: number): string | null {
 function argumentArray(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' && typeof item !== 'number' && typeof item !== 'boolean')) return null;
   return value.map(String);
-}
-
-export const CALL_TOOL_NAME = 'call_tool';
-
-export const CALL_TOOL_DEFINITION: GatewayToolDefinition = {
-  name: CALL_TOOL_NAME,
-  description: 'Call a tool previously loaded with load_tool. name is its exact name; arguments must match the inputSchema load_tool returned.',
-  inputSchema: { type: 'object', additionalProperties: false, required: ['name', 'arguments'], properties: { name: { type: 'string', minLength: 1 }, arguments: { type: 'object' } } },
-};
-
-/** The tool a model call actually targets: a call_tool dispatch resolves to its inner tool and arguments. */
-export function dispatchedToolCall(toolName: string, input: unknown): { toolName: string; input: unknown } {
-  if (toolName !== CALL_TOOL_NAME) return { toolName, input };
-  const record = asRecord(input);
-  return typeof record?.name === 'string' && record.name ? { toolName: record.name, input: record.arguments ?? {} } : { toolName, input };
 }
 
 export function normalizeAgentToolCall(call: { toolCallId: string; toolName: string; input: unknown }, tools: Record<string, unknown>, typedScripts: ReadonlyMap<string, { skillId: string; path: string }>): AgentStepResult['toolCalls'] {

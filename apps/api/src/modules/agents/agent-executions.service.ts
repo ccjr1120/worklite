@@ -10,8 +10,7 @@ import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatPlatformToolModules, chatToolHistory, chatToolLoader, chatToolLoadName, chatToolLoadResult, chatWorkspaceSkillTool } from './native-chat-tools';
-import { WEB_SEARCH_TOOL, searchWeb } from '../web-search/tavily-search';
+import { READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
 import { EXEC_COMMAND_TOOL, runChatExec } from './chat-exec';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
@@ -37,14 +36,15 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import type { AgentExecutionEvent, AgentExecutionEventData, AgentExecutionPhase, AgentRunActivityView, AgentExecutionView, AgentToolCallView, AnswerAgentQuestionRequest, ContinueAgentExecutionRequest, CreateAgentExecutionRequest, ModelProviderProtocol, WorkflowNodeActivityDetail, WorkliteScriptResult } from '@worklite/contracts';
-import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, LOCAL_CLAUDE_PROXY_TOOLS, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
+import { agentTaskDisplayText, CHAT_TURN_NOTIFICATION_DEFAULT_SOUND, WORKLITE_PROTECTED_SKILL_NAMES } from '@worklite/contracts';
 
-import { createModelGateway, dispatchedToolCall, estimateModelCost, ModelGatewayError, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
+import { createModelGateway, estimateModelCost, ModelGatewayError, type GatewayAgentMessage, type GatewayToolDefinition, type GatewayToolResultOutput, type ModelUsage } from '@worklite/model-gateway';
 import type { AgentExecutionUsage } from '@worklite/contracts';
 import type { StoredAgentExecutionUsage } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { SkillScriptRunnerService } from '../skills/skill-script-runner.service';
-import { localSkillId, skillDirectoryName } from '../skills/local-skill-source';
+import { join } from 'node:path';
+import { localSkillId, skillDirectoryName, skillRootDirectory } from '../skills/local-skill-source';
 import { WorkspaceResourcesService } from '../teams/team-resources.service';
 import { isWorkliteNavigationTarget, resolveWorkliteNavigationRoute } from '../teams/worklite-navigation';
 import { WorkspaceService } from '../teams/teams.service';
@@ -62,11 +62,15 @@ import { isGatewayPublicModel } from './project-executor.types';
 import { CommandsService } from '../commands/commands.service';
 import { executionFailure, executionFailureSource, type ExecutionFailure } from './agent-execution-failure';
 import { HostNotificationsService } from '../notifications/host-notifications.service';
-import { LocalClaudeProxyService } from '../model-providers/local-claude-proxy.service';
 import { isLocalChatRequest } from '../model-providers/local-gateway-request';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const LOCAL_CLAUDE_PROXY_TOOL_NAMES = new Set<string>(Object.values(LOCAL_CLAUDE_PROXY_TOOLS));
+// Only operations needed to send attachments and route or control a task belong to Chat.
+const CHAT_PLATFORM_OPERATIONS: Readonly<Record<string, readonly string[]>> = {
+  'worklite-artifacts': ['upload_local_files', 'upload_local_images'],
+  'worklite-agents': ['cancel_agent_execution'],
+  'worklite-projects': ['search_local_projects'],
+};
 
 // A settled Chat turn posts one macOS host notification so the user knows to come back. The subtitle
 // names the terminal state; the body carries the short context that tells them what it is about.
@@ -200,7 +204,6 @@ export class AgentExecutionsService implements OnModuleInit {
     private readonly collaboration?: AgentCollaborationService,
     private readonly messageChannel?: ChatMessageChannelService,
     private readonly investigation?: ChatInvestigationService,
-    private readonly localClaudeProxy?: LocalClaudeProxyService,
     private readonly statusPanels?: StatusPanelsService,
   ) {}
 
@@ -943,47 +946,31 @@ export class AgentExecutionsService implements OnModuleInit {
     if (agent.id !== CHAT_AGENT_ID && 'collaboration' in agent && agent.collaboration && (!agent.runtime || agent.runtime.kind === 'native' || agent.collaboration.subAgentIds.length || agent.collaboration.capabilities.length || agent.collaboration.privateTools?.length)) return this.advanceCollaboration(workspace.id, execution);
     if (agent.id !== CHAT_AGENT_ID && agent.runtime && agent.runtime.kind !== 'native') return this.advanceRuntime(request, workspaceSlug, workspace.id, execution);
     const assignedSkills = capturedSkills;
-    const protectedPlatformSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
-    const protectedPlatformManifest = Object.assign({}, ...protectedPlatformSkills.map((skill) => platformToolManifest(skill.files))) as Record<string, GatewayToolDefinition>;
-    const providerSkill = this.localClaudeProxy && protectedPlatformSkills.find((skill) => skill.name === 'worklite-providers');
-    const providerRuntimeTools = providerSkill
-      ? [...LOCAL_CLAUDE_PROXY_TOOL_NAMES].map((name) => platformRuntimeTool(providerSkill.files, name)).filter((tool) => tool !== undefined)
-      : [];
     const skillScripts = assignedSkills.flatMap((skill) => {
-      const isProtectedPlatformSkill = isProtectedPlatformSkillId(workspace.id, skill.id);
-      if (agent.id === CHAT_AGENT_ID && !isProtectedPlatformSkill) return [];
-      const typedTools = isProtectedPlatformSkill ? platformToolManifest(skill.files) : {};
-      return executableSkillScripts(skill, typedTools);
+      const protectedSkill = isProtectedPlatformSkillId(workspace.id, skill.id);
+      const scripts = executableSkillScripts(skill, protectedSkill ? platformToolManifest(skill.files) : {});
+      if (agent.id !== CHAT_AGENT_ID) return scripts;
+      const allowed = protectedSkill && CHAT_PLATFORM_OPERATIONS[skill.name];
+      return allowed ? scripts.filter(({ tool }) => tool && allowed.includes(tool.name)) : [];
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
     const chatPlatformScripts = new Map(agent.id === CHAT_AGENT_ID ? skillScripts.flatMap((script) =>
       script.tool ? [[script.tool.name, { ...script, tool: script.tool }] as const] : []) : []);
-    const platformScripts = [...chatPlatformScripts.values()];
-    const availableSkillScripts = agent.id === CHAT_AGENT_ID ? platformScripts : skillScripts;
-    const availableMcpTools = mcpTools;
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
-      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL, EXEC_COMMAND_TOOL,
-        ...providerRuntimeTools, ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, EXEC_COMMAND_TOOL,
+        ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
-    const platformModules = chatPlatformToolModules([
-      ...platformScripts,
-      ...providerRuntimeTools.map((tool) => ({ skillName: 'worklite-providers', tool })),
-    ]);
-    const groupedToolNames = new Set(platformModules.flatMap((module) => module.tools.map((tool) => tool.name)));
-    const chatToolCatalog = agent.id === CHAT_AGENT_ID
-      ? new Set([...builtinToolDefinitions.map((tool) => tool.name), ...chatPlatformScripts.keys(), ...platformModules.map((module) => module.name)])
-      : new Set<string>();
     const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
-    const scriptList = (agent.id === CHAT_AGENT_ID ? [] : availableSkillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
+    const scriptList = (agent.id === CHAT_AGENT_ID ? [] : skillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
       agent.id === CHAT_AGENT_ID ? chatReplyPolicy() : chatDeliveryPolicy(assignedSkills),
       agent.systemPrompt.trim(),
       skillInstructions ? `Assigned Skill instructions:\n\n${skillInstructions}` : '',
-      agent.id !== CHAT_AGENT_ID && availableSkillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
+      agent.id !== CHAT_AGENT_ID && skillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',
-      availableMcpTools.length > 0 ? `Assigned MCP tools:\n${availableMcpTools.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}` : '',
+      mcpTools.length > 0 ? `Assigned MCP tools:\n${mcpTools.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
     const abortController = new AbortController();
     let heldReply: Extract<AgentExecutionEventData, { kind: 'message_delta' }> | undefined;
@@ -1035,7 +1022,6 @@ export class AgentExecutionsService implements OnModuleInit {
         heldReply = event;
         if (previous) await this.persistEvent(executionId, previous);
       };
-      const diagnosticCalls = agent.id === CHAT_AGENT_ID ? await this.db.select().from(agentToolCalls).where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.skillId, protectedPlatformSkillIds(workspace.id)), eq(agentToolCalls.scriptPath, 'scripts/inspect-chat-conversation.mjs'), eq(agentToolCalls.status, 'completed'))) : [];
       abortController.signal.throwIfAborted();
       let modelMessagesBeforeInference = normalizeAgentModelMessages(execution.modelMessages);
       if (JSON.stringify(modelMessagesBeforeInference) !== JSON.stringify(execution.modelMessages)) {
@@ -1048,34 +1034,23 @@ export class AgentExecutionsService implements OnModuleInit {
       }
       let persistedModelState = encodeMessageState(modelMessagesBeforeInference);
       const toolHistory = agent.id === CHAT_AGENT_ID ? chatToolHistory(modelMessagesBeforeInference, execution.turnUserMessageId) : undefined;
-      const loadedTools = toolHistory?.loaded;
-      const modelScripts = loadedTools ? availableSkillScripts.filter((script) => script.tool && loadedTools.has(script.tool.name)) : availableSkillScripts;
-      const modelBuiltins = loadedTools ? builtinToolDefinitions.filter((tool) => loadedTools.has(tool.name)) : builtinToolDefinitions;
-      if (loadedTools) {
-        // The loader lists the same catalog on every step; module operations arrive as load results.
-        const ungrouped = [...builtinToolDefinitions, ...platformScripts.map(({ tool }) => tool)]
-          .filter(({ name }) => !groupedToolNames.has(name));
-        modelBuiltins.push(chatToolLoader(ungrouped, userSkills, platformModules));
-      }
       // While a background task of this conversation runs, the next step usually waits for its
       // notice longer than the default five-minute cache lifetime.
       const promptCacheTtl = agent.id === CHAT_AGENT_ID && this.db.select({ id: agentExecutions.id }).from(agentExecutions)
         .where(and(eq(agentExecutions.conversationId, executionId), ne(agentExecutions.id, executionId), inArray(agentExecutions.status, ['running', 'waiting_for_input']))).get()
         ? '1h' as const : undefined;
-      const requestMessages = (toolHistory?.history ?? modelMessagesBeforeInference).map((message) => message.role === 'user' && message.displayMessageId
+      const requestMessages = (toolHistory ?? modelMessagesBeforeInference).map((message) => message.role === 'user' && message.displayMessageId
         ? { role: 'user' as const, content: message.content } : message);
-      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, diagnosticModelMessages(requestMessages, diagnosticCalls));
+      const inferenceMessages = await this.withUserImages(workspace.id, executionId, runtime.protocol, requestMessages);
       // Chat's own model loop is charged to the conversation it is running; any other
       // Agent is the 'agent' surface, which has no conversation of its own.
       const correlation = agent.id === CHAT_AGENT_ID
         ? { surface: 'chat' as const, conversationId: executionId }
         : { surface: 'agent' as const, agentRunId: executionId, agentExecutionId: executionId };
-      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: modelScripts, builtinTools: modelBuiltins, mcpTools: availableMcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
+      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts, builtinTools: builtinToolDefinitions, mcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
         // Keeps an OpenAI-compatible provider's own prompt cache keyed to this conversation,
         // so the stable system/tool prefix above stays warm across turns.
         promptCacheKey: agent.id === CHAT_AGENT_ID ? executionId : undefined,
-        // Chat's request tool list stays fixed: loaded tools are called through call_tool.
-        directToolNames: agent.id === CHAT_AGENT_ID ? [LOAD_CHAT_TOOL.name] : undefined,
         promptCacheTtl,
         onContextCheckpoint: agent.id === CHAT_AGENT_ID ? undefined : async (checkpoint) => {
           abortController.signal.throwIfAborted();
@@ -1164,12 +1139,11 @@ export class AgentExecutionsService implements OnModuleInit {
             ? { ...modelCall, toolName: 'skill_script', modelToolName: namedScript.tool.name, skillId: namedScript.skillId,
               scriptPath: namedScript.path, arguments: [JSON.stringify(modelCall.input ?? {})] }
             : modelCall;
-          const loadingTool = agent.id === CHAT_AGENT_ID && modelCall.toolName === LOAD_CHAT_TOOL.name;
-          const builtinDefinition = loadingTool ? LOAD_CHAT_TOOL : builtinToolDefinitions.find((tool) => tool.name === modelCall.toolName);
+          const builtinDefinition = builtinToolDefinitions.find((tool) => tool.name === modelCall.toolName);
           const callId = `acall_${randomUUID()}`;
           const workingDirectory = process.cwd();
           const skill = requestedCall.toolName === 'skill_script' ? assignedSkills.find((item) => item.id === requestedCall.skillId && (agent.id !== CHAT_AGENT_ID || isProtectedPlatformSkillId(workspace.id, item.id))) : undefined;
-          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && availableSkillScripts.some((available) => available.skillId === skill.id && available.path === file.path));
+          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && skillScripts.some((available) => available.skillId === skill.id && available.path === file.path));
           const mcpTool = mcpTools.find((tool) => tool.name === requestedCall.toolName);
           // A rejected call is recorded as a failed tool call with a credential-safe reason. The
           // model receives that reason as its tool result and can correct the request next step,
@@ -1194,18 +1168,12 @@ export class AgentExecutionsService implements OnModuleInit {
             if (fields.length) {
               failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', { fields });
               rejection = JSON.stringify(failure);
-            } else if (loadingTool && !chatToolCatalog.has(chatToolLoadName(modelCall.input) ?? '')) {
-              failure = platformFailure('admission', 'TOOL_UNKNOWN', 'not_started', { evidence: { reason: 'Select an available module or tool by exact name.' } });
-              rejection = JSON.stringify(failure);
             }
           }
           if (requestedCall.normalizationFailure) {
             failure = platformFailure('input', requestedCall.normalizationFailure, 'not_started');
             rejection = JSON.stringify(failure);
           }
-          // load_tool only reads the catalog this step already holds, so it settles at admission.
-          const loadOutput = loadingTool && !rejection ? chatToolLoadResult(chatToolLoadName(modelCall.input) ?? '',
-            [...builtinToolDefinitions, ...platformScripts.map(({ tool }) => tool)], platformModules) : undefined;
           if (!rejection && skill && script && isProtectedPlatformSkillId(workspace.id, skill.id)) {
             const definition = platformToolManifest(skill.files)[script.path];
             let input: unknown = requestedCall.input;
@@ -1233,10 +1201,10 @@ export class AgentExecutionsService implements OnModuleInit {
           }
           if (rejection && failure) rejection = JSON.stringify(failure);
           if (rejection && !failure) { failure = platformFailure('input', 'TOOL_INPUT_INVALID', 'not_started'); rejection = JSON.stringify(failure); }
-          if (rejection || loadOutput !== undefined) settledCallIds.push(callId);
+          if (rejection) settledCallIds.push(callId);
           else runningCallIds.push(callId);
           const mcpToolName = requestedCall.toolName.startsWith('mcp_') ? mcpTool?.remoteName ?? null : requestedCall.modelToolName ?? requestedCall.toolName;
-          transaction.insert(agentToolCalls).values({ id: callId, executionId, workspaceId: workspace.id, agentId: execution.agentId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName === 'skill_script' ? 'skill_script' : requestedCall.toolName.startsWith('mcp_') ? 'mcp' : 'builtin', workingDirectory, skillId: skill?.id ?? null, skillName: skill?.name ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, input: requestedCall.input, arguments: requestedCall.arguments ?? [], packageFiles: skill?.files ?? [], status: rejection ? 'failed' : loadOutput !== undefined ? 'completed' : 'running', output: rejection ?? loadOutput ?? '', finishedAt: rejection || loadOutput !== undefined ? new Date() : null }).run();
+          transaction.insert(agentToolCalls).values({ id: callId, executionId, workspaceId: workspace.id, agentId: execution.agentId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName === 'skill_script' ? 'skill_script' : requestedCall.toolName.startsWith('mcp_') ? 'mcp' : 'builtin', workingDirectory, skillId: skill?.id ?? null, skillName: skill?.name ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, input: requestedCall.input, arguments: requestedCall.arguments ?? [], packageFiles: skill?.files ?? [], status: rejection ? 'failed' : 'running', output: rejection ?? '', finishedAt: rejection ? new Date() : null }).run();
           transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: rejection ? `${requestedCall.toolName}.rejected` : requestedCall.toolName === 'skill_script' ? 'skill_script.requested' : `${requestedCall.toolName}.requested`, resource: callId, metadata: { agentId: execution.agentId, executionId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName, skillId: skill?.id ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, ...(rejection ? { rejection } : {}) } }).run();
           if (failure) transaction.insert(auditLogs).values({ id: `failure_${callId}`, workspaceId: workspace.id, action: 'platform.tool_failure', resource: callId, metadata: { executionId, toolCallId: requestedCall.toolCallId, scriptPath: script?.path ?? null, contractHash: skill ? platformContractHash(skill.files) : null, failure } }).run();
         }
@@ -1268,7 +1236,7 @@ export class AgentExecutionsService implements OnModuleInit {
         this.activeNativeBatches.set(executionId, controller);
         const jobs = runningCallIds.map((id) => {
           const call = this.db.select().from(agentToolCalls).where(eq(agentToolCalls.id, id)).get()!;
-          const definition = call.scriptPath ? protectedPlatformManifest[call.scriptPath]
+          const definition = call.scriptPath ? chatPlatformScripts.get(call.mcpToolName ?? '')?.tool
             : builtinToolDefinitions.find((tool) => tool.name === call.mcpToolName);
           return { id, policy: execution.agentId === CHAT_AGENT_ID
             ? nativeToolPolicy(workspace.id, call.mcpToolName ?? call.toolName, call.input, definition)
@@ -1368,10 +1336,6 @@ export class AgentExecutionsService implements OnModuleInit {
         if (agentId === CHAT_AGENT_ID) throw new BadRequestException('Chat asks with ask_question and writes its final reply directly as assistant text.');
         const delivered = await this.chatMessages.execute({ workspaceId, executionId }, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal ?? new AbortController().signal);
         result = { status: 'completed', output: delivered, result: null, exitCode: null, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === WEB_SEARCH_TOOL.name) {
-        const { query } = call.input as { query: string };
-        const output = await searchWeb(query, this.activeNativeBatches.get(executionId)?.signal);
-        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === EXEC_COMMAND_TOOL.name) {
         if (platformInputIssues(call.input, EXEC_COMMAND_TOOL.inputSchema).length) throw new BadRequestException('Invalid exec_command input.');
         const turn = await this.loadExecution(workspaceId, agentId, executionId);
@@ -1381,19 +1345,6 @@ export class AgentExecutionsService implements OnModuleInit {
         if (!(userMessage?.localChatClient ?? isLocalChatRequest(request))) throw new ForbiddenException('请从本机的 WorkLite 网页或 CLI 对话执行本机命令。');
         const output = await runChatExec(this.commands, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal);
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: output.exitCode, commandExecutionId: null };
-      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && this.localClaudeProxy && LOCAL_CLAUDE_PROXY_TOOL_NAMES.has(call.mcpToolName ?? '')) {
-        const turn = await this.loadExecution(workspaceId, agentId, executionId);
-        if (turn.status !== 'running') return;
-        const userMessage = turn.modelMessages.filter((message) => message.role === 'user').at(-1);
-        // A queued message can run on the scheduler of an earlier request.
-        const localClient = userMessage?.localChatClient ?? isLocalChatRequest(request);
-        if (!localClient) throw new ForbiddenException('请从本机的 WorkLite 网页或 CLI 对话操作 Claude Code 代理。');
-        const signal = this.activeNativeBatches.get(executionId)?.signal;
-        signal?.throwIfAborted();
-        const proxy = call.mcpToolName === LOCAL_CLAUDE_PROXY_TOOLS.inspect ? this.localClaudeProxy.status()
-          : call.mcpToolName === LOCAL_CLAUDE_PROXY_TOOLS.restore ? this.localClaudeProxy.restore()
-          : await this.localClaudeProxy.apply(asRecord(call.input)?.models, signal);
-        result = { status: 'completed', output: JSON.stringify(proxy), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_CHAT_SKILL.name) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
@@ -1401,7 +1352,10 @@ export class AgentExecutionsService implements OnModuleInit {
         const { skillId } = call.input as { skillId: string };
         const skill = capturedSkills.find((item) => item.id === skillId && !isProtectedPlatformSkillId(workspaceId, item.id));
         if (!skill) throw new BadRequestException('This workspace Skill is not assigned to Chat.');
-        result = { status: 'completed', output: skill.instructions, result: null, exitCode: null, commandExecutionId: null };
+        const source = this.db.select({ root: skills.root, directory: skills.directory }).from(skills)
+          .where(and(eq(skills.workspaceId, workspaceId), eq(skills.id, skillId))).get();
+        const instructions = source ? `Skill directory: ${join(skillRootDirectory(source.root), source.directory)}\n\n${skill.instructions}` : skill.instructions;
+        result = { status: 'completed', output: instructions, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'prepare_bg_task_directory') {
         const { category, taskName } = call.input as { category: string; taskName?: string };
         result = { status: 'completed', output: JSON.stringify(prepareBgTaskDirectory(category, taskName)), result: null, exitCode: null, commandExecutionId: null };
@@ -1555,8 +1509,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const systemCode = asRecord(error)?.code;
       const permissionDenied = error instanceof ForbiddenException;
       const notStarted = !commandExecutionId && (permissionDenied || error instanceof BadRequestException || error instanceof ConflictException);
-      const safeMessage = permissionDenied || error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException
-        || (call.toolName === 'builtin' && call.mcpToolName === WEB_SEARCH_TOOL.name && error instanceof ServiceUnavailableException);
+      const safeMessage = permissionDenied || error instanceof BadRequestException || error instanceof ConflictException || error instanceof NotFoundException;
       const stage = permissionDenied ? 'admission' : commandExecutionId ? 'execution' : phase;
       const code = permissionDenied ? 'PLATFORM_PERMISSION_DENIED' : commandExecutionId ? 'PLATFORM_EXECUTION_INTERRUPTED' : 'PLATFORM_START_FAILED';
       failure = platformFailure(stage, code, notStarted ? 'not_started' : 'unknown', { evidence: { exceptionType: error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name) ? error.name : 'Unknown', systemCode: typeof systemCode === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/.test(systemCode) ? systemCode : null, ...(safeMessage ? { message: error.message } : {}) } });
@@ -1773,9 +1726,9 @@ export class AgentExecutionsService implements OnModuleInit {
     const [agent] = transaction.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId))).limit(1).all();
     const [configuration] = transaction.select().from(chatConfigurations).where(eq(chatConfigurations.workspaceId, workspaceId)).orderBy(desc(chatConfigurations.revision)).limit(1).all();
     if (!agent || !configuration) throw new ConflictException('Chat configuration is unavailable.');
-    // Capture every protected module Skill plus every explicitly selected workspace Skill by value.
+    // Capture the modules used by direct Chat operations and the explicitly assigned Skills.
     const platformSkillIds = transaction.select({ id: skills.id }).from(skills)
-      .where(and(eq(skills.workspaceId, workspaceId), eq(skills.root, 'platform'), inArray(skills.directory, WORKLITE_PROTECTED_SKILL_NAMES))).all().map((skill) => skill.id);
+      .where(and(eq(skills.workspaceId, workspaceId), eq(skills.root, 'platform'), inArray(skills.directory, Object.keys(CHAT_PLATFORM_OPERATIONS)))).all().map((skill) => skill.id);
     const selectedSkillIds = [...new Set([...platformSkillIds, ...configuration.skillIds])];
     const selected = transaction.select({ id: skills.id, name: skills.name, instructions: skills.instructions, validation: skills.validation, validationReason: skills.validationReason }).from(skills)
       .where(and(eq(skills.workspaceId, workspaceId), inArray(skills.id, selectedSkillIds))).all();
@@ -2289,7 +2242,6 @@ function toolCallOutput(call: typeof agentToolCalls.$inferSelect, workspaceId: s
 }
 
 function protectedPlatformSkillIds(workspaceId: string): string[] {
-  // Existing immutable capability snapshots keep the pre-local core ID.
   return [...WORKLITE_PROTECTED_SKILL_NAMES.map((name) => localSkillId(workspaceId, skillDirectoryName(name), 'platform'))];
 }
 
@@ -2297,29 +2249,11 @@ function isProtectedPlatformSkillId(workspaceId: string, skillId: string | null 
   return skillId != null && protectedPlatformSkillIds(workspaceId).includes(skillId);
 }
 
-function diagnosticModelMessages(messages: readonly StoredAgentModelMessage[], calls: readonly (typeof agentToolCalls.$inferSelect)[]): GatewayAgentMessage[] {
-  const references = new Map<string, GatewayToolResultOutput>();
-  for (const call of calls) {
-    let data: Record<string, unknown> | null;
-    try { data = asRecord(asRecord(JSON.parse(call.output))?.data); } catch { continue; }
-    if (!data || data.recordSelection || !Array.isArray(data.events) || !data.events.some((event: unknown) => asRecord(asRecord(event)?.data)?.kind === 'snapshot')) continue;
-    references.set(call.toolCallId, { type: 'text', value: JSON.stringify({
-      status: call.status, exitCode: call.exitCode,
-      note: 'This full conversation log includes repeated replay snapshots. Its original output is retained; inspect the current diagnostic selection instead of loading the complete snapshot history into model context. No command was repeated.',
-      conversation: data.conversation,
-      outputReference: { tool: 'inspect_chat_conversation', input: { conversationId: call.executionId, toolCallId: call.id }, commandExecutionId: call.commandExecutionId, characters: call.output.length },
-      diagnosticReference: { tool: 'inspect_chat_conversation', input: { conversationId: asRecord(data.conversation)?.id, records: true } },
-    }) });
-  }
-  return messages.map((message) => message.role === 'tool' ? { ...message, content: message.content.map((part) => references.has(part.toolCallId) ? { ...part, output: references.get(part.toolCallId)! } : part) } : message);
-}
-
 function modelToolName(call: typeof agentToolCalls.$inferSelect, messages: readonly StoredAgentModelMessage[] = []): string {
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
     const requested = message.content.find((part) => part.type === 'tool-call' && part.toolCallId === call.toolCallId);
-    // A call_tool dispatch reports its result under the tool it ran.
-    if (requested?.type === 'tool-call') return dispatchedToolCall(requested.toolName, requested.input).toolName;
+    if (requested?.type === 'tool-call') return requested.toolName;
   }
   if (call.toolName === 'builtin') return call.mcpToolName ?? 'builtin';
   if (call.toolName === 'mcp' && call.mcpServerId && call.mcpToolName) return `mcp_${call.mcpServerId}_${call.mcpToolName}`;
@@ -2357,10 +2291,6 @@ function executableSkillScripts(
 function platformToolManifest(files: ReadonlyArray<{ path: string; content: string }>): Record<string, GatewayToolDefinition> {
   const manifest = files.find((file) => file.path === 'scripts/tools.json');
   return manifest ? JSON.parse(manifest.content) as Record<string, GatewayToolDefinition> : {};
-}
-
-export function platformRuntimeTool(files: ReadonlyArray<{ path: string; content: string }>, name: string): GatewayToolDefinition | undefined {
-  return Object.entries(platformToolManifest(files)).find(([key, tool]) => !key.startsWith('scripts/') && tool.name === name)?.[1];
 }
 
 function toToolCallView(call: typeof agentToolCalls.$inferSelect): AgentToolCallView {
