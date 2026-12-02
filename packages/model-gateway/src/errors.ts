@@ -58,7 +58,9 @@ export function modelFailure(error: unknown, streamCause: unknown): Error {
   const status = cause?.statusCode;
   if (status) {
     const detail = providerErrorMessage(cause.responseBody);
-    const failure = new ModelGatewayError('PROVIDER_REQUEST_FAILED', `模型服务请求失败（HTTP ${status}）${detail ? `：${detail}` : '，请稍后重试。'}`);
+    const hint = status === 401 || status === 403 ? '请检查 Provider 凭据和模型访问权限。'
+      : status === 429 ? '请检查额度或限流恢复时间。' : '';
+    const failure = new ModelGatewayError('PROVIDER_REQUEST_FAILED', `模型服务请求失败（HTTP ${status}）${detail ? `：${detail}` : ''}${hint ? ' ' + hint : detail ? '' : '，请稍后重试。'}`);
     failure.statusCode = status;
     return failure;
   }

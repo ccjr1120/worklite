@@ -10,7 +10,7 @@ import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
+import { LOAD_CHAT_TOOLS, visibleChatTools, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
 import { EXEC_COMMAND_TOOL, runChatExec } from './chat-exec';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
@@ -24,7 +24,7 @@ import { NativeAgentLoop } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
 import { appendRuntimeActivity, runtimeCurrentActivity } from './agent-runtime-activity';
 import { agentInvocationDisplays } from './agent-invocation-display';
-import { prepareBgTaskDirectory } from './bg-task-directory';
+import { bgTaskCategories, prepareBgTaskDirectory } from './bg-task-directory';
 import { StatusPanelsService } from '../status-panels/status-panels.service';
 import { resolveBgTaskKind, runNonAgentBgTask } from './bg-task-kinds';
 import { nextCronRun, normalizeScheduleRule, type CronRule } from './schedule-rule';
@@ -90,6 +90,7 @@ type WorkflowAgentActivityReporter = (detail: Extract<WorkflowNodeActivityDetail
 // call with an explanatory tool result. Reaching the ceiling is a model mistake the next step can
 // correct; it must never fail the whole turn and strand the conversation.
 const MAX_TOOL_CALLS_PER_STEP = 16;
+const MAX_CHAT_TOOL_ROUNDS = 8;
 // Sent for this one request only, never stored: the turn's history keeps its real messages.
 const TOOL_BUDGET_EXHAUSTED_MESSAGE = 'The tool budget for this turn is exhausted, so no tools are available now. Reply to the user with what you found so far, say plainly what is still unverified, and explain the likely blocking cause supported by the evidence. Distinguish facts from hypotheses; do not keep repeating searches, retry automatically or claim success.';
 const DEFERRED_TOOL_CALL_OUTPUT = 'This tool call was not executed: the model response contained more tool calls than one step allows. Reissue this call in a later step.';
@@ -421,6 +422,13 @@ export class AgentExecutionsService implements OnModuleInit {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maxChars) || maxChars < 1 || maxChars > 12000) throw new BadRequestException('Invalid archive page.');
     const owner = this.db.select({ id: agentExecutions.id }).from(agentExecutions).where(and(eq(agentExecutions.id, executionId), eq(agentExecutions.agentId, agentId), eq(agentExecutions.workspaceId, workspaceId))).get();
     if (!owner) throw new NotFoundException('Agent execution not found');
+    if (archiveId.startsWith('acall_')) {
+      const call = this.db.select({ output: agentToolCalls.output }).from(agentToolCalls)
+        .where(and(eq(agentToolCalls.id, archiveId), eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.agentId, agentId), eq(agentToolCalls.workspaceId, workspaceId))).get();
+      if (!call) throw new NotFoundException('Tool output not found.');
+      const source = call.output;
+      return { archiveId, offset, totalChars: source.length, nextOffset: offset + maxChars < source.length ? offset + maxChars : null, content: source.slice(offset, offset + maxChars) };
+    }
     const archive = this.db.select().from(agentCapabilityResults).where(and(eq(agentCapabilityResults.id, archiveId), eq(agentCapabilityResults.executionId, executionId))).get();
     const value = asRecord(archive?.value);
     if (!value || value.kind !== 'native-context') throw new NotFoundException('History archive not found');
@@ -730,10 +738,19 @@ export class AgentExecutionsService implements OnModuleInit {
         tx.update(agentExecutions).set({ queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id) }).where(eq(agentExecutions.id, executionId)).run();
         return true;
       }
+      const steering = execution.status === 'running' && next.mode === 'steering';
+      const accepted = steering ? execution.queuedMessages.filter((entry) => entry.mode === 'steering') : [next];
+      const ids = new Set(accepted.map((entry) => entry.id));
+      const display = accepted.filter((entry) => !entry.taskNotice).map((entry) => ({
+        id: entry.id, role: 'user' as const, content: agentTaskDisplayText(entry.message), createdAt: entry.createdAt,
+      }));
       tx.update(agentExecutions).set(executionUpdates(executionId, {
-        queuedMessages: execution.queuedMessages.filter((entry) => entry.id !== next.id),
-        modelMessages: [...execution.modelMessages, { role: 'user', content: next.message, displayMessageId: next.id, ...(next.mode === 'steering' && execution.status === 'running' ? { steering: true as const } : {}), localChatClient: next.localChatClient === true }],
-        ...(next.taskNotice ? {} : { displayMessages: appendExecutionMessages(executionId, 'display', [{ id: next.id, role: 'user', content: agentTaskDisplayText(next.message), createdAt: new Date().toISOString() }]) }),
+        queuedMessages: execution.queuedMessages.filter((entry) => !ids.has(entry.id)),
+        modelMessages: [...execution.modelMessages, ...accepted.map((entry) => ({
+          role: 'user' as const, content: entry.message, displayMessageId: entry.id,
+          ...(steering ? { steering: true as const } : {}), localChatClient: entry.localChatClient === true,
+        }))],
+        ...(display.length ? { displayMessages: appendExecutionMessages(executionId, 'display', display) } : {}),
         // Steering joins the running turn; a follow-up after completion starts a new one.
         ...(execution.status === 'running' ? {} : { turnUserMessageId: next.id }),
         status: 'running', phase: 'model', updatedAt: new Date(),
@@ -930,16 +947,17 @@ export class AgentExecutionsService implements OnModuleInit {
     assertConversationActive(this.db, workspace.id, executionId);
     if (execution.status !== 'running') return this.toView(execution);
     // New user messages start a turn; clarification answers and retries keep its existing budget.
-    const turnStart = execution.modelMessages.map((message) => message.role).lastIndexOf('user');
+    const turnStart = execution.modelMessages.map((message) => message.role === 'user' && !message.steering).lastIndexOf(true);
+    const turn = execution.modelMessages.slice(Math.max(0, turnStart));
     const turnToolCallIds = execution.modelMessages.slice(turnStart + 1).flatMap((message) => message.role === 'assistant'
       ? message.content.flatMap((part) => part.type === 'tool-call' ? [part.toolCallId] : [])
       : []);
     const priorToolCalls = turnToolCallIds.length === 0 ? [] : await this.db.select({ id: agentToolCalls.id, toolName: agentToolCalls.toolName, mcpToolName: agentToolCalls.mcpToolName, status: agentToolCalls.status }).from(agentToolCalls)
       .where(and(eq(agentToolCalls.executionId, executionId), inArray(agentToolCalls.toolCallId, turnToolCallIds)));
-    // Chat has no per-turn tool budget. Other native helpers retain their existing limit
-    // and receive an answer-only step when it is exhausted.
-    const maxToolCalls = execution.agentId === CHAT_AGENT_ID ? Infinity : MAX_HELPER_TOOL_ROUNDS;
-    const toolBudgetExhausted = priorToolCalls.length >= maxToolCalls;
+    const isChat = execution.agentId === CHAT_AGENT_ID;
+    const maxToolCalls = isChat ? Infinity : MAX_HELPER_TOOL_ROUNDS;
+    const toolRounds = turn.filter((message) => message.role === 'assistant' && message.content.some((part) => part.type === 'tool-call')).length;
+    const toolBudgetExhausted = isChat ? toolRounds >= MAX_CHAT_TOOL_ROUNDS : priorToolCalls.length >= maxToolCalls;
     const { agent, assignedSkills: capturedSkills } = execution.capabilitySnapshot
       ? { agent: execution.capabilitySnapshot.agent, assignedSkills: execution.capabilitySnapshot.skills }
       : await this.requireExecutableAgent(workspace.id, execution.agentId);
@@ -959,9 +977,17 @@ export class AgentExecutionsService implements OnModuleInit {
       script.tool ? [[script.tool.name, { ...script, tool: script.tool }] as const] : []) : []);
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
-      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, EXEC_COMMAND_TOOL,
+      ? [LOAD_CHAT_TOOLS, ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, EXEC_COMMAND_TOOL,
         ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
+    const visible = isChat ? visibleChatTools(turn) : undefined;
+    const offeredBuiltins = visible ? builtinToolDefinitions.filter((tool) => visible.has(tool.name)).map((tool) => {
+      if (tool.name !== 'run_bg_task' || visible.has('manage_agent_schedule')) return tool;
+      const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) =>
+        ['agentId', 'task', 'mode', 'executionId', 'continuationReason', 'resumeCancelled', 'projectDirectory', 'onCompletion'].includes(key)));
+      return { ...tool, description: 'Delegate once, continue the same task, or message its owner. Use deliver for a standalone result.', inputSchema: { ...tool.inputSchema, required: ['agentId', 'task', 'mode'], properties } };
+    }) : builtinToolDefinitions;
+    const offeredScripts = visible ? skillScripts.filter(({ tool }) => tool && visible.has(tool.name)) : skillScripts;
     const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = (agent.id === CHAT_AGENT_ID ? [] : skillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
     const systemPrompt = [
@@ -1047,7 +1073,7 @@ export class AgentExecutionsService implements OnModuleInit {
       const correlation = agent.id === CHAT_AGENT_ID
         ? { surface: 'chat' as const, conversationId: executionId }
         : { surface: 'agent' as const, agentRunId: executionId, agentExecutionId: executionId };
-      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts, builtinTools: builtinToolDefinitions, mcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
+      const generate = () => createModelGateway().generateAgentStep({ candidates: [{ provider: runtime.provider, model: runtime.model, modelParameters }], systemPrompt, messages: toolBudgetExhausted ? [...inferenceMessages, { role: 'user', content: TOOL_BUDGET_EXHAUSTED_MESSAGE }] : inferenceMessages, skillScripts: offeredScripts, builtinTools: offeredBuiltins, mcpTools, maxToolRounds: Number.isFinite(maxToolCalls) ? maxToolCalls : undefined, parallelToolCalls: agent.id === CHAT_AGENT_ID, toolsDisabled: toolBudgetExhausted, correlation,
         // Keeps an OpenAI-compatible provider's own prompt cache keyed to this conversation,
         // so the stable system/tool prefix above stays warm across turns.
         promptCacheKey: agent.id === CHAT_AGENT_ID ? executionId : undefined,
@@ -1148,7 +1174,7 @@ export class AgentExecutionsService implements OnModuleInit {
           // A rejected call is recorded as a failed tool call with a credential-safe reason. The
           // model receives that reason as its tool result and can correct the request next step,
           // so one malformed or over-limit call never fails the whole turn.
-          let rejection = requestedCall.rejection ?? (result.finishReason === 'length' ? 'This tool was not executed because the model output was truncated. Reissue the call with complete arguments.' : null) ?? (priorToolCalls.length + index >= maxToolCalls ? TOOL_BUDGET_EXHAUSTED_MESSAGE : toolCallRejection({
+          let rejection = requestedCall.rejection ?? (result.finishReason === 'length' ? 'This tool was not executed because the model output was truncated. Reissue the call with complete arguments.' : null) ?? (toolBudgetExhausted || priorToolCalls.length + index >= maxToolCalls ? TOOL_BUDGET_EXHAUSTED_MESSAGE : toolCallRejection({
             index,
             total: result.toolCalls.length,
             toolName: requestedCall.toolName,
@@ -1158,7 +1184,7 @@ export class AgentExecutionsService implements OnModuleInit {
             hasScript: Boolean(script),
             hasMcpTool: Boolean(mcpTool),
           }));
-          let failure: PlatformFailure | null = rejection ? platformFailure('admission', priorToolCalls.length + index >= maxToolCalls ? 'TOOL_BUDGET_EXHAUSTED' : 'TOOL_NOT_ADMITTED', 'not_started', { evidence: { reason: rejection } }) : null;
+          let failure: PlatformFailure | null = rejection ? platformFailure('admission', toolBudgetExhausted || priorToolCalls.length + index >= maxToolCalls ? 'TOOL_BUDGET_EXHAUSTED' : 'TOOL_NOT_ADMITTED', 'not_started', { evidence: { reason: rejection } }) : null;
           if (!rejection && agent.id === CHAT_AGENT_ID && builtinDefinition && requestedCall.toolName !== 'skill_script') {
             const taskKind = asRecord(modelCall.input)?.kind ?? 'agent';
             const schema = builtinDefinition.name === 'run_bg_task' && taskKind === 'agent'
@@ -1345,6 +1371,12 @@ export class AgentExecutionsService implements OnModuleInit {
         if (!(userMessage?.localChatClient ?? isLocalChatRequest(request))) throw new ForbiddenException('请从本机的 WorkLite 网页或 CLI 对话执行本机命令。');
         const output = await runChatExec(this.commands, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal);
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: output.exitCode, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === LOAD_CHAT_TOOLS.name) {
+        const group = String(asRecord(call.input)?.group);
+        const instructions = group === 'schedules'
+          ? `\n\nFor a new saved task ask for its category (existing: ${JSON.stringify(bgTaskCategories())}, or new). One-time tasks need no category. For script monitors obtain consent to write and test once. Confirm activation from the schedule receipt.`
+          : '';
+        result = { status: 'completed', output: group + instructions, result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_CHAT_SKILL.name) {
         const execution = await this.loadExecution(workspaceId, agentId, executionId);
         if (execution.status !== 'running') return;
@@ -1433,7 +1465,7 @@ export class AgentExecutionsService implements OnModuleInit {
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === 'read_history_archive') {
         const input = asRecord(call.input);
-        result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 12000))), result: null, exitCode: null, commandExecutionId: null };
+        result = { status: 'completed', output: JSON.stringify(this.readNativeHistoryArchive(workspaceId, agentId, executionId, String(input?.archiveId ?? ''), Number(input?.offset ?? 0), Number(input?.maxChars ?? 1600))), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && ['inspect_agents', 'run_bg_task'].includes(call.mcpToolName ?? '')) {
         const value = call.mcpToolName === 'inspect_agents'
           ? JSON.stringify(this.collaboration!.list(workspaceId))
@@ -2231,6 +2263,10 @@ function normalizeAssistantMessage(input: string): string {
 function toolCallOutput(call: typeof agentToolCalls.$inferSelect, workspaceId: string): GatewayToolResultOutput {
   const output = call.output || '(no output)';
   const header = `status=${call.status}\nexitCode=${call.exitCode ?? 'none'}\n\n`;
+  if (call.agentId === CHAT_AGENT_ID && output.length > 2400 && !['read_skill', 'read_history_archive'].includes(call.mcpToolName ?? '')) {
+    const preview = `${header}${output.slice(0, 1000)}\n[…]\n${output.slice(-400)}\n[Full output: ${output.length} chars. load_chat_tools(evidence), then read_history_archive with archiveId=${call.id}.]`;
+    return { type: call.status === 'completed' ? 'text' : 'error-text', value: preview };
+  }
   const marker = '\n\n[Output limited to 60000 characters for Chat context; full output remains in the execution record.]';
   const boundedOutput = call.toolName === 'skill_script' && header.length + output.length > 60_000
     ? `${output.slice(0, Math.max(0, 60_000 - header.length - marker.length))}${marker}`

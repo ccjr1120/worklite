@@ -4,6 +4,38 @@ import type { StoredAgentModelMessage } from '@worklite/db';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
+const chatToolGroups = {
+  tasks: ['run_bg_task', 'read_background_progress', 'answer_background_question', 'set_background_reporting', 'cancel_agent_execution', 'search_local_projects', 'ask_question'],
+  schedules: ['run_bg_task', 'prepare_bg_task_directory', 'manage_agent_schedule', 'ask_question'],
+  local: ['read_skill', 'exec_command', 'upload_local_images', 'upload_local_files', 'search_local_projects'],
+  evidence: ['investigate_chat', 'read_history_archive'],
+} as const;
+
+export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
+  name: 'load_chat_tools',
+  description: 'Enable tools for this turn: tasks (delegate, continue, progress), schedules (recurring work), local (commands, projects, attachments), evidence (usage, failures, archived output).',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['group'], properties: { group: { type: 'string', enum: Object.keys(chatToolGroups) } } },
+};
+
+export function visibleChatTools(turn: readonly StoredAgentModelMessage[]): Set<string> {
+  const visible = new Set(['load_chat_tools', 'inspect_agents', 'ask_question', 'read_skill']);
+  for (const message of turn) {
+    if (message.role !== 'tool') continue;
+    for (const part of message.content) {
+      if (part.output.type !== 'text') continue;
+      if (part.toolName === 'read_skill') chatToolGroups.local.forEach((name) => visible.add(name));
+      if (part.toolName === 'inspect_agents') chatToolGroups.tasks.forEach((name) => visible.add(name));
+      if (part.toolName === 'load_chat_tools') {
+        const group = part.output.value.split('\n\n')[1];
+        if (group && Object.hasOwn(chatToolGroups, group)) {
+          chatToolGroups[group as keyof typeof chatToolGroups].forEach((name) => visible.add(name));
+        }
+      }
+    }
+  }
+  return visible;
+}
+
 export const READ_CHAT_SKILL: GatewayToolDefinition = {
   name: 'read_skill',
   description: 'Read the instructions of an assigned workspace Skill by exact id.',

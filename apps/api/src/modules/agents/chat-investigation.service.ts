@@ -29,7 +29,7 @@ export const ANSWER_BACKGROUND_QUESTION = modelTool('answer_background_question'
   { taskId: identifier, questionId: identifier, answer: { type: 'string', minLength: 1, maxLength: 65_536 } }, ['taskId', 'questionId', 'answer']);
 
 export const INVESTIGATE_CHAT = modelTool('investigate_chat',
-  'Delegate any read of Agent execution records, failures, token usage, Gateway statistics or request logs, platform tool failures or workspace inventory to a private read-only sub-agent. Include exact IDs when known and preserve relative references such as “the previous conversation” so the investigator can resolve them. Returns a short summary. Use read_background_progress for task status.',
+  'Investigate a specific request about execution failures, usage, logs or saved workspace status. Include exact IDs when known and preserve relative references such as “the previous conversation” so the investigator can resolve them. Returns a short summary. Use read_background_progress for task status.',
   { question: { type: 'string', minLength: 1, maxLength: 3000 } }, ['question']);
 
 const TOOLS = [

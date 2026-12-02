@@ -307,15 +307,15 @@ describe('messages', () => {
   it('queues a message during a run and Esc takes the latest one back into the input', async () => {
     const running = execution({ status: 'running' });
     vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, execution: running, submissions: [], pendingReceipts: [] });
-    const queuedView = { ...running, queuedMessages: [{ id: 'q1', message: 'then add tests', mode: 'follow_up' as const, createdAt }] };
+    const queuedView = { ...running, queuedMessages: [{ id: 'q1', message: 'then add tests', mode: 'steering' as const, createdAt }] };
     const queue = vi.spyOn(api, 'queueAgentMessage').mockResolvedValue(queuedView);
     const remove = vi.spyOn(api, 'removeQueuedAgentMessage').mockResolvedValue(running);
     window.localStorage.setItem('worklite.chat.selected', session.id);
     mount();
     await screen.findByText('Thinking…', { exact: false });
     enter('then add tests');
-    await waitFor(() => expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', 'cnv_1', 'then add tests', 'follow_up', expect.any(String)));
-    expect(await screen.findByLabelText('Queue')).toHaveTextContent('[queued] then add tests');
+    await waitFor(() => expect(queue).toHaveBeenCalledWith('agt_system_helper_chat', 'cnv_1', 'then add tests', 'steering', expect.any(String)));
+    expect(await screen.findByLabelText('Queue')).toHaveTextContent('[下一步处理] then add tests');
     press('Escape');
     await waitFor(() => expect(remove).toHaveBeenCalledWith('agt_system_helper_chat', 'cnv_1', 'q1'));
     await waitFor(() => expect(input()).toHaveValue('then add tests'));

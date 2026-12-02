@@ -724,7 +724,7 @@ test('interactive transport buffers during the first dispatch and queue delivery
   await waitFor(() => ui.text().includes('[Delivered] fourth'));
   const queued = f.calls.filter((call) => call.path.endsWith('/messages'));
   assert.deepEqual(queued.map((call) => call.body.message), ['second', 'third', 'fourth']);
-  assert.ok(queued.every((call) => call.body.mode === 'follow_up' && call.channel === 'cli'));
+  assert.ok(queued.every((call) => call.body.mode === 'steering' && call.channel === 'cli'));
   assert.equal(new Set(queued.map((call) => call.body.messageId)).size, 3);
   assert.equal(f.calls.filter((call) => call.path.endsWith('/dispatch')).length, 1);
   // Reconnect can race the snapshot, and only the event stream advances the cursor.
@@ -822,7 +822,7 @@ test('new CLI input joins the queue when a completed turn still has an accepted 
   ui.line('wait behind that');
   await waitFor(() => initial.queuedMessages.length === 2);
   assert.deepEqual(initial.queuedMessages.map(({ message, mode }) => [message, mode]), [
-    ['already waiting', 'follow_up'], ['wait behind that', 'follow_up'],
+    ['already waiting', 'follow_up'], ['wait behind that', 'steering'],
   ]);
   assert.equal(f.calls.some(({ path }) => path.endsWith('/dispatch')), false);
   ui.line('/exit'); assert.equal(await ui.result, 0);

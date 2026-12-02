@@ -5,6 +5,9 @@ import { ModelGatewayError } from '@worklite/model-gateway';
 export type ExecutionFailure = { message: string; code: AgentExecutionErrorCode; phase: AgentExecutionPhase };
 
 export function executionFailure(error: unknown): ExecutionFailure {
+  if (error instanceof Error && error.message === 'The Agent reached its maximum tool rounds for this turn.') {
+    return { code: 'too_many_tool_calls', phase: 'model', message: '本轮已达到工具调用上限。已有结果保存在执行记录中，请发送一条新消息指定要继续的步骤。' };
+  }
   if (error instanceof ModelGatewayError) {
     if (error.code === 'INCOMPLETE_TOOL_REQUEST') return { message: error.message, code: 'incomplete_tool_request', phase: 'model' };
     if (error.code === 'INVALID_TOOL_REQUEST') return { message: error.message, code: 'invalid_tool_request', phase: 'model' };

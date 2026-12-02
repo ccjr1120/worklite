@@ -18,7 +18,7 @@ vi.mock('@worklite/model-gateway', async (importOriginal) => ({
 
 const WORKSPACE_ID = 'workspace_personal';
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const CORE_CHAT_TOOLS = ['ask_question', 'inspect_agents', 'run_bg_task', 'read_background_progress', 'exec_command'];
+const CORE_CHAT_TOOLS = ['ask_question', 'inspect_agents', 'load_chat_tools'];
 const dbs: Database[] = [];
 const tempDirectories: string[] = [];
 
@@ -385,26 +385,17 @@ describe('Chat tool execution', () => {
     expect(usage).toHaveBeenCalledExactlyOnceWith(WORKSPACE_ID, invocationId);
   });
 
-  it.each([11, 12, 30])('keeps accepting tools after %i prior calls', async (count) => {
-    const { db, service } = await setup(count);
-    gateway.generateAgentStep.mockResolvedValueOnce({ text: '', responseMessages: [{ role: 'assistant', content: [1, 2].map((index) => ({ type: 'tool-call', toolCallId: `next_${index}`, toolName: 'read_background_progress', input: {} })) }], toolCalls: [
-      { toolCallId: 'next_1', toolName: 'read_background_progress', input: {} },
-      { toolCallId: 'next_2', toolName: 'read_background_progress', input: {} },
-    ], finishReason: 'tool-calls', contextDropped: 0 }).mockResolvedValueOnce({ text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
+  it.each([7, 8, 30])('switches to answer-only after eight tool batches (%i completed)', async (count) => {
+    const { service } = await setup(count);
+    gateway.generateAgentStep.mockResolvedValueOnce({ text: 'Done.', responseMessages: [], toolCalls: [], finishReason: 'stop', contextDropped: 0 });
     await advance(service);
-    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed'));
-    expect(db.select().from(agentToolCalls).all().filter((call) => call.toolCallId.startsWith('next_')).map((call) => call.status)).toEqual(['completed', 'completed']);
-    expect(db.select(agentExecutionColumns).from(agentExecutions).get()?.status).toBe('completed');
-    for (const [request] of gateway.generateAgentStep.mock.calls) {
-      expect(request).toMatchObject({ toolsDisabled: false, parallelToolCalls: true });
-      expect(request.maxToolRounds).toBeUndefined();
-      expect(request.systemPrompt).not.toContain('12 tool calls');
-      expect(JSON.stringify(request.messages)).not.toContain('tool budget for this turn is exhausted');
-    }
+    const request = gateway.generateAgentStep.mock.calls[0][0];
+    expect(request.toolsDisabled).toBe(count >= 8);
+    expect(JSON.stringify(request.messages).includes('tool budget for this turn is exhausted')).toBe(count >= 8);
   });
 
   it.each(['completed', 'failed', 'cancelled'] as const)('runs tools concurrently and joins the batch once (%s)', async (outcome) => {
-    const { db, service } = await setup(12);
+    const { db, service } = await setup(2);
     const internal = service as unknown as {
       executeToolCall(request: unknown, slug: string, workspace: string, agent: string, execution: string, callId: string): Promise<void>;
       resumeAfterToolCalls(request: unknown, slug: string, workspace: string, agent: string, execution: string): Promise<unknown>;
@@ -503,9 +494,10 @@ describe('native Chat message queues', () => {
     await advance(service);
     await enqueue(service, 'later', 'follow_up');
     await enqueue(service, 'change direction', 'steering');
+    await enqueue(service, 'keep the tests', 'steering');
     expect(gateway.generateAgentStep).toHaveBeenCalledTimes(1);
     await finishTool();
-    expect(gateway.generateAgentStep.mock.calls[1][0].messages.at(-1).content).toBe('change direction');
+    expect(gateway.generateAgentStep.mock.calls[1][0].messages.slice(-2).map((message: { content: string }) => message.content)).toEqual(['change direction', 'keep the tests']);
     expect(JSON.stringify(gateway.generateAgentStep.mock.calls[1][0].messages)).toContain('tool evidence');
     expect(gateway.generateAgentStep.mock.calls[2][0].messages.at(-1).content).toBe('later');
   });
@@ -677,6 +669,27 @@ describe('native Chat tools', () => {
     return skills;
   }
 
+  it('keeps oversized tool evidence available in scoped pages and sends only a preview', async () => {
+    const { db, service } = await setup(0);
+    const raw = 'begin-' + '0123456789'.repeat(800) + '-end';
+    const internal = service as unknown as { executeToolCall(...args: unknown[]): Promise<void> };
+    vi.spyOn(internal, 'executeToolCall').mockImplementation(async (...args) => {
+      db.update(agentToolCalls).set({ status: 'completed', output: raw }).where(eq(agentToolCalls.id, String(args[5]))).run();
+    });
+    gateway.generateAgentStep.mockResolvedValueOnce(step('large', 'inspect_agents', {})).mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(gateway.generateAgentStep).toHaveBeenCalledTimes(2));
+    const call = db.select().from(agentToolCalls).get()!;
+    const preview = gateway.generateAgentStep.mock.calls[1][0].messages.at(-1).content[0].output.value;
+    expect(preview).toContain(call.id);
+    expect(preview).toContain('begin-');
+    expect(preview).toContain('-end');
+    expect(preview.length).toBeLessThan(1700);
+    const read = (executionId: string) => service.historyArchive({} as never, 'personal', CHAT_AGENT_ID, executionId, call.id, 1300, 1600);
+    expect(await read('aex_budget')).toMatchObject({ content: raw.slice(1300, 2900), nextOffset: 2900, totalChars: raw.length });
+    await expect(read('other_chat')).rejects.toThrow();
+  });
+
   it('prepares the selected category and returns the task directory through Chat', async () => {
     const root = mkdtempSync(join(tmpdir(), 'chat-bg-directory-'));
     tempDirectories.push(root);
@@ -686,14 +699,19 @@ describe('native Chat tools', () => {
       captureModules(db);
       const name = 'prepare_bg_task_directory';
       gateway.generateAgentStep
+        .mockResolvedValueOnce(step('load_schedules', 'load_chat_tools', { group: 'schedules' }))
         .mockResolvedValueOnce(step('prepare', name, { category: '监控', taskName: 'rex-hub' }))
         .mockResolvedValueOnce(done);
       await advance(service);
       await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
       const directory = join(root, '监控', 'rex-hub');
       expect(statSync(directory).isDirectory()).toBe(true);
-      const [initial, after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
-      expect(initial.systemPrompt).toContain('existing: ["agents"]');
+      const [initial, loaded, after] = gateway.generateAgentStep.mock.calls.map(([request]) => request);
+      expect(initial.systemPrompt).not.toContain('existing:');
+      expect(names(initial)).not.toContain(name);
+      expect(names(loaded)).toContain(name);
+      expect(JSON.stringify(loaded.messages.at(-1))).toContain('existing:');
+      expect(loaded.messages.at(-1).content[0].output.value).toContain('["agents"]');
       expect(JSON.stringify(after.messages)).toContain(directory);
     } finally {
       vi.unstubAllEnvs();
@@ -861,7 +879,9 @@ describe('native Chat tools', () => {
     const requests = gateway.generateAgentStep.mock.calls.map(([request]) => request);
     expect(requests).toHaveLength(4);
     const tools = names(requests[0]);
-    expect(tools).toEqual(expect.arrayContaining(['read_skill', 'exec_command', 'upload_local_images']));
+    expect(tools).toContain('read_skill');
+    expect(tools).not.toContain('exec_command');
+    expect(names(requests[1])).toEqual(expect.arrayContaining(['exec_command', 'upload_local_images']));
     expect(tools).not.toContain('create_provider');
     expect(JSON.stringify(requests[1].messages.at(-1))).toContain('Skill directory:');
     expect(JSON.stringify(requests[2].messages.at(-1))).toContain(path);
@@ -883,25 +903,27 @@ describe('native Chat tools', () => {
     });
     const image = { files: [{ path: '/tmp/screenshot.png', description: 'Screenshot' }] };
     gateway.generateAgentStep
+      .mockResolvedValueOnce(step('load_local', 'load_chat_tools', { group: 'local' }))
       .mockResolvedValueOnce(step('send_image', 'upload_local_images', image))
       .mockResolvedValueOnce(step('invalid_image', 'upload_local_images', {}))
       .mockResolvedValue(done);
     await advance(service);
     await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
     expect(runScript.mock.calls).toEqual([['send_image']]);
-    const first = gateway.generateAgentStep.mock.calls[0][0];
+    const first = gateway.generateAgentStep.mock.calls[1][0];
     expect(names(first)).toContain('upload_local_images');
     expect(first.skillScripts.map((script: { tool: GatewayToolDefinition }) => script.tool.name).sort())
-      .toEqual(['cancel_agent_execution', 'search_local_projects', 'upload_local_files', 'upload_local_images']);
+      .toEqual(['search_local_projects', 'upload_local_files', 'upload_local_images']);
     const saved = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'send_image')).get()!;
     expect(saved).toMatchObject({ skillId: skill.id, scriptPath: 'scripts/upload-local-images.mjs', input: image, status: 'completed' });
     const failed = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'invalid_image')).get()!;
     expect(failed).toMatchObject({ status: 'failed', commandExecutionId: null, resultAppended: true });
     expect(JSON.parse(failed.output)).toMatchObject({ code: 'PLATFORM_INPUT_INVALID', fields: [{ path: '$.files', rule: 'required' }] });
-    const next = gateway.generateAgentStep.mock.calls[1][0];
+    const next = gateway.generateAgentStep.mock.calls[2][0];
     expect(JSON.stringify(next.messages)).toContain('Registered requested image.');
     const results = next.messages.flatMap((message: { role: string; content: unknown[] }) => message.role === 'tool' ? message.content : []);
     expect(results).toEqual([
+      expect.objectContaining({ toolCallId: 'load_local', toolName: 'load_chat_tools' }),
       expect.objectContaining({ toolCallId: 'send_image', toolName: 'upload_local_images' }),
     ]);
     const finalHistory = db.select(agentExecutionColumns).from(agentExecutions).get()!.modelMessages;
@@ -999,7 +1021,7 @@ describe('native Chat tools', () => {
     for (const [request] of gateway.generateAgentStep.mock.calls) {
       expect(request.systemPrompt).not.toContain('Captured Agent operation rules.');
       expect(names(request)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
-      expect(names(request)).toContain('upload_local_images');
+      expect(names(request)).not.toContain('upload_local_images');
       expect(request.systemPrompt).not.toContain('upload_local_images');
     }
     expect(db.select().from(agentToolCalls).all()).toEqual([]);

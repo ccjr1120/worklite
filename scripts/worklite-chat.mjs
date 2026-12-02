@@ -205,7 +205,8 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
           if (!reportedFailures.has(turn)) {
             reportedFailures.add(turn);
             transcript.finish();
-            terminal.print(`Failed: ${view.error || 'Execution failed'}. Send a message to continue.`);
+            const hint = view.errorCode === 'too_many_tool_calls' ? 'Send a new message to continue.' : view.errorCode === 'invalid_request' ? 'Adjust the input or model settings, or use /new for a fresh context.' : 'Use /retry to retry this step, or send a message to continue.';
+            terminal.print(`Failed: ${view.error || 'Execution failed'} — ${hint}`);
           }
         }
         showQuestion();
@@ -443,6 +444,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
       } else if (command === '/retry') {
         if (busy) throw new CliError('A run is still active. Wait or run /cancel first.');
         if (conversation.failedSubmission) { const ref = await conversation.submit(conversation.failedSubmission, signal); watch(ref.afterSequence || 0); }
+        else if (conversation.view?.status === 'failed') { await conversation.retryTurn(signal); watch(); }
         else if (conversation.id) watch();
         else throw new CliError('No session to reconnect.');
       } else if (command === '/answer') {
