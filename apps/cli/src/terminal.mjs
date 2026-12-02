@@ -119,7 +119,7 @@ class ChatPane {
     this.colors = this.noColor ? { ...palette, accent: palette.text, success: palette.text, error: palette.text, warning: palette.text, code: palette.text } : palette;
     this.closed = false; this.busy = false; this.serial = 0;
     this.messages = []; this.messageById = new Map(); this.dispatchRows = new Map(); this.toolGroupsByCallId = new Map(); this.active = null; this.history = inputHistory.map((text) => ({ text, images: [], message: text })); this.historyIndex = -1; this.historyDraft = null;
-    this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
+    this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => {}; this.onClose = () => {};
     this.onPasteImage = async () => { throw new Error('Image upload is not ready yet. Try again shortly.'); };
     this.draftGeneration = 0; this.draftImages = new Map(); this.nextImageNumber = 1;
     this.buildChat();
@@ -397,7 +397,7 @@ class ChatPane {
     if (key.name === 'escape') {
       stop();
       if (this.mode) { if (this.mode === 'commands') this.dismissedCommand = this.editor.plainText; this.dismissMenu(); }
-      else if (!this.onEscape() && this.busy && !this.editor.plainText) this.onInterrupt();
+      else this.onEscape(Boolean(this.editor.plainText));
       return;
     }
     if (['pageup', 'pagedown'].includes(key.name)) { stop(); this.scroll.scrollBy(key.name === 'pageup' ? -1 : 1, 'viewport'); return; }

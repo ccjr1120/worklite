@@ -78,7 +78,7 @@ export class ChatTerminal {
     this.replyText = new ReplyText();
     this.pendingTools = new Map();
     this.displayedTools = new Set(); this.dispatchLines = new Map();
-    this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => false; this.onClose = () => {};
+    this.onLine = () => {}; this.onInterrupt = () => {}; this.onEscape = () => {}; this.onClose = () => {};
   }
   paint(text, code) { return this.color ? `\x1b[${code}m${text}\x1b[0m` : text; }
   label() { return this.busy ? '… > ' : '> '; }
@@ -232,10 +232,7 @@ export class ChatTerminal {
       if (this.pasting) { this.paste += text || ''; return; }
       if (key.name === 'f1') { this.onLine('/help'); return; }
       if (key.ctrl && key.name === 'c') { this.onInterrupt(); return; }
-      if (key.name === 'escape') {
-        if (this.onEscape()) return;
-        if (!this.rl.line) { if (this.busy) this.onInterrupt(); return; }
-      }
+      if (key.name === 'escape') { this.onEscape(Boolean(this.rl.line)); return; }
       if (key.ctrl && key.name === 'd' && !this.rl.line) { this.onClose(); return; }
       if ((key.ctrl && key.name === 'j') || (['return', 'enter'].includes(key.name) && (key.shift || key.meta))) { this.insert('\n'); return; }
       if (['return', 'enter'].includes(key.name)) {

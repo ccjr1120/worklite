@@ -157,7 +157,8 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     return conversation.client.request(`/chat/attachments?${query}`, { method: 'POST', body: bytes, headers: { 'Content-Type': mimeType }, signal });
   };
   conversation.onWarning = (text) => terminal.print(text);
-  const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating); };
+  const setBusy = (value, generating = value) => { busy = value; terminal.setBusy(generating && !stopping); };
+  const turnRunning = () => Boolean(sending) || busy || isBusy(conversation.view) || conversation.view?.conversationStatus === 'running';
   const showQueue = () => terminal.setQueue?.(queue.rows());
   const showExecution = (view) => {
     terminal.setExecution?.(view); terminal.setChatUsage?.(view?.usage); queue.reconcile(view); showQueue();
@@ -211,7 +212,7 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
         void deliverQueue();
       },
       onActivity: (activity) => {
-        if (current !== generation) return;
+        if (current !== generation || stopping) return;
         if (activity.phase === 'model_start') terminal.setBusy(isBusy(conversation.view));
         else if (['model_end', 'tool_start', 'run_end'].includes(activity.phase)) terminal.setBusy(false);
       },
@@ -458,21 +459,25 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
     } catch (error) { if (!signal.aborted) { setBusy(isBusy(conversation.view)); warn(error); } }
     finally { operation = false; void deliverQueue(); }
   };
-  terminal.onEscape = () => {
-    if (withdrawing) return true;
+  terminal.onEscape = (hasDraft) => {
+    if (withdrawing || stopping) return;
     const entry = queue.latest;
-    if (!entry) return false;
-    void withdrawQueued(entry);
-    return true;
+    if (entry) void withdrawQueued(entry);
+    else if (!hasDraft && turnRunning()) void terminal.onInterrupt(true);
   };
   terminal.onInterrupt = async (explicit = false) => {
-    if (!explicit && terminal.rl?.line) { terminal.clearDraft(); return; }
-    if (!explicit && Date.now() - lastInterrupt < 1000) { exit(); return; }
-    lastInterrupt = Date.now();
+    if (!explicit) {
+      if (terminal.rl?.line) { terminal.clearDraft(); return; }
+      const now = Date.now();
+      if (now - lastInterrupt < 1000) { exit(); return; }
+      lastInterrupt = now;
+    }
     if (stopping) return;
     if (queue.pending.length) { queuePaused = true; queue.cancelPending(); showQueue(); }
-    if (busy || isBusy(conversation.view) || conversation.view?.conversationStatus === 'running' || conversation.view?.status === 'waiting_for_input') {
-      queuePaused = true; terminal.print('Stopping… (press Ctrl+C again to exit)');
+    if (turnRunning() || conversation.view?.status === 'waiting_for_input') {
+      queuePaused = true;
+      terminal.setBusy(false);
+      terminal.print(explicit ? 'Stopping…' : 'Stopping… (press Ctrl+C again to exit)');
       const submission = sending;
       stopping = (async () => {
         await submission;
@@ -481,7 +486,12 @@ function startInteractivePane(conversation, terminal, { signal, exit, coderPoll,
         stopWatch(); transcript.snapshot(conversation.view); transcript.finish(); terminal.clearQuestion?.(); setBusy(false); showExecution(conversation.view); terminal.print('Stopped.');
       })().finally(() => { stopping = undefined; });
       try { await stopping; }
-      catch (error) { if (!signal.aborted) warn(error); }
+      catch (error) {
+        if (!signal.aborted) {
+          terminal.setBusy(turnRunning() && conversation.view?.phase === 'model');
+          warn(error);
+        }
+      }
     } else if (explicit) terminal.print('No active run; pending queue cleared.');
     else exit();
   };

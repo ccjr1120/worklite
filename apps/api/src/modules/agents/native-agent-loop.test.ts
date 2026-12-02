@@ -41,6 +41,29 @@ describe('native loop scheduling and lifecycle', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
+  it('starts tools in other conversations while Chat waits for an answer', async () => {
+    const loop = new NativeAgentLoop();
+    const questionStarted = deferred();
+    const answer = deferred();
+    const question = loop.toolBatch([{
+      id: 'question', policy: nativeToolPolicy('workspace', 'ask_question', {}),
+      execute: async () => { questionStarted.resolve(); await answer.promise; },
+    }], signal());
+    await questionStarted.promise;
+
+    const investigate = vi.fn();
+    const investigation = loop.toolBatch([{
+      id: 'investigation', policy: nativeToolPolicy('workspace', 'investigate_chat', {}),
+      execute: investigate,
+    }], signal());
+    try {
+      await vi.waitFor(() => expect(investigate).toHaveBeenCalledTimes(1));
+    } finally {
+      answer.resolve();
+      await Promise.all([question, investigation]);
+    }
+  });
+
   it('cancelled lock waiters neither execute nor let later jobs overtake their predecessor', async () => {
     const loop = new NativeAgentLoop();
     const gate = deferred();

@@ -384,11 +384,13 @@ test('model picker filters by provider and model and preserves the draft on sele
   expect(ui.mode).toBeNull(); expect(ui.editor.plainText).toBe('保留草稿');
 }));
 
-test('busy Enter submits while draft Escape, empty Escape and Ctrl+D retain their behavior', () => screen(async ({ mockInput, ui, lines }) => {
-  let interrupts = 0, exits = 0; ui.onInterrupt = () => interrupts++; ui.onClose = () => exits++;
+test('Enter submits during model generation and Escape forwards the draft state', () => screen(async ({ mockInput, ui, lines }) => {
+  const escapes = [];
+  let exits = 0; ui.onEscape = (hasDraft) => escapes.push(hasDraft); ui.onClose = () => exits++;
   ui.setBusy(true); await mockInput.typeText('稍后发送'); mockInput.pressEnter(); expect(lines).toEqual(['稍后发送']); expect(ui.editor.plainText).toBe('');
   await mockInput.typeText('草稿');
-  mockInput.pressEscape(); await delay(80); expect(interrupts).toBe(0); ui.clearDraft(); mockInput.pressEscape(); await delay(80); expect(interrupts).toBe(1);
+  mockInput.pressEscape(); await delay(80); expect(escapes).toEqual([true]);
+  ui.clearDraft(); ui.setBusy(false); mockInput.pressEscape(); await delay(80); expect(escapes).toEqual([true, false]);
   mockInput.pressKey('d', { ctrl: true }); expect(exits).toBe(1);
 }));
 
@@ -449,7 +451,7 @@ test('question choices render once and selected answers use the existing channel
 test('Escape restores queued text to the composer without submitting or interrupting', () => screen(async ({ mockInput, ui, lines }) => {
   let interrupts = 0;
   ui.onInterrupt = () => interrupts++;
-  ui.onEscape = () => { ui.restoreDraft('排队消息\n第二行'); return true; };
+  ui.onEscape = () => ui.restoreDraft('排队消息\n第二行');
   ui.setText('已有草稿');
   // The run is between model calls, so the UI does not show the busy indicator.
   mockInput.pressEscape(); await delay(80);

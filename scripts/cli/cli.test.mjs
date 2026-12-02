@@ -840,22 +840,27 @@ test('Escape restores a message buffered during the first dispatch without sendi
   ui.line('/exit'); assert.equal(await ui.result, 0);
 });
 
-test('a message entered after Escape waits for cancellation and starts a new turn', async (t) => {
+for (const phase of ['model', 'skill']) test(`Escape stops a turn during ${phase} and the next message starts a new turn`, async (t) => {
   let release;
   const f = await fixture(t, {
-    initial: view('running', [], { phase: 'model' }), disconnect: true,
+    initial: view('running', [], { phase }), disconnect: true,
     cancelExecution: (response) => { release = () => json(response, view('cancelled')); },
   });
   const ui = await interactiveFixture(t, f, ['--resume', 'chat-1']);
   await waitFor(() => f.eventRequests.length > 0);
+  assert.equal(ui.terminal.busy, phase === 'model');
   ui.key('\x1b', 'escape');
   await waitFor(() => typeof release === 'function');
   try {
+    assert.equal(ui.terminal.busy, false);
+    ui.key('\x1b', 'escape');
+    assert.equal(ui.terminal.closed, false);
     ui.line('New request');
     assert.equal(f.calls.some((call) => /\/(dispatch|messages)$/.test(call.path)), false);
   } finally { release(); }
   await waitFor(() => f.calls.some((call) => call.path.endsWith('/dispatch')));
   assert.equal(f.calls.some((call) => call.path.endsWith('/messages')), false);
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/cancel')).length, 1);
   assert.equal(f.calls.find((call) => call.path.endsWith('/dispatch')).body.message, 'New request');
   assert.match(ui.text(), /Stopped\./);
   ui.line('/exit');

@@ -10,7 +10,8 @@ export function nativeToolPolicy(workspaceId: string, name: string, input: unkno
     const key = values.every((entry) => typeof entry === 'string' && entry.length) ? JSON.stringify(values) : '*';
     return { mode: key === '*' ? 'sequential' : definition.executionMode ?? 'parallel', resourceKeys: [`${workspaceId}:${namespace}:${key}`] };
   }
-  if (definition?.executionMode === 'sequential') return { mode: 'sequential' };
+  // A pending question belongs to its turn and can wait indefinitely for input.
+  if (name === 'ask_question' || definition?.executionMode === 'sequential') return { mode: 'sequential' };
   if (/^(update|delete|remove|configure)_agent$/.test(name) && typeof value.agentId === 'string') {
     return { mode: 'parallel', resourceKeys: [`${workspaceId}:agent:${JSON.stringify([value.agentId])}`] };
   }
