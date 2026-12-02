@@ -458,7 +458,7 @@ describe('background Agent dispatch from Chat', () => {
     const queued = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.queuedMessages;
     expect(queued).toHaveLength(1);
     expect(queued[0]!.message).toContain(`任务 ID: ${worker.id}`);
-    expect(queued[0]!.message).toContain(status === 'completed' ? '摘要: 交付内容' : '状态: 已失败');
+    expect(queued[0]!.message).toContain(status === 'completed' ? '结果:\n交付内容' : '状态: 已失败');
     const conversations = new ChatConversationsService(db, { getWorkspace: async () => ({ id: 'workspace_personal' }) } as never, service, {} as never);
     expect(await conversations.backgroundProgress({} as never, 'chat', worker.id)).toMatchObject({
       items: [{ taskId: worker.id, status, reports: [{ format: 'result', content: '交付内容' }] }],

@@ -18,6 +18,7 @@ import { withContextRecovery } from './context-recovery.ts';
 import type {
   AgentStepResult,
   GatewayAgentMessage,
+  GatewayToolDefinition,
   GenerateAgentStepRequest,
   ModelCandidate,
   ModelGateway,
@@ -42,7 +43,10 @@ import {
 } from './retry.ts';
 import { AgentOutputTruncatedError, modelFailure } from './errors.ts';
 import {
+  CALL_TOOL_DEFINITION,
+  CALL_TOOL_NAME,
   classifyInvalidToolRequest,
+  dispatchedToolCall,
   normalizeAgentToolCall,
   normalizeWorkflowSkillCall,
   toolInputIssues,
@@ -87,16 +91,25 @@ export class AiSdkModelGateway implements ModelGateway {
       // fail the step: the call comes back with a field-level rejection the model can correct.
       const definitions = [...[...typedScripts.values()].map((script) => script.tool!), ...(request.builtinTools ?? []), ...(request.mcpTools ?? [])];
       const schemas = new Map<string, Record<string, unknown>>();
+      const directNames = request.directToolNames ? new Set(request.directToolNames) : undefined;
+      const toModelTool = (definition: GatewayToolDefinition) => tool({
+        description: definition.description,
+        strict: useResponses ? false : undefined,
+        inputSchema: jsonSchema<Record<string, unknown>>(definition.inputSchema as never),
+      });
       for (const definition of definitions) {
         if (!definition.name || tools[definition.name]) continue;
         schemas.set(definition.name, definition.inputSchema);
-        tools[definition.name] = tool({
-          description: definition.description,
-          strict: useResponses ? false : undefined,
-          inputSchema: jsonSchema<Record<string, unknown>>(definition.inputSchema as never),
-        });
+        tools[definition.name] = toModelTool(definition);
       }
-      const cacheBreakpoint = candidate.provider.adapter === 'anthropic' ? { anthropic: { cacheControl: { type: 'ephemeral' as const } } } : undefined;
+      // With a direct list, the model sees a fixed set: the direct tools plus call_tool. The full
+      // registry still resolves and validates dispatched calls.
+      const modelTools = directNames
+        ? { ...Object.fromEntries(Object.entries(tools).filter(([name]) => directNames.has(name))), [CALL_TOOL_NAME]: toModelTool(CALL_TOOL_DEFINITION) }
+        : tools;
+      const cacheBreakpoint = candidate.provider.adapter === 'anthropic'
+        ? { anthropic: { cacheControl: { type: 'ephemeral' as const, ...(request.promptCacheTtl === '1h' ? { ttl: '1h' as const } : {}) } } }
+        : undefined;
       const openaiProviderOptions = {
         ...(candidate.provider.adapter === 'openai' ? { parallelToolCalls: request.parallelToolCalls ?? false } : {}),
         ...(useResponses ? { strictJsonSchema: false as const } : {}),
@@ -114,11 +127,11 @@ export class AiSdkModelGateway implements ModelGateway {
         system: cacheBreakpoint ? { role: 'system' as const, content: request.systemPrompt, providerOptions: cacheBreakpoint } : request.systemPrompt,
         output: request.jsonOutput ? Output.json({ name: 'response' }) : undefined,
         messages: toSdkMessages(context.messages, cacheBreakpoint),
-        tools: Object.keys(tools).length > 0 ? tools as never : undefined,
+        tools: Object.keys(modelTools).length > 0 ? modelTools as never : undefined,
         // The Anthropic adapter implements 'none' by dropping every tool definition, which the
         // Messages API rejects when the history holds tool_use blocks; there the caller's
         // instruction alone asks for a text answer.
-        ...(request.toolsDisabled && Object.keys(tools).length > 0 && candidate.provider.adapter !== 'anthropic' ? { toolChoice: 'none' as const } : {}),
+        ...(request.toolsDisabled && Object.keys(modelTools).length > 0 && candidate.provider.adapter !== 'anthropic' ? { toolChoice: 'none' as const } : {}),
         providerOptions: Object.keys(openaiProviderOptions).length > 0 ? { openai: openaiProviderOptions } : undefined,
         maxOutputTokens: request.maxOutputTokens ?? defaultMaxOutputTokens(candidate.provider),
         abortSignal: request.abortSignal,
@@ -137,7 +150,7 @@ export class AiSdkModelGateway implements ModelGateway {
         }
       }
 
-      return toAgentStepResult(result, tools, typedScripts, context.dropped, request.jsonOutput === true, schemas);
+      return toAgentStepResult(result, tools, typedScripts, context.dropped, request.jsonOutput === true, schemas, directNames);
     }, () => !replayUnsafe && !request.abortSignal?.aborted);
   }
 
@@ -374,12 +387,21 @@ function toAgentStepResult(
   contextDropped: number,
   jsonOutput: boolean,
   schemas: ReadonlyMap<string, Record<string, unknown>> = new Map(),
+  directNames?: ReadonlySet<string>,
 ): AgentStepResult {
   const truncated = result.finishReason === 'length';
-  const toolCalls = result.toolCalls.flatMap((call): AgentStepResult['toolCalls'] => {
-    if (!call) return [];
-    if (truncated) return [{ toolCallId: call.toolCallId, toolName: call.toolName, input: call.input,
+  const toolCalls = result.toolCalls.flatMap((modelCall): AgentStepResult['toolCalls'] => {
+    if (!modelCall) return [];
+    if (truncated) return [{ toolCallId: modelCall.toolCallId, toolName: modelCall.toolName, input: modelCall.input,
       rejection: 'This tool was not executed: the model output reached its length limit and the arguments may be incomplete. Reissue the call with complete arguments.' }];
+    const dispatched = directNames && modelCall.toolName === CALL_TOOL_NAME && (modelCall as { invalid?: boolean }).invalid !== true ? dispatchedToolCall(modelCall.toolName, modelCall.input) : undefined;
+    const call = dispatched ? { ...modelCall, ...dispatched } : modelCall;
+    if (dispatched && (dispatched.toolName === CALL_TOOL_NAME || directNames!.has(dispatched.toolName) || !tools[dispatched.toolName])) {
+      return [{ toolCallId: call.toolCallId, toolName: call.toolName, input: call.input,
+        rejection: dispatched.toolName === CALL_TOOL_NAME ? 'This tool was not executed: call_tool needs the exact name of a loaded tool.'
+          : directNames!.has(dispatched.toolName) ? `This tool was not executed: call ${dispatched.toolName} directly, not through call_tool.`
+            : `This tool was not executed: ${dispatched.toolName} is not loaded. Load it with load_tool first.` }];
+    }
     const normalized = normalizeAgentToolCall(call as { toolCallId: string; toolName: string; input: unknown }, tools, typedScripts);
     const schema = schemas.get(call.toolName);
     if (!schema) return normalized;

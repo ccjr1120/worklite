@@ -26,7 +26,7 @@ function moduleFiles(module: PlatformSkillModule): SkillPackageFile[] {
     ...module.runtimeTools.map(([key, name, description, inputSchema]) => [key, { name, description, inputSchema }]),
   ]);
   return [
-    { path: 'SKILL.md', content: ['---', 'name: ' + module.name, 'description: ' + module.description, '---', '', '# ' + module.name, '', 'Use load_tool to open a module or load a known operation. Call the selected operation with its original arguments. Contracts are in scripts/tools.json.'].join('\n') },
+    { path: 'SKILL.md', content: ['---', 'name: ' + module.name, 'description: ' + module.description, '---', '', '# ' + module.name, '', 'Use load_tool to open a module or load a known operation. Run the selected operation with call_tool and its original arguments. Contracts are in scripts/tools.json.'].join('\n') },
     ...module.ruleTopics.map((topic) => ({ path: 'references/chat-rules/' + topic + '.md', content: CHAT_RULES[topic].content })),
     { path: 'scripts/lib.mjs', content: WORKLITE_PLATFORM_LIB_MJS },
     ...module.files.map(([path, content]) => ({ path, content })),

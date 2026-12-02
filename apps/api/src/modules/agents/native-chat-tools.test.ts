@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StoredAgentModelMessage } from '@worklite/db';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
-import { chatToolHistory, chatToolLoader, chatWorkspaceSkillTool } from './native-chat-tools';
+import { chatToolHistory, chatToolLoader, chatToolLoadResult, chatWorkspaceSkillTool } from './native-chat-tools';
 
 const user: StoredAgentModelMessage = { role: 'user', content: 'Send the image.' };
 const call = (toolCallId: string, toolName: string, input: unknown) => ({ type: 'tool-call' as const, toolCallId, toolName, input });
@@ -23,53 +23,49 @@ describe('Chat tool schema selection', () => {
     expect(choices(chatWorkspaceSkillTool(skills), 'skillId')).toContain('skill-id');
   });
 
-  it('keeps a loaded schema across steps and turns while omitting its older exchange', () => {
+  it('keeps load exchanges in history so their schemas stay visible across steps and turns', () => {
     const load = [
       assistant({ type: 'reasoning', text: 'Select the image tool.' }, call('load', 'load_tool', { name: 'upload_local_images' })),
       results(result('load', 'load_tool')),
     ];
     expect(chatToolHistory([user, ...load])).toEqual({ history: [user, ...load], loaded: new Set(['upload_local_images']) });
-    const actual = [assistant(call('send', 'upload_local_images', { files: ['/tmp/image.png'] })), results(result('send', 'upload_local_images'))];
-    expect(chatToolHistory([user, ...load, ...actual])).toEqual({ history: [user, ...actual], loaded: new Set(['upload_local_images']) });
-    expect(chatToolHistory([user, ...load, user])).toEqual({ history: [user, user], loaded: new Set(['upload_local_images']) });
+    const actual = [assistant(call('send', 'call_tool', { name: 'upload_local_images', arguments: { files: ['/tmp/image.png'] } })), results(result('send', 'upload_local_images'))];
+    expect(chatToolHistory([user, ...load, ...actual])).toEqual({ history: [user, ...load, ...actual], loaded: new Set(['upload_local_images']) });
+    expect(chatToolHistory([user, ...load, user])).toEqual({ history: [user, ...load, user], loaded: new Set(['upload_local_images']) });
   });
 
-  it('retains the full task report through the active turn and condenses its replay after an answer', () => {
+  it('describes a module operation list or a loaded tool schema as the load result', () => {
+    const tool = { name: 'query_platform', description: 'Read platform facts. Returns JSON.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } } };
+    const modules = [{ name: 'workspace', tools: [tool] }];
+    expect(chatToolLoadResult('workspace', [tool], modules)).toContain('query_platform: Read platform facts');
+    const loaded = chatToolLoadResult('query_platform', [tool], modules)!;
+    expect(loaded).toContain('call_tool');
+    expect(loaded).toContain('"path"');
+    expect(chatToolLoadResult('missing', [tool], modules)).toBeUndefined();
+  });
+
+  it('replays a finished task report verbatim and condenses it only when the window trims', () => {
     const name = 'read_background_progress';
     const detail = 'Detailed evidence. '.repeat(120);
     const payload = { conversationId: 'earlier-chat', items: [{ taskId: 'task', status: 'completed', reports: [{ format: 'result', content: detail, summary: 'Build passed.' }] }] };
     const output = { type: 'text' as const, value: 'status=completed\nexitCode=none\n\n' + JSON.stringify(payload) };
-    const report = results({ ...result('r', name), output });
-    const active = [user, assistant(call('r', name, { taskId: 'task' })), report];
-    expect(chatToolHistory(active).history).toEqual(active);
-    const settled = [...active, assistant({ type: 'text', text: 'Done' }), user];
-    const replay = JSON.stringify(chatToolHistory(settled).history);
+    const report = [user, assistant(call('r', 'call_tool', { name, arguments: { taskId: 'task' } })), results({ ...result('r', name), output }), assistant({ type: 'text', text: 'Done' })];
+    const simple = (count: number) => Array.from({ length: count }, (_, i) => [{ role: 'user' as const, content: String(i) }, assistant({ type: 'text', text: 'ok' })]).flat();
+    expect(chatToolHistory([...report.slice(0, 3)]).history).toEqual(report.slice(0, 3));
+    const beforeTrim = [...simple(28), ...report, user];
+    expect(chatToolHistory(beforeTrim).history).toEqual(beforeTrim);
+    const replay = JSON.stringify(chatToolHistory([...simple(29), ...report, user]).history);
     expect(replay).toContain('Build passed.');
     expect(replay).toContain('earlier-chat');
-    expect(replay).toContain('task');
     expect(replay).not.toContain(detail);
-    expect(JSON.stringify(settled)).toContain(detail);
   });
 
-  it('handles parallel loads and leaves actual calls and their result pairs intact', () => {
+  it('counts only successful loads that remain visible, including parallel ones', () => {
     const load = assistant(call('yes', 'load_tool', { name: 'query_platform' }), call('no', 'load_tool', { name: 'unknown' }));
     const receipts = results(result('yes', 'load_tool'), result('no', 'load_tool', false));
     expect([...chatToolHistory([user, load, receipts]).loaded]).toEqual(['query_platform']);
-    const execution = [assistant(call('inspect', 'query_platform', { path: '/skills' }), call('read', 'read_background_progress', {})), results(result('inspect', 'query_platform'), result('read', 'read_background_progress'))];
-    expect(chatToolHistory([user, load, receipts, ...execution])).toEqual({
-      history: [user, ...execution],
-      loaded: new Set(['query_platform']),
-    });
-  });
-
-  it('keeps the latest module lookup when a batch also returns a real tool result', () => {
-    const old = [assistant(call('previous', 'load_tool', { name: 'read_background_progress' })), results(result('previous', 'load_tool'))];
-    const mixedCall = assistant(call('progress', 'read_background_progress', {}), call('module', 'load_tool', { name: 'workspace' }));
-    const mixedResults = results(result('progress', 'read_background_progress'), result('module', 'load_tool'));
-    expect(chatToolHistory([user, ...old, mixedCall, mixedResults])).toEqual({
-      history: [user, mixedCall, mixedResults],
-      loaded: new Set(['read_background_progress', 'workspace']),
-    });
+    const execution = [assistant(call('inspect', 'call_tool', { name: 'query_platform', arguments: { path: '/skills' } })), results(result('inspect', 'query_platform'))];
+    expect(chatToolHistory([user, load, receipts, ...execution])).toEqual({ history: [user, load, receipts, ...execution], loaded: new Set(['query_platform']) });
   });
 });
 
@@ -77,11 +73,26 @@ describe('recent Chat history', () => {
   const prompt = (content: string): StoredAgentModelMessage => ({ role: 'user', content, displayMessageId: content.slice(0, 12) });
   const reply = (text: string) => assistant({ type: 'text', text });
 
-  it('bounds prior turns and messages independently and keeps the most recent complete batches', () => {
+  it('bounds prior turns and messages independently, trimming to half the budget at once', () => {
     const users = Array.from({ length: 40 }, (_, i) => prompt(String(i)));
-    expect(chatToolHistory([...users, user]).history).toEqual([...users.slice(-30), user]);
+    // Turn 31 overflows 30 turns: keep 15, then grow again.
+    expect(chatToolHistory([...users, user]).history).toEqual([...users.slice(16), user]);
     const turns = users.map((msg, i) => [msg, assistant(call(String(i), 'inspect_agents', {})), results(result(String(i), 'inspect_agents'))]);
-    expect(chatToolHistory([...turns.flat(), user]).history).toEqual([...turns.slice(-20).flat(), user]);
+    // 60 messages hold 20 turns; trims at turns 21 and 32 each keep 10.
+    expect(chatToolHistory([...turns.flat(), user]).history).toEqual([...turns.slice(22).flat(), user]);
+  });
+
+  it('only extends the previous request between trims', () => {
+    const history: StoredAgentModelMessage[] = [];
+    let previous: StoredAgentModelMessage[] = [];
+    let rewrites = 0;
+    for (let i = 0; i < 100; i++) {
+      history.push(prompt('turn ' + i), assistant(call('c' + i, 'query_agents', {})), results(result('c' + i, 'query_agents')), reply('done ' + i));
+      const sent = chatToolHistory([...history, user]).history.slice(0, -1);
+      if (JSON.stringify(sent.slice(0, previous.length)) !== JSON.stringify(previous)) rewrites++;
+      previous = sent;
+    }
+    expect(rewrites).toBeLessThanOrEqual(14);
   });
 
   it('counts serialized UTF-8 bytes and keeps the active turn with its steering and evidence intact', () => {
@@ -99,6 +110,10 @@ describe('recent Chat history', () => {
     ]);
     const steer = { role: 'user' as const, content: 'keep this instruction', steering: true as const };
     const past = [user, ...batches.slice(0, 4).flat(), steer, ...batches.slice(4).flat(), reply('finished')];
-    expect(chatToolHistory([...past, user]).history).toEqual([user, steer, ...batches.slice(-7).flat(), reply('finished'), user]);
+    expect(chatToolHistory([...past, user]).history).toEqual([...past, user]);
+    // 17 short turns plus the heavy one overflow 60 messages; the trim compacts it.
+    const short = Array.from({ length: 17 }, (_, i) => [prompt('short ' + i), reply('ok')]);
+    expect(chatToolHistory([...short.flat(), ...past, user]).history)
+      .toEqual([...short.slice(-6).flat(), user, steer, ...batches.slice(-7).flat(), reply('finished'), user]);
   });
 });

@@ -1,7 +1,7 @@
 import { recentChatHistory } from './chat-history-window';
 import type { ChatBackgroundProgressResponse } from '@worklite/contracts';
 import type { StoredAgentModelMessage } from '@worklite/db';
-import type { GatewayToolDefinition } from '@worklite/model-gateway';
+import { CALL_TOOL_NAME, dispatchedToolCall, type GatewayToolDefinition } from '@worklite/model-gateway';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
 const TOOL_SUMMARIES: Record<string, string> = {
@@ -36,13 +36,9 @@ export function chatPlatformToolModules(operations: readonly { skillName: string
   });
 }
 
-export function isChatPlatformToolModule(name: string | undefined): boolean {
-  return CHAT_PLATFORM_MODULES.some((module) => module.name === name);
-}
-
 export const LOAD_CHAT_TOOL: GatewayToolDefinition = {
   name: 'load_tool',
-  description: 'Open a listed module to see its operations, or load a tool by exact name to use it for the rest of this conversation. Load independent tools in parallel.',
+  description: 'Open a listed module to see its operations, or load a tool by exact name to receive its input schema; then run it with call_tool. Load independent tools in parallel.',
   executionMode: 'parallel',
   inputSchema: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string', minLength: 1 } } },
 };
@@ -101,10 +97,25 @@ export function chatToolLoadName(input: unknown): string | undefined {
   return Object.keys(input).length === 1 && typeof name === 'string' && name.length ? name : undefined;
 }
 
+/**
+ * What load_tool returns. Tool definitions travel in the conversation instead of the request's
+ * tool list, which stays fixed so the cached prefix survives every load.
+ */
+export function chatToolLoadResult(name: string, tools: readonly GatewayToolDefinition[], modules: readonly { name: string; tools: readonly GatewayToolDefinition[] }[]): string | undefined {
+  const module = modules.find((entry) => entry.name === name);
+  if (module) {
+    const operations = module.tools.map(({ name: operation, description }) => `${operation}: ${TOOL_SUMMARIES[operation] ?? description.split('. ', 1)[0]}`);
+    return `Module ${name} operations:\n${operations.join('\n')}\nLoad one by exact name to get its input schema.`;
+  }
+  const definition = tools.find((tool) => tool.name === name);
+  if (!definition) return undefined;
+  return `Loaded. Call it with ${CALL_TOOL_NAME} {"name": "${definition.name}", "arguments": {...}}.\n${JSON.stringify({ name: definition.name, description: definition.description, inputSchema: definition.inputSchema })}`;
+}
+
 type ToolResult = Extract<StoredAgentModelMessage, { role: 'tool' }>['content'][number];
 
-function compactPastReport(part: ToolResult): ToolResult {
-  if (part.toolName !== 'read_background_progress' || part.output.type !== 'text' || part.output.value.length <= 1200) return part;
+function compactPastReport(part: ToolResult, toolName: string | undefined): ToolResult {
+  if (toolName !== 'read_background_progress' || part.output.type !== 'text' || part.output.value.length <= 1200) return part;
   const text = part.output.value;
   const boundary = text.indexOf('\n\n');
   if (boundary < 0) return part;
@@ -122,12 +133,12 @@ function compactPastReport(part: ToolResult): ToolResult {
   } catch { return part; }
 }
 
-/** Project persisted evidence into a request while keeping active-turn tool results intact. */
+/**
+ * Project persisted evidence into a request. Finished turns are replayed as sent; they are only
+ * compacted when the history window trims, so the provider prompt cache keeps matching.
+ */
 export function chatToolHistory(messages: readonly StoredAgentModelMessage[], turnUserMessageId?: string | null) {
-  const latestResult = messages.at(-1);
-  const keep = new Set(latestResult?.role === 'tool' ? latestResult.content.map((part) => part.toolCallId) : []);
-  const loadCalls = new Map<string, string | undefined>();
-  const loaded = new Set<string>();
+  const calledTools = new Map<string, string>();
   let latestUser = 0;
   let activeStart: number | undefined;
   for (const [index, message] of messages.entries()) {
@@ -137,26 +148,28 @@ export function chatToolHistory(messages: readonly StoredAgentModelMessage[], tu
     }
     if (message.role === 'assistant') {
       for (const part of message.content) {
+        if (isToolCall(part)) calledTools.set(part.toolCallId, dispatchedToolCall(part.toolName, part.input).toolName);
+      }
+    }
+  }
+  const history = recentChatHistory(messages, activeStart ?? latestUser, (message, compacted): StoredAgentModelMessage[] => {
+    if (!compacted || message.role !== 'tool') return [message];
+    return [{ ...message, content: message.content.map((part) => compactPastReport(part, calledTools.get(part.toolCallId))) }];
+  });
+  // Only loads still visible to the model count: their results carry the schemas call_tool needs.
+  const loadCalls = new Map<string, string | undefined>();
+  const loaded = new Set<string>();
+  for (const message of history) {
+    if (message.role === 'assistant') {
+      for (const part of message.content) {
         if (isToolCall(part) && part.toolName === LOAD_CHAT_TOOL.name) loadCalls.set(part.toolCallId, chatToolLoadName(part.input));
       }
     } else if (message.role === 'tool') {
       for (const part of message.content) {
         const name = loadCalls.get(part.toolCallId);
-        if (name && part.toolName === LOAD_CHAT_TOOL.name && part.output.type === 'text') loaded.add(name);
+        if (name && part.output.type === 'text') loaded.add(name);
       }
     }
   }
-  const remove = new Set([...loadCalls.keys()].filter((id) => !keep.has(id)));
-  const history = recentChatHistory(messages, activeStart ?? latestUser, (message, historical): StoredAgentModelMessage[] => {
-    if (message.role === 'user') return [message];
-    if (message.role === 'tool') {
-      const content = message.content.filter((part) => !remove.has(part.toolCallId));
-      return content.length ? [{ ...message, content: historical ? content.map(compactPastReport) : content }] : [];
-    }
-    const content = message.content.filter((part) => !isToolCall(part) || !remove.has(part.toolCallId));
-    if (content.length === message.content.length) return [message];
-    const visible = content.some(isToolCall) ? content : content.filter((part) => part.type !== 'reasoning');
-    return visible.length ? [{ ...message, content: visible }] : [];
-  });
   return { history, loaded };
 }

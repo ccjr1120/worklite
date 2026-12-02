@@ -84,6 +84,14 @@ export type GenerateAgentStepRequest = {
   onMessages?: (messages: GatewayAgentMessage[]) => void | Promise<void>;
   /** Stable per-conversation key so OpenAI-compatible providers route to the same prompt cache. */
   promptCacheKey?: string;
+  /**
+   * When set, only these tool definitions are sent to the model. Every other definition stays
+   * callable through the fixed call_tool dispatcher, so loading a tool never changes the cached
+   * tool prefix.
+   */
+  directToolNames?: readonly string[];
+  /** Anthropic cache lifetime for this step's breakpoints. Use 1h when the next step may come after a long idle gap. */
+  promptCacheTtl?: '5m' | '1h';
 };
 
 export type GatewayToolDefinition = {

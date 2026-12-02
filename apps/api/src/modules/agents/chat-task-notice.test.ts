@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { CHAT_AGENT_ID, type AgentExecutionStatus } from '@worklite/contracts';
 import { findChatBackgroundTask } from './chat-background-tasks';
-import { chatTaskNoticeText, queueChatTaskNotice, TASK_NOTICE_SUMMARY_MAX } from './chat-task-notice';
+import { chatTaskNoticeText, queueChatTaskNotice, TASK_NOTICE_RESULT_MAX } from './chat-task-notice';
 
 const workspaceId = 'workspace_personal';
 let db: Database;
@@ -71,7 +71,7 @@ describe('Chat task state notice', () => {
     expect(queued()).toEqual([]);
   });
 
-  it('keeps the payload compact: no process, tool output or long text', () => {
+  it('carries a bounded multi-line result and points to the full report only when it was cut', () => {
     const detail = `第一行\n${'很长的工具输出 '.repeat(2000)}\n结尾`;
     setTask({ status: 'completed', displayMessages: [
       { id: 'u', role: 'user', content: '做任务', createdAt: new Date().toISOString() },
@@ -79,12 +79,28 @@ describe('Chat task state notice', () => {
     ] });
     notify();
     const [message] = queued();
+    expect(message).toContain('结果:\n第一行\n');
     expect(message).not.toContain('\n结尾');
-    expect(message!.length).toBeLessThan(TASK_NOTICE_SUMMARY_MAX + 400);
-    const summary = message!.split('\n').find((line) => line.startsWith('摘要: '))!.slice('摘要: '.length);
-    expect(Array.from(summary).length).toBeLessThanOrEqual(TASK_NOTICE_SUMMARY_MAX);
-    expect(summary.endsWith('…')).toBe(true);
-    expect(message!.split('\n').filter((line) => line.startsWith('摘要')).length).toBe(1);
+    expect(message!.length).toBeLessThan(TASK_NOTICE_RESULT_MAX + 400);
+    expect(message).toContain('read_background_progress');
+  });
+
+  it('omits the report hint when the whole result fits', () => {
+    setTask({ status: 'completed', displayMessages: [
+      { id: 'u', role: 'user', content: '做任务', createdAt: new Date().toISOString() },
+      { id: 'a', role: 'assistant', content: '完成：\n- 构建通过', createdAt: new Date().toISOString() },
+    ] });
+    notify();
+    expect(queued()[0]).toContain('结果:\n完成：\n- 构建通过');
+    expect(queued()[0]).not.toContain('read_background_progress');
+  });
+
+  it('stays silent when a new direction interrupts the task turn', () => {
+    notify();
+    db.insert(auditLogs).values({ id: 'cancel', workspaceId, action: 'agent_execution.cancelled', resource: 'task', metadata: { agentId: 'lead', interrupt: true } }).run();
+    setTask({ status: 'cancelled' });
+    expect(notify()).toBeUndefined();
+    expect(queued()).toEqual([]);
   });
 
   it('skips closed conversations and unknown conversations', () => {

@@ -4,6 +4,9 @@ import type { StoredAgentModelMessage as Message } from '@worklite/db';
 const HISTORY_TURNS = 30;
 const HISTORY_MESSAGES = 60;
 const HISTORY_BYTES = 260_000;
+// A trim keeps at most this share of each budget, so the window then grows for many turns
+// before the next trim instead of sliding (and rewriting the cached prefix) on every turn.
+const TRIMMED_SHARE = 0.5;
 const TURN_MESSAGES = 18;
 const TURN_BYTES = 32_000;
 const REPLY_CHARS = 2_000;
@@ -42,29 +45,52 @@ function compactPastTurn(turn: Message[]): Message[] {
   return turn.flatMap((_, i) => selected.get(i) ?? []);
 }
 
+type Projection = { messages: Message[]; count: number; size: number };
+
+function measured(messages: Message[]): Projection {
+  return { messages, count: messages.length, size: messages.reduce((total, message) => total + bytes(message) + 1, 0) };
+}
+
+/**
+ * Past turns for the next request, followed by the active turn.
+ *
+ * The result only ever grows by appending, except at a trim: when the past turns exceed the
+ * budget, every retained turn is compacted and the oldest are dropped down to a fraction of the
+ * budget in one step. Between trims, finished turns stay exactly as they were sent, so the
+ * provider's prompt cache keeps matching the whole earlier prefix. The window is replayed from the
+ * first turn on each call, so the same history always yields the same cut without stored state.
+ */
 export function recentChatHistory(
   messages: readonly Message[], activeStart: number,
-  project: (message: Message, historical: boolean) => Message[],
+  project: (message: Message, compacted: boolean) => Message[],
 ): Message[] {
-  const turns: Message[][] = [];
-  let count = 0;
-  // Account for the opening bracket, then each serialized message and its separator.
-  let size = 1;
-  let end = activeStart;
-  while (end > 0 && turns.length < HISTORY_TURNS) {
-    let start = end - 1;
-    while (start > 0) {
-      const message = messages[start]!;
-      if (message.role === 'user' && !message.steering) break;
-      start--;
-    }
-    const turn = compactPastTurn(messages.slice(start, end).flatMap((message) => project(message, true)));
-    const added = turn.length ? bytes(turn) - 1 : 0;
-    if (count + turn.length > HISTORY_MESSAGES || size + added > HISTORY_BYTES) break;
-    turns.push(turn);
-    count += turn.length;
-    size += added;
-    end = start;
+  const starts = [0];
+  for (let index = 1; index < activeStart; index++) {
+    const message = messages[index]!;
+    if (message.role === 'user' && !message.steering) starts.push(index);
   }
-  return [...turns.reverse().flat(), ...messages.slice(activeStart).flatMap((message) => project(message, false))];
+  const turns = activeStart > 0 ? starts.map((start, index) => messages.slice(start, starts[index + 1] ?? activeStart)) : [];
+  const verbatim = turns.map((turn) => measured(turn.flatMap((message) => project(message, false))));
+  const compacted = turns.map((turn) => measured(compactPastTurn(turn.flatMap((message) => project(message, true)))));
+
+  let from = 0;
+  let compactedUntil = 0;
+  const fits = (last: number, share: number) => {
+    let turnCount = 0, count = 0, size = 1;
+    for (let index = from; index <= last; index++) {
+      const turn = index < compactedUntil ? compacted[index]! : verbatim[index]!;
+      if (!turn.count) continue;
+      turnCount++;
+      count += turn.count;
+      size += turn.size;
+    }
+    return turnCount <= HISTORY_TURNS * share && count <= HISTORY_MESSAGES * share && size <= HISTORY_BYTES * share;
+  };
+  for (let index = 0; index < turns.length; index++) {
+    if (fits(index, 1)) continue;
+    compactedUntil = index + 1;
+    while (from <= index && !fits(index, TRIMMED_SHARE)) from++;
+  }
+  const past = turns.flatMap((_, index) => index < from ? [] : (index < compactedUntil ? compacted[index]! : verbatim[index]!).messages);
+  return [...past, ...messages.slice(activeStart).flatMap((message) => project(message, false))];
 }

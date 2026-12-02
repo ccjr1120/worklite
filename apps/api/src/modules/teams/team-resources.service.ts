@@ -1011,7 +1011,7 @@ export class WorkspaceResourcesService {
           evidenceOwner: 'Chat',
           repairOwner: 'Coder Run dispatched by Chat',
           chatDirectTools: ['ask_question'],
-          chatPlatformTools: 'named tools listed with short descriptions. load_tool supplies the selected parameters for the next model step',
+          chatPlatformTools: 'named tools listed with short descriptions. load_tool returns the selected input schema and call_tool runs the loaded tool',
           chatCustomSkillsAndMcp: 'not selectable; neither the Chat model loop nor its project executors receive custom Skills or MCP servers',
           repairDispatchTool: 'run_bg_task',
           repairDispatch: 'Use inspect_agents to identify an appropriate top-level Agent, then run_bg_task to delegate the original request.',

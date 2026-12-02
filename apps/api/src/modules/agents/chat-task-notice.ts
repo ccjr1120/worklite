@@ -7,15 +7,18 @@ import { closeTaskProgressWindows, openConversationReportWindow } from '../conne
 import { conversationState } from './chat-conversation-lifecycle';
 
 /**
- * A standalone result can be delivered directly. Tasks that require further Chat work queue a short
- * notice; the model reads detailed reports with read_background_progress.
+ * A standalone result can be delivered directly. Tasks that require further Chat work queue a notice
+ * carrying the result itself; the model reads the full report with read_background_progress only
+ * when the notice had to shorten it.
  *
  * Only these states trigger Chat. Start is skipped (Chat just dispatched the task and knows about it) and
  * progress updates are skipped (they are stored for read_background_progress and would flood Chat).
  */
 const NOTIFIED_STATUSES: readonly AgentExecutionStatus[] = ['completed', 'failed', 'cancelled', 'waiting_for_input'];
 const STATUS_TEXT: Partial<Record<AgentExecutionStatus, string>> = { completed: '已完成', failed: '已失败', cancelled: '已取消', waiting_for_input: '等待用户输入' };
-export const TASK_NOTICE_SUMMARY_MAX = 200;
+const TASK_NOTICE_SUMMARY_MAX = 200;
+/** A completed task's conclusion, long enough that Chat rarely needs a follow-up read. */
+export const TASK_NOTICE_RESULT_MAX = 1500;
 const OPTION_MAX = 60;
 const OPTIONS_MAX = 5;
 
@@ -28,6 +31,15 @@ function clip(value: string | undefined | null, max: number): string {
   return characters.length > max ? `${characters.slice(0, max - 1).join('')}…` : text;
 }
 
+/** Keeps line structure; only the result length is bounded. */
+function clipResult(value: string): { text: string; clipped: boolean } {
+  const text = value.replace(/\r\n?/g, '\n').replace(/[^\S\n]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const characters = Array.from(text);
+  return characters.length > TASK_NOTICE_RESULT_MAX
+    ? { text: `${characters.slice(0, TASK_NOTICE_RESULT_MAX - 1).join('')}…`, clipped: true }
+    : { text, clipped: false };
+}
+
 /** Read only the settled turn: a continued task may have an older saved result. */
 function completion(execution: ReturnType<typeof taskRow>) {
   const { displayMessages: messages, id: taskId, turnUserMessageId } = execution;
@@ -35,27 +47,32 @@ function completion(execution: ReturnType<typeof taskRow>) {
   const reported = turn.find((message) => message.agentMessage?.executionId === taskId && message.agentMessage.format === 'result');
   if (reported?.agentMessage?.format === 'result') {
     const { summary, attachments } = reported.agentMessage.payload;
-    return { text: summary?.trim() && !attachments?.length ? summary.trim() : reported.content, summary: clip(summary?.trim() || reported.content, TASK_NOTICE_SUMMARY_MAX) };
+    const result = clipResult(summary?.trim() || reported.content);
+    return { text: summary?.trim() && !attachments?.length ? summary.trim() : reported.content, summary: result.text, clipped: result.clipped };
   }
   const text = turn.find((message) => message.role === 'assistant' && !message.agentMessage && message.content.trim())?.content ?? '';
-  return { text, summary: clip(text, TASK_NOTICE_SUMMARY_MAX) };
+  const result = clipResult(text);
+  return { text, summary: result.text, clipped: result.clipped };
 }
 
 function taskRow(tx: Pick<Database, 'select'>, workspaceId: string, taskId: string) {
   return tx.select(agentExecutionColumns).from(agentExecutions).where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, taskId))).get()!;
 }
 
-/** Compact status payload for Chat. It carries identifiers and a bounded summary only. */
-export function chatTaskNoticeText(input: { taskId: string; agentName: string; status: AgentExecutionStatus; summary?: string; question?: { id: string; question: string; options: string[] } }): string {
+/** Status payload for Chat: identifiers, the bounded result or reason, and what to do next. */
+export function chatTaskNoticeText(input: { taskId: string; agentName: string; status: AgentExecutionStatus; summary?: string; summaryClipped?: boolean; question?: { id: string; question: string; options: string[] } }): string {
   const lines = ['[平台后台任务状态通知，不是用户消息]', `任务 ID: ${input.taskId}`, `Agent: ${clip(input.agentName, 60)}`, `状态: ${STATUS_TEXT[input.status] ?? input.status}`];
   if (input.question) {
     lines.push(`问题 ID: ${input.question.id}`, `问题: ${clip(input.question.question, TASK_NOTICE_SUMMARY_MAX)}`);
     const options = input.question.options.slice(0, OPTIONS_MAX).map((option, index) => `${index + 1}. ${clip(option, OPTION_MAX)}`);
     if (options.length) lines.push(`选项: ${options.join('  ')}${input.question.options.length > OPTIONS_MAX ? ' …' : ''}`);
-  } else if (input.summary) lines.push(`摘要: ${input.summary}`);
-  if (input.status === 'completed') lines.push('对照用户原始要求，继续完成仍需 Chat 执行或汇总的步骤，再交付结果。需要完整报告时用 read_background_progress 查询此任务。');
-  else if (input.question) lines.push('向用户转述待回答的问题。只有用户给出答案后才能用 answer_background_question 回答。');
-  else lines.push('根据实际状态向用户说明结果和阻塞原因。需要详情时用 read_background_progress 查询此任务。');
+  } else if (input.summary) lines.push(input.status === 'completed' ? `结果:\n${input.summary}` : `摘要: ${input.summary}`);
+  if (input.status === 'completed') {
+    lines.push('对照用户原始要求，继续完成仍需 Chat 执行或汇总的步骤，再交付结果。');
+    if (input.summaryClipped) lines.push('结果已截断；只有缺少的部分影响交付时，才用 read_background_progress 读取完整报告。');
+  } else if (input.question) lines.push('向用户转述待回答的问题。只有用户给出答案后才能用 answer_background_question 回答。');
+  else if (input.status === 'failed') lines.push('根据实际状态向用户说明结果和阻塞原因。需要详情时用 read_background_progress 查询此任务。');
+  else lines.push('根据实际状态向用户说明结果和阻塞原因。');
   return lines.join('\n');
 }
 
@@ -126,7 +143,11 @@ export function queueChatTaskNotice(db: Database, workspaceId: string, task: Cha
     // An answered or superseded question must not start a later Chat turn.
     const queued = chat.queuedMessages.filter((entry) => !(entry.taskNotice?.taskId === execution.id && entry.taskNotice.questionId));
     const binding = tx.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, execution.id))).get();
-    if (binding?.metadata.onCompletion === 'silent' || !NOTIFIED_STATUSES.includes(execution.status)) {
+    // A new direction interrupts the running turn and the task continues; that cancellation is not an outcome.
+    const interrupted = execution.status === 'cancelled' && tx.select({ metadata: auditLogs.metadata }).from(auditLogs)
+      .where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.resource, execution.id), eq(auditLogs.action, 'agent_execution.cancelled')))
+      .orderBy(desc(sql`${auditLogs}.rowid`)).get()?.metadata.interrupt === true;
+    if (binding?.metadata.onCompletion === 'silent' || interrupted || !NOTIFIED_STATUSES.includes(execution.status)) {
       if (queued.length !== chat.queuedMessages.length) tx.update(agentExecutions).set({ queuedMessages: queued }).where(eq(agentExecutions.id, chat.id)).run();
       return undefined;
     }
@@ -134,7 +155,7 @@ export function queueChatTaskNotice(db: Database, workspaceId: string, task: Cha
     const result = execution.status === 'completed' ? completion(execution) : undefined;
     const directResult = binding?.metadata.onCompletion === 'deliver' && result ? { taskId: execution.id, agentName, summary: result.summary } : undefined;
     const summary = result?.summary ?? (execution.status === 'failed' ? clip(execution.error, TASK_NOTICE_SUMMARY_MAX) : '');
-    const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary,
+    const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary, summaryClipped: result?.clipped,
       ...(question ? { question: { id: question.id, question: question.question, options: question.options } } : {}) });
     const id = `queued_task_notice_${createHash('sha256').update(`${execution.id}:${state}:${last?.id ?? ''}`).digest('hex').slice(0, 24)}`;
     if (directResult && chat.status === 'completed' && !queued.length) {
