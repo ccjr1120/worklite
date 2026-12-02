@@ -6,7 +6,7 @@ import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
 const TOOL_SUMMARIES: Record<string, string> = {
   investigate_chat: 'Investigate execution records, displayed tool failures, token usage and Gateway logs. Use first for background task diagnostics.',
-  query_agents: 'Read Agent settings. Request collaboration and skills to verify installed tools.',
+  query_agents: 'Read Agent configuration by ID or list Agents with current model and provider ID.',
   inspect_agents: 'List top-level Agents and responsibilities.',
   run_bg_task: 'Delegate the original request or schedule native GitHub Actions monitoring with kind=status. For script monitoring, dispatch authoring and a one-shot test only with explicit agreement. Chat owns scheduling and reporting. Schedule repeated Agent runs only when each run needs an Agent.',
   cancel_agent_execution: 'Stop an entire Agent execution. For child controls use run_bg_task mode=message.',
@@ -16,7 +16,7 @@ const TOOL_SUMMARIES: Record<string, string> = {
 };
 
 const CHAT_PLATFORM_MODULES = [
-  { name: 'workspace', description: 'Inspect workspace resources and manage shared Skills and MCP servers.', packages: ['worklite-workspace', 'worklite-skills', 'worklite-mcp-servers'] },
+  { name: 'workspace', description: 'Inspect workspace resources including saved providers and models. Manage shared Skills and MCP servers.', packages: ['worklite-workspace', 'worklite-skills', 'worklite-mcp-servers'] },
   { name: 'providers', description: 'Configure model providers, discover models and manage the local Claude Code proxy.', packages: ['worklite-providers'] },
   { name: 'chat', description: 'Read or change Chat settings and manage conversations.', packages: ['worklite-chat'] },
   { name: 'projects', description: 'Find local projects and manage aliases.', packages: ['worklite-projects'] },

@@ -229,7 +229,7 @@ ${toolName === 'query_agents' ? `const fields = raw.fields;
 if (fields !== undefined && (!Array.isArray(fields) || !fields.length || fields.length > 40 || fields.some((key) => typeof key !== 'string' || !key.trim()))) throw new Error('fields must contain 1 to 40 field names.');
 const segments = path.split('/').slice(1).map(decodeURIComponent);
 const config = segments[0] === 'agents' && (segments.length <= 2 || (segments[2] === 'sub-agents' && segments.length <= 4));
-const selected = fields ?? (config ? ['id', 'name', 'responsibility', 'model'] : undefined);
+const selected = fields ?? (config ? ['id', 'name', 'responsibility', 'model', 'providerId'] : undefined);
 function project(record) {
   return record && typeof record === 'object' && selected ? Object.fromEntries(Object.entries(record).filter(([key]) => selected.includes(key))) : record;
 }

@@ -74,12 +74,20 @@ describe('split platform read Skills', () => {
   });
 
   it('returns a short update receipt and reads heavy fields only on demand', () => {
-    const agent = { id: 'a', name: 'Coder', model: 'model', systemPrompt: 'full prompt', subAgents: [{ id: 'child' }] };
+    const agent = { id: 'a', name: 'Coder', model: 'model', providerId: 'p', systemPrompt: 'full prompt', subAgents: [{ id: 'child' }] };
     const receipt = run('update_agent', { agentId: 'a', parentAgentId: 'owner', systemPrompt: 'updated' }, agent);
     expect(JSON.parse(receipt.stdout).data).toEqual({ agentId: 'a', saved: true, savedFields: ['systemPrompt'] });
     expect(JSON.parse(receipt.stderr)).toMatchObject({ method: 'PATCH', url: 'http://unused.invalid/api/agents/owner/sub-agents/a' });
-    expect(JSON.parse(run('query_agents', { path: '/agents' }, [agent]).stdout).data.body).toEqual([{ id: 'a', name: 'Coder', model: 'model' }]);
+    expect(JSON.parse(run('query_agents', { path: '/agents' }, [agent]).stdout).data.body).toEqual([{ id: 'a', name: 'Coder', model: 'model', providerId: 'p' }]);
     expect(JSON.parse(run('query_agents', { path: '/agents/owner/sub-agents/a', fields: ['systemPrompt'] }, agent).stdout).data.body).toEqual({ systemPrompt: 'full prompt' });
+  });
+
+  it.each([{ model: 'requested' }, { providerId: null }])('returns persisted model settings with the PATCH receipt', (patch) => {
+    const agent = { id: 'a', model: 'saved-model', providerId: null, systemPrompt: 'private' };
+    const receipt = run('update_agent', { agentId: 'a', ...patch }, agent);
+    expect(receipt.status, receipt.stderr).toBe(0);
+    expect(JSON.parse(receipt.stderr)).toMatchObject({ method: 'PATCH', url: 'http://unused.invalid/api/agents/a' });
+    expect(JSON.parse(receipt.stdout).data).toEqual({ agentId: 'a', saved: true, savedFields: Object.keys(patch), model: 'saved-model', providerId: null });
   });
 
   it('retains other platform reads', () => {
