@@ -58,10 +58,6 @@ async function setup() {
   await mkdir(join(root, 'dino-account', 'references'), { recursive: true });
   await writeFile(join(root, 'dino-account', 'SKILL.md'), skillMarkdown);
   await writeFile(join(root, 'dino-account', 'references', 'commands.md'), 'account login -e <email>\n');
-  await mkdir(join(root, 'unsupported'), { recursive: true });
-  await writeFile(join(root, 'unsupported', 'SKILL.md'), skillMarkdown);
-  await mkdir(join(root, 'unsupported', 'assets'), { recursive: true });
-  await writeFile(join(root, 'unsupported', 'assets', 'logo.txt'), 'logo');
 
   previousRoot = process.env.WORKLITE_LOCAL_SKILLS_DIR;
   process.env.WORKLITE_LOCAL_SKILLS_DIR = root;

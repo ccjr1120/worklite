@@ -185,7 +185,7 @@ export class IsolatedAgentInvocationService {
     // references are read through skill_reference instead of a project path.
     const skillReferences = request.role
       ? assignedSkills.flatMap((skill) => skill.files
-        .filter((file) => file.path.startsWith('references/') && file.content.trim())
+        .filter((file) => file.path !== 'SKILL.md' && !file.path.startsWith('scripts/') && file.content.trim())
         .map((file) => ({ skillId: skill.id, skillName: skill.name, path: file.path })))
       : [];
     const skillInstructions = assignedSkills
@@ -525,7 +525,7 @@ export class IsolatedAgentInvocationService {
       const skill = assignedSkills.find((item) => item.id === skillId);
       // Only an exact captured reference path is readable; the assignment snapshot
       // is the allowlist and no filesystem path is resolved from user input.
-      const reference = skill?.files.find((file) => file.path === path && file.path.startsWith('references/'));
+      const reference = skill?.files.find((file) => file.path === path && file.path !== 'SKILL.md' && !file.path.startsWith('scripts/'));
       if (!skill || !reference) throw new BadRequestException('The isolated Agent requested an unavailable Skill reference.');
       return {
         output: {
