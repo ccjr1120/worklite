@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { BadRequestException } from '@nestjs/common';
@@ -12,12 +12,12 @@ const MAX_COMMAND_CHARS = 8_000;
 
 export const EXEC_COMMAND_TOOL: GatewayToolDefinition = {
   name: 'exec_command',
-  description: `Run one shell command on the WorkLite host and return its result. The working directory must be inside ~/.worklite or the system temp directory (default ~/.worklite; use ~/.worklite/skills/<skill> to run a Skill's scripts/ files). Commands time out after timeoutMs (default ${DEFAULT_EXEC_TIMEOUT_MS}, max ${MAX_EXEC_TIMEOUT_MS}); stdout and stderr are each truncated to ${MAX_EXEC_STREAM_CHARS} characters. Privilege escalation and destructive system commands are refused. Do not start long-running or background processes. Report a non-zero exitCode or timedOut honestly.`,
+  description: `Run one shell command on the WorkLite host and return its result. The working directory must be an existing directory inside the user's home directory or the system temp directory (default ~/.worklite; use ~/.worklite/skills/<skill> to run a Skill's scripts/ files, or a project directory under ~ to work on a repository). Commands time out after timeoutMs (default ${DEFAULT_EXEC_TIMEOUT_MS}, max ${MAX_EXEC_TIMEOUT_MS}); stdout and stderr are each truncated to ${MAX_EXEC_STREAM_CHARS} characters. Privilege escalation and destructive system commands are refused. Do not start long-running or background processes. Report a non-zero exitCode or timedOut honestly.`,
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['command'],
     properties: {
       command: { type: 'string', minLength: 1, maxLength: MAX_COMMAND_CHARS },
-      cwd: { type: 'string', description: 'Absolute directory, or relative to ~/.worklite.' },
+      cwd: { type: 'string', description: 'Absolute directory (or ~/...), or relative to ~/.worklite.' },
       timeoutMs: { type: 'integer', minimum: 1000, maximum: MAX_EXEC_TIMEOUT_MS },
     },
   },
@@ -46,24 +46,34 @@ export function rejectDangerousCommand(command: string): void {
   }
 }
 
+/**
+ * Admission rule: Chat can run commands anywhere inside the user's home directory
+ * (every project directory included) and the system temp directory. Anything else is refused.
+ * The first root's `.worklite` folder is only the default cwd, not a restriction.
+ */
 export function chatExecRoots(): string[] {
-  return [join(homedir(), '.worklite'), tmpdir()];
+  return [homedir(), tmpdir()];
 }
 
-/** Resolves symlinks first so a link inside an allowed root cannot reach outside it. */
-export async function resolveExecCwd(raw: unknown, roots: readonly string[] = chatExecRoots()): Promise<string> {
-  const base = roots[0]!;
+const DEFAULT_CWD = () => join(homedir(), '.worklite');
+
+/**
+ * Resolves symlinks first (for the path and for each root, e.g. macOS /var → /private/var)
+ * so a link inside an allowed root cannot reach outside it. Must be an existing directory.
+ */
+export async function resolveExecCwd(raw: unknown, roots: readonly string[] = chatExecRoots(), base: string = DEFAULT_CWD()): Promise<string> {
   if (raw !== undefined && (typeof raw !== 'string' || !raw.trim())) throw new BadRequestException('cwd must be a non-empty string.');
   const requested = typeof raw === 'string' ? (raw.trim().startsWith('~/') ? join(homedir(), raw.trim().slice(2)) : raw.trim()) : base;
   let real: string;
   try { real = await realpath(isAbsolute(requested) ? requested : resolve(base, requested)); }
   catch { throw new BadRequestException('cwd does not exist.'); }
+  if (!(await stat(real)).isDirectory()) throw new BadRequestException('cwd is not a directory.');
   for (const root of roots) {
     const realRoot = await realpath(root).catch(() => resolve(root));
     const rel = relative(realRoot, real);
     if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return real;
   }
-  throw new BadRequestException('cwd must be inside ~/.worklite or the system temp directory.');
+  throw new BadRequestException('cwd must be inside the home directory or the system temp directory.');
 }
 
 function clip(text: string): { text: string; truncated: boolean } {
