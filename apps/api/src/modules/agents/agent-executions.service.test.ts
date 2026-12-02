@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatTurnNotificationBody, platformRuntimeTool, toolCallRejection, type ToolCallAdmission } from './agent-executions.service';
+import { chatTurnNotificationBody, toolCallRejection, type ToolCallAdmission } from './agent-executions.service';
 
 const admission = (overrides: Partial<ToolCallAdmission> = {}): ToolCallAdmission => ({
   index: 0,
@@ -30,21 +30,6 @@ describe('toolCallRejection', () => {
     expect(toolCallRejection(admission({ toolName: 'mcp_x', chatOnly: false, total: 2, hasMcpTool: false }))).toBe('The model requested an MCP tool that is not assigned or available.');
   });
 
-});
-
-describe('platform runtime tool', () => {
-  it('resolves only a non-script runtime declaration from the protected manifest', () => {
-    const files = [{
-      path: 'scripts/tools.json',
-      content: JSON.stringify({
-        '__runtime__/run-example': { name: 'run_example', description: 'runtime tool', inputSchema: { type: 'object', required: ['command'] } },
-        'scripts/run-example.mjs': { name: 'run_example', description: 'executable script', inputSchema: { type: 'object' } },
-      }),
-    }];
-
-    expect(platformRuntimeTool(files, 'run_example')?.description).toBe('runtime tool');
-    expect(platformRuntimeTool(files, 'missing')).toBeUndefined();
-  });
 });
 
 describe('chatTurnNotificationBody', () => {

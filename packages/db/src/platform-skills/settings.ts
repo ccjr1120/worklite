@@ -4,7 +4,7 @@ import type { PlatformSkillModule } from './types';
 export const settingsSkill: PlatformSkillModule = {
   name: 'worklite-settings',
   description: 'Appearance and UI navigation',
-  ruleTopics: ["navigation"],
+  ruleTopics: [],
   tools: [
     ['scripts/update-settings.mjs', 'Change the persisted appearance setting.', toolInput({
     appearance: { type: 'string', enum: ['system', 'light', 'dark'] },

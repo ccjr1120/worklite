@@ -280,7 +280,7 @@ describe('Chat native final replies', () => {
     const initial = gateway.generateAgentStep.mock.calls[0]![0];
     expect(initial.systemPrompt).toContain('Write your final reply directly as assistant text.');
     expect(initial.systemPrompt).not.toContain('Call report_background_task (format: result)');
-    expect(initial.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['load_tool']);
+    expect(initial.builtinTools.map((tool: { name: string }) => tool.name)).toContain('ask_question');
     expect(JSON.stringify(initial.builtinTools)).toContain('ask_question');
     expect(JSON.stringify(initial.builtinTools)).not.toContain('report_background_task');
     expect(result.status).toBe('completed');

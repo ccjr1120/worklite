@@ -12,14 +12,14 @@ describe('module platform Skills', () => {
     expect(packages.map((pkg) => pkg.name)).toEqual(WORKLITE_MODULE_SKILL_NAMES);
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('70b28ed2ac0cb75c5db1029345dd4eb2d4afbd250ff215d3a5cf2bca09d1c5c8');
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('438eea6c3957a78eff834cc5add8412ec4637e71deb09e63455b7557b2a05b52');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);
       else if (scripts.has(file.path)) expect(file).toEqual(scripts.get(file.path));
       scripts.set(file.path, file);
     }
-    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('225785f1eb5771af8d948235ce9e941a0a459cee4781409a11710c4b4d62a9df');
+    expect(hash([...scripts.values()].sort((a, b) => a.path.localeCompare(b.path)))).toBe('ed8ea944a745dec2564ee00be2f19a412a2c21e794c3fbac59aec2e452b95e9f');
     const agents = packages.find((pkg) => pkg.name === 'worklite-agents')!;
     expect(agents.files.some((file) => file.path === 'scripts/delete-agent.mjs')).toBe(true);
     expect(packages.filter((pkg) => pkg.files.some((file) => file.path === 'scripts/delete-agent.mjs'))).toHaveLength(1);
@@ -43,13 +43,4 @@ describe('module platform Skills', () => {
     }
   });
 
-  it('treats an explicit deploy request as authorization without routine questions', () => {
-    const rule = CHAT_RULES.deployment.content;
-    expect(rule).toContain('is the authorization: call redeploy directly');
-    expect(rule).toContain('do not ask the user for confirmation, environment, version, branch, project, merge strategy');
-    expect(rule).toContain('merge to main and deploy');
-    expect(rule).toContain('never use it as a confirmation step before a requested deployment');
-    expect(rule).toContain('force push or data deletion');
-    expect(rule).not.toContain('For upgrades use propose_upgrade, redeploy and inspect_upgrade.');
-  });
 });

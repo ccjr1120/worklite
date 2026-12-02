@@ -19,7 +19,7 @@ export const workspaceSkill: PlatformSkillModule = {
   files: [
     ['scripts/query-platform.mjs', readOnlyQueryScript('query_platform', ['/artifacts', '/skills', '/mcp-servers', '/gateway', '/chat/conversations', '/chat/memories', '/chat/channels', '/platform/snapshot', '/settings', '/local-projects'], [
       { pattern: '^/gateway/(stats|request-logs)(/|$)', reason: 'Gateway statistics and request logs are read by investigate_chat.' },
-      { pattern: '^/gateway/local-claude-proxy(/|$)', reason: 'Use inspect_local_claude_proxy from the providers module in local WorkLite Chat.' },
+      { pattern: '^/gateway/local-claude-proxy(/|$)', reason: 'Inspect the proxy in local Claude Code settings.' },
       { pattern: '^/chat/(conversations/[^/]+/records|background-tasks)(/|$)', reason: 'Use read_background_progress for task status and investigate_chat for records.' },
     ])]
   ],

@@ -6,4 +6,4 @@ export { PENDING_TOOL_RESULT, withBudgetReminder, adaptReasoningForProvider } fr
 export { ModelGatewayError, AgentJsonOutputError, AgentOutputTruncatedError } from './errors.ts';
 export { extractJsonText } from './json-utils.ts';
 export { normalizePublicModelList, gatewayBaseURL } from './provider.ts';
-export { CALL_TOOL_NAME, dispatchedToolCall, toolInputIssues } from './tool-calls.ts';
+export { toolInputIssues } from './tool-calls.ts';
