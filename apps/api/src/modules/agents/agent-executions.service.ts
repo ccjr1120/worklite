@@ -12,6 +12,7 @@ import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
 import { LOAD_CHAT_TOOL, READ_CHAT_SKILL, chatPlatformToolModules, chatToolHistory, chatToolLoader, chatToolLoadName, chatToolLoadResult, chatWorkspaceSkillTool } from './native-chat-tools';
 import { WEB_SEARCH_TOOL, searchWeb } from '../web-search/tavily-search';
+import { EXEC_COMMAND_TOOL, runChatExec } from './chat-exec';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
@@ -963,7 +964,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const availableMcpTools = mcpTools;
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
-      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL,
+      ? [ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, WEB_SEARCH_TOOL, EXEC_COMMAND_TOOL,
         ...providerRuntimeTools, ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
     const platformModules = chatPlatformToolModules([
@@ -1371,6 +1372,15 @@ export class AgentExecutionsService implements OnModuleInit {
         const { query } = call.input as { query: string };
         const output = await searchWeb(query, this.activeNativeBatches.get(executionId)?.signal);
         result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === EXEC_COMMAND_TOOL.name) {
+        if (platformInputIssues(call.input, EXEC_COMMAND_TOOL.inputSchema).length) throw new BadRequestException('Invalid exec_command input.');
+        const turn = await this.loadExecution(workspaceId, agentId, executionId);
+        if (turn.status !== 'running') return;
+        const userMessage = turn.modelMessages.filter((message) => message.role === 'user').at(-1);
+        // A queued message can run on the scheduler of an earlier request.
+        if (!(userMessage?.localChatClient ?? isLocalChatRequest(request))) throw new ForbiddenException('请从本机的 WorkLite 网页或 CLI 对话执行本机命令。');
+        const output = await runChatExec(this.commands, call.input, this.activeNativeBatches.get(executionId)?.signal ?? this.activeModelRequests.get(executionId)?.signal);
+        result = { status: 'completed', output: JSON.stringify(output), result: null, exitCode: output.exitCode, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && this.localClaudeProxy && LOCAL_CLAUDE_PROXY_TOOL_NAMES.has(call.mcpToolName ?? '')) {
         const turn = await this.loadExecution(workspaceId, agentId, executionId);
         if (turn.status !== 'running') return;
