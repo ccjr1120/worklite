@@ -1080,7 +1080,7 @@ test('status boards open by default and refresh independently of the selected ta
   ui.setText('草稿'); ui.setCoders([{ id: 'worker', name: 'Build worker', status: 'running' }]);
   const pending = { id: 'second', title: 'Second monitor', state: 'pending', columns: [], items: [] };
   ui.setStatusPanels([monitor, pending]); await flush();
-  expect(captureCharFrame()).toContain('Status Running Task');
+  expect(ui.taskTabs.get('status').content.chunks[0].text).toBe('Running Task'); expect(captureCharFrame()).not.toContain('Status Running Task');
   expect(captureCharFrame()).toContain('rex-hub-workflow-monitor');
   expect(captureCharFrame()).toContain('Workflow: Ship · Commit: abcdef1');
   expect(captureCharFrame()).toContain('Fix the build Fix');
