@@ -296,10 +296,10 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
         if (generation !== generationRef.current) return true;
         setExecution((current) => mergeChatSnapshot(current, next, persistedRef.current.ids));
       } else if ((running || draining) && activeId) {
-        // A message during a turn waits in the server queue and runs as the next turn.
+        // The server inserts steering after the outstanding tool batch settles.
         const signature = JSON.stringify({ activeId, message });
         if (pendingDispatch.current?.signature !== signature) pendingDispatch.current = { signature, id: `web_${crypto.randomUUID()}` };
-        const next = await api.queueAgentMessage(CHAT_AGENT_ID, activeId, message, 'follow_up', pendingDispatch.current.id);
+        const next = await api.queueAgentMessage(CHAT_AGENT_ID, activeId, message, 'steering', pendingDispatch.current.id);
         if (generation !== generationRef.current) return true;
         pendingDispatch.current = null;
         setExecution((current) => mergeChatSnapshot(current, next, persistedRef.current.ids));
@@ -728,9 +728,9 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
             {pendingQuestion && !questionShown ? (
               <div className="flex min-w-0"><span className="w-[2ch] shrink-0 text-[var(--term-accent)]">•</span><StreamingMarkdown content={pendingQuestion.question} className="wl-term-md min-w-0 flex-1 text-[inherit]" /></div>
             ) : null}
-            {execution?.status === 'failed' ? <p className="text-[var(--term-error)]">Error: {execution.error || 'Chat could not complete this turn.'} Run /retry to try again.</p> : null}
+            {execution?.status === 'failed' ? <p className="text-[var(--term-error)]">{execution.error || '本次对话执行失败。'} {execution.errorCode === 'too_many_tool_calls' ? '' : execution.errorCode === 'invalid_request' ? '请调整输入或模型配置后继续；需要清空上下文时输入 /new。' : execution.errorCode === 'provider' ? '请先检查模型配置，再用 /retry 重试。' : '输入 /retry 重试当前步骤，或发送新消息。'}</p> : null}
             {observing && stream.state === 'reconnecting' ? <p className="text-[var(--term-muted)]">Reconnecting… ({stream.attempt}/{stream.maxAttempts})</p> : null}
-            {observing && (stream.state === 'failed' || stream.state === 'cancelled') ? <p className="text-[var(--term-error)]">Connection lost. Run /retry to reconnect.</p> : null}
+            {observing && execution?.status !== 'cancelled' && execution?.status !== 'failed' && (stream.state === 'failed' || stream.state === 'cancelled') ? <p className="text-[var(--term-error)]">Connection lost. Run /retry to reconnect.</p> : null}
             {showThinking ? <SpinnerStatus text={execution?.streamingReplyId ? 'Replying…' : 'Thinking…'} /> : null}
           </ConversationContent>
         </Conversation>}
@@ -745,7 +745,7 @@ export function ChatPane({ side, primary, split, focused, onFocus, otherSessionI
           <div aria-label="Queue" className="flex max-h-[6lh] shrink-0 flex-col">
             <p className="shrink-0 text-[var(--term-muted)]">Queue</p>
             <ul className="min-h-0 overflow-y-auto text-[var(--term-muted)]">
-              {queued.map((entry) => <li key={entry.id} className="whitespace-pre-wrap break-words">[queued] {entry.message}</li>)}
+              {queued.map((entry) => <li key={entry.id} className="whitespace-pre-wrap break-words">{entry.mode === 'steering' ? '[下一步处理]' : '[queued]'} {entry.message}</li>)}
             </ul>
           </div>
         ) : null}
