@@ -28,10 +28,13 @@ export const terminalText = (value) => stripVTControlCharacters(String(value ?? 
 const tokenCount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 export const formatTokens = (count) => count < 1_000 ? tokenCount.format(count) : `${tokenCount.format(count / 1_000)}k`;
 
-export function chatTokenText(usage) {
+export function chatTokenText(usage, compact = false) {
   const input = usage?.inputTokens ?? 0;
   const output = usage?.outputTokens ?? 0;
-  return `Chat tokens ${formatTokens(input + output)} (in ${formatTokens(input)} · out ${formatTokens(output)})`;
+  const hit = Math.min(input, usage?.cacheReadTokens ?? 0);
+  const total = `Chat tokens ${formatTokens(input + output)}`;
+  if (compact) return hit ? `${total} · hit ${formatTokens(hit)}` : total;
+  return `${total} (miss ${formatTokens(input - hit)} · cache hit ${formatTokens(hit)} · out ${formatTokens(output)})`;
 }
 
 export function replyDurationText(ms) {

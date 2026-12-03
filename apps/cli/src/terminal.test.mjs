@@ -622,7 +622,9 @@ test('Chat groups adjacent tools, shows compact usage beside the model, and keep
   expect(frame.indexOf('Answer')).toBeLessThan(frame.indexOf('Took 2.5 s'));
   expect(frame.indexOf('Older reply')).toBeLessThan(frame.indexOf('Took —'));
   const footer = () => captureCharFrame().split('\n')[ui.composer.y + ui.composer.height];
-  expect(footer()).toContain('model local/gpt · Runtime native · Chat tokens 1.3k (in 1.2k · out 30)');
+  expect(footer()).toContain('model local/gpt · Runtime native · Chat tokens 1.3k (miss 334 · cache hit 900 · out 30)');
+  resize(52, 24); await flush();
+  expect(footer()).toContain('Chat tokens 1.3k · hit 900');
   resize(38, 24); await flush();
   expect(ui.info.height).toBe(1);
   expect(footer()).toContain('model local/gp...');
@@ -630,7 +632,7 @@ test('Chat groups adjacent tools, shows compact usage beside the model, and keep
   resize(170, 24); await flush();
   ui.resetConversation(); await flush();
   expect(ui.toolGroupsByCallId.size).toBe(0);
-  expect(captureCharFrame()).toContain('Chat tokens 0 (in 0 · out 0)');
+  expect(captureCharFrame()).toContain('Chat tokens 0 (miss 0 · cache hit 0 · out 0)');
 }, { width: 170 }));
 
 test('final snapshots replace revised stream text in the original message', () => screen(async ({ ui, flush, captureCharFrame }) => {

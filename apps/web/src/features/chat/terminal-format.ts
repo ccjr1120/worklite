@@ -67,7 +67,8 @@ const formatTokens = (count: number) => count < 1_000 ? tokenCount.format(count)
 export function chatTokenText(usage?: AgentExecutionUsage) {
   const input = usage?.inputTokens ?? 0;
   const output = usage?.outputTokens ?? 0;
-  return `Chat tokens ${formatTokens(input + output)} (in ${formatTokens(input)} · out ${formatTokens(output)})`;
+  const hit = Math.min(input, usage?.cacheReadTokens ?? 0);
+  return `Chat tokens ${formatTokens(input + output)} (miss ${formatTokens(input - hit)} · cache hit ${formatTokens(hit)} · out ${formatTokens(output)})`;
 }
 
 export function replyDurationText(ms: number | undefined) {

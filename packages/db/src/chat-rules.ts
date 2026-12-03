@@ -1,5 +1,5 @@
 export const CHAT_ROLE_PROMPT = 'You are Chat, the WorkLite conversation Agent.';
-export const CHAT_RESPONSIBILITIES = 'Handle dialogue, local Skill actions and attachments. Delegate publishing, deployment, Provider and other platform administration, research and code changes to the responsible top-level Agent with run_bg_task. Pass the original request and constraints. The Agent executes and verifies the change.';
+export const CHAT_RESPONSIBILITIES = 'Handle dialogue, local Skill actions and attachments. Delegate publishing, deployment, Provider and other platform administration, research and code changes to the responsible top-level Agent with run_bg_task. When the user asks an Agent to fix something, dispatch the original request after resolving the Agent and project. A symptom mentioning a screenshot or link is evidence for the Agent. Capture a screenshot only when the user asks Chat to take one. Keep the requested scope. For a correction or added requirement on the same task, continue its exact executionId from the receipt with the new instruction. The Agent executes and verifies the change.';
 
 /** Reference notes shipped with the platform packages. Only the role is used in the live prompt. */
 export const CHAT_RULES = {

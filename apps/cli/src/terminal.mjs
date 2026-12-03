@@ -150,6 +150,7 @@ class ChatPane {
     this.header.add(this.headerArt);
     this.rawInfo = 'Model unavailable';
     this.chatUsage = chatTokenText();
+    this.compactChatUsage = chatTokenText(undefined, true);
     const footerOptions = { fg: c.muted, height: 1, width: '100%', paddingLeft: 1, paddingRight: 1, flexShrink: 0, wrapMode: 'none' };
     this.info = new TextRenderable(r, { ...footerOptions, content: this.rawInfo });
     this.scroll = new ScrollBoxRenderable(r, { id: this.id('messages'), flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
@@ -224,7 +225,9 @@ class ChatPane {
       this.info.content = truncateEnd(this.rawInfo, width);
       return;
     }
-    const usage = stringWidth(this.chatUsage) <= available - stringWidth(this.rawInfo) ? this.chatUsage : usageTotal;
+    const fullModelFits = stringWidth(this.chatUsage) + stringWidth(this.rawInfo) <= available;
+    const shortUsage = stringWidth(this.compactChatUsage) <= available - 8 ? this.compactChatUsage : usageTotal;
+    const usage = fullModelFits ? this.chatUsage : shortUsage;
     const model = truncateEnd(this.rawInfo, available - stringWidth(usage));
     this.info.content = `${model}${separator}${usage}`;
   }
@@ -232,6 +235,7 @@ class ChatPane {
     const text = chatTokenText(usage);
     if (this.closed || text === this.chatUsage) return;
     this.chatUsage = text;
+    this.compactChatUsage = chatTokenText(usage, true);
     this.updateInfoLabel();
   }
   layout(width, height, { split, focused }) {

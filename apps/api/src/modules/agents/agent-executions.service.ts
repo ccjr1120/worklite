@@ -10,7 +10,7 @@ import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { LOAD_CHAT_TOOLS, visibleChatTools, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
+import { LOAD_CHAT_TOOLS, visibleChatTools, chatDispatchTool, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
 import { EXEC_COMMAND_TOOL, runChatExec } from './chat-exec';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
@@ -980,13 +980,14 @@ export class AgentExecutionsService implements OnModuleInit {
       ? [LOAD_CHAT_TOOLS, ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, EXEC_COMMAND_TOOL,
         ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
-    const visible = isChat ? visibleChatTools(turn) : undefined;
-    const offeredBuiltins = visible ? builtinToolDefinitions.filter((tool) => visible.has(tool.name)).map((tool) => {
-      if (tool.name !== 'run_bg_task' || visible.has('manage_agent_schedule')) return tool;
-      const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) =>
-        ['agentId', 'task', 'mode', 'executionId', 'continuationReason', 'resumeCancelled', 'projectDirectory', 'onCompletion'].includes(key)));
-      return { ...tool, description: 'Delegate once, continue the same task, or message its owner. Use deliver for a standalone result.', inputSchema: { ...tool.inputSchema, required: ['agentId', 'task', 'mode'], properties } };
-    }) : builtinToolDefinitions;
+    const visible = isChat ? visibleChatTools(execution.modelMessages, Math.max(0, turnStart)) : undefined;
+    const turnUsers = turn.filter((message) => message.role === 'user');
+    const instruction = turnUsers.length === 1 ? turnUsers[0] : undefined;
+    const originalTask = isChat && instruction?.displayMessageId && execution.displayMessages.some((message) => message.role === 'user' && message.id === instruction.displayMessageId)
+      ? instruction.content : undefined;
+    const offeredBuiltins = visible ? builtinToolDefinitions.filter((tool) => visible.has(tool.name)).map((tool) =>
+      tool.name === 'run_bg_task' && !visible.has('manage_agent_schedule') ? chatDispatchTool(tool, !!originalTask) : tool
+    ) : builtinToolDefinitions;
     const offeredScripts = visible ? skillScripts.filter(({ tool }) => tool && visible.has(tool.name)) : skillScripts;
     const skillInstructions = agent.id === CHAT_AGENT_ID ? '' : assignedSkills.map((skill) => `## ${skill.name}\n${skill.instructions}`).filter((value) => value.trim()).join('\n\n');
     const scriptList = (agent.id === CHAT_AGENT_ID ? [] : skillScripts).filter((script) => !script.tool).map((script) => `- Skill ${script.skillName} (${script.skillId}): ${script.path}`).join('\n');
@@ -1185,12 +1186,21 @@ export class AgentExecutionsService implements OnModuleInit {
             hasMcpTool: Boolean(mcpTool),
           }));
           let failure: PlatformFailure | null = rejection ? platformFailure('admission', toolBudgetExhausted || priorToolCalls.length + index >= maxToolCalls ? 'TOOL_BUDGET_EXHAUSTED' : 'TOOL_NOT_ADMITTED', 'not_started', { evidence: { reason: rejection } }) : null;
+          let callInput = requestedCall.input;
           if (!rejection && agent.id === CHAT_AGENT_ID && builtinDefinition && requestedCall.toolName !== 'skill_script') {
             const taskKind = asRecord(modelCall.input)?.kind ?? 'agent';
             const schema = builtinDefinition.name === 'run_bg_task' && taskKind === 'agent'
               ? { ...builtinDefinition.inputSchema, required: ['agentId', 'task', 'mode'] }
               : builtinDefinition.inputSchema;
-            const fields = platformInputIssues(modelCall.input, schema);
+            // Persist the effective instruction at admission so retries and task views see the same text.
+            const args = asRecord(callInput);
+            if (builtinDefinition.name === 'run_bg_task' && taskKind === 'agent' && originalTask && args
+              && args.task === undefined && (args.mode === 'new' || args.mode === 'continue')
+              && args.intervalSeconds === undefined && args.cron === undefined && args.dailyAt === undefined
+              && result.toolCalls.filter((other) => other.toolName === 'run_bg_task').length === 1) {
+              callInput = { ...args, task: originalTask };
+            }
+            const fields = platformInputIssues(callInput, schema);
             if (fields.length) {
               failure = platformFailure('input', 'PLATFORM_INPUT_INVALID', 'not_started', { fields });
               rejection = JSON.stringify(failure);
@@ -1230,7 +1240,7 @@ export class AgentExecutionsService implements OnModuleInit {
           if (rejection) settledCallIds.push(callId);
           else runningCallIds.push(callId);
           const mcpToolName = requestedCall.toolName.startsWith('mcp_') ? mcpTool?.remoteName ?? null : requestedCall.modelToolName ?? requestedCall.toolName;
-          transaction.insert(agentToolCalls).values({ id: callId, executionId, workspaceId: workspace.id, agentId: execution.agentId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName === 'skill_script' ? 'skill_script' : requestedCall.toolName.startsWith('mcp_') ? 'mcp' : 'builtin', workingDirectory, skillId: skill?.id ?? null, skillName: skill?.name ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, input: requestedCall.input, arguments: requestedCall.arguments ?? [], packageFiles: skill?.files ?? [], status: rejection ? 'failed' : 'running', output: rejection ?? '', finishedAt: rejection ? new Date() : null }).run();
+          transaction.insert(agentToolCalls).values({ id: callId, executionId, workspaceId: workspace.id, agentId: execution.agentId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName === 'skill_script' ? 'skill_script' : requestedCall.toolName.startsWith('mcp_') ? 'mcp' : 'builtin', workingDirectory, skillId: skill?.id ?? null, skillName: skill?.name ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, input: callInput, arguments: requestedCall.arguments ?? [], packageFiles: skill?.files ?? [], status: rejection ? 'failed' : 'running', output: rejection ?? '', finishedAt: rejection ? new Date() : null }).run();
           transaction.insert(auditLogs).values({ id: `audit_${randomUUID()}`, workspaceId: workspace.id, action: rejection ? `${requestedCall.toolName}.rejected` : requestedCall.toolName === 'skill_script' ? 'skill_script.requested' : `${requestedCall.toolName}.requested`, resource: callId, metadata: { agentId: execution.agentId, executionId, toolCallId: requestedCall.toolCallId, toolName: requestedCall.toolName, skillId: skill?.id ?? null, scriptPath: script?.path ?? null, mcpServerId: mcpTool?.serverId ?? null, mcpToolName, ...(rejection ? { rejection } : {}) } }).run();
           if (failure) transaction.insert(auditLogs).values({ id: `failure_${callId}`, workspaceId: workspace.id, action: 'platform.tool_failure', resource: callId, metadata: { executionId, toolCallId: requestedCall.toolCallId, scriptPath: script?.path ?? null, contractHash: skill ? platformContractHash(skill.files) : null, failure } }).run();
         }
