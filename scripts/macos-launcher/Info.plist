@@ -9,7 +9,9 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>LSUIElement</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleIconFile</key><string>WorkLite.icns</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSScreenCaptureUsageDescription</key><string>WorkLite captures the screen when you ask an agent to take a screenshot.</string>
   <key>NSAppleEventsUsageDescription</key><string>WorkLite automates apps on your behalf when you ask an agent to.</string>

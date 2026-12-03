@@ -2,7 +2,9 @@
 
 Screen capture only works for processes inside the desktop (Aqua) launchd session.
 Processes started over SSH run in the `Background` session and fail. `WorkLite.app`
-is a small ad-hoc signed bundle that runs in Aqua and starts WorkLite with
+opens the local WorkLite interface in a native window. Closing the window keeps the services running. Reopen the app from the Dock or run `worklite start` to show the window again. Quitting the app stops the services.
+
+The bundle runs in Aqua and starts WorkLite with
 `scripts/upgrade-runner.mjs start`, so every service inherits the session and
 `current.json` stays consistent.
 

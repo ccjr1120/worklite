@@ -27,7 +27,6 @@ PL
 }
 
 start_app() {
-  if [ -n "$(app_pids)" ]; then return 0; fi
   if [ "$(launchctl managername)" = Aqua ]; then open -a "$APP"
   elif [ "$UID_NUM" = 0 ]; then launchctl asuser "$UID_NUM" open -a "$APP"
   else
