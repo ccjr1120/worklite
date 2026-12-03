@@ -6,5 +6,5 @@ export const Route = createFileRoute('/architecture')({
 });
 
 function ArchitecturePage() {
-  return <iframe title="WorkLite 系统架构图" className="block h-dvh w-full border-0" sandbox="allow-scripts" srcDoc={diagram} />;
+  return <iframe title="WorkLite · Chat Agent 架构图" className="block h-dvh w-full border-0" sandbox="allow-scripts" srcDoc={diagram} />;
 }

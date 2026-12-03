@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WorkLite 系统架构图</title>
+<title>WorkLite · Chat Agent 架构图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; background: #f6f8f6; color: #173f37; font: 16px system-ui, sans-serif }
@@ -17,84 +17,44 @@
   .detail { font-size: 14px; fill: #456057 }
   path { fill: none; stroke: #53786b; stroke-width: 2 }
 </style>
-<header><h1>WorkLite 系统架构图</h1>
+<header><h1>WorkLite · Chat Agent 架构图</h1>
 <button id="less" aria-label="缩小">−</button><button id="fit">全图</button><button id="more" aria-label="放大">＋</button></header>
 <main><svg viewBox="0 0 1060 670" role="img" aria-labelledby="title desc" xmlns="http://www.w3.org/2000/svg">
-<title id="title">WorkLite 系统架构</title>
-<desc id="desc">Web 与 CLI 通过 HTTP 和 SSE 连接本地 API。API 承载会话、任务编排和运行时管理，连接模型网关、执行工具和工作区存储。Gateway 使用独立数据库。</desc>
-<rect x="16" y="135" width="1028" height="515" rx="12" fill="#edf3ee" stroke="#abc3b8"/>
-<text class="group" x="32" y="163">WorkLite 本地部署</text>
-<rect x="44" y="192" width="608" height="294" rx="12" fill="#dcece6" stroke="#abc3b8"/>
-<text class="group" x="60" y="220">API 服务 · NestJS</text>
-<g>
-  <rect x="56" y="245" width="280" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="68" y="272">会话与渠道</text>
-  <text class="detail" x="68" y="296">Chat · 微信适配器 · 消息投递</text>
+<title id="title">Chat Agent · 原生运行时架构</title>
+<desc id="desc">Chat Agent 实例包含角色、模型、能力配置和 Agent Runtime。Runtime 管理上下文、执行状态与回合生命周期，内部的 Agent Loop 负责模型步骤与工具批次。</desc>
+<g aria-label="Chat Agent 实例">
+  <rect x="24" y="22" width="1012" height="620" rx="20" fill="#f1f6f2" stroke="#8da99c"/>
+  <text x="54" y="70" font-size="29" font-weight="700">Chat Agent 实例</text>
+  <text class="detail" x="54" y="103">角色与指令</text>
+  <text class="detail" x="265" y="103">模型与推理参数</text>
+  <text class="detail" x="530" y="103">分配的能力 · Skills、内置工具与 MCP</text>
+  <g aria-label="Agent Runtime">
+    <rect x="52" y="132" width="956" height="480" rx="16" fill="#deede5" stroke="#679881"/>
+    <text x="78" y="181" font-size="32" font-weight="700">Agent Runtime</text>
+    <text class="detail" x="78" y="211">原生运行时 · 管理 Agent 实例的执行状态与回合上下文</text>
+    <g aria-label="运行时生命周期">
+      <text class="group" x="80" y="265">生命周期扩展点</text>
+      <text class="name" x="80" y="320">onAgentRegister</text>
+      <text class="detail" x="80" y="348">角色指令与能力装配</text>
+      <text class="name" x="80" y="416">onTurnStart</text>
+      <text class="detail" x="80" y="444">历史窗口、记忆与可用工具</text>
+      <text class="name" x="80" y="512">onTurnEnd</text>
+      <text class="detail" x="80" y="540">回合记录、执行状态与回复交付</text>
+    </g>
+    <g aria-label="Agent Loop">
+      <rect x="364" y="240" width="616" height="340" rx="13" fill="#fff" stroke="#37705c" stroke-width="2"/>
+      <text x="392" y="292" font-size="34" font-weight="730">Agent Loop</text>
+      <text class="detail" x="392" y="324">单回合执行核心</text>
+      <path d="M392 346 H952" style="stroke:#d8e5de;stroke-width:1"/>
+      <text class="group" x="392" y="388">模型步骤</text>
+      <text class="detail" x="540" y="388">模型请求、响应与步骤结束钩子</text>
+      <text class="group" x="392" y="448">工具批次</text>
+      <text class="detail" x="540" y="448">串并行策略、资源互斥与执行进度</text>
+      <text class="group" x="392" y="508">循环上下文</text>
+      <text class="detail" x="540" y="508">消息历史、工具结果、插话与后续消息</text>
+    </g>
+  </g>
 </g>
-<g>
-  <rect x="354" y="245" width="282" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="366" y="272">任务编排</text>
-  <text class="detail" x="366" y="296">后台任务 · 工作流 · 团队协作</text>
-</g>
-<g>
-  <rect x="56" y="345" width="280" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="68" y="372">Agent 执行管理</text>
-  <text class="detail" x="68" y="396">原生模型循环 · 外部引擎适配</text>
-</g>
-<g>
-  <rect x="354" y="345" width="282" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="366" y="372">能力管理</text>
-  <text class="detail" x="366" y="396">Skills · MCP · 命令与项目工具</text>
-</g>
-<g>
-  <rect x="44" y="24" width="310" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="56" y="51">Web 工作台 · 终端 CLI</text>
-  <text class="detail" x="56" y="75">会话与任务客户端</text>
-</g>
-<g>
-  <rect x="710" y="24" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="722" y="51">模型提供商</text>
-  <text class="detail" x="722" y="75">模型 API · CLI 订阅账号</text>
-</g>
-<g>
-  <rect x="710" y="192" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="722" y="219">WorkLite Gateway</text>
-  <text class="detail" x="722" y="243">模型路由 · 订阅代理 · 调用记录</text>
-</g>
-<g>
-  <rect x="710" y="325" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="722" y="352">Gateway 数据库</text>
-  <text class="detail" x="722" y="376">SQLite · 网关配置与调用记录</text>
-</g>
-<g>
-  <rect x="710" y="452" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="722" y="479">执行引擎与工具</text>
-  <text class="detail" x="722" y="503">Codex · Claude · Antigravity · MCP</text>
-</g>
-<g>
-  <rect x="44" y="555" width="280" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="56" y="582">业务数据库</text>
-  <text class="detail" x="56" y="606">SQLite · 会话、执行与工作流状态</text>
-</g>
-<g>
-  <rect x="354" y="555" width="282" height="68" rx="7" fill="white" stroke="#9db9ad"/>
-  <text class="name" x="366" y="582">工作区文件</text>
-  <text class="detail" x="366" y="606">Agent 定义 · 技能 · 附件与产物</text>
-</g>
-<path d="M195 92V192"/>
-<text class="detail" x="205" y="120">HTTP / SSE</text>
-<path d="M860 92V192"/>
-<text class="detail" x="870" y="120">模型请求</text>
-<path d="M652 228H710"/>
-<text class="detail" x="658" y="218">HTTP</text>
-<path d="M860 260V325"/>
-<text class="detail" x="870" y="296">读写</text>
-<path d="M652 466H710"/>
-<text class="detail" x="658" y="456">调用</text>
-<path d="M184 486V555"/>
-<text class="detail" x="194" y="528">读写</text>
-<path d="M495 486V555"/>
-<text class="detail" x="505" y="528">文件访问</text>
 </svg></main>
 <script>
   const diagram = document.querySelector('svg');
