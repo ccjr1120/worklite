@@ -3,6 +3,7 @@ import { and, desc, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { agentExecutions, agentToolCalls, agents, auditLogs, displayMessagesColumn, type Database } from '@worklite/db';
 import type { GatewayToolDefinition } from '@worklite/model-gateway';
+import { readBackgroundReports } from './chat-background-tasks';
 import { invocationEvidence } from './task-evidence';
 
 const instant = { type: 'string', minLength: 20, maxLength: 35, pattern: '^\\d{4}-\\d{2}-\\d{2}T.*(Z|[+-]\\d{2}:\\d{2})$' };
@@ -22,7 +23,7 @@ export const LIST_AGENT_EXECUTIONS: GatewayToolDefinition = {
 
 export const READ_AGENT_EXECUTION: GatewayToolDefinition = {
   name: 'read_agent_execution',
-  description: 'Read one saved background Agent execution by exact executionId (aex_): status, phase, errorCode, truncated error, start and end times, task summary, child Agent invocations and recorded tool failures. Credentials are redacted and long text is truncated.',
+  description: 'Read one saved background Agent execution by exact executionId (aex_): status, phase, errorCode, truncated error, start and end times, task summary, current turn’s reported result, child Agent invocations and diagnostic messages from failed tools. Compare the reported deliverable with the execution status. Credentials are redacted and long text is truncated.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['executionId'], properties: { executionId: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' } } },
 };
 
@@ -33,6 +34,20 @@ export function safeText(value: string | null | undefined, limit = TEXT_LIMIT): 
   if (!value) return null;
   const redacted = value.replace(SECRET, (_match, token, scheme, key) => token ? '[redacted]' : `${scheme ?? key}[redacted]`);
   return redacted.length > limit ? `${redacted.slice(0, limit - 1)}…` : redacted;
+}
+
+function failureReason(output: string): string | null {
+  const text = output.trim().replace(/^Private tool exited with code -?\d+:\s*/, '');
+  // Structured failures can include whole request bodies. Select diagnostic text only.
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const data = JSON.parse(text);
+      const reason = [data?.error?.message, data?.error, data?.failure?.message, data?.message, data?.stderr]
+        .find((field) => typeof field === 'string' && field.trim());
+      return safeText(reason);
+    } catch { return null; }
+  }
+  return safeText(text);
 }
 
 const taskSummary = sql<string | null>`substr(json_extract(${displayMessagesColumn}, '$[0].content'), 1, ${TEXT_LIMIT})`;
@@ -86,9 +101,13 @@ export function readAgentExecution(db: Database, workspaceId: string, executionI
   }).from(auditLogs).where(and(eq(auditLogs.workspaceId, workspaceId), eq(auditLogs.action, 'platform.tool_failure'),
     sql`json_extract(${auditLogs.metadata}, '$.executionId') = ${executionId}`)).orderBy(desc(auditLogs.createdAt)).limit(8).all();
   const failedCalls = db.select({ id: agentToolCalls.id, name: agentToolCalls.mcpToolName, kind: agentToolCalls.toolName, exitCode: agentToolCalls.exitCode,
-    finishedAt: agentToolCalls.finishedAt,
+    finishedAt: agentToolCalls.finishedAt, output: agentToolCalls.output,
     code: sql<string | null>`case when json_valid(${agentToolCalls.output}) then json_extract(${agentToolCalls.output}, '$.failure.code') end`,
   }).from(agentToolCalls).where(and(eq(agentToolCalls.workspaceId, workspaceId), eq(agentToolCalls.executionId, executionId), eq(agentToolCalls.status, 'failed')))
     .orderBy(desc(agentToolCalls.createdAt), desc(sql`${agentToolCalls}.rowid`)).limit(8).all();
-  return { ...view(row), invocations, toolFailures, failedToolCalls: failedCalls };
+  const { reports, finalReply } = readBackgroundReports(db, workspaceId, executionId);
+  const result = reports?.filter((report) => report.format === 'result').at(-1);
+  return { ...view(row), invocations, toolFailures,
+    reportedResult: safeText(result?.content ?? finalReply, 1800), outcome: result?.outcome,
+    failedToolCalls: failedCalls.map(({ output, ...call }) => ({ ...call, reason: failureReason(output) })) };
 }

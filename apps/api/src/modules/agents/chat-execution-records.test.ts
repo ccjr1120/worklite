@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHAT_AGENT_ID } from '@worklite/contracts';
-import { agents, agentExecutions, auditLogs, createDb, initializeDatabase, type Database } from '@worklite/db';
+import { agents, agentExecutions, agentToolCalls, auditLogs, createDb, initializeDatabase, type Database } from '@worklite/db';
 import { listAgentExecutions, readAgentExecution, safeText } from './chat-execution-records';
 import { visibleChatTools } from './native-chat-tools';
 
@@ -47,6 +47,21 @@ describe('Agent execution records', () => {
     expect(detail.toolFailures).toMatchObject([{ code: 'EXIT', stage: 'run' }]);
     expect(() => readAgentExecution(db, workspaceId, 'aex_chat')).toThrow();
     expect(() => readAgentExecution(db, 'other_workspace', 'aex_new')).toThrow();
+  });
+
+  it('explains a failed step even when the Agent returned a completion', () => {
+    db.insert(agentExecutions).values({ id: 'partial', workspaceId, agentId: 'agt_coder', status: 'completed', turnUserMessageId: 'u',
+      displayMessages: [
+        { id: 'u', role: 'user', content: 'Merge the change', createdAt: new Date().toISOString() },
+        { id: 'a', role: 'assistant', content: 'Implemented and tested. Merge still pending.', createdAt: new Date().toISOString() },
+      ] }).run();
+    db.insert(agentToolCalls).values({ id: 'refused', workspaceId, executionId: 'partial', agentId: 'agt_coder', toolCallId: 'merge',
+      toolName: 'builtin', mcpToolName: 'workspace_prepare', workingDirectory: '/tmp', status: 'failed', exitCode: 1,
+      output: 'Private tool exited with code 1: {"error":"Uncommitted changes; token=abcdef123456","request":"private body"}' }).run();
+    const detail = readAgentExecution(db, workspaceId, 'partial');
+    expect(detail).toMatchObject({ status: 'completed', reportedResult: 'Implemented and tested. Merge still pending.',
+      failedToolCalls: [{ exitCode: 1, reason: 'Uncommitted changes; token=[redacted]' }] });
+    expect(JSON.stringify(detail)).not.toMatch(/abcdef123456|private body/);
   });
 
   it('redacts credentials in free text', () => {

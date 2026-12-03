@@ -157,7 +157,7 @@ export function readChatBackgroundProgress(db: Reader & AgentTaskReader, workspa
 }
 
 /** Context payloads are bounded independently of the complete report used by clients. */
-function readBackgroundReports(db: Reader, workspaceId: string, taskId: string): Pick<ChatBackgroundTaskProgress, 'reports' | 'finalReply' | 'pendingQuestion' | 'truncated'> {
+export function readBackgroundReports(db: Reader, workspaceId: string, taskId: string): Pick<ChatBackgroundTaskProgress, 'reports' | 'finalReply' | 'pendingQuestion' | 'truncated'> {
   const execution = db.select({ messages: displayMessagesColumn, turnId: agentExecutions.turnUserMessageId, status: agentExecutions.status, pending: agentExecutions.pendingQuestion }).from(agentExecutions)
     .where(and(eq(agentExecutions.workspaceId, workspaceId), eq(agentExecutions.id, taskId))).get()!;
   const lastInput = execution.messages.findIndex((message) => message.id === execution.turnId);
