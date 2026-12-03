@@ -84,7 +84,7 @@ const enter = (text: string, side?: string) => { type(text, side); press('Enter'
 describe('work surface', () => {
   it('opens on the composer with recent work and model details on demand', async () => {
     mount();
-    expect(await screen.findByText('model OpenAI/gpt-5 · Runtime native · Chat tokens 0 (in 0 · out 0)')).toBeInTheDocument();
+    expect(await screen.findByText('model OpenAI/gpt-5 · Runtime native · Chat tokens 0 (miss 0 · cache hit 0 · out 0)')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /今天想.*推进什么/ })).toBeInTheDocument();
     expect(input()).toHaveAttribute('placeholder', '描述你想完成的事…');
     fireEvent.click(await screen.findByRole('button', { name: 'Earlier work' }));
@@ -128,6 +128,7 @@ describe('transcript', () => {
   it('renders user lines, replies, grouped tools with dispatches and reply durations', async () => {
     const call = (id: string, at: string, extra: Partial<AgentToolCallView> = {}) => ({ id, status: 'completed', createdAt: at, finishedAt: at, arguments: [], output: '', result: null, workingDirectory: '', skillId: null, skillName: null, scriptPath: null, mcpServerId: null, mcpToolName: 'search', exitCode: 0, commandExecutionId: null, ...extra }) as AgentToolCallView;
     vi.mocked(api.chatConversation).mockResolvedValue({ conversation: session, submissions: [], pendingReceipts: [], execution: execution({
+      usage: { requests: 6, inputTokens: 50578, outputTokens: 2513, cacheReadTokens: 32725, cacheWriteTokens: 17841, reasoningTokens: 518, costUsd: null },
       messages: [
         { id: 'u1', role: 'user', content: 'Fix the login page', createdAt: '2026-11-10T00:00:01.000Z' },
         { id: 'a1', role: 'assistant', content: 'Started a coder.', createdAt: '2026-11-10T00:00:05.000Z', replyDurationMs: 4200 },
@@ -144,6 +145,7 @@ describe('transcript', () => {
     expect(await within(pane).findByText('Fix the login page')).toBeInTheDocument();
     expect(within(pane).getByText('● run_bg_task · Accepted')).toBeInTheDocument();
     expect(within(pane).getByText('2 tools')).toBeInTheDocument();
+    expect(within(pane).getByText(/Chat tokens 53.1k \(miss 17.9k · cache hit 32.7k · out 2.5k\)/)).toBeInTheDocument();
     expect(within(pane).getByText('@coder: Fix login · Running · Testing redirects')).toBeInTheDocument();
     expect(within(pane).getByText('Took 4.2 s')).toBeInTheDocument();
     expect(within(pane).queryByText('progress')).toBeNull();

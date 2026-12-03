@@ -17,14 +17,23 @@ export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
   inputSchema: { type: 'object', additionalProperties: false, required: ['group'], properties: { group: { type: 'string', enum: Object.keys(chatToolGroups) } } },
 };
 
-export function visibleChatTools(turn: readonly StoredAgentModelMessage[]): Set<string> {
-  const visible = new Set(['load_chat_tools', 'inspect_agents', 'ask_question', 'read_skill']);
-  for (const message of turn) {
+export function visibleChatTools(messages: readonly StoredAgentModelMessage[], turnStart: number): Set<string> {
+  const visible = new Set(['load_chat_tools', 'inspect_agents', 'search_local_projects', 'ask_question', 'read_skill']);
+  // Keep dispatch available when the immediately preceding turn already identifies the task.
+  for (let i = turnStart - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role === 'user' && !message.steering) break;
+    if (message.role === 'tool' && message.content.some((part) => part.toolName === 'run_bg_task' && part.output.type === 'text')) {
+      visible.add('run_bg_task');
+      break;
+    }
+  }
+  for (const message of messages.slice(turnStart)) {
     if (message.role !== 'tool') continue;
     for (const part of message.content) {
       if (part.output.type !== 'text') continue;
       if (part.toolName === 'read_skill') chatToolGroups.local.forEach((name) => visible.add(name));
-      if (part.toolName === 'inspect_agents') chatToolGroups.tasks.forEach((name) => visible.add(name));
+      if (part.toolName === 'inspect_agents') visible.add('run_bg_task');
       if (part.toolName === 'load_chat_tools') {
         const group = part.output.value.split('\n\n')[1];
         if (group && Object.hasOwn(chatToolGroups, group)) {
@@ -34,6 +43,14 @@ export function visibleChatTools(turn: readonly StoredAgentModelMessage[]): Set<
     }
   }
   return visible;
+}
+
+export function chatDispatchTool(tool: GatewayToolDefinition, canForward: boolean): GatewayToolDefinition {
+  const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) =>
+    ['agentId', 'task', 'mode', 'executionId', 'continuationReason', 'resumeCancelled', 'projectDirectory', 'onCompletion'].includes(key)));
+  if (canForward) properties.task = { description: 'Omit to forward the user message verbatim for a single new or continued task. Supply the instruction for a subtask, child control, or additional required context.' };
+  return { ...tool, description: 'Use new for independent work, continue with the original executionId for changes to that task, or message for child controls. Use deliver for a standalone result.',
+    inputSchema: { ...tool.inputSchema, required: canForward ? ['agentId', 'mode'] : ['agentId', 'task', 'mode'], properties } };
 }
 
 export const READ_CHAT_SKILL: GatewayToolDefinition = {

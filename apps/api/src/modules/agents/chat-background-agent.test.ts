@@ -43,6 +43,44 @@ async function setup() {
 }
 
 describe('background Agent dispatch from Chat', () => {
+  it('forwards the screenshot link repair and its URL clarification verbatim to one coder execution', async () => {
+    const { finish, collaboration } = await setup();
+    db.update(agents).set({ providerId: 'provider', model: 'model' }).where(eq(agents.id, CHAT_AGENT_ID)).run();
+    const original = '派coder帮我修复，首先截图cli发给我的，我单击打不开。只看到了link的标记';
+    const clarification = '帮我修复，另外关于截图不要直接给我file地址，给我通过url转发的';
+    const step = (toolCallId: string, toolName: string, input: unknown) => {
+      const call = { toolCallId, toolName, input };
+      return { text: '', toolCalls: [call], responseMessages: [{ role: 'assistant', content: [{ type: 'tool-call', ...call }] }], contextDropped: 0 };
+    };
+    gateway.generateAgentStep.mockResolvedValueOnce(step('identify', 'inspect_agents', {}))
+      .mockResolvedValueOnce(step('send', 'run_bg_task', { agentId: 'lead', mode: 'new', onCompletion: 'deliver', projectDirectory: process.cwd() }));
+    const chat = await service.create({} as never, 'personal', CHAT_AGENT_ID, { message: original });
+    const calls = () => db.select().from(agentToolCalls).where(eq(agentToolCalls.executionId, chat.id)).all();
+    await vi.waitFor(() => expect(collaboration.run).toHaveBeenCalledTimes(1));
+    const child = calls().find((call) => call.toolCallId === 'send')!;
+    const executionId = child.dispatchReceipt!.executionId;
+    expect(child.input).toMatchObject({ task: original });
+    const offered = (round: number) => gateway.generateAgentStep.mock.calls[round]![0].builtinTools.map((tool: { name: string }) => tool.name);
+    expect(offered(1)).toContain('run_bg_task');
+    expect(offered(1)).not.toContain('exec_command');
+    finish('Finished');
+    await vi.waitFor(async () => {
+      expect((await service.get({} as never, 'personal', 'lead', executionId)).status).toBe('completed');
+      expect((await service.get({} as never, 'personal', CHAT_AGENT_ID, chat.id)).status).toBe('completed');
+    });
+    gateway.generateAgentStep.mockResolvedValueOnce(step('resume', 'run_bg_task', {
+      agentId: 'lead', mode: 'continue', executionId, continuationReason: 'The same screenshot needs a forwarded URL.', onCompletion: 'deliver',
+    }));
+    await service.continue({} as never, 'personal', CHAT_AGENT_ID, chat.id, { message: clarification });
+    await vi.waitFor(() => expect(calls().find((call) => call.toolCallId === 'resume')?.dispatchReceipt).toMatchObject({ executionId, continued: true }));
+    expect(offered(2)).toContain('run_bg_task');
+    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[2]![0].messages)).toContain(executionId);
+    expect(calls().map((call) => call.mcpToolName)).toEqual(['inspect_agents', 'run_bg_task', 'run_bg_task']);
+    expect(calls().find((call) => call.toolCallId === 'resume')!.input).toMatchObject({ task: clarification });
+    expect(db.select().from(agentExecutions).where(eq(agentExecutions.agentId, 'lead')).all()).toHaveLength(1);
+    expect(gateway.generateAgentStep).toHaveBeenCalledTimes(3);
+  });
+
   it('starts recurring silent work as separate queryable background tasks and stops future rounds', async () => {
     const { internal } = await setup();
     const workspaceId = 'workspace_personal';

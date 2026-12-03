@@ -636,7 +636,7 @@ test('plain interactive Chat prints a tool group, final reply duration, and comp
   const done = { ...call, status: 'completed' };
   const second = { id: 'read', mcpToolName: 'read', status: 'completed' };
   const reply = { ...message('reply', 'Found it.'), replyDurationMs: 1250 };
-  const final = view('completed', [reply], { toolCalls: [done, second], usage: { requests: 2, inputTokens: 1_230, outputTokens: 4 } });
+  const final = view('completed', [reply], { toolCalls: [done, second], usage: { requests: 2, inputTokens: 1_230, cacheReadTokens: 800, cacheWriteTokens: 400, outputTokens: 4 } });
   const f = await fixture(t, { final, events: [
     event(11, { kind: 'tool_call', call }),
     event(12, { kind: 'tool_call', call: done }),
@@ -646,7 +646,7 @@ test('plain interactive Chat prints a tool group, final reply duration, and comp
   ] });
   const ui = await interactiveFixture(t, f, ['chat', '--plain']);
   ui.line('Find it');
-  await waitFor(() => ui.text().includes('Chat tokens 1.2k (in 1.2k · out 4)'));
+  await waitFor(() => ui.text().includes('Chat tokens 1.2k (miss 430 · cache hit 800 · out 4)'));
   assert.match(ui.text(), /● read · Completed · 2 tools\n[\s\S]*Found it\.\nTook 1\.3 s/);
   assert.doesNotMatch(ui.text(), /● lookup/);
   assert.equal(ui.text().match(/Took /g).length, 1);
