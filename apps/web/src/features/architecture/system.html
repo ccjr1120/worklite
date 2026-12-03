@@ -40,6 +40,13 @@ const hook = (name, scope, mounts) =>
 
 const loopFactory = mount('Loop 工厂', '本轮模型、工具目录、停止条件', '以能力快照创建本轮 Agent Loop');
 
+const channels = part('消息渠道', '共享同一份回复正文与附件引用', '渠道适配器决定呈现格式与投递方式', [
+  part('Web', '在对话中显示 Markdown 正文和图片', '从执行快照与消息事件读取回复及附件'),
+  part('CLI', '在终端渲染 Markdown 正文和附件链接', '按消息序号续接当前会话的输出'),
+  part('微信', '向绑定的接收方发送文本、原生图片或文件', '长文本按 3500 字节分片，以回执续传去重'),
+], '输出至');
+const replyDelivery = part('回复投递', '取已提交的回复正文和附件引用', '将统一回复交给消息渠道', [channels], '挂载');
+
 const runtime = part('Agent Runtime', '实例与回合生命周期', '钩子注册表 · 按实例绑定处理器', [
   hook('onAgentRegister', '实例注册', [
     mount('系统提示词', '角色、委派、交付与恢复规则', '每轮与 Agent 指令一起交给模型', [
@@ -105,7 +112,7 @@ const runtime = part('Agent Runtime', '实例与回合生命周期', '钩子注�
   ]),
   hook('onTurnEnd', '回合进入终态', [
     mount('结果提交', '保存完整答复、消息与结束原因', '保存回合标识、答复正文和附件引用'),
-    mount('回复投递', 'Web 与 CLI 显示正文、进展和附件', '微信适配器投递文本、图片与文件'),
+    replyDelivery,
     mount('终态通知', '完成通知附结果；失败通知附失败原因', '等待输入时，通知附上待答问题'),
   ]),
   hook('onAgentDispose', '实例释放', [
@@ -138,7 +145,7 @@ const loop = part('Agent Loop', '单回合执行内核', '模板方法 · 由钩
   ]),
 ]);
 
-const branches = [runtime, ...runtime.children, loop, ...loop.children];
+const branches = [runtime, ...runtime.children, replyDelivery, channels, loop, ...loop.children];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
@@ -186,7 +193,7 @@ function render(focusNode) {
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node === runtime || node === loop;
+    const core = node === runtime || node === loop || node === channels;
     const fill = node === loop ? '#544475' : '#225d4e';
     svg('rect', { width, height: nodeHeight(node), rx: 8, fill: core ? fill : '#fffef9', stroke: core ? fill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
