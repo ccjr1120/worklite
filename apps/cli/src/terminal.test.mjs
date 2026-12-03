@@ -21,7 +21,7 @@ const taskColumn = (frame) => frame.split('\n').map((line) => line.replace(/^│
 test('Markdown file and image labels carry absolute browser links in the native frame', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
   setRendererCapabilities(renderer, { hyperlinks: true });
   ui.print('> ![user attachment](/api/chat/attachments/att_1)');
-  ui.chunk('[report.md](/api/artifacts/art_1/content?download=true)\n\n![image attachment](/api/chat/attachments/att_2)\n\n[external file](https://example.com/file.pdf)\n\n[unsafe link](javascript:alert%281%29)\n\n`[code label](/api/x)`');
+  ui.chunk('[report.md](/api/artifacts/art_1/content?download=true)\n\n![image attachment](/api/chat/attachments/att_2)\n\n[external file](https://example.com/file.pdf)\n\n[unsafe link](javascript:alert%281%29)\n\n[local uri](file:///tmp/a.png)\n\n![local drive](C:\\Users\\me\\shot.png)\n\n`[code label](/api/x)`');
   ui.finish();
   await flush();
   const frame = captureCharFrame().split('\n');
@@ -35,6 +35,9 @@ test('Markdown file and image labels carry absolute browser links in the native 
   expect(linkAt('image attachment')).toBe('https://worklite.example/custom/api/chat/attachments/att_2');
   expect(linkAt('external file')).toBe('https://example.com/file.pdf');
   expect(linkAt('unsafe link')).toBeNull();
+  // Local files are only reachable through WorkLite artifact URLs, never file:// links.
+  expect(linkAt('local uri')).toBeNull();
+  expect(linkAt('local drive')).toBeNull();
   expect(linkAt('code label')).toBeNull();
   const capabilities = setRendererCapabilities(renderer, { hyperlinks: false });
   renderer.emit('capabilities', capabilities);
