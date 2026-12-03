@@ -1,3 +1,4 @@
+import { LIST_AGENT_EXECUTIONS, READ_AGENT_EXECUTION, listAgentExecutions, readAgentExecution } from './chat-execution-records';
 import { ANSWER_BACKGROUND_QUESTION, ChatInvestigationService, INVESTIGATE_CHAT, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING } from './chat-investigation.service';
 import { backgroundChatQuestions, compactChatBackgroundProgress, readChatBackgroundProgress, readPreviousAgentProgress, findChatBackgroundTask, restartedChatAgentBackgroundExecutions, transferredChatAgentFailures } from './chat-background-tasks';
 import { listChatCoders, transferChatCoder } from './chat-coders';
@@ -979,7 +980,7 @@ export class AgentExecutionsService implements OnModuleInit {
       script.tool ? [[script.tool.name, { ...script, tool: script.tool }] as const] : []) : []);
     const userSkills = agent.id === CHAT_AGENT_ID ? assignedSkills.filter((skill) => !isProtectedPlatformSkillId(workspace.id, skill.id)) : [];
     const builtinToolDefinitions: GatewayToolDefinition[] = agent.id === CHAT_AGENT_ID
-      ? [LOAD_CHAT_TOOLS, ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, EXEC_COMMAND_TOOL,
+      ? [LOAD_CHAT_TOOLS, ASK_QUESTION_TOOL, HISTORY_ARCHIVE_TOOL, ...CHAT_AGENT_TOOLS, READ_BACKGROUND_PROGRESS, LIST_AGENT_EXECUTIONS, READ_AGENT_EXECUTION, SET_BACKGROUND_REPORTING, ANSWER_BACKGROUND_QUESTION, INVESTIGATE_CHAT, EXEC_COMMAND_TOOL,
         ...(userSkills.length ? [chatWorkspaceSkillTool(userSkills)] : [])]
       : [REPORT_BACKGROUND_TASK_TOOL];
     const visible = isChat ? visibleChatTools(execution.modelMessages, Math.max(0, turnStart)) : undefined;
@@ -1450,6 +1451,12 @@ export class AgentExecutionsService implements OnModuleInit {
         const statusMonitors = overview ? this.statusPanels?.list().panels.map(({ id, title, refreshSeconds, refreshing, refreshedAt }) =>
           ({ id, title, refreshSeconds, refreshing, refreshedAt, snapshotPath: '/api/status-panels/' + encodeURIComponent(id) })) : undefined;
         result = { status: 'completed', output: JSON.stringify({ ...compactChatBackgroundProgress(progress, !!(input.taskId || input.previousAgent)), schedules, statusMonitors }), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === LIST_AGENT_EXECUTIONS.name) {
+        if (platformInputIssues(call.input, LIST_AGENT_EXECUTIONS.inputSchema).length) throw new BadRequestException('Invalid execution list request.');
+        result = { status: 'completed', output: JSON.stringify(listAgentExecutions(this.db, workspaceId, call.input as Parameters<typeof listAgentExecutions>[2])), result: null, exitCode: null, commandExecutionId: null };
+      } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === READ_AGENT_EXECUTION.name) {
+        if (platformInputIssues(call.input, READ_AGENT_EXECUTION.inputSchema).length) throw new BadRequestException('Invalid execution read request.');
+        result = { status: 'completed', output: JSON.stringify(readAgentExecution(this.db, workspaceId, (call.input as { executionId: string }).executionId)), result: null, exitCode: null, commandExecutionId: null };
       } else if (call.toolName === 'builtin' && agentId === CHAT_AGENT_ID && call.mcpToolName === ANSWER_BACKGROUND_QUESTION.name) {
         if (platformInputIssues(call.input, ANSWER_BACKGROUND_QUESTION.inputSchema).length) throw new BadRequestException('Invalid background question answer.');
         const { taskId, questionId, answer } = call.input as { taskId: string; questionId: string; answer: string };
