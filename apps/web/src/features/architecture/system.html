@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat Agent 目标架构</title>
+<title>Chat Agent · 钩子装配图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #23483d; background: #fafbf5; font: 15px system-ui, "PingFang SC", sans-serif }
@@ -12,6 +12,8 @@
   h1 { margin: 0; font-size: 22px }
   nav { border-bottom: 1px solid #c6d5cb; background: #fffef9 }
   button { background: white; color: inherit; border: 1px solid #b9cbbf; border-radius: 5px; padding: 5px 10px; cursor: pointer }
+  nav { flex-wrap: wrap }
+  button[aria-pressed=true] { background: #225d4e; color: white }
   #minus { margin-left: auto }
   output { min-width: 42px; text-align: center }
   main { flex: 1; min-height: 0; background-image: radial-gradient(#cdd8ce 1px, transparent 1px); background-size: 16px 16px }
@@ -24,73 +26,74 @@
 </style>
 </head>
 <body>
-<header><h1>Chat Agent 目标架构</h1></header>
-<nav aria-label="画布"><button id="reset">架构总览</button><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
-<main><svg role="group" aria-label="Chat Agent 架构节点图"></svg></main>
+<header><h1>Chat Agent · 钩子装配图</h1></header>
+<nav aria-label="画布"><button id="runtime" aria-pressed="true">Agent Runtime</button><button id="loop" aria-pressed="false">Agent Loop</button><button id="reset">总览</button><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
+<main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <script>
 const part = (name, summary, contract, children = [], relation = '包含') =>
   ({ name, summary, contract, children, relation });
 
-const definition = part('Agent Definition', '实例的不可变定义', '工厂方法 · 按定义创建独立实例', [
-  part('角色与指令', '系统职责、约束与默认指令', '实例固定定义版本，变更生成新版本'),
-  part('模型策略', '模型选择、采样参数与预算', '按实例提供默认值，按回合固定'),
-  part('能力清单', '声明 Skills、工具与 MCP 权限', '实例只持有已授权能力的引用'),
-], '实例化依据');
+const mount = (name, summary, contract) => part(name, summary, contract, [], '挂载');
+const hook = (name, scope, mounts) =>
+  part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '提供');
 
-const context = part('回合上下文', '为每轮执行提供一致的输入', '备忘录模式 · 保存可恢复的检查点', [
-  part('上下文快照', '角色、历史窗口与工作区记忆', '回合独占；并行回合之间隔离'),
-  part('检查点', '保存消息、预算及待处理命令', '绑定实例、回合与定义版本'),
-  part('恢复策略', '校验版本并恢复未完成的工作', '已确认的命令结果直接复用'),
-]);
-
-const capabilities = part('能力目录', '统一模型和工具的访问边界', '适配器模式 · 隔离提供方差异', [
-  part('模型适配器', '统一推理请求与完整决策对象', '决策包含答复或一组工具命令'),
-  part('工具注册表', '按能力名解析描述和执行器', '参数契约、权限与副作用声明'),
-  part('技能与 MCP 适配器', '把技能和远端工具接入目录', '按实例能力清单限制可见范围'),
-]);
-
-const policy = part('决策策略', '决定本轮可返回的决策类型', '策略模式 · 可替换的推理与停止规则', [
-  part('推理策略', '消费上下文与可见工具描述', '一次决策返回一个完整值'),
-  part('预算策略', '限制模型步骤、工具数与耗时', '预算耗尽产生明确的终止原因'),
-  part('结束判定', '区分最终答复、等待与继续', '策略只返回判定，状态由 Runtime 管理'),
-], '采用');
-
-const commands = part('工具命令', '封装一次可追踪的工具调用', '命令模式 · 分离调用意图与执行器', [
-  part('命令对象', '调用标识、能力名与已校验参数', '同一调用标识对应同一意图'),
-  part('批次调度策略', '独立命令并行，共享资源互斥', '有顺序约束的命令串行执行'),
-  part('命令结果', '成功、失败或结果待确认', '副作用未知时须核对后才能重试'),
-], '调度');
-
-const loop = part('Agent Loop', '单回合执行内核', '模板方法 · 固定执行契约，开放策略', [
-  policy, commands,
-  part('回合结果', '新增消息、工具结果与结束原因', '值对象 · 一次交还，交由 Runtime 提交', [
-    part('消息增量', '保留本回合新产生的完整消息', '工具结果按调用标识与决策配对'),
-    part('结束原因', '完成、挂起、取消或失败', '挂起结果附带可恢复的检查点'),
-  ], '产出'),
-]);
-
-const lifecycle = part('生命周期', '实例与回合具有独立状态', '状态模式 · 按当前状态限定操作', [
-  part('实例状态', '就绪、运行、关闭中、已释放', '关闭中拒绝新回合，释放操作幂等', [
-    part('onAgentRegister', '实例注册时绑定定义与能力', '一次初始化，失败则释放已获取资源'),
-    part('onAgentDispose', '实例退出时解除能力绑定', '终止活动回合并释放实例资源'),
+const runtime = part('Agent Runtime', '实例与回合生命周期', '钩子注册表 · 按实例绑定处理器', [
+  hook('onAgentRegister', '实例注册', [
+    mount('提示词', '装配角色、职责与工作区规则', '组合模式 · 生成实例指令集'),
+    mount('Skills', '加载分配给实例的技能定义', '固定技能版本与可用脚本'),
+    mount('工具集', '注册内置命令与 Agent 私有工具', '命令模式 · 绑定参数契约和执行器'),
+    mount('MCP', '装配获授权的 MCP 服务与工具', '适配器模式 · 统一外部工具接口'),
   ]),
-  part('回合状态', '活动、挂起与终态', '终态分为完成、取消、失败', [
-    part('onTurnStart', '建立本轮上下文与预算', '每个新回合对应一个独立标识'),
-    part('onTurnSuspend / Resume', '挂起保留检查点，恢复沿用回合标识', '仅挂起回合可恢复；终态不可恢复'),
-    part('onTurnEnd', '提交结果、结束原因与最终状态', '每轮只提交一次，覆盖全部终态'),
+  hook('onTurnStart', '新回合建立', [
+    mount('历史窗口', '选择本轮可见的历史与工作区记忆', '策略模式 · 按上下文预算裁剪'),
+    mount('上下文', '绑定本轮输入、指令与能力快照', '快照在回合间隔离'),
+    mount('Loop 工厂', '装配模型、工具与停止策略', '工厂方法 · 创建本轮 Agent Loop'),
   ]),
-  part('生命周期观察者', '订阅实例与回合的状态变化', '观察者模式 · 通知与状态控制分离', [
-    part('审计观察者', '记录回合标识、状态与原因', '观察者失败不改写已提交状态'),
-    part('结果观察者', '接收终态结果的只读副本', '以回合标识去重通知'),
+  hook('onTurnSuspend', '回合挂起', [
+    mount('检查点', '保存消息、剩余预算与待决命令', '备忘录模式 · 绑定回合与定义版本'),
+    mount('等待条件', '记录待补输入或工具确认', '绑定唤醒条件与回合标识'),
+  ]),
+  hook('onTurnResume', '挂起回合恢复', [
+    mount('快照恢复', '还原同一回合的上下文与预算', '校验定义版本与唤醒条件'),
+    mount('命令核对', '对齐已确认结果与待决命令', '副作用未知的调用进入待确认状态'),
+  ]),
+  hook('onTurnEnd', '回合进入终态', [
+    mount('结果提交', '保存完整答复、消息与结束原因', '以回合标识保证只提交一次'),
+    mount('回复投递', '按会话绑定装配回复适配器', 'Web、CLI、微信消费同一份结果'),
+    mount('终态通知', '发布完成、失败或取消事件', '观察者模式 · 订阅者读取已提交状态'),
+  ]),
+  hook('onAgentDispose', '实例释放', [
+    mount('执行回收', '取消活动回合并收回执行句柄', '重复释放保持相同终态'),
+    mount('资源解绑', '解除工具、MCP 连接与观察者绑定', '释放该实例拥有的资源'),
   ]),
 ]);
 
-const runtime = part('Agent Runtime', '实例的运行边界', '持有上下文、能力与生命周期控制权', [
-  lifecycle, loop, context, capabilities,
+const loop = part('Agent Loop', '单回合执行内核', '模板方法 · 由钩子装配执行策略', [
+  hook('beforeModelCall', '模型调用扩展点', [
+    mount('请求装配', '组合消息、模型参数与工具描述', '从本轮快照构造完整模型请求'),
+    mount('预算检查', '检查剩余步数、时限与取消信号', '策略模式 · 预算耗尽返回结束原因'),
+  ]),
+  hook('afterModelCall', '完整模型响应扩展点', [
+    mount('决策解析', '把响应解析为答复或工具命令', '适配器模式 · 统一模型决策格式'),
+    mount('用量记录', '登记本次调用的实际模型用量', '按调用标识更新本轮预算'),
+  ]),
+  hook('beforeToolCall', '工具调用扩展点', [
+    mount('调用校验', '检查能力授权、参数与调用标识', '命令模式 · 绑定已验证的调用意图'),
+    mount('资源策略', '为命令选择串行或并行执行约束', '互斥工具共享同一资源锁'),
+  ]),
+  hook('afterToolCall', '工具完成扩展点', [
+    mount('结果适配', '归一化成功、失败与待确认结果', '按调用标识与工具命令配对'),
+    mount('资源释放', '归还本次命令持有的执行资源', '失败与取消同样释放'),
+  ]),
+  hook('onLoopDecision', '循环决策扩展点', [
+    mount('插话收集', '读取当前回合已接纳的补充输入', '按消息标识合并进决策上下文'),
+    mount('后续任务', '检查待处理的补充要求', '向停止策略提供待办集合'),
+    mount('停止策略', '综合答复、待办、预算与取消状态', '返回继续、挂起或结束判定'),
+  ]),
 ]);
-const agent = part('Chat Agent', '具有角色与能力的独立实例', '由定义创建，由 Runtime 承载', [definition, runtime]);
-const overview = [agent, runtime, loop];
-const expanded = new Set(overview);
+
+let host = runtime;
+const expanded = new Set([runtime, runtime.children[0]]);
 const paper = document.querySelector('svg');
 const width = 294, height = 84, column = 374, row = 102;
 let scale = 1, left = 0, topY = 0, extent = { w: 1, h: 1 };
@@ -115,7 +118,7 @@ function render(focusNode) {
     positions.push(here);
     return here;
   }
-  place(agent, 0);
+  place(host, 0);
   paper.replaceChildren();
   extent = { w: depthMax * column + width, h: (leaves - 1) * row + height };
   for (const [parent, child] of edges) {
@@ -203,12 +206,19 @@ paper.addEventListener('wheel', event => {
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? paper.clientHeight : 1);
   zoom(Math.exp(-Math.max(-300, Math.min(300, delta)) * .003));
 }, { passive: false });
-document.querySelector('#reset').onclick = () => {
+function selectHost(selected) {
+  host = selected;
+  document.querySelector('#runtime').setAttribute('aria-pressed', String(host === runtime));
+  document.querySelector('#loop').setAttribute('aria-pressed', String(host === loop));
   expanded.clear();
-  overview.forEach(node => expanded.add(node));
+  expanded.add(host);
+  expanded.add(host.children[0]);
   render();
   fit();
-};
+}
+document.querySelector('#runtime').onclick = () => selectHost(runtime);
+document.querySelector('#loop').onclick = () => selectHost(loop);
+document.querySelector('#reset').onclick = () => selectHost(host);
 document.querySelector('#fit').onclick = fit;
 document.querySelector('#plus').onclick = () => zoom(1.25);
 document.querySelector('#minus').onclick = () => zoom(.8);

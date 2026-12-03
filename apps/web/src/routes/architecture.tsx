@@ -6,5 +6,5 @@ export const Route = createFileRoute('/architecture')({
 });
 
 function ArchitecturePage() {
-  return <iframe title="Chat Agent 目标架构" className="block h-dvh w-full border-0" sandbox="allow-scripts" srcDoc={diagram} />;
+  return <iframe title="Chat Agent 钩子装配图" className="block h-dvh w-full border-0" sandbox="allow-scripts" srcDoc={diagram} />;
 }
