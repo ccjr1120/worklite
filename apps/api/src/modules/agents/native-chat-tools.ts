@@ -5,15 +5,15 @@ import type { GatewayToolDefinition } from '@worklite/model-gateway';
 import { parseSkillFrontmatter } from '../skills/local-skill-source';
 
 const chatToolGroups = {
-  tasks: ['run_bg_task', 'read_background_progress', 'answer_background_question', 'set_background_reporting', 'cancel_agent_execution', 'search_local_projects', 'ask_question'],
+  tasks: ['run_bg_task', 'read_background_progress', 'list_agent_executions', 'read_agent_execution', 'answer_background_question', 'set_background_reporting', 'cancel_agent_execution', 'search_local_projects', 'ask_question'],
   schedules: ['run_bg_task', 'prepare_bg_task_directory', 'manage_agent_schedule', 'ask_question'],
   local: ['read_skill', 'exec_command', 'upload_local_images', 'upload_local_files', 'search_local_projects'],
-  evidence: ['investigate_chat', 'read_history_archive'],
+  evidence: ['list_agent_executions', 'read_agent_execution', 'investigate_chat', 'read_history_archive'],
 } as const;
 
 export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'load_chat_tools',
-  description: 'Enable tools for this turn: tasks (delegate, continue, progress), schedules (recurring work), local (commands, projects, attachments), evidence (usage, failures, archived output).',
+  description: 'Enable tools for this turn: tasks (delegate, continue, progress), schedules (recurring work), local (commands, projects, attachments), evidence (Agent run records and failures, usage, archived output).',
   inputSchema: { type: 'object', additionalProperties: false, required: ['group'], properties: { group: { type: 'string', enum: Object.keys(chatToolGroups) } } },
 };
 
