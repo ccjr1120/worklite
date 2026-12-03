@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorkLite 系统架构图</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f6f8f6; color: #173f37; font: 16px system-ui, sans-serif }
+  header { display: flex; align-items: center; gap: 8px; padding: 16px 3vw; border-bottom: 1px solid #bccfc7 }
+  h1 { margin: 0 auto 0 0; font-size: clamp(18px, 3vw, 26px) }
+  button { background: white; color: inherit; border: 1px solid #abc3b8; border-radius: 5px; padding: 6px 10px; cursor: pointer }
+  main { height: calc(100dvh - 70px); overflow: auto }
+  svg { display: block; margin: auto; width: 100%; height: 100%; }
+  text { fill: #21483e }
+  .group { font-weight: 650; font-size: 18px }
+  .name { font-weight: 650; font-size: 17px }
+  .detail { font-size: 14px; fill: #456057 }
+  path { fill: none; stroke: #53786b; stroke-width: 2 }
+</style>
+<header><h1>WorkLite 系统架构图</h1>
+<button id="less" aria-label="缩小">−</button><button id="fit">全图</button><button id="more" aria-label="放大">＋</button></header>
+<main><svg viewBox="0 0 1060 670" role="img" aria-labelledby="title desc" xmlns="http://www.w3.org/2000/svg">
+<title id="title">WorkLite 系统架构</title>
+<desc id="desc">Web 与 CLI 通过 HTTP 和 SSE 连接本地 API。API 承载会话、任务编排和运行时管理，连接模型网关、执行工具和工作区存储。Gateway 使用独立数据库。</desc>
+<rect x="16" y="135" width="1028" height="515" rx="12" fill="#edf3ee" stroke="#abc3b8"/>
+<text class="group" x="32" y="163">WorkLite 本地部署</text>
+<rect x="44" y="192" width="608" height="294" rx="12" fill="#dcece6" stroke="#abc3b8"/>
+<text class="group" x="60" y="220">API 服务 · NestJS</text>
+<g>
+  <rect x="56" y="245" width="280" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="68" y="272">会话与渠道</text>
+  <text class="detail" x="68" y="296">Chat · 微信适配器 · 消息投递</text>
+</g>
+<g>
+  <rect x="354" y="245" width="282" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="366" y="272">任务编排</text>
+  <text class="detail" x="366" y="296">后台任务 · 工作流 · 团队协作</text>
+</g>
+<g>
+  <rect x="56" y="345" width="280" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="68" y="372">Agent 执行管理</text>
+  <text class="detail" x="68" y="396">原生模型循环 · 外部引擎适配</text>
+</g>
+<g>
+  <rect x="354" y="345" width="282" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="366" y="372">能力管理</text>
+  <text class="detail" x="366" y="396">Skills · MCP · 命令与项目工具</text>
+</g>
+<g>
+  <rect x="44" y="24" width="310" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="56" y="51">Web 工作台 · 终端 CLI</text>
+  <text class="detail" x="56" y="75">会话与任务客户端</text>
+</g>
+<g>
+  <rect x="710" y="24" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="722" y="51">模型提供商</text>
+  <text class="detail" x="722" y="75">模型 API · CLI 订阅账号</text>
+</g>
+<g>
+  <rect x="710" y="192" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="722" y="219">WorkLite Gateway</text>
+  <text class="detail" x="722" y="243">模型路由 · 订阅代理 · 调用记录</text>
+</g>
+<g>
+  <rect x="710" y="325" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="722" y="352">Gateway 数据库</text>
+  <text class="detail" x="722" y="376">SQLite · 网关配置与调用记录</text>
+</g>
+<g>
+  <rect x="710" y="452" width="300" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="722" y="479">执行引擎与工具</text>
+  <text class="detail" x="722" y="503">Codex · Claude · Antigravity · MCP</text>
+</g>
+<g>
+  <rect x="44" y="555" width="280" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="56" y="582">业务数据库</text>
+  <text class="detail" x="56" y="606">SQLite · 会话、执行与工作流状态</text>
+</g>
+<g>
+  <rect x="354" y="555" width="282" height="68" rx="7" fill="white" stroke="#9db9ad"/>
+  <text class="name" x="366" y="582">工作区文件</text>
+  <text class="detail" x="366" y="606">Agent 定义 · 技能 · 附件与产物</text>
+</g>
+<path d="M195 92V192"/>
+<text class="detail" x="205" y="120">HTTP / SSE</text>
+<path d="M860 92V192"/>
+<text class="detail" x="870" y="120">模型请求</text>
+<path d="M652 228H710"/>
+<text class="detail" x="658" y="218">HTTP</text>
+<path d="M860 260V325"/>
+<text class="detail" x="870" y="296">读写</text>
+<path d="M652 466H710"/>
+<text class="detail" x="658" y="456">调用</text>
+<path d="M184 486V555"/>
+<text class="detail" x="194" y="528">读写</text>
+<path d="M495 486V555"/>
+<text class="detail" x="505" y="528">文件访问</text>
+</svg></main>
+<script>
+  const diagram = document.querySelector('svg');
+  let width = 0;
+  function resize(factor) {
+    width = Math.min(4000, Math.max(320, (width || Math.min(diagram.clientWidth, diagram.clientHeight * 1060 / 670)) * factor));
+    diagram.style.width = width + 'px';
+    diagram.style.height = 'auto';
+  }
+  document.querySelector('#less').onclick = () => resize(1 / 1.3);
+  document.querySelector('#more').onclick = () => resize(1.3);
+  document.querySelector('#fit').onclick = () => { width = 0; diagram.removeAttribute('style'); };
+</script>
+</html>
