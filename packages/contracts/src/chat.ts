@@ -146,7 +146,7 @@ export const CHAT_MEMORY_CATEGORIES = ['rule', 'preference', 'project', 'project
 export type ChatMemoryCategory = (typeof CHAT_MEMORY_CATEGORIES)[number];
 
 export const CHAT_MEMORY_CATEGORY_META: Record<ChatMemoryCategory, { injection: 'always' | 'on_demand' }> = {
-  rule: { injection: 'on_demand' },
+  rule: { injection: 'always' },
   preference: { injection: 'on_demand' },
   project: { injection: 'on_demand' },
   project_state: { injection: 'on_demand' },

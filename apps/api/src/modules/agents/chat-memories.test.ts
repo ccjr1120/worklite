@@ -3,7 +3,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { createDb, initializeDatabase, type Database } from '@worklite/db';
-import { CHAT_MEMORY_CONTENT_MAX_CHARS, CHAT_MEMORY_MAX_COUNT, ChatMemoriesService } from './chat-memories.service';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chatMemories } from '@worklite/db';
+import { CHAT_MEMORY_CONTENT_MAX_CHARS, CHAT_MEMORY_MAX_COUNT, CHAT_MEMORY_PROMPT_MAX_CHARS, ChatMemoriesService, chatMemoryPrompt } from './chat-memories.service';
+
+const AGENT_MECHANISM_MEMORY = 'Agent 机制：Agent 是完备的能力集合体。如果让某个 Agent 做某件事它做不到，应当给用户提供“需要给该 Agent 添加什么能力”的方案（缺什么工具、MCP、Skill、权限或配置，给哪个 Agent 加、怎么加），而不是告诉用户做不到，或让用户去弄别的条件。只有扩展确实失败或需要用户提供信息/授权时，才向用户说明具体原因。';
 
 let db: Database | undefined;
 
@@ -149,5 +155,34 @@ describe('migration 0042_chat_memory_categories', () => {
     const category = columns.find((column) => column.name === 'category');
     expect(category).toBeDefined();
     expect(category?.dflt_value).toBe(`'other'`);
+  });
+
+  it('loads only always-injected memories into the prompt, within the size cap', async () => {
+    const memories = await service();
+    await memories.save('workspace_personal', { content: 'agent mechanism rule', category: 'rule' });
+    await memories.save('workspace_personal', { content: 'on-demand preference', category: 'preference' });
+    const prompt = chatMemoryPrompt(await db!.select().from(chatMemories));
+    expect(prompt).toContain('- agent mechanism rule');
+    expect(prompt).not.toContain('on-demand preference');
+    expect(chatMemoryPrompt([])).toBe('');
+    const many = Array.from({ length: 50 }, (_, index) => ({ content: 'x'.repeat(590) + index, category: 'rule' as const, updatedAt: new Date(index) }));
+    expect(chatMemoryPrompt(many).length).toBeLessThan(CHAT_MEMORY_PROMPT_MAX_CHARS + 400);
+  });
+
+  it('persists memories across a new database connection (new session)', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'chat-memory-'));
+    const file = join(directory, 'worklite.db');
+    try {
+      const first = createDb(file);
+      await initializeDatabase(first);
+      await new ChatMemoriesService(first).save('workspace_personal', { content: AGENT_MECHANISM_MEMORY, category: 'rule' });
+      first.$client.close();
+      db = createDb(file);
+      await initializeDatabase(db);
+      expect(chatMemoryPrompt(await db.select().from(chatMemories))).toContain(AGENT_MECHANISM_MEMORY);
+    } finally {
+      db?.$client.close(); db = undefined;
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
