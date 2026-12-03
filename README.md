@@ -8,7 +8,7 @@ pnpm deploy:local
 
 部署成功后会自动检查并在 `~/.local/bin` 安装指向此项目的 `worklite` 命令。如果该目录不在 PATH 中，将安装脚本提示的 `export` 命令加入 shell 配置并重新加载。项目目录需要保留在原位置。
 
-之后可在任意目录执行：
+macOS 使用 `~/Applications/WorkLite.app` 启动。首次安装应用时，在主仓库运行 `scripts/macos-launcher/build.sh`。之后可以双击应用，也可以在任意目录执行：
 
 ```sh
 worklite start

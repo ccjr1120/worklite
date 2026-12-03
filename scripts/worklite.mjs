@@ -13,7 +13,10 @@ async function main() {
   if (options.help) { console.log(HELP); return 0; }
   if (options.command === 'chat') return launchChat(options, run);
   if (options.command === 'start' || options.command === 'restart') {
-    const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'upgrade-runner.mjs'), options.command], { stdio: 'inherit' });
+    const scripts = dirname(fileURLToPath(import.meta.url));
+    const child = process.platform === 'darwin'
+      ? spawn(join(scripts, 'worklite-start.sh'), [options.command], { stdio: 'inherit' })
+      : spawn(process.execPath, [join(scripts, 'upgrade-runner.mjs'), options.command], { stdio: 'inherit' });
     return new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1))); });
   }
   const client = new ApiClient(apiBaseUrl(options.apiUrl), { requestTimeout: options.timeout * 1000 });
