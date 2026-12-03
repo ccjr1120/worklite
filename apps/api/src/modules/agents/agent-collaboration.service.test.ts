@@ -441,9 +441,12 @@ describe('Agent-selected collaboration', () => {
     db.update(agents).set({ collaboration: { subAgentIds: ['nested'], capabilities: [] } }).where(eq(agents.id, 'writer')).run();
     db.insert(agents).values({ id: 'elsewhere', workspaceId: 'workspace_personal', name: 'Standalone', kind: 'custom', responsibility: '', systemPrompt: '', model: '' }).run();
     expect(service.list('workspace_personal')).toEqual([
-      { id: 'lead', name: 'lead', responsibility: 'Purpose of lead' },
-      { id: 'elsewhere', name: 'Standalone', responsibility: '' },
+      expect.objectContaining({ id: 'lead', name: 'lead', responsibility: 'Purpose of lead', subAgents: expect.any(Array) }),
+      { id: 'elsewhere', name: 'Standalone', responsibility: '', subAgents: [] },
     ]);
+    const lead = service.list('workspace_personal').find((agent) => agent.id === 'lead')!;
+    expect(lead.subAgents.length).toBeGreaterThan(0);
+    expect(lead.subAgents[0]).toEqual(expect.objectContaining({ id: expect.any(String), name: expect.any(String), responsibility: expect.any(String), skills: expect.any(Array), tools: { builtin: expect.any(Array), private: expect.any(Array), mcpServerIds: expect.any(Array) } }));
   });
 
   it('prevents Chat from dispatching a private sub-Agent directly', async () => {
