@@ -14,6 +14,19 @@ export type NodeSpec = {
 const loop = agentModule + 'native-agent-loop.ts';
 
 export const nodes = {
+  worklite: { title: 'WorkLite Agent Server', caption: '会话 · 执行 · 委派', kind: 'control', detail: '以会话接收请求，以执行记录保存每一步。Chat、后台 Agent 与工具共享同一个工作区。', source: executions },
+  memory: { title: '工作区记忆', caption: 'ChatMemoriesService', kind: 'record', detail: 'Chat 可检索、保存和更新持久记忆，在后续对话中按需要取回。', source: agentModule + 'chat-memories.service.ts' },
+  history: { title: '历史窗口', caption: 'recentChatHistory', kind: 'record', detail: '模型请求保留当前回合，历史回合按消息数、回合数和大小预算裁剪。', source: agentModule + 'chat-history-window.ts' },
+  privateTool: { title: '私有工具', caption: 'Agent private tools', kind: 'run', detail: 'Agent 包可以声明命令工具或已分配的能力，协作运行时按所属 Agent 的定义调度。', source: agentModule + 'agent-private-tools.ts' },
+  mcp: { title: 'MCP 服务', caption: 'McpRuntimeService', kind: 'run', detail: '按分配的服务建立连接、发现工具，并将调用交给对应的 MCP 服务。', source: agentModule + 'mcp-runtime.service.ts' },
+  external: { title: '外部项目执行器', caption: 'ProjectExecutorService', kind: 'run', detail: '把任务交给配置的项目执行器，使用传入的工作目录和运行配置开展工作。', source: agentModule + 'project-executor.service.ts' },
+  localExec: { title: '本机命令', caption: 'exec_command', kind: 'run', detail: '校验命令及工作目录，通过命令服务执行，并将退出码和输出返回给当前工具调用。', source: agentModule + 'chat-exec.ts' },
+  failure: { title: '执行失败', caption: 'executionFailure', kind: 'record', detail: '将模型、工具或运行时异常转换成失败阶段、错误码和可展示的信息。', source: agentModule + 'agent-execution-failure.ts' },
+  investigate: { title: '执行调查', caption: 'investigate_chat', kind: 'run', detail: '按需调查执行失败、请求记录或用量，向 Chat 返回调查结果。', source: agentModule + 'chat-investigation.service.ts' },
+  cancel: { title: '中断执行', caption: 'cancel / AbortController', kind: 'control', detail: '记录取消状态，并向当前模型请求和正在执行的工具批次发送取消信号。', source: executions },
+  ask: { title: '等待用户输入', caption: 'ask_question', kind: 'control', detail: '保存待答问题并暂停推进。用户作答后，结果进入当前执行。', source: executions },
+  persist: { title: '执行记录', caption: 'SQLite · AgentHistoryService', kind: 'record', detail: '保存执行、工具调用与事件，可按任务追溯状态和调用记录。', source: agentModule + 'agent-history.service.ts' },
+  artifact: { title: '文件与附件', caption: 'ArtifactStorageService', kind: 'record', detail: '保存产物文件供后续读取，任务可以用附件引用交付文件。', source: 'apps/api/src/modules/artifacts/artifact-storage.service.ts' },
   channels: { title: '对话入口', caption: 'Web · CLI · 微信', kind: 'entry', detail: '三个渠道接入 Chat。渠道管理器根据会话来源决定哪些客户端可以查看会话，以及消息如何交付。', source: 'apps/api/src/modules/connections/chat-channel-manager.ts', page: '/chat' },
   chat: { title: 'Chat 执行服务', caption: 'AgentExecutionsService', kind: 'control', detail: '接收用户输入并推进当前回合。模型可以直接作答、请求工具，或派发一个独立的后台任务。', source: executions },
   gateway: { title: '模型网关', caption: 'generateAgentStep', kind: 'run', detail: '将系统提示、消息和已开放的工具转换为模型请求，读取流式文本、工具调用和用量。', source: 'packages/model-gateway/src/ai-sdk-model-gateway.ts' },
@@ -46,27 +59,48 @@ export const nodes = {
 } as const satisfies Record<string, NodeSpec>;
 
 export type NodeId = keyof typeof nodes;
-export type BoardView = {
-  title: string;
-  description: string;
-  rows: (NodeId | null)[][];
-  edges: [NodeId, NodeId][];
+
+// Each node has one position in the atlas. Links back into the loop reuse that position.
+export const branches: [NodeId, NodeId, string][] = [
+  ['worklite', 'channels', '接入'], ['channels', 'chatPage', 'Web 对话'], ['chatPage', 'user', '提交消息'], ['user', 'cancel', '停止当前执行'],
+  ['worklite', 'chat', '推进回合'], ['chat', 'context', '装配输入'], ['context', 'history', '投影历史'], ['context', 'memory', '按需检索'],
+  ['chat', 'prepare', '开始模型步骤'], ['prepare', 'generate', '调用'], ['generate', 'gateway', '通过网关'], ['gateway', 'provider', '选择提供方'],
+  ['generate', 'response', '成功返回'], ['response', 'finishStep', '步骤收尾'], ['finishStep', 'answer', '直接作答'],
+  ['chat', 'batch', '分派工具'], ['batch', 'beforeTool', '获取资源'], ['beforeTool', 'executeTool', '执行'], ['executeTool', 'afterTool', '单次收尾'],
+  ['afterTool', 'finishBatch', '汇合'], ['finishBatch', 'results', '写入工具结果'],
+  ['executeTool', 'localExec', '本机命令'], ['executeTool', 'investigate', '按需调查'], ['executeTool', 'ask', '提问'],
+  ['worklite', 'dispatch', '派发后台任务'], ['dispatch', 'snapshot', '固定执行定义'], ['snapshot', 'catalog', '捕获已分配能力'],
+  ['catalog', 'agentsPage', '管理入口'], ['catalog', 'skillsPage', '关联技能'], ['skillsPage', 'skillDetail', '查看文件'],
+  ['dispatch', 'runtime', '启动执行'], ['runtime', 'external', '外部引擎'], ['runtime', 'lead', '原生协作'],
+  ['lead', 'child', '委派子任务'], ['lead', 'privateTool', '调用私有工具'], ['lead', 'scripts', '运行技能脚本'], ['lead', 'mcp', '调用 MCP 工具'],
+  ['worklite', 'persist', '记录执行'], ['persist', 'reports', '任务报告'], ['reports', 'artifact', '附件交付'], ['persist', 'failure', '失败归因'],
+];
+export const returns: Partial<Record<NodeId, { to: NodeId; label: string }>> = {
+  results: { to: 'context', label: '带工具结果回到下一步' },
+  reports: { to: 'chat', label: '按交付方式返回 Chat' },
+  ask: { to: 'results', label: '用户回答 → 工具结果' },
+  child: { to: 'lead', label: '向主 Agent 交付结果' },
+  user: { to: 'chat', label: '进入 Chat 回合' },
+  executeTool: { to: 'dispatch', label: 'run_bg_task → 后台执行' },
 };
 
-export const views: BoardView[] = [
-  { title: '架构总览', description: '从用户消息到模型回复，以及 Chat 派发后台任务的路径。',
-    rows: [['channels', 'chat', 'gateway', 'provider'], ['catalog', 'dispatch', 'runtime', 'reports']],
-    edges: [['channels','chat'], ['chat','gateway'], ['gateway','provider'], ['chat','dispatch'], ['catalog','dispatch'], ['dispatch','runtime'], ['runtime','reports']] },
-  { title: 'Chat 工具循环', description: '模型可以直接回复，也可以执行一批工具，将结果带回下一步。',
-    rows: [['user','context','gateway','answer'], [null,'results','batch',null]],
-    edges: [['user','context'], ['context','gateway'], ['gateway','answer'], ['gateway','batch'], ['batch','results'], ['results','context']] },
-  { title: '任务委派', description: '从定义快照进入协作执行，按任务需要调用子 Agent 或 Skill。',
-    rows: [[null,'catalog','child',null], ['dispatch','snapshot','lead','reports'], [null,null,'scripts',null]],
-    edges: [['dispatch','snapshot'], ['catalog','snapshot'], ['snapshot','lead'], ['lead','reports'], ['lead','child'], ['lead','scripts']] },
-  { title: '运行钩子', description: '上排是模型步骤，下排是工具批次。箭头表示正常完成时的调用顺序。',
-    rows: [['prepare','generate','response','finishStep'], ['beforeTool','executeTool','afterTool','finishBatch']],
-    edges: [['prepare','generate'], ['generate','response'], ['response','finishStep'], ['beforeTool','executeTool'], ['executeTool','afterTool'], ['afterTool','finishBatch']] },
-  { title: '页面操作', description: '从 Web 页面进入对应功能。选中页面节点可打开实际入口。',
-    rows: [['agentsPage','catalog'], ['chatPage','chat'], ['skillsPage','skillDetail'], ['provider','gateway']],
-    edges: [['agentsPage','catalog'], ['chatPage','chat'], ['skillsPage','skillDetail'], ['provider','gateway']] },
-];
+export const cardWidth = 312, cardHeight = 164;
+type Point = { x: number; y: number };
+function layout() {
+  const points = new Map<NodeId, Point>();
+  let nextRow = 0;
+  function place(id: NodeId, depth: number): number {
+    const children = branches.filter(([parent]) => parent === id);
+    const rows = children.map(([, child]) => place(child, depth + 1));
+    const row = rows.length ? (rows[0]! + rows[rows.length - 1]!) / 2 : nextRow++;
+    points.set(id, { x: 36 + depth * 436, y: 36 + row * 190 });
+    return row;
+  }
+  place('worklite', 0);
+  return points;
+}
+export const positions = layout();
+export const bounds = {
+  width: Math.max(...Array.from(positions.values(), p => p.x)) + cardWidth + 36,
+  height: Math.max(...Array.from(positions.values(), p => p.y)) + cardHeight + 36,
+};
