@@ -1,192 +1,162 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import { ArrowUpRight, Boxes, CircleDot, FileCode2, Focus, GitBranch, LogIn, Maximize, Minus, Minimize, Plus, Search } from 'lucide-react';
-import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
-import { PageHeading } from '@/components/page-heading';
-import { nodes, views, type NodeId, type NodeSpec } from './board-data';
+import { ArrowLeft, ArrowUpRight, Focus, Maximize, Minus, Plus, Search } from 'lucide-react';
+import { bounds, branches, cardHeight, cardWidth, nodes, positions, returns, type NodeId, type NodeSpec } from './board-data';
 import './board.css';
 
-const W = 198, H = 84, GAP_X = 54, GAP_Y = 54, PAD = 30;
-const kinds = {
-  entry: { label: '入口', icon: LogIn },
-  control: { label: '编排', icon: GitBranch },
-  run: { label: '执行', icon: Boxes },
-  record: { label: '结果', icon: CircleDot },
-};
+type Camera = { x: number; y: number; k: number };
 type Point = { x: number; y: number };
-type Zoom = 'auto' | 'fit' | number;
+const ids = Object.keys(nodes) as NodeId[];
+const colors = { entry: '#286789', control: '#176654', run: '#755590', record: '#986523' };
+const origin = positions.get('worklite')!;
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+function zoomAt(cam: Camera, factor: number, anchor: Point): Camera {
+  const k = clamp(cam.k * factor, .035, 2.5);
+  return { x: cam.x + anchor.x * (1 / cam.k - 1 / k), y: cam.y + anchor.y * (1 / cam.k - 1 / k), k };
+}
 
 export function AgentArchitectureBoard() {
-  const [section, setSection] = useState(0);
-  const [selected, setSelected] = useState<NodeId>('chat');
+  const paper = useRef<SVGSVGElement>(null);
+  const board = useRef<HTMLElement>(null);
+  const mini = useRef<SVGSVGElement>(null);
+  const [size, setSize] = useState({ w: 980, h: 650 });
+  const [cam, setCam] = useState<Camera>({ x: origin.x + 480, y: origin.y + cardHeight / 2, k: .88 });
+  const [selected, setSelected] = useState<NodeId>('worklite');
   const [query, setQuery] = useState('');
-  const [matchesLabel, setMatchesLabel] = useState('');
-  const [zoom, setZoom] = useState<Zoom>('auto');
-  const [size, setSize] = useState({ width: 1000, height: 360 });
-  const [fullscreen, setFullscreen] = useState(false);
-  const container = useRef<HTMLDivElement>(null);
-  const viewport = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
-  const [jump, setJump] = useState(0);
-  const lastMatch = useRef<{ query: string; index: number } | null>(null);
-  const arrow = useId();
-  const view = views[section]!;
-  const positions = new Map<NodeId, Point>();
-  view.rows.forEach((row, y) => row.forEach((id, x) => {
-    if (id) positions.set(id, { x: PAD + x * (W + GAP_X), y: PAD + y * (H + GAP_Y) });
-  }));
-  const cols = Math.max(...view.rows.map((row) => row.length));
-  const width = PAD * 2 + cols * (W + GAP_X) - GAP_X;
-  const height = PAD * 2 + view.rows.length * (H + GAP_Y) - GAP_Y;
-  const fit = Math.min(size.width / width, size.height / height, 1.35);
-  const scale = typeof zoom === 'number' ? zoom : zoom === 'fit' ? fit : Math.max(.85, Math.min(1.12, fit));
-  const info: NodeSpec = nodes[selected];
-  const selectedButton = useRef<HTMLButtonElement>(null);
-  const connected = view.edges.flatMap(([from, to]) => from === selected ? [to] : to === selected ? [from] : []);
+  const [feedback, setFeedback] = useState('');
+  const searchIndex = useRef(-1);
+  const pointers = useRef(new Map<number, Point>());
+  const marker = useId();
+  const fit = Math.min(size.w / bounds.width, size.h / bounds.height) * .96;
+  const w = size.w / cam.k, h = size.h / cam.k;
+  const cx = clamp(cam.x, Math.min(bounds.width, w) / 2, bounds.width - Math.min(bounds.width, w) / 2);
+  const cy = clamp(cam.y, Math.min(bounds.height, h) / 2, bounds.height - Math.min(bounds.height, h) / 2);
+  const camera = useRef(cam);
+  useLayoutEffect(() => { camera.current = { x: cx, y: cy, k: cam.k }; }, [cx, cy, cam.k]);
 
   useLayoutEffect(() => {
-    const area = viewport.current;
-    if (!area) return;
-    const measure = () => {
-      if (area.clientWidth && area.clientHeight) setSize({ width: area.clientWidth, height: area.clientHeight });
+    const svg = paper.current!;
+    let initialized = false;
+    const resize = () => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      setSize({ w: rect.width, h: rect.height });
+      if (!initialized) {
+        initialized = true;
+        setCam({ x: bounds.width / 2, y: bounds.height / 2, k: .96 * Math.min(rect.width / bounds.width, rect.height / bounds.height) });
+      }
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(area);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(svg);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    const sync = () => setFullscreen(document.fullscreenElement === container.current);
-    document.addEventListener('fullscreenchange', sync);
-    return () => document.removeEventListener('fullscreenchange', sync);
+    const svg = paper.current!;
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const v = camera.current;
+      const box = svg.getBoundingClientRect();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? box.height : 1;
+      if (e.ctrlKey || e.metaKey) {
+        setCam(zoomAt(v, Math.exp(-clamp(e.deltaY * unit, -300, 300) / 300),
+          { x: e.clientX - box.left - box.width / 2, y: e.clientY - box.top - box.height / 2 }));
+      } else {
+        setCam({ ...v, x: v.x + (e.shiftKey ? e.deltaY : e.deltaX) * unit / v.k, y: v.y + (e.shiftKey ? 0 : e.deltaY) * unit / v.k });
+      }
+    };
+    svg.addEventListener('wheel', wheel, { passive: false });
+    return () => svg.removeEventListener('wheel', wheel);
   }, []);
 
-  // Search and relationship links can select a card outside the visible part of a zoomed board.
-  useLayoutEffect(() => {
-    if (!jump || !viewport.current || !selectedButton.current) return;
-    const area = viewport.current;
-    const card = selectedButton.current.getBoundingClientRect();
-    const frame = area.getBoundingClientRect();
-    area.scrollLeft += card.left - frame.left + (card.width - area.clientWidth) / 2;
-    area.scrollTop += card.top - frame.top + (card.height - area.clientHeight) / 2;
-  }, [jump]);
-
-  function switchView(index: number) {
-    setSection(index);
-    setSelected(views[index]!.rows.flat().find((id): id is NodeId => id !== null)!);
-    setZoom('auto');
-    setMatchesLabel('');
-    lastMatch.current = null;
-    if (viewport.current) {
-      viewport.current.scrollLeft = 0;
-      viewport.current.scrollTop = 0;
-    }
-  }
-
-  function selectCard(id: NodeId) {
+  function go(id: NodeId) {
+    const p = positions.get(id)!;
     setSelected(id);
-    setJump((n) => n + 1);
+    setCam({ x: p.x + cardWidth / 2, y: p.y + cardHeight / 2, k: Math.max(.85, cam.k) });
   }
-
-  function findNode() {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return;
-    const matches = (Object.keys(nodes) as NodeId[]).filter((id) => {
-      const node = nodes[id];
-      return [node.title, node.caption, node.detail, node.source].some((s) => s.toLowerCase().includes(needle));
-    });
-    if (!matches.length) { setMatchesLabel('没有匹配节点'); return; }
-    const previous = lastMatch.current;
-    const index = previous?.query === needle ? (previous.index + 1) % matches.length : 0;
-    const id = matches[index]!;
-    if (!positions.has(id)) setSection(views.findIndex((v) => v.rows.some((row) => row.includes(id))));
-    lastMatch.current = { query: needle, index };
-    setMatchesLabel(`${index + 1} / ${matches.length}`);
-    selectCard(id);
+  function search() {
+    const term = query.trim().toLowerCase();
+    if (!term) return;
+    const matches = ids.filter(id => [nodes[id].title, nodes[id].caption, nodes[id].detail, nodes[id].source].some(s => s.toLowerCase().includes(term)));
+    if (!matches.length) { setFeedback('没有匹配节点'); return; }
+    searchIndex.current = (searchIndex.current + 1) % matches.length;
+    go(matches[searchIndex.current]!);
+    setFeedback(`${searchIndex.current + 1} / ${matches.length}`);
   }
+  function fitAll() { setCam({ x: bounds.width / 2, y: bounds.height / 2, k: fit }); }
+  function zoom(factor: number) { setCam(zoomAt(camera.current, factor, { x: 0, y: 0 })); }
 
-  function changeZoom(amount: number) {
-    setZoom(Math.max(.35, Math.min(2, Math.round((scale + amount) * 100) / 100)));
-    setJump((n) => n + 1);
-  }
-
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement === container.current) await document.exitFullscreen();
-      else await container.current?.requestFullscreen();
-    } catch { setMatchesLabel('当前环境无法进入全屏'); }
-  }
-
-  return <div className="arch-page">
-    <WorkspaceChrome crumbs={[{ label: 'Agents', to: '/agents' }, { label: '架构图' }]} />
-    <PageHeading title="Agent 运行架构" />
-    <div ref={container} className="arch-board">
-      <div className="arch-toolbar">
-        <div className="arch-sections" role="group" aria-label="架构视图">
-          {views.map((v, i) => <button key={v.title} type="button" aria-pressed={i === section} onClick={() => switchView(i)}>{v.title}</button>)}
-        </div>
-        <form role="search" className="arch-search" onSubmit={(event) => { event.preventDefault(); findNode(); }}>
-          <input type="search" aria-label="搜索架构节点" placeholder="搜索节点或源码…" value={query} onChange={(event) => { setQuery(event.target.value); setMatchesLabel(''); lastMatch.current = null; }} />
-          <button type="submit" aria-label="查找下一个匹配节点"><Search size={16} /></button>
-        </form>
-        {matchesLabel && <output className="arch-feedback" aria-live="polite">{matchesLabel}</output>}
-      </div>
-      <div className="arch-canvas-heading"><div><h2>{view.title}</h2><p>{view.description}</p></div>
-        <div className="arch-controls" role="group" aria-label="画布控制">
-          <button type="button" aria-label="缩小" title="缩小" disabled={scale <= .35} onClick={() => changeZoom(-.15)}><Minus /></button>
-          <output aria-label="缩放比例">{Math.round(scale * 100)}%</output>
-          <button type="button" aria-label="放大" title="放大" disabled={scale >= 2} onClick={() => changeZoom(.15)}><Plus /></button>
-          <button type="button" aria-label="适配画布" title="适配画布" onClick={() => setZoom('fit')}><Focus /></button>
-          {document.fullscreenEnabled && <button type="button" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize /> : <Maximize />}</button>}
-        </div>
-      </div>
-      <div ref={viewport} className="arch-viewport" aria-label={view.title + '关系图'} role="region"
-        onPointerDown={(event) => {
-          if (event.pointerType !== 'mouse' || event.button !== 0 || (event.target as Element).closest('button')) return;
-          const el = event.currentTarget;
-          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop };
-          el.setPointerCapture(event.pointerId);
+  return <main ref={board} className="atlas">
+    <header className="atlas-head"><Link to="/agents" aria-label="返回 Agents"><ArrowLeft size={18} /></Link>
+      <h1>WorkLite Agent Server 架构图</h1><span>{ids.length} 个节点</span></header>
+    <nav className="atlas-bar" aria-label="画布控制">
+      <label>定位 <select value={selected} onChange={e => go(e.target.value as NodeId)}>{ids.map(id => <option key={id} value={id}>{nodes[id].title}</option>)}</select></label>
+      <button onClick={fitAll}><Focus />全图</button>
+      <button aria-label="缩小" onClick={() => zoom(1 / 1.25)}><Minus /></button><output aria-label="缩放比例">{Math.round(cam.k * 100)}%</output>
+      <button aria-label="放大" onClick={() => zoom(1.25)}><Plus /></button>
+      {document.fullscreenEnabled && <button aria-label="切换全屏" onClick={() => {
+        const action = document.fullscreenElement ? document.exitFullscreen() : board.current?.requestFullscreen();
+        action?.catch(() => setFeedback('无法切换全屏'));
+      }}><Maximize /></button>}
+      <form role="search" onSubmit={e => { e.preventDefault(); search(); }}>
+        <input aria-label="搜索全图" type="search" placeholder="搜索节点、命令或源码…" value={query} onChange={e => { setQuery(e.target.value); searchIndex.current = -1; setFeedback(''); }} />
+        <button aria-label="下一个匹配"><Search /></button><output aria-live="polite">{feedback}</output>
+      </form>
+    </nav>
+    <div className="atlas-field" data-overview={cam.k < .48}>
+      <svg ref={paper} className="atlas-paper" aria-label="完整 Agent 架构画布" viewBox={`${cx - w / 2} ${cy - h / 2} ${w} ${h}`}
+        onPointerDown={e => {
+          if (e.button !== 0 || (e.target as Element).closest('a,button')) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         }}
-        onPointerMove={(event) => {
-          const start = drag.current;
-          if (start?.id !== event.pointerId) return;
-          event.currentTarget.scrollLeft = start.left + start.x - event.clientX;
-          event.currentTarget.scrollTop = start.top + start.y - event.clientY;
+        onPointerMove={e => {
+          const old = pointers.current.get(e.pointerId);
+          if (!old) return;
+          const next = { x: e.clientX, y: e.clientY }, v = camera.current;
+          const other = [...pointers.current].find(([id]) => id !== e.pointerId)?.[1];
+          pointers.current.set(e.pointerId, next);
+          if (other) {
+            const before = Math.hypot(old.x - other.x, old.y - other.y), after = Math.hypot(next.x - other.x, next.y - other.y);
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (before && after) setCam(zoomAt(v, after / before, { x: other.x - rect.left - rect.width / 2, y: other.y - rect.top - rect.height / 2 }));
+          } else setCam({ ...v, x: v.x + (old.x - next.x) / v.k, y: v.y + (old.y - next.y) / v.k });
         }}
-        onLostPointerCapture={() => { drag.current = null; }}>
-        <div className="arch-stage" style={{ width: width * scale, height: height * scale }}>
-          <div className="arch-world" style={{ width, height, transform: `scale(${scale})` }}>
-            <svg width={width} height={height} className="arch-wires" aria-hidden="true">
-              <defs><marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke" /></marker></defs>
-              {view.edges.map(([from, to]) => {
-                const a = positions.get(from)!, b = positions.get(to)!;
-                const dx = Math.sign(b.x - a.x), dy = Math.sign(b.y - a.y);
-                return <line key={from + to} x1={a.x + W / 2 + dx * W / 2} y1={a.y + H / 2 + dy * H / 2}
-                  x2={b.x + W / 2 - dx * (W / 2 + 3)} y2={b.y + H / 2 - dy * (H / 2 + 3)}
-                  data-active={from === selected || to === selected} markerEnd={`url(#${arrow})`} />;
-              })}
-            </svg>
-            {[...positions].map(([id, point]) => {
-              const node = nodes[id], kind = kinds[node.kind], Icon = kind.icon;
-              return <button key={id} type="button" className="arch-node" data-kind={node.kind}
-                aria-pressed={id === selected} ref={id === selected ? selectedButton : undefined}
-                onClick={() => setSelected(id)} style={{ left: point.x, top: point.y, width: W, height: H }}>
-                <span className="arch-node-title"><Icon aria-hidden="true" size={17} />{node.title}</span>
-                <span className="arch-caption">{node.caption}</span>
-              </button>;
-            })}
-          </div>
-        </div>
+        onLostPointerCapture={e => pointers.current.delete(e.pointerId)}>
+        <defs><marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="context-stroke" /></marker></defs>
+        {branches.map(([from, to, label]) => {
+          const a = positions.get(from)!, b = positions.get(to)!;
+          const x = a.x + cardWidth, start = a.y + cardHeight / 2, end = b.y + cardHeight / 2;
+          const mid = (x + b.x) / 2;
+          return <g key={to}><path d={`M${x} ${start} C${mid} ${start} ${mid} ${end} ${b.x - 5} ${end}`} stroke={colors[nodes[to].kind]} strokeWidth="2.3" fill="none" markerEnd={`url(#${marker})`} />
+            <text x={b.x - 8} y={end - 9} textAnchor="end" className="atlas-edge-label">{label}</text></g>;
+        })}
+        {ids.map(id => {
+          const n: NodeSpec = nodes[id], pos = positions.get(id)!, back = returns[id];
+          return <foreignObject key={id} x={pos.x} y={pos.y} width={cardWidth} height={cardHeight}>
+            <article className={'atlas-card atlas-' + n.kind} data-selected={selected === id} data-node={id}>
+              <h2><button title={'定位到' + n.title} onClick={() => go(id)}>{n.title}</button></h2><code>{n.caption}</code><p>{n.detail}</p>
+              <footer><small title={n.source}>{n.source.split('/').pop()}</small>
+                {back && <button title={back.label} onClick={() => go(back.to)}>{back.label} ↗</button>}
+                {n.page && <Link to={n.page} aria-label={'打开' + n.title}><ArrowUpRight size={15} /></Link>}
+              </footer>
+            </article></foreignObject>;
+        })}
+      </svg>
+      <div className="atlas-mini"><span>全图导航</span>
+        <svg ref={mini} viewBox={`0 0 ${bounds.width} ${bounds.height}`} aria-label="点击缩略图定位" onPointerDown={e => {
+          const matrix = mini.current?.getScreenCTM();
+          if (!matrix) return;
+          const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+          setCam({ ...camera.current, x: p.x, y: p.y });
+        }}>
+          {branches.map(([a,b]) => { const p=positions.get(a)!, q=positions.get(b)!; return <line key={b} x1={p.x+cardWidth} y1={p.y+cardHeight/2} x2={q.x} y2={q.y+cardHeight/2} stroke="#8ca299" strokeWidth="10"/>; })}
+          {ids.map(id => <rect key={id} {...positions.get(id)!} width={cardWidth} height={cardHeight} rx="12" fill={colors[nodes[id].kind]} />)}
+          <rect x={cx-w/2} y={cy-h/2} width={w} height={h} fill="#c9802b23" stroke="#ba620d" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+        </svg>
       </div>
-      <section aria-label="节点详情" className="arch-detail">
-        <div className="arch-detail-head"><span className="arch-kind" data-kind={info.kind}>{kinds[info.kind].label}</span><h3>{info.title}</h3>
-          {info.page && <Link to={info.page}>打开页面 <ArrowUpRight size={14} /></Link>}</div>
-        <p>{info.detail}</p>
-        <div className="arch-source"><FileCode2 size={15} aria-label="源码" /><code>{info.source}</code></div>
-        <div className="arch-relations">{connected.map((id) => <button key={id} type="button" onClick={() => selectCard(id)}>
-          {view.edges.some(([from, to]) => from === selected && to === id) ? '流向' : '来自'} · {nodes[id].title}</button>)}</div>
-      </section>
     </div>
-  </div>;
+  </main>;
 }

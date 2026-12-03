@@ -10,6 +10,7 @@ import {
   Server,
   Settings,
   Bot,
+  Network,
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,6 +29,7 @@ const navigationGroups = [
     items: [
       { id: 'chat', labelKey: 'nav.chat', to: '/chat', icon: MessageSquareText },
       { id: 'agents', labelKey: 'nav.agents', to: '/agents', icon: Bot },
+      { id: 'architecture', labelKey: 'nav.architecture', to: '/architecture', icon: Network },
     ],
   },
   {

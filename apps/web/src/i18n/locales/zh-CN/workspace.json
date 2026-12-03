@@ -17,7 +17,8 @@
     "title": "导航",
     "chat": "Chat",
     "live": "有正在进行的对话",
-    "agents": "Agents"
+    "agents": "Agents",
+    "architecture": "Agent 架构图"
   },
   "command": {
     "title": "命令菜单",

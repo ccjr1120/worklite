@@ -24,7 +24,7 @@ function AgentsPage() {
   return <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-6">
     <WorkspaceChrome crumbs={[{ label: t('title') }]} actions={<>
       <Button asChild variant="secondary" size="compact">
-        <Link to="/agents/architecture"><Network className="size-4" />架构图</Link>
+        <Link to="/architecture"><Network className="size-4" />架构图</Link>
       </Button>
       <Button asChild size="compact">
         <Link to="/agents/$agentId" params={{ agentId: 'new' }}><Plus className="size-4" />{t('create')}</Link>

@@ -1,4 +1,4 @@
-import { createRootRoute } from '@tanstack/react-router';
+import { createRootRoute, Outlet, useRouterState } from '@tanstack/react-router';
 import { LocaleProvider } from '@/components/locale-provider';
 import { RouteError, RoutePending } from '@/components/route-boundaries';
 import { ThemeProvider } from '@/components/theme-provider';
@@ -13,12 +13,13 @@ export const Route = createRootRoute({
 });
 
 function RootLayout() {
+  const standalone = useRouterState({ select: (state) => state.matches.some((match) => match.routeId === '/architecture') });
   return (
     <LocaleProvider>
       <ThemeProvider>
         <TooltipProvider>
           <div className="min-h-screen bg-background text-foreground">
-            <WorkspaceShell />
+            {standalone ? <Outlet /> : <WorkspaceShell />}
           </div>
           <Toaster />
         </TooltipProvider>
