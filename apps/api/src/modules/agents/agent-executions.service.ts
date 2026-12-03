@@ -12,7 +12,7 @@ import { chatMemoryPrompt } from './chat-memories.service';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { CHAT_MEMORY_TOOLS, LOAD_CHAT_TOOLS, visibleChatTools, chatDispatchTool, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
+import { CHAT_MEMORY_TOOLS, LOAD_CHAT_TOOLS, visibleChatTools, chatAgentSettingsTool, chatDispatchTool, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
 import { EXEC_COMMAND_TOOL, runChatExec } from './chat-exec';
 import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, chatMemories, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
@@ -67,10 +67,10 @@ import { HostNotificationsService } from '../notifications/host-notifications.se
 import { isLocalChatRequest } from '../model-providers/local-gateway-request';
 
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-// Only operations needed to send attachments and route or control a task belong to Chat.
+// Protected platform operations that Chat can perform directly.
 const CHAT_PLATFORM_OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   'worklite-artifacts': ['upload_local_files', 'upload_local_images'],
-  'worklite-agents': ['cancel_agent_execution'],
+  'worklite-agents': ['cancel_agent_execution', 'query_agents', 'get_agent_model', 'update_agent'],
   'worklite-projects': ['search_local_projects'],
   'worklite-memory': [...CHAT_MEMORY_TOOLS],
 };
@@ -95,7 +95,7 @@ type WorkflowAgentActivityReporter = (detail: Extract<WorkflowNodeActivityDetail
 const MAX_TOOL_CALLS_PER_STEP = 16;
 const MAX_CHAT_TOOL_ROUNDS = 8;
 // Sent for this one request only, never stored: the turn's history keeps its real messages.
-const TOOL_BUDGET_EXHAUSTED_MESSAGE = 'The tool budget for this turn is exhausted, so no tools are available now. Reply to the user with what you found so far, say plainly what is still unverified, and explain the likely blocking cause supported by the evidence. Distinguish facts from hypotheses; do not keep repeating searches, retry automatically or claim success.';
+const TOOL_BUDGET_EXHAUSTED_MESSAGE = 'The tool budget for this turn is exhausted, so no tools are available now. Briefly state what was completed and the exact remaining step or observed error. Use existing results.';
 const DEFERRED_TOOL_CALL_OUTPUT = 'This tool call was not executed: the model response contained more tool calls than one step allows. Reissue this call in a later step.';
 export type ToolCallAdmission = {
   index: number;
@@ -972,7 +972,8 @@ export class AgentExecutionsService implements OnModuleInit {
       const scripts = executableSkillScripts(skill, protectedSkill ? platformToolManifest(skill.files) : {});
       if (agent.id !== CHAT_AGENT_ID) return scripts;
       const allowed = protectedSkill && CHAT_PLATFORM_OPERATIONS[skill.name];
-      return allowed ? scripts.filter(({ tool }) => tool && allowed.includes(tool.name)) : [];
+      return allowed ? scripts.flatMap((script) => script.tool && allowed.includes(script.tool.name)
+        ? [{ ...script, tool: chatAgentSettingsTool(script.tool) }] : []) : [];
     });
     const mcpRuntimes = agent.id === CHAT_AGENT_ID ? [] : await this.executionMcpRuntimes(request, workspaceSlug, execution);
     const mcpTools = await this.mcpRuntime.discover(mcpRuntimes);
@@ -1174,7 +1175,7 @@ export class AgentExecutionsService implements OnModuleInit {
           const callId = `acall_${randomUUID()}`;
           const workingDirectory = process.cwd();
           const skill = requestedCall.toolName === 'skill_script' ? assignedSkills.find((item) => item.id === requestedCall.skillId && (agent.id !== CHAT_AGENT_ID || isProtectedPlatformSkillId(workspace.id, item.id))) : undefined;
-          const script = skill?.files.find((file) => file.path === requestedCall.scriptPath && file.path.startsWith('scripts/') && file.content.startsWith('#!') && skillScripts.some((available) => available.skillId === skill.id && available.path === file.path));
+          const script = skill && skillScripts.find((entry) => entry.skillId === skill.id && entry.path === requestedCall.scriptPath);
           const mcpTool = mcpTools.find((tool) => tool.name === requestedCall.toolName);
           // A rejected call is recorded as a failed tool call with a credential-safe reason. The
           // model receives that reason as its tool result and can correct the request next step,
@@ -1215,7 +1216,7 @@ export class AgentExecutionsService implements OnModuleInit {
             rejection = JSON.stringify(failure);
           }
           if (!rejection && skill && script && isProtectedPlatformSkillId(workspace.id, skill.id)) {
-            const definition = platformToolManifest(skill.files)[script.path];
+            const definition = script.tool;
             let input: unknown = requestedCall.input;
             if (!requestedCall.modelToolName) {
               try { input = JSON.parse(requestedCall.arguments?.[0] ?? '{}'); } catch { input = undefined; }
@@ -1524,6 +1525,9 @@ export class AgentExecutionsService implements OnModuleInit {
           if (!turn.capabilitySnapshot.skills.some((skill) => skill.id === call.skillId)) throw new ConflictException('This Skill is not in the conversation turn snapshot.');
         } else await this.requireSkillAssignment(workspaceId, agentId, call.skillId);
         const isProtectedPlatformCall = agentId === CHAT_AGENT_ID && isProtectedPlatformSkillId(workspaceId, call.skillId);
+        if (isProtectedPlatformCall && call.scriptPath === 'scripts/update-agent.mjs' && turn.queuedMessages.some((entry) => entry.mode === 'steering' && !entry.taskNotice)) {
+          throw new ConflictException('A new user instruction arrived before this Agent update started. Apply it before choosing the next change.');
+        }
         const started = await this.skillScripts.start(call.packageFiles, call.scriptPath ?? '', call.arguments, isProtectedPlatformCall ? { chatContext: { executionId, submissionId: call.id, userMessageId: turn.displayMessages.filter((message) => message.role === 'user').at(-1)?.id ?? '' } } : undefined);
         commandExecutionId = started.id;
         phase = 'execution';

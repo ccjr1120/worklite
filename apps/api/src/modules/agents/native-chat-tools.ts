@@ -7,6 +7,7 @@ import { parseSkillFrontmatter } from '../skills/local-skill-source';
 const chatToolGroups = {
   tasks: ['run_bg_task', 'read_background_progress', 'list_agent_executions', 'read_agent_execution', 'answer_background_question', 'set_background_reporting', 'cancel_agent_execution', 'search_local_projects', 'ask_question'],
   schedules: ['run_bg_task', 'prepare_bg_task_directory', 'manage_agent_schedule', 'ask_question'],
+  agent_settings: ['query_agents', 'get_agent_model', 'update_agent'],
   local: ['read_skill', 'exec_command', 'upload_local_images', 'upload_local_files', 'search_local_projects'],
   evidence: ['list_agent_executions', 'read_agent_execution', 'investigate_chat', 'read_history_archive'],
 } as const;
@@ -15,7 +16,7 @@ export const CHAT_MEMORY_TOOLS = ['search_memories', 'list_memories', 'save_memo
 
 export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'load_chat_tools',
-  description: 'Enable tools for this turn: tasks (delegate, continue, progress), schedules (recurring work), local (commands, projects, attachments), evidence (Agent run records and failures, usage, archived output).',
+  description: 'Enable tools for this turn: agent_settings (read or change an Agent or sub-Agent model and runtime, resolve a saved provider/model), tasks (delegate, continue, progress), schedules (recurring work), local (commands, projects, attachments), evidence (Agent run records and failures, usage, archived output).',
   inputSchema: { type: 'object', additionalProperties: false, required: ['group'], properties: { group: { type: 'string', enum: Object.keys(chatToolGroups) } } },
 };
 
@@ -36,6 +37,16 @@ export function visibleChatTools(messages: readonly StoredAgentModelMessage[], t
     }
   }
   return visible;
+}
+
+export function chatAgentSettingsTool(tool: GatewayToolDefinition): GatewayToolDefinition {
+  if (tool.name !== 'update_agent') return tool;
+  const fields = ['agentId', 'parentAgentId', 'providerId', 'model', 'runtime'];
+  const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties ?? {}).filter(([name]) => fields.includes(name)));
+  properties.providerId = { type: ['string', 'null'], description: 'Saved providerId returned by get_agent_model. Use null to clear the selection.' };
+  properties.runtime = { type: 'object', description: 'Read the target runtime and preserve its applicable settings when switching kind (codex = Codex App Server, claude = Claude Code).' };
+  return { ...tool, description: 'Save only settings requested for this target. Resolve each named Agent and its own changes independently. For a private child include parentAgentId. For a saved model use the providerId and model from get_agent_model. Omitted fields are preserved. Report the saved values or a concrete blocker. Keep routine lookups in the tool record.',
+    inputSchema: { ...tool.inputSchema, properties } };
 }
 
 export function chatDispatchTool(tool: GatewayToolDefinition, canForward: boolean): GatewayToolDefinition {

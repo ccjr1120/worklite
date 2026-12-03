@@ -936,6 +936,7 @@ describe('native Chat tools', () => {
   });
 
   it.each([
+    { name: 'update_agent', input: { agentId: 'coder', systemPrompt: 'unrelated setting' } },
     { name: 'run_bg_task', input: { agentId: 'agent', task: 'Task' } },
     { name: 'run_bg_task', input: { agentId: 'agent', task: 'Task', mode: 'invalid' } },
     { name: 'cancel_agent_execution', input: { agentId: 'agent', executionId: 'execution', runId: 'child' } },
@@ -950,6 +951,54 @@ describe('native Chat tools', () => {
     expect(call).toMatchObject({ status: 'failed', commandExecutionId: null, resultAppended: true });
     const failure = JSON.parse(call.output);
     expect(failure).toMatchObject({ code: 'PLATFORM_INPUT_INVALID', effect: 'not_started' });
+  });
+
+  it('reuses a resolved model after steering and only starts the update for the requested Agent', async () => {
+    const { db, service } = await setup(0);
+    captureModules(db);
+    const coderId = 'agt-coder';
+    const childId = 'agt-implementer';
+    const target = 'pp-sub-cc/deepseek-v4.1-flash';
+    const selection = { providerId: 'registered-provider', model: 'deepseek-v4.1-flash' };
+    const correction = '只要替换 coder 主 agent 的模型就行了';
+    db.update(agentExecutions).set(executionUpdates('aex_budget', {
+      modelMessages: [{ role: 'user', content: 'coder 主 Agent 换 ' + target + '，implementer 换 Codex' }],
+    })).run();
+    const commands = new Map([
+      ['scripts/get-agent-model.mjs', { found: true, ...selection }],
+      ['scripts/update-agent.mjs', { saved: true, agentId: coderId, savedFields: ['providerId', 'model'], ...selection }],
+    ]);
+    for (const command of commands.keys()) {
+      db.insert(commandExecutions).values({ id: command, command, cwd: '/tmp', status: 'succeeded', exitCode: 0 }).run();
+    }
+    const start = vi.fn(async (_files, path: string) => ({ id: path }));
+    const wait = async (id: string) => {
+      const stdout = JSON.stringify({ worklite: { type: 'snapshot' }, data: commands.get(id) });
+      return { execution: { id, status: 'succeeded', exitCode: 0 }, stdout, output: stdout };
+    };
+    const directory = [{ id: coderId, name: 'coder', subAgents: [{ id: childId, name: 'implementer' }] }];
+    Object.assign(service, { collaboration: { list: () => directory }, skillScripts: { start, wait } });
+    gateway.generateAgentStep
+      .mockResolvedValueOnce(step('settings', 'load_chat_tools', { group: 'agent_settings' }))
+      .mockResolvedValueOnce(step('find', 'inspect_agents', {}))
+      .mockResolvedValueOnce(step('lookup', 'get_agent_model', { publicModel: target }))
+      .mockImplementationOnce(async () => {
+        await service.queueMessage({} as never, 'personal', CHAT_AGENT_ID, 'aex_budget', { mode: 'steering', message: correction });
+        return step('stale', 'update_agent', { agentId: childId, parentAgentId: coderId, runtime: { kind: 'codex', projectDirectory: '' } });
+      })
+      .mockResolvedValueOnce(step('save', 'update_agent', { agentId: coderId, ...selection }))
+      .mockResolvedValue(done);
+    await advance(service);
+    await vi.waitFor(() => expect(db.select(agentExecutionColumns).from(agentExecutions).get()!.status).toBe('completed'));
+    expect(names(gateway.generateAgentStep.mock.calls[0][0])).not.toContain('update_agent');
+    expect(names(gateway.generateAgentStep.mock.calls[1][0])).toEqual(expect.arrayContaining(['query_agents', 'get_agent_model', 'update_agent']));
+    const next = gateway.generateAgentStep.mock.calls[4][0];
+    expect(JSON.stringify(next.messages)).toContain(coderId);
+    expect(JSON.stringify(next.messages)).toContain(correction);
+    expect(JSON.stringify(next.messages)).toContain(selection.providerId);
+    expect(start.mock.calls.map(([, path]) => path)).toEqual([...commands.keys()]);
+    expect(start).toHaveBeenLastCalledWith(expect.any(Array), 'scripts/update-agent.mjs', [JSON.stringify({ agentId: coderId, ...selection })], expect.anything());
+    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[5][0].messages)).toContain('savedFields');
   });
 
   it('executes an inspection through the original builtin path on the first step', async () => {

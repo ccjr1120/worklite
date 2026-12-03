@@ -90,6 +90,19 @@ describe('split platform read Skills', () => {
     expect(JSON.parse(receipt.stdout).data).toEqual({ agentId: 'a', saved: true, savedFields: Object.keys(patch), model: 'saved-model', providerId: null });
   });
 
+  it('resolves a public model to the exact pair accepted by the Agent update API', () => {
+    const catalog = [{ id: 'p', name: 'pp-sub-cc', models: ['deepseek-v4.1-flash', 'vendor/model'], maskedApiKey: 'omit-me' }];
+    for (const model of catalog[0]!.models) {
+      const result = run('get_agent_model', { publicModel: 'pp-sub-cc/' + model }, catalog);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stderr).url).toBe('http://unused.invalid/api/gateway/providers');
+      expect(JSON.parse(result.stdout).data).toEqual({ found: true, providerId: 'p', model });
+    }
+    for (const publicModel of ['missing/vendor/model', 'pp-sub-cc/missing']) {
+      expect(JSON.parse(run('get_agent_model', { publicModel }, catalog).stdout).data).toEqual({ found: false, publicModel });
+    }
+  });
+
   it('retains other platform reads', () => {
     const result = run('query_platform', { path: '/artifacts', query: { limit: 2 } }, [{ id: 'artifact' }]);
     expect(result.status, result.stderr || result.stdout).toBe(0);

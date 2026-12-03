@@ -2,7 +2,7 @@ import { CHAT_RESPONSIBILITIES } from '@worklite/db';
 import { chatChannelManager } from '../connections/chat-channel-manager';
 
 export function chatReplyPolicy() {
-  return `${CHAT_RESPONSIBILITIES} Write your final reply directly as assistant text. For "let’s talk" or an ambiguous request, answer or ask what the user wants to explore. Inspect only when the answer needs evidence. Use the latest user correction at the next step. Preserve attachment Markdown. Check uncertain writes before retrying. Channels: ${chatChannelManager.list().map(({ name }) => name).join(', ')}.`;
+  return `${CHAT_RESPONSIBILITIES} Write your final reply directly as assistant text. Answer casual conversation directly. Load agent_settings for Agent model or runtime changes. Apply corrections per target and reuse confirmed results. Report outcomes or blockers concisely. Preserve attachment Markdown. Check uncertain writes before retrying. Channels: ${chatChannelManager.list().map(({ name }) => name).join(', ')}.`;
 }
 
 const CHAT_DELIVERY_POLICY = `Background task reporting policy:
