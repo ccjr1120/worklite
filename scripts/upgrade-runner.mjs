@@ -666,7 +666,20 @@ async function deploy(profile) {
   process.stdout.write(`Managed WorkLite deployment completed on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
 }
 
+// Over SSH this process lives in the Background launchd session and everything it spawns
+// loses screen-capture access. When WorkLite.app is installed, hand start/restart to it.
+function delegateToDesktopApp(restart) {
+  if (process.platform !== 'darwin' || !process.env.HOME) return false;
+  const app = join(process.env.HOME, 'Applications/WorkLite.app');
+  if (!existsSync(app)) return false;
+  if (execFileSync('launchctl', ['managername'], { encoding: 'utf8' }).trim() === 'Aqua') return false;
+  execFileSync(join(dirname(fileURLToPath(import.meta.url)), 'worklite-start.sh'), [restart ? 'restart' : 'start'], { stdio: 'inherit' });
+  process.stdout.write('WorkLite is starting through WorkLite.app in the desktop session.\n');
+  return true;
+}
+
 async function startDeployment(restart = false) {
+  if (delegateToDesktopApp(restart)) return;
   const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const dataDirectory = join(projectRoot, '.data', 'deployment');
   const stateDirectory = join(dataDirectory, 'runtime');

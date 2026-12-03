@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.worklite.desktop</string>
+  <key>CFBundleName</key><string>WorkLite</string>
+  <key>CFBundleDisplayName</key><string>WorkLite</string>
+  <key>CFBundleExecutable</key><string>worklite-launcher</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>LSUIElement</key><true/>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSScreenCaptureUsageDescription</key><string>WorkLite captures the screen when you ask an agent to take a screenshot.</string>
+  <key>NSAppleEventsUsageDescription</key><string>WorkLite automates apps on your behalf when you ask an agent to.</string>
+</dict>
+</plist>
