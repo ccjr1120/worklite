@@ -147,6 +147,10 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).toContain('You are Chat.');
     expect(request.systemPrompt).toContain(CHAT_RULES.tooling.content);
     expect(request.systemPrompt).toMatch(/Delegate publishing, deployment, Provider.*to the responsible top-level Agent with run_bg_task/);
+    expect(request.systemPrompt).toMatch(/coder Agent handles only code work/);
+    expect(request.systemPrompt).toMatch(/Do not send other requests to coder by default/);
+    expect(request.systemPrompt).toMatch(/never stop at saying you lack the capability.*Dispatch coder to extend Chat.*continue the original request/);
+    expect(request.systemPrompt).toMatch(/extension really fails, or needs information or authorization from the user/);
     expect(request.systemPrompt.length).toBeLessThan(1800);
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
   });
