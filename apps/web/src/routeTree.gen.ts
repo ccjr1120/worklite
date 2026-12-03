@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ArchitectureRouteImport } from './routes/architecture'
 import { Route as ArtifactsRouteImport } from './routes/artifacts'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as LogsRouteImport } from './routes/logs'
@@ -32,6 +33,11 @@ import { Route as SkillsSkillIdRouteImport } from './routes/skills/$skillId'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ArchitectureRoute = ArchitectureRouteImport.update({
+  id: '/architecture',
+  path: '/architecture',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ArtifactsRoute = ArtifactsRouteImport.update({
@@ -129,6 +135,7 @@ const SkillsSkillIdRoute = SkillsSkillIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/architecture': typeof ArchitectureRoute
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/chat': typeof ChatRoute
   '/logs': typeof LogsRoute
@@ -149,6 +156,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/architecture': typeof ArchitectureRoute
   '/chat': typeof ChatRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
@@ -170,6 +178,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/architecture': typeof ArchitectureRoute
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/chat': typeof ChatRoute
   '/logs': typeof LogsRoute
@@ -193,6 +202,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/settings'
+    | '/architecture'
     | '/artifacts'
     | '/chat'
     | '/logs'
@@ -213,6 +223,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/architecture'
     | '/chat'
     | '/logs'
     | '/model-providers'
@@ -233,6 +244,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/settings'
+    | '/architecture'
     | '/artifacts'
     | '/chat'
     | '/logs'
@@ -255,6 +267,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
+  ArchitectureRoute: typeof ArchitectureRoute
   ArtifactsRoute: typeof ArtifactsRouteWithChildren
   ChatRoute: typeof ChatRoute
   LogsRoute: typeof LogsRoute
@@ -275,6 +288,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/architecture': {
+      id: '/architecture'
+      path: '/architecture'
+      fullPath: '/architecture'
+      preLoaderRoute: typeof ArchitectureRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/artifacts': {
@@ -441,6 +461,7 @@ const ArtifactsRouteWithChildren = ArtifactsRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
+  ArchitectureRoute: ArchitectureRoute,
   ArtifactsRoute: ArtifactsRouteWithChildren,
   ChatRoute: ChatRoute,
   LogsRoute: LogsRoute,
