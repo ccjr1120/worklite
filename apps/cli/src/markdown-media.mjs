@@ -1,9 +1,19 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { BoxRenderable, ImageRenderable } from '@opentui/core';
 import { marked } from 'marked';
 
 const artifactContent = /^\/artifacts\/[^/]+\/content$/;
 const svgPath = /\.svg$/i;
 const maxSvgBytes = 512 * 1024;
+
+const runFile = promisify(execFile);
+
+export function openWebUrl(url) {
+  if (process.platform === 'darwin') return runFile('open', [url]);
+  if (process.platform === 'win32') return runFile('rundll32.exe', ['url.dll,FileProtocolHandler', url]);
+  return runFile('xdg-open', [url]);
+}
 
 export function markdownLink(href, apiBase) {
   // eslint-disable-next-line no-control-regex
@@ -116,6 +126,7 @@ export class SvgPreviews extends BoxRenderable {
         fit: 'fit', width: '100%', maxWidth: 40, height: 8, flexShrink: 0, visible: false,
         onLoad: () => { image.visible = true; },
       });
+      image.previewUrl = url;
       this.previews.set(url, { image, controller });
       this.add(image);
       void svgThumbnail(url, controller.signal).then((png) => {

@@ -45,6 +45,27 @@ test('Markdown file and image labels carry absolute browser links in the native 
   expect(captureCharFrame()).toContain('https://worklite.example/custom/api/chat/attachments/att_1');
 }, {}, { apiBase: 'https://worklite.example/custom/api' }));
 
+for (const hyperlinks of [true, false]) test(`single click opens a screenshot with native hyperlinks ${hyperlinks}`, async () => {
+  const opened = [];
+  await screen(async ({ ui, renderer, mockMouse, flush, captureCharFrame }) => {
+    setRendererCapabilities(renderer, { hyperlinks });
+    ui.updateMessage({ id: 'screenshot', content: '已截取 ![屏幕截图](/api/artifacts/art_shot/content?download=true)' });
+    ui.finish();
+    await flush();
+    const frame = captureCharFrame().split('\n');
+    const y = frame.findIndex((line) => line.includes('屏幕截图'));
+    expect(y).toBeGreaterThanOrEqual(0);
+    const x = globalThis.Bun.stringWidth(frame[y].split('屏幕截图')[0]);
+    await mockMouse.drag(x, y, x + 4, y);
+    await mockMouse.click(x, y, 2);
+    await mockMouse.click(x, y, 0, { modifiers: { alt: true } });
+    await mockMouse.click(x - 2, y);
+    expect(opened).toEqual([]);
+    await mockMouse.click(x, y);
+    expect(opened).toEqual(['https://worklite.example/custom/api/artifacts/art_shot/content?preview=true']);
+  }, {}, { apiBase: 'https://worklite.example/custom/api', openUrl: (url) => opened.push(url) });
+});
+
 test('literal URLs link only their own cells in notices and replies', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
   setRendererCapabilities(renderer, { hyperlinks: true });
   ui.print('Preview: (https://example.com/preview(a)?a=1&b=2).');
@@ -74,7 +95,7 @@ test('literal URLs link only their own cells in notices and replies', () => scre
 }));
 
 test('SVG artifacts render as images and failed SVG previews retain their browser link', async () => {
-  const requested = [];
+  const requested = [], opened = [];
   const server = globalThis.Bun.serve({
     hostname: '127.0.0.1', port: 0,
     fetch(request) {
@@ -85,7 +106,7 @@ test('SVG artifacts render as images and failed SVG previews retain their browse
     },
   });
   try {
-    await screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+    await screen(async ({ ui, renderer, mockMouse, flush, captureCharFrame }) => {
       setRendererCapabilities(renderer, { hyperlinks: true, image_protocol: 'blocks' });
       ui.updateMessage({ id: 'svg', content: '[diagram.svg](/api/artifacts/art_svg/content?download=true) ![broken](./broken.svg)' }, { streaming: true });
       const { previews } = ui.messages[0];
@@ -104,9 +125,11 @@ test('SVG artifacts render as images and failed SVG previews retain their browse
       const row = frame.findIndex((line) => line.includes('broken'));
       expect(row).toBeGreaterThanOrEqual(0);
       expect(renderer.getLinkAt(frame[row].indexOf('broken'), row)).toBe(new URL('/broken.svg', server.url).href);
+      await mockMouse.click(diagram.x + 1, diagram.y + 1);
+      expect(opened).toEqual([new URL('/api/artifacts/art_svg/content?preview=true', server.url).href]);
       ui.updateMessage({ id: 'svg', content: 'Revised reply' });
       expect(previews.getChildren()).toHaveLength(0);
-    }, {}, { apiBase: new URL('/api', server.url).href });
+    }, {}, { apiBase: new URL('/api', server.url).href, openUrl: (url) => opened.push(url) });
   } finally {
     await server.stop(true);
   }
@@ -1393,23 +1416,27 @@ test('empty coder illustration replaces both empty notices across sidebar sizes'
 const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEUlEQVR4nGP4z8DA8B+MgBgAHfAD/dPQfSYAAAAASUVORK5CYII=', 'base64');
 
 test('Ctrl+V uploads clipboard images once and waits before allowing an image-only send', () => {
-  const bytes = pngBytes, uploads = [];
-  return screen(async ({ ui, mockInput, lines, flush, captureCharFrame }) => {
+  const bytes = pngBytes, uploads = [], opened = [];
+  return screen(async ({ ui, mockInput, mockMouse, lines, flush, captureCharFrame }) => {
     let resolveUpload;
     ui.onPasteImage = (image) => { uploads.push(image); return new Promise((resolve) => { resolveUpload = resolve; }); };
     mockInput.pressKey('v', { ctrl: true });
     await delay(0);
     mockInput.pressKey('v', { ctrl: true }); mockInput.pressEnter();
     expect(uploads).toEqual([{ bytes, mimeType: 'image/png' }]); expect(lines).toEqual([]);
-    resolveUpload({ markdown: '![clipboard.png](/api/chat/attachments/att_test)' }); await ui.pasting;
+    resolveUpload({ url: '/api/chat/attachments/att_test', markdown: '![clipboard.png](/api/chat/attachments/att_test)' }); await ui.pasting;
     expect(ui.editor.plainText).toBe('[Image #1]');
     await flush();
     expect(ui.imagePreviews.visible).toBe(true);
     expect(captureCharFrame().split('\n').slice(ui.imagePreviews.y, ui.composer.y).join('')).toMatch(/[▀▄█]/);
+    const [thumbnail] = ui.draftImages.values();
+    await mockMouse.click(thumbnail.x + 1, thumbnail.y + 1);
+    expect(opened).toEqual(['https://worklite.example/api/chat/attachments/att_test']);
     mockInput.pressEnter();
     expect(lines).toEqual(['\n![clipboard.png](/api/chat/attachments/att_test)\n']);
     expect(ui.editor.plainText).toBe(''); expect(ui.imagePreviews.visible).toBe(false);
-  }, {}, { clipboard: { async read() { return { status: 'read', representation: { mimeType: 'image/png', bytes } }; } } });
+  }, {}, { apiBase: 'https://worklite.example/api', openUrl: (url) => opened.push(url),
+    clipboard: { async read() { return { status: 'read', representation: { mimeType: 'image/png', bytes } }; } } });
 });
 
 test('binary image paste uploads and text clipboard paste preserves multiline editing', () => screen(async ({ ui, renderer, mockInput, lines, flush, captureSpans }) => {

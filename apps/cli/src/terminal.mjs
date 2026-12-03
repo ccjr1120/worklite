@@ -9,7 +9,7 @@ import { queueStatus, visibleQueueEntries } from '../../../scripts/cli/message-q
 import { agentDetails, agentMetrics, agentStateText, agentStatusText, completedAgents, executionAgents } from '../../../scripts/cli/agents.mjs';
 import { chatToolActivity, coderTranscript, groupToolCalls, toolTranscript } from '../../../scripts/cli/coder-transcript.mjs';
 import { droppedImagePaths, imageThumbnail, imageTypes, maxImageBytes, readDroppedImage } from './image-paste.mjs';
-import { linkPlainText, markdownLink, markdownLinks, SvgPreviews } from './markdown-media.mjs';
+import { linkPlainText, markdownLink, markdownLinks, openWebUrl, SvgPreviews } from './markdown-media.mjs';
 
 const palette = {
   border: '#303946', text: '#dce3ed', muted: '#8996a8',
@@ -459,9 +459,10 @@ class ChatPane {
     const insertImage = async (image) => {
       const thumbnail = imageThumbnail(image);
       try {
-        const { markdown } = await this.onPasteImage(image);
+        const { markdown, url } = await this.onPasteImage(image);
         if (!isCurrent()) return;
         const preview = new ImageRenderable(this.renderer, { source: thumbnail, flexShrink: 0 });
+        preview.previewUrl = markdownLink(url, this.apiBase)?.url.href;
         this.imagePreviews.add(preview);
         const attachment = { markdown, number: this.nextImageNumber++ };
         const label = `[Image #${attachment.number}]`;
@@ -552,7 +553,7 @@ class ChatPane {
         });
         if (this.renderer.capabilities?.hyperlinks === false) {
           for (const [href, visible] of visibleUrls) {
-            if (!visible) rewritten.push({ text: `\n${href}\n`, code: false });
+            if (!visible) rewritten.push({ text: '\n', code: false }, { text: href, link: { url: href }, code: false }, { text: '\n', code: false });
           }
         }
         return rewritten;
@@ -816,6 +817,25 @@ export class OpenTuiTerminal extends ChatPane {
   buildWorkspace() {
     const r = this.renderer, c = this.colors;
     this.root = new BoxRenderable(r, { id: 'worklite', width: '100%', height: '100%', flexDirection: 'column', paddingLeft: 0, paddingRight: 0 });
+    let pressedLink;
+    const linkAt = (event) => event.target?.previewUrl ?? r.getLinkAt(event.x, event.y);
+    this.root.onMouseDown = (event) => {
+      pressedLink = null;
+      if (event.button !== 0 || Object.values(event.modifiers).some(Boolean)) return;
+      const url = linkAt(event);
+      if (url) pressedLink = { url, x: event.x, y: event.y };
+    };
+    this.root.onMouseDrag = this.root.onMouseScroll = () => { pressedLink = null; };
+    this.root.onMouseUp = async (event) => {
+      const press = pressedLink;
+      pressedLink = null;
+      if (!press || event.button !== 0 || Object.values(event.modifiers).some(Boolean)
+        || event.x !== press.x || event.y !== press.y || linkAt(event) !== press.url) return;
+      const link = markdownLink(press.url);
+      if (!link) return;
+      try { await (this.settings.openUrl ?? openWebUrl)(link.url.href); }
+      catch (error) { this.activePane.print(`Failed to open link: ${terminalText(error.message)}`); }
+    };
     r.root.add(this.root);
     this.body = new BoxRenderable(r, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%' });
     this.root.add(this.body);
