@@ -30,6 +30,23 @@ describe('Chat task state notice', () => {
     expect(queued()).toEqual([]);
   });
 
+  it.each(['partial', 'blocked', undefined] as const)('returns an incomplete or unassessed deliver-mode report to Chat (%s)', (outcome) => {
+    db.update(auditLogs).set({ metadata: { onCompletion: 'deliver' } }).where(eq(auditLogs.id, 'bind')).run();
+    const createdAt = new Date().toISOString();
+    setTask({ status: 'completed', turnUserMessageId: 'u', displayMessages: [
+      { id: 'u', role: 'user', content: '读取小程序审核状态', createdAt },
+      { id: 'r', role: 'assistant', content: '工具可用，但没有读取到审核状态', createdAt,
+        agentMessage: { format: 'result', payload: { text: '工具可用，但没有读取到审核状态', summary: '工具已就绪', outcome },
+          executionId: 'task', agentName: '小程序', seq: 1, late: false } },
+    ] });
+    expect(notify()).toEqual({ chatStatus: 'completed' });
+    expect(notify()).toBeUndefined();
+    const [notice] = db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!.queuedMessages;
+    expect(notice?.directResult).toBeUndefined();
+    expect(notice?.message).toContain('读取小程序审核状态');
+    expect(notice?.message).toContain('没有读取到审核状态');
+  });
+
   it('does not notify for the started state or repeated running snapshots', () => {
     expect(notify()).toBeUndefined();
     expect(notify()).toBeUndefined();

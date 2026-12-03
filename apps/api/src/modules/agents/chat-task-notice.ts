@@ -46,13 +46,13 @@ function completion(execution: ReturnType<typeof taskRow>) {
   const turn = messages.slice(messages.findIndex((message) => message.id === turnUserMessageId) + 1).reverse();
   const reported = turn.find((message) => message.agentMessage?.executionId === taskId && message.agentMessage.format === 'result');
   if (reported?.agentMessage?.format === 'result') {
-    const { summary, attachments } = reported.agentMessage.payload;
-    const result = clipResult(summary?.trim() || reported.content);
-    return { text: summary?.trim() && !attachments?.length ? summary.trim() : reported.content, summary: result.text, clipped: result.clipped };
+    const { summary, attachments, outcome } = reported.agentMessage.payload;
+    const result = clipResult(outcome === 'fulfilled' ? summary?.trim() || reported.content : reported.content);
+    return { outcome, text: summary?.trim() && !attachments?.length ? summary.trim() : reported.content, summary: result.text, clipped: result.clipped };
   }
   const text = turn.find((message) => message.role === 'assistant' && !message.agentMessage && message.content.trim())?.content ?? '';
   const result = clipResult(text);
-  return { text, summary: result.text, clipped: result.clipped };
+  return { outcome: undefined, text, summary: result.text, clipped: result.clipped };
 }
 
 function taskRow(tx: Pick<Database, 'select'>, workspaceId: string, taskId: string) {
@@ -60,8 +60,9 @@ function taskRow(tx: Pick<Database, 'select'>, workspaceId: string, taskId: stri
 }
 
 /** Status payload for Chat: identifiers, the bounded result or reason, and what to do next. */
-export function chatTaskNoticeText(input: { taskId: string; agentName: string; status: AgentExecutionStatus; summary?: string; summaryClipped?: boolean; question?: { id: string; question: string; options: string[] } }): string {
+export function chatTaskNoticeText(input: { taskId: string; agentName: string; status: AgentExecutionStatus; summary?: string; summaryClipped?: boolean; taskRequest?: string; question?: { id: string; question: string; options: string[] } }): string {
   const lines = ['[平台后台任务状态通知，不是用户消息]', `任务 ID: ${input.taskId}`, `Agent: ${clip(input.agentName, 60)}`, `状态: ${STATUS_TEXT[input.status] ?? input.status}`];
+  if (input.taskRequest) lines.push(`本次委派要求: ${clip(input.taskRequest, 600)}`);
   if (input.question) {
     lines.push(`问题 ID: ${input.question.id}`, `问题: ${clip(input.question.question, TASK_NOTICE_SUMMARY_MAX)}`);
     const options = input.question.options.slice(0, OPTIONS_MAX).map((option, index) => `${index + 1}. ${clip(option, OPTION_MAX)}`);
@@ -71,7 +72,7 @@ export function chatTaskNoticeText(input: { taskId: string; agentName: string; s
     lines.push('对照用户原始要求，继续完成仍需 Chat 执行或汇总的步骤，再交付结果。');
     if (input.summaryClipped) lines.push('结果已截断；只有缺少的部分影响交付时，才用 read_background_progress 读取完整报告。');
   } else if (input.question) lines.push('向用户转述待回答的问题。只有用户给出答案后才能用 answer_background_question 回答。');
-  else if (input.status === 'failed') lines.push('根据实际状态向用户说明结果和阻塞原因。需要详情时用 read_background_progress 查询此任务。');
+  else if (input.status === 'failed') lines.push('用 read_background_progress 检查已执行的步骤和影响。若有可行的恢复办法，继续原任务并验证结果；缺少权限或再次遇到同一阻塞时说明原因。');
   else lines.push('根据实际状态向用户说明结果和阻塞原因。');
   return lines.join('\n');
 }
@@ -153,9 +154,10 @@ export function queueChatTaskNotice(db: Database, workspaceId: string, task: Cha
     }
     const agentName = tx.select({ name: agents.name }).from(agents).where(eq(agents.id, execution.agentId)).get()?.name ?? execution.agentId;
     const result = execution.status === 'completed' ? completion(execution) : undefined;
-    const directResult = binding?.metadata.onCompletion === 'deliver' && result ? { taskId: execution.id, agentName, summary: result.summary } : undefined;
+    const directResult = binding?.metadata.onCompletion === 'deliver' && result?.outcome === 'fulfilled' ? { taskId: execution.id, agentName, summary: result.summary } : undefined;
     const summary = result?.summary ?? (execution.status === 'failed' ? clip(execution.error, TASK_NOTICE_SUMMARY_MAX) : '');
     const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary, summaryClipped: result?.clipped,
+      taskRequest: execution.displayMessages.find((entry) => entry.role === 'user' && entry.id === execution.turnUserMessageId)?.content,
       ...(question ? { question: { id: question.id, question: question.question, options: question.options } } : {}) });
     const id = `queued_task_notice_${createHash('sha256').update(`${execution.id}:${state}:${last?.id ?? ''}`).digest('hex').slice(0, 24)}`;
     if (directResult && chat.status === 'completed' && !queued.length) {

@@ -442,7 +442,7 @@ describe('Agent-selected collaboration', () => {
     db.insert(agents).values({ id: 'elsewhere', workspaceId: 'workspace_personal', name: 'Standalone', kind: 'custom', responsibility: '', systemPrompt: '', model: '' }).run();
     expect(service.list('workspace_personal')).toEqual([
       expect.objectContaining({ id: 'lead', name: 'lead', responsibility: 'Purpose of lead', subAgents: expect.any(Array) }),
-      { id: 'elsewhere', name: 'Standalone', responsibility: '', subAgents: [] },
+      expect.objectContaining({ id: 'elsewhere', name: 'Standalone', responsibility: '', skills: [], capabilities: [], subAgents: [] }),
     ]);
     const lead = service.list('workspace_personal').find((agent) => agent.id === 'lead')!;
     expect(lead.subAgents.length).toBeGreaterThan(0);

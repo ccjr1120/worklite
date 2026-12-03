@@ -18,7 +18,7 @@ vi.mock('@worklite/model-gateway', async (importOriginal) => ({
 
 const WORKSPACE_ID = 'workspace_personal';
 const CHAT_AGENT_ID = 'agt_system_helper_chat';
-const CORE_CHAT_TOOLS = ['ask_question', 'inspect_agents', 'load_chat_tools'];
+const CORE_CHAT_TOOLS = ['ask_question', 'inspect_agents', 'load_chat_tools', 'read_background_progress', 'run_bg_task'];
 const dbs: Database[] = [];
 const tempDirectories: string[] = [];
 
@@ -148,9 +148,8 @@ describe('Chat tool execution', () => {
     expect(request.systemPrompt).toContain(CHAT_RULES.tooling.content);
     expect(request.systemPrompt).toMatch(/Delegate publishing, deployment, Provider.*to the responsible top-level Agent with run_bg_task/);
     expect(request.systemPrompt).toMatch(/coder Agent handles only code work/);
-    expect(request.systemPrompt).toMatch(/Do not send other requests to coder by default/);
-    expect(request.systemPrompt).toMatch(/never stop at saying you lack the capability.*Dispatch coder to extend Chat.*continue the original request/);
-    expect(request.systemPrompt).toMatch(/extension really fails, or needs information or authorization from the user/);
+    expect(request.systemPrompt).toContain('resume and verify the original task');
+    expect(request.systemPrompt).toContain('Respect analysis-only requests');
     expect(request.systemPrompt.length).toBeLessThan(1800);
     expect(request.builtinTools.map((tool) => tool.name)).toEqual(expect.arrayContaining(CORE_CHAT_TOOLS));
   });
@@ -195,7 +194,7 @@ describe('Chat tool execution', () => {
       expect(request.initialUserContent).toContain(input.question);
       expect(request.initialUserContent).not.toContain('conditional tasks');
       expect(request.initialMessages).toBeUndefined();
-      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'workspace_inventory', 'find_conversation', 'read_execution_evidence', 'read_run_usage', 'read_tool_failures', 'search_gateway_logs', 'gateway_stats']);
+      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'recent_agent_runs', 'workspace_inventory', 'find_conversation', 'read_execution_evidence', 'read_run_usage', 'read_tool_failures', 'search_gateway_logs', 'gateway_stats']);
       expect(request.skillScripts).toEqual([]);
       expect(request.mcpTools).toEqual([]);
       const evidence = await request.executeTool({ toolName: 'search_gateway_logs', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z' } });

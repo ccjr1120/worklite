@@ -73,12 +73,17 @@ describe('background Agent dispatch from Chat', () => {
     }));
     await service.continue({} as never, 'personal', CHAT_AGENT_ID, chat.id, { message: clarification });
     await vi.waitFor(() => expect(calls().find((call) => call.toolCallId === 'resume')?.dispatchReceipt).toMatchObject({ executionId, continued: true }));
-    expect(offered(2)).toContain('run_bg_task');
-    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[2]![0].messages)).toContain(executionId);
+    const resumed = gateway.generateAgentStep.mock.calls.findIndex(([request]) =>
+      request.messages.at(-1)?.role === 'user' && request.messages.at(-1)?.content === clarification);
+    expect(resumed).toBeGreaterThan(1);
+    expect(offered(resumed)).toContain('run_bg_task');
+    expect(JSON.stringify(gateway.generateAgentStep.mock.calls[resumed]![0].messages)).toContain(executionId);
     expect(calls().map((call) => call.mcpToolName)).toEqual(['inspect_agents', 'run_bg_task', 'run_bg_task']);
     expect(calls().find((call) => call.toolCallId === 'resume')!.input).toMatchObject({ task: clarification });
     expect(db.select().from(agentExecutions).where(eq(agentExecutions.agentId, 'lead')).all()).toHaveLength(1);
-    expect(gateway.generateAgentStep).toHaveBeenCalledTimes(3);
+    // Both unassessed free-text completions return to Chat for review.
+    await vi.waitFor(() => expect(gateway.generateAgentStep.mock.calls.filter(([request]) =>
+      String(request.messages.at(-1)?.content).includes('[平台后台任务状态通知')).length).toBe(2));
   });
 
   it('starts recurring silent work as separate queryable background tasks and stops future rounds', async () => {
@@ -244,7 +249,7 @@ describe('background Agent dispatch from Chat', () => {
     ]));
     const channel = (service as unknown as { chatMessages: import('./chat-message-channel.service').ChatMessageChannelService }).chatMessages;
     const detail = 'Unabridged evidence. '.repeat(100);
-    await channel.send({ workspaceId: 'workspace_personal', executionId: taskId }, { format: 'result', payload: { text: detail, summary: 'Staging Provider verified.' } });
+    await channel.send({ workspaceId: 'workspace_personal', executionId: taskId }, { format: 'result', payload: { text: detail, outcome: 'fulfilled', summary: 'Staging Provider verified.' } });
     const chat = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, 'chat')).get()!;
     if (busy) db.update(agentExecutions).set({ status: 'running' }).where(eq(agentExecutions.id, 'chat')).run();
     finish('Finished');

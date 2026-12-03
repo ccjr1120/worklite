@@ -95,6 +95,7 @@ describe('structured delivery windows', () => {
       db.update(agentExecutions).set({ status }).where(eq(agentExecutions.id, 'worker')).run();
       return queueChatTaskNotice(db, workspaceId, findChatBackgroundTask(db, workspaceId, 'worker')!);
     };
+    await channel.send({ workspaceId, executionId: 'worker' }, { format: 'result', payload: { outcome: 'fulfilled', text: 'Verified' } });
     notice('completed');
     expect(openWindows()).toHaveLength(3);
     notice('running');
