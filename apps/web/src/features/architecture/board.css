@@ -37,3 +37,12 @@
 .atlas-field[data-overview=true] .atlas-card h2 { font-size: 33px; line-height: 1.18; }
 .atlas-field[data-overview=true] .atlas-card :is(p,footer,code) { display: none; }
 .atlas-field[data-overview=true] .atlas-edge-label { visibility: hidden; }
+
+.atlas-card { border-left-width: 1px; border-radius: 6px; padding: 10px 13px 8px; }
+.atlas-entry { --edge: #2d6e5b; --paper: #edf5ed; }
+.atlas-card:is([data-node=chatPage],[data-node=chat],[data-node=prepare]) { color: white; background: #185c4f; --edge: #164e43; }
+.atlas-card[data-node=prepare] { background: #614f80; --edge: #554370; }
+.atlas-card:is([data-node=chatPage],[data-node=chat],[data-node=prepare]) :is(h2,code,small,a) { color: inherit; }
+.atlas-card[data-node=chat] h2, .atlas-card[data-node=prepare] h2 { font-size: 23px; }
+.atlas-card p { line-height: 1.4; margin: 3px 0; }
+.atlas-card[data-selected=true] { outline-offset: -1px; }
