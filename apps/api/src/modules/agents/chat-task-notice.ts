@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
-import { CHAT_AGENT_ID, type AgentExecutionStatus, type ChatBackgroundTask } from '@worklite/contracts';
+import { CHAT_AGENT_ID, type AgentExecutionStatus, type ChatBackgroundTask, type ChatTaskOutcome } from '@worklite/contracts';
 import { appendExecutionMessages, executionUpdates, type StoredAgentDisplayMessage, agentExecutionColumns, agentExecutions, agents, auditLogs, chatSubmissions, displayMessagesColumn, type Database } from '@worklite/db';
 import { closeTaskProgressWindows, openConversationReportWindow } from '../connections/chat-channel-routing';
 import { conversationState } from './chat-conversation-lifecycle';
@@ -60,9 +60,11 @@ function taskRow(tx: Pick<Database, 'select'>, workspaceId: string, taskId: stri
 }
 
 /** Status payload for Chat: identifiers, the bounded result or reason, and what to do next. */
-export function chatTaskNoticeText(input: { taskId: string; agentName: string; status: AgentExecutionStatus; summary?: string; summaryClipped?: boolean; taskRequest?: string; question?: { id: string; question: string; options: string[] } }): string {
+export function chatTaskNoticeText(input: { taskId: string; agentName: string; status: AgentExecutionStatus; summary?: string; summaryClipped?: boolean; taskRequest?: string; outcome?: ChatTaskOutcome; question?: { id: string; question: string; options: string[] } }): string {
   const lines = ['[平台后台任务状态通知，不是用户消息]', `任务 ID: ${input.taskId}`, `Agent: ${clip(input.agentName, 60)}`, `状态: ${STATUS_TEXT[input.status] ?? input.status}`];
   if (input.taskRequest) lines.push(`本次委派要求: ${clip(input.taskRequest, 600)}`);
+  if (input.outcome === 'partial') lines.push('交付情况: 只完成了部分要求。');
+  if (input.outcome === 'blocked') lines.push('交付情况: 有阻塞，原要求尚未完成。');
   if (input.question) {
     lines.push(`问题 ID: ${input.question.id}`, `问题: ${clip(input.question.question, TASK_NOTICE_SUMMARY_MAX)}`);
     const options = input.question.options.slice(0, OPTIONS_MAX).map((option, index) => `${index + 1}. ${clip(option, OPTION_MAX)}`);
@@ -156,7 +158,7 @@ export function queueChatTaskNotice(db: Database, workspaceId: string, task: Cha
     const result = execution.status === 'completed' ? completion(execution) : undefined;
     const directResult = binding?.metadata.onCompletion === 'deliver' && result?.outcome === 'fulfilled' ? { taskId: execution.id, agentName, summary: result.summary } : undefined;
     const summary = result?.summary ?? (execution.status === 'failed' ? clip(execution.error, TASK_NOTICE_SUMMARY_MAX) : '');
-    const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary, summaryClipped: result?.clipped,
+    const message = directResult && result ? result.text : chatTaskNoticeText({ taskId: execution.id, agentName, status: execution.status, summary, summaryClipped: result?.clipped, outcome: result?.outcome,
       taskRequest: execution.displayMessages.find((entry) => entry.role === 'user' && entry.id === execution.turnUserMessageId)?.content,
       ...(question ? { question: { id: question.id, question: question.question, options: question.options } } : {}) });
     const id = `queued_task_notice_${createHash('sha256').update(`${execution.id}:${state}:${last?.id ?? ''}`).digest('hex').slice(0, 24)}`;

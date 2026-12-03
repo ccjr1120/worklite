@@ -20,11 +20,12 @@ export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
 };
 
 export function visibleChatTools(messages: readonly StoredAgentModelMessage[], turnStart: number): Set<string> {
-  const visible = new Set(['load_chat_tools', 'inspect_agents', 'run_bg_task', 'read_background_progress', 'search_local_projects', 'ask_question', 'read_skill', ...CHAT_MEMORY_TOOLS]);
+  const visible = new Set(['load_chat_tools', 'inspect_agents', 'run_bg_task', 'list_agent_executions', 'read_background_progress', 'search_local_projects', 'ask_question', 'read_skill', ...CHAT_MEMORY_TOOLS]);
   for (const message of messages.slice(turnStart)) {
     if (message.role !== 'tool') continue;
     for (const part of message.content) {
       if (part.output.type !== 'text') continue;
+      if (part.toolName === 'list_agent_executions') visible.add('read_agent_execution');
       if (part.toolName === 'read_skill') chatToolGroups.local.forEach((name) => visible.add(name));
       if (part.toolName === 'load_chat_tools') {
         const group = part.output.value.split('\n\n')[1];
@@ -39,7 +40,7 @@ export function visibleChatTools(messages: readonly StoredAgentModelMessage[], t
 
 export function chatDispatchTool(tool: GatewayToolDefinition, canForward: boolean): GatewayToolDefinition {
   const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) =>
-    ['agentId', 'task', 'mode', 'executionId', 'continuationReason', 'resumeCancelled', 'projectDirectory', 'onCompletion'].includes(key)));
+    ['agentId', 'task', 'mode', 'executionId', 'continuationReason', 'refreshCapabilities', 'resumeCancelled', 'projectDirectory', 'onCompletion'].includes(key)));
   if (canForward) properties.task = { description: 'Omit to forward the user message verbatim for a single new or continued task. Supply the instruction for a subtask, child control, or additional required context.' };
   return { ...tool, description: 'Use new for independent work, continue with the original executionId for changes to that task, or message for child controls. Default to follow_up for investigations, capability repairs or any multi-step request. Use deliver for a standalone deliverable.',
     inputSchema: { ...tool.inputSchema, required: canForward ? ['agentId', 'mode'] : ['agentId', 'task', 'mode'], properties } };
@@ -83,7 +84,7 @@ function compactPastReport(part: ToolResult): ToolResult {
     if (!task || task.status !== 'completed' || !task.taskId || task.pendingQuestion) return part;
     const report = task.reports?.filter((entry) => entry.format === 'result').at(-1);
     const conclusion = task.finalReply || report?.summary || report?.content;
-    if (!conclusion) return part;
+    if (!conclusion || report?.outcome === 'partial' || report?.outcome === 'blocked') return part;
     const summary = conclusion.length > 600 ? conclusion.slice(0, 599) + '…' : conclusion;
     const value = text.slice(0, boundary + 2) + JSON.stringify({ conversationId: progress.conversationId, taskId: task.taskId, status: task.status, summary, detailTool: 'read_background_progress' });
     return { ...part, output: { type: 'text', value } };

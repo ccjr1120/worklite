@@ -1,3 +1,4 @@
+export type ChatTaskOutcome = 'fulfilled' | 'partial' | 'blocked';
 export type ChatProgressReport = {
   // stage/progress/updatedAt are presentation fields for the collapsible Web card; the reminder
   // text and its dedupe signature do not depend on them.
@@ -8,7 +9,7 @@ export type ChatMessageInput = { dedupeKey?: string; replyTo?: string } & (
   | { format: 'note'; payload: { text: string } }
   | { format: 'progress'; payload: ChatProgressReport & { text?: string } }
   | { format: 'question'; payload: { question: string; options?: string[]; recovery?: { operationKey: string; commandExecutionId?: string } } }
-  | { format: 'result'; payload: { text: string; outcome?: 'fulfilled' | 'partial' | 'blocked'; summary?: string; attachments?: string[] } }
+  | { format: 'result'; payload: { text: string; outcome?: ChatTaskOutcome; summary?: string; attachments?: string[] } }
   | { format: 'artifact'; payload: { artifactId?: string; path?: string; caption?: string } }
 );
 export type ChatAgentMessage = ChatMessageInput & {

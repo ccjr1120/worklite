@@ -12,7 +12,7 @@ describe('module platform Skills', () => {
     expect(packages.map((pkg) => pkg.name)).toEqual(WORKLITE_MODULE_SKILL_NAMES);
     const tools = packages.flatMap((pkg) => Object.entries(JSON.parse(pkg.files.find((file) => file.path === 'scripts/tools.json')!.content)));
     expect(new Set(tools.map(([key]) => key)).size).toBe(tools.length);
-    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('8062192a62b5b1477ebf8153af3da5330ec53be6f18989edec98006af8c90cd7');
+    expect(hash(tools.sort(([a], [b]) => a.localeCompare(b)))).toBe('19a42a3c53575330439331743cecce9c7a264a498e496c60387986d59485bd9d');
     const scripts = new Map<string, { path: string; content: string }>();
     for (const pkg of packages) for (const file of pkg.files.filter((file) => file.path.endsWith('.mjs'))) {
       if (file.path !== 'scripts/lib.mjs') expect(scripts.has(file.path)).toBe(false);

@@ -10,7 +10,7 @@ import { parseAttachmentBlock } from './chat-attachment-paths';
 
 import { StatusPanelsService } from '../status-panels/status-panels.service';
 import { CHAT_AGENT_ID, type AgentExecutionStatus } from '@worklite/contracts';
-import type { AgentCollaborationService } from './agent-collaboration.service';
+import { AgentCollaborationService } from './agent-collaboration.service';
 import { AgentExecutionsService } from './agent-executions.service';
 import { AgentSchedulesService } from './agent-schedules.service';
 import { scheduledAgentTasks } from '@worklite/db';
@@ -84,6 +84,34 @@ describe('background Agent dispatch from Chat', () => {
     // Both unassessed free-text completions return to Chat for review.
     await vi.waitFor(() => expect(gateway.generateAgentStep.mock.calls.filter(([request]) =>
       String(request.messages.at(-1)?.content).includes('[平台后台任务状态通知')).length).toBe(2));
+  });
+
+  it('resumes a repaired native Agent with its new definitions and the original task history', async () => {
+    const { internal, collaboration, finish } = await setup();
+    const workspace = 'workspace_personal';
+    const unused = {} as never;
+    const catalog = new AgentCollaborationService(db, unused, unused, unused);
+    Object.assign(collaboration, { captureDefinitions: catalog.captureDefinitions.bind(catalog) });
+    await internal.executeToolCall({}, 'personal', workspace, CHAT_AGENT_ID, 'chat', 'dispatch');
+    const receipt = () => db.select().from(agentToolCalls).where(eq(agentToolCalls.id, 'dispatch')).get()!;
+    const id = receipt().dispatchReceipt!.executionId;
+    const stored = () => db.select(agentExecutionColumns).from(agentExecutions).where(eq(agentExecutions.id, id)).get()!;
+    finish('Could not read the status');
+    await vi.waitFor(() => expect(stored().status).toBe('completed'));
+    const old = stored();
+    db.update(agents).set({ systemPrompt: 'Updated instructions', collaboration: {
+      subAgentIds: [], capabilities: [], publicModels: ['provider/model'], builtinToolNames: ['search_local_projects'],
+    } }).where(eq(agents.id, 'lead')).run();
+    db.insert(agentToolCalls).values({ id: 'resume-repaired', toolCallId: 'resume', executionId: 'chat', workspaceId: workspace,
+      agentId: CHAT_AGENT_ID, toolName: 'builtin', mcpToolName: 'run_bg_task', workingDirectory: '', status: 'running',
+      input: { agentId: 'lead', executionId: id, mode: 'continue', continuationReason: 'A capability is now available',
+        refreshCapabilities: true, task: 'Read the original status', onCompletion: 'silent' } }).run();
+    await internal.executeToolCall({}, 'personal', workspace, CHAT_AGENT_ID, 'chat', 'resume-repaired');
+    await vi.waitFor(() => expect(collaboration.run).toHaveBeenCalledTimes(2));
+    expect(stored().definitionSnapshot?.[0]?.agent.systemPrompt).toBe('Updated instructions');
+    expect(stored().capabilitySnapshot?.agent.collaboration?.builtinToolNames).toEqual(['search_local_projects']);
+    expect(old.capabilitySnapshot?.agent.collaboration?.builtinToolNames).not.toEqual(['search_local_projects']);
+    expect(stored().modelMessages).toEqual(expect.arrayContaining(old.modelMessages));
   });
 
   it('starts recurring silent work as separate queryable background tasks and stops future rounds', async () => {

@@ -15,7 +15,7 @@ export const memorySkill: PlatformSkillModule = {
     category: { type: 'string', enum: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], description: 'Optional category filter.' },
     memoryId: toolString('Optional memory id from search results or a previous list; returns that single entry\'s full text.'),
   })],
-    ['scripts/save-memory.mjs', 'Save a durable user-stated preference, fact or correction. Save only what the user stated or asked to remember. Do not save transient task details, credentials, API keys or secrets. Memories are private, stored locally and never sent to external services. Use category rule for standing rules that must apply in every conversation. The workspace holds at most 100 memories; when saving is rejected, list memories and delete an obsolete entry first.', toolInput({
+    ['scripts/save-memory.mjs', 'Save a durable user-stated preference, fact or correction. Save only what the user stated or asked to remember. Do not save transient task details, credentials, API keys or secrets. Memories are stored in this workspace. Rule entries are included in requests to the configured Chat model. Use category rule for explicit standing instructions. The workspace holds at most 100 memories; if full, update an existing matching entry or ask which entry to remove.', toolInput({
     content: toolString('One self-contained memory in the user\'s language.'),
     category: { type: 'string', enum: ['rule', 'preference', 'project', 'project_state', 'workflow', 'other'], description: 'Memory category; defaults to preference. All categories are searched on demand.' },
   }, ['content'])],

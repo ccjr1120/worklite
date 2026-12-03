@@ -164,7 +164,7 @@ function readBackgroundReports(db: Reader, workspaceId: string, taskId: string):
   const currentTurn = execution.messages.slice(lastInput + 1);
   const saved = currentTurn.flatMap(({ agentMessage, content, createdAt }) => {
     const format = agentMessage?.executionId === taskId ? agentMessage.format : undefined;
-    return format === 'note' || format === 'result' || format === 'artifact' ? [{ format, content, createdAt, ...(agentMessage?.format === 'result' && agentMessage.payload.summary ? { summary: agentMessage.payload.summary } : {}) }] : [];
+    return format === 'note' || format === 'result' || format === 'artifact' ? [{ format, content, createdAt, ...(agentMessage?.format === 'result' ? { summary: agentMessage.payload.summary, outcome: agentMessage.payload.outcome } : {}) }] : [];
   });
   const maxReports = 4;
   const maxLength = 4000;

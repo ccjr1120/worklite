@@ -1,3 +1,4 @@
+import type { ChatTaskOutcome } from './chat-message';
 import type { ChatAgentMessage, ChatProgressReport } from './chat-message.ts';
 import type { ModelParameters } from './model-parameters.ts';
 import type { WorkliteScriptResult } from './common.ts';
@@ -234,7 +235,7 @@ export type ChatBackgroundTaskProgress = {
   status: AgentExecutionStatus;
   updatedAt: string | null;
   items: ChatProgressReport['items'];
-  reports?: Array<{ format: 'note' | 'result' | 'artifact'; content: string; summary?: string; createdAt: string }>;
+  reports?: Array<{ format: 'note' | 'result' | 'artifact'; content: string; summary?: string; outcome?: ChatTaskOutcome; createdAt: string }>;
   finalReply?: string;
   pendingQuestion?: Pick<AgentPendingQuestion, 'id' | 'question' | 'options' | 'recovery'>;
   truncated?: true;

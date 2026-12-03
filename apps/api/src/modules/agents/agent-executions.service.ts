@@ -1599,6 +1599,7 @@ export class AgentExecutionsService implements OnModuleInit {
     if (input?.panel !== undefined) throw new BadRequestException('Use kind=status to schedule a status panel.');
     if (input?.task === undefined) throw new BadRequestException('Agent delegation requires a task.');
     if (input?.mode !== 'new' && input?.mode !== 'continue' && input?.mode !== 'message') throw new BadRequestException('Choose mode=new for independent work, mode=continue for the same task, or mode=message to ask the owning Agent to control its children. Read saved records for status/explanation; cancel_agent_execution stops the entire task.');
+    if (input.refreshCapabilities && input.mode !== 'continue') throw new BadRequestException('Capability refresh requires an existing native task in continue mode.');
     if (input.mode === 'continue' && (typeof input.continuationReason !== 'string' || !input.continuationReason.trim())) throw new BadRequestException('continuationReason must explain which existing task is being continued and what changed.');
     if (input.mode === 'new' && input.executionId !== undefined) throw new BadRequestException('New tasks cannot carry executionId. Pass only necessary background or result references.');
     if (input.onCompletion !== undefined && (input.mode === 'message' || (input.onCompletion !== 'deliver' && input.onCompletion !== 'follow_up' && input.onCompletion !== 'silent'))) throw new BadRequestException('onCompletion must select deliver, follow_up or silent for a new or continued task.');
@@ -1654,6 +1655,9 @@ export class AgentExecutionsService implements OnModuleInit {
         const receipt = this.collaboration!.message(workspaceId, targetExecutionId, agentId, normalizeUserMessage(typeof input.task === 'string' ? input.task : JSON.stringify(input.task)), call.id);
         return JSON.stringify({ ...receipt, agentId, executionId: targetExecutionId, message: '已告知对应 Agent，由它自行控制子实例；消息排队不代表控制已完成。' });
       }
+      if (input.refreshCapabilities && ((target.capabilitySnapshot?.agent.runtime?.kind ?? 'native') !== 'native' || selected.runtime.kind !== 'native')) {
+        throw new BadRequestException('This engine session retains its original configuration. Start a new task with the prior result and remaining request to use the updated engine configuration.');
+      }
       if (target.status === 'cancelled' && input.resumeCancelled !== true) throw new BadRequestException('This task was cancelled. Set resumeCancelled=true only when the user explicitly requests resuming it.');
       const root = this.db.select().from(auditLogs).where(and(eq(auditLogs.action, 'agent.invocation'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId), sql`json_extract(${auditLogs.metadata}, '$.parentRunId') is null`, sql`json_extract(${auditLogs.metadata}, '$.agentId') = ${agentId}`)).get();
       let invocationId = root?.id ?? targetExecutionId;
@@ -1661,7 +1665,11 @@ export class AgentExecutionsService implements OnModuleInit {
       const background = await this.continue(request, workspaceSlug, agentId, targetExecutionId, { message }, (tx) => {
         assertConversationActive(tx, workspaceId, conversationId);
         tx.insert(chatConversationSessions).values({ id: conversationId, workspaceId, instanceId: chatChannelManager.source(tx, workspaceId, conversationId) }).onConflictDoNothing().run();
-        tx.update(agentExecutions).set({ conversationId: sql`coalesce(${agentExecutions.conversationId}, ${conversationId})` }).where(eq(agentExecutions.id, targetExecutionId)).run();
+        const definitions = input.refreshCapabilities ? this.collaboration!.captureDefinitions(workspaceId, agentId) : undefined;
+        tx.update(agentExecutions).set({
+          conversationId: sql`coalesce(${agentExecutions.conversationId}, ${conversationId})`,
+          ...(definitions ? { definitionSnapshot: definitions, capabilitySnapshot: this.captureCapabilities(tx, workspaceId, agentId) } : {}),
+        }).where(eq(agentExecutions.id, targetExecutionId)).run();
         const binding = tx.select().from(auditLogs).where(and(eq(auditLogs.action, 'chat_agent.dispatched'), eq(auditLogs.resource, targetExecutionId), eq(auditLogs.workspaceId, workspaceId))).get();
         if (typeof binding?.metadata.invocationId === 'string') invocationId = binding.metadata.invocationId;
         bindCall(tx, targetExecutionId, invocationId);

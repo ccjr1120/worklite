@@ -194,9 +194,11 @@ describe('Chat tool execution', () => {
       expect(request.initialUserContent).toContain(input.question);
       expect(request.initialUserContent).not.toContain('conditional tasks');
       expect(request.initialMessages).toBeUndefined();
-      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'recent_agent_runs', 'workspace_inventory', 'find_conversation', 'read_execution_evidence', 'read_run_usage', 'read_tool_failures', 'search_gateway_logs', 'gateway_stats']);
+      expect(request.builtinTools.map((tool: { name: string }) => tool.name)).toEqual(['find_agents', 'list_agent_executions', 'workspace_inventory', 'find_conversation', 'read_execution_evidence', 'read_run_usage', 'read_tool_failures', 'search_gateway_logs', 'gateway_stats']);
       expect(request.skillScripts).toEqual([]);
       expect(request.mcpTools).toEqual([]);
+      const runs = await request.executeTool({ toolName: 'list_agent_executions', input: { agentId: 'Agent', status: 'failed' } });
+      expect(JSON.parse(runs.value).items).toEqual([expect.objectContaining({ executionId: 'aex_child', status: 'failed' })]);
       const evidence = await request.executeTool({ toolName: 'search_gateway_logs', input: { from: '2026-11-25T00:00:00Z', to: '2026-11-26T00:00:00Z' } });
       expect(evidence.value).toContain('raw-log-id');
       expect(evidence.value).not.toContain('raw-prompt-canary');
