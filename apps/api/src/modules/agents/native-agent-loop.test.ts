@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NativeAgentLoop, type NativeToolJob } from './native-agent-loop';
 import { nativeToolPolicy } from './native-tool-policy';
+import { EXEC_COMMAND_TOOL } from './chat-exec';
 
 function deferred() {
   let resolve!: () => void;
@@ -102,5 +103,29 @@ describe('native loop scheduling and lifecycle', () => {
     expect(nativeToolPolicy('w', 'run_bg_task', {})).toEqual({ mode: 'parallel' });
     expect(nativeToolPolicy('w', 'custom', {}, { name: 'custom', description: '', inputSchema: {}, executionMode: 'sequential' }).mode).toBe('sequential');
     expect(nativeToolPolicy('w', 'custom', { id: 'a' }, { name: 'custom', description: '', inputSchema: {}, concurrency: { namespace: 'resource', keyFields: ['id'] } }).resourceKeys).toEqual(['w:resource:["a"]']);
+  });
+});
+
+describe('exec_command scheduling', () => {
+  it('does not let a long-running command in one conversation block another conversation', async () => {
+    const loop = new NativeAgentLoop();
+    const gate = deferred();
+    const started: string[] = [];
+    const exec = (id: string, wait?: Promise<void>): NativeToolJob => ({
+      id, policy: nativeToolPolicy('ws', 'exec_command', { command: 'x' }, EXEC_COMMAND_TOOL),
+      execute: async () => { started.push(id); await wait; },
+    });
+    const download = loop.toolBatch([exec('download', gate.promise)], signal());
+    await vi.waitFor(() => expect(started).toContain('download'));
+    const other = loop.toolBatch([exec('other')], signal());
+    await vi.waitFor(() => expect(started).toContain('other'));
+    await other;
+    gate.resolve();
+    await download;
+  });
+
+  it('keeps unclassified platform tools serialized behind the shared mutation lock', () => {
+    expect(nativeToolPolicy('ws', 'create_widget', {}).resourceKeys).toEqual(['ws:platform-mutation']);
+    expect(nativeToolPolicy('ws', 'exec_command', {}, EXEC_COMMAND_TOOL)).toEqual({ mode: 'parallel' });
   });
 });

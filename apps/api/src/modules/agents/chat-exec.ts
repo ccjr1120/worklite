@@ -12,6 +12,8 @@ const MAX_COMMAND_CHARS = 8_000;
 
 export const EXEC_COMMAND_TOOL: GatewayToolDefinition = {
   name: 'exec_command',
+  // Each command is an independent process; it must not queue behind the workspace-wide platform-mutation lock.
+  executionMode: 'parallel',
   description: 'Run a short shell command on the local WorkLite host. Use the Skill directory as cwd for its scripts. Check exitCode and timedOut.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['command'],
