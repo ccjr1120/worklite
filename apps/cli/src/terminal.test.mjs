@@ -42,6 +42,27 @@ test('Markdown file and image labels carry absolute browser links in the native 
   expect(captureCharFrame()).toContain('https://worklite.example/custom/api/chat/attachments/att_1');
 }, {}, { apiBase: 'https://worklite.example/custom/api' }));
 
+test('local file attachments link to file:// URLs and show them without hyperlink support', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
+  setRendererCapabilities(renderer, { hyperlinks: true });
+  ui.chunk('[abs](/etc/hosts)\n\n![win](C:\\Users\\me\\shot.png)\n\n[uri](file:///tmp/a.txt)\n\n[remote](file://evil.example/x)');
+  ui.finish();
+  await flush();
+  const frame = captureCharFrame().split('\n');
+  const linkAt = (label) => {
+    const row = frame.findIndex((line) => line.includes(label));
+    expect(row).toBeGreaterThanOrEqual(0);
+    return renderer.getLinkAt(frame[row].indexOf(label), row);
+  };
+  expect(linkAt('abs')).toBe('file:///etc/hosts');
+  expect(linkAt('win')).toBe('file:///C:/Users/me/shot.png');
+  expect(linkAt('uri')).toBe('file:///tmp/a.txt');
+  expect(linkAt('remote')).toBeNull();
+  const capabilities = setRendererCapabilities(renderer, { hyperlinks: false });
+  renderer.emit('capabilities', capabilities);
+  await flush();
+  expect(captureCharFrame()).toContain('file:///etc/hosts');
+}, {}, { apiBase: 'https://worklite.example/api' }));
+
 test('literal URLs link only their own cells in notices and replies', () => screen(async ({ ui, renderer, flush, captureCharFrame }) => {
   setRendererCapabilities(renderer, { hyperlinks: true });
   ui.print('Preview: (https://example.com/preview(a)?a=1&b=2).');

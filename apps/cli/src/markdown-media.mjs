@@ -1,13 +1,30 @@
 import { BoxRenderable, ImageRenderable } from '@opentui/core';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { marked } from 'marked';
 
 const artifactContent = /^\/artifacts\/[^/]+\/content$/;
 const svgPath = /\.svg$/i;
 const maxSvgBytes = 512 * 1024;
 
+// Local attachments: file:// URLs, Windows drive paths and absolute paths that exist on this machine.
+function localFileUrl(href) {
+  try {
+    if (/^file:/i.test(href)) {
+      const url = new URL(href);
+      return !url.host || url.hostname === 'localhost' ? url : null;
+    }
+    if (/^[a-z]:[\\/]/i.test(href)) return new URL(`file:///${href.replace(/\\/g, '/')}`);
+    if (href.startsWith('/') && !href.startsWith('/api/') && existsSync(href)) return pathToFileURL(href);
+  } catch { /* Not a local path. */ }
+  return null;
+}
+
 export function markdownLink(href, apiBase) {
   // eslint-disable-next-line no-control-regex
   if (!href || /[\x00-\x1f\x7f-\x9f]/.test(href)) return null;
+  const local = localFileUrl(href);
+  if (local) return { url: local, artifact: false, local: true };
   try {
     const base = apiBase && new URL(apiBase);
     const root = base && base.href.slice(0, -base.pathname.length) + base.pathname.replace(/\/api$/, '') + '/';
@@ -96,7 +113,7 @@ export class SvgPreviews extends BoxRenderable {
     const urls = new Set();
     for (const { href, text } of links) {
       const link = markdownLink(href, this.apiBase);
-      if (!link || !(svgPath.test(link.url.pathname) || (link.artifact && svgPath.test(text.trim())))) continue;
+      if (!link || link.local || !(svgPath.test(link.url.pathname) || (link.artifact && svgPath.test(text.trim())))) continue;
       link.url.hash = '';
       urls.add(link.url.href);
       if (urls.size >= 4) break;
