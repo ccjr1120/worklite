@@ -13,7 +13,6 @@
   nav { border-bottom: 1px solid #c6d5cb; background: #fffef9 }
   button { background: white; color: inherit; border: 1px solid #b9cbbf; border-radius: 5px; padding: 5px 10px; cursor: pointer }
   nav { flex-wrap: wrap }
-  button[aria-pressed=true] { background: #225d4e; color: white }
   #minus { margin-left: auto }
   output { min-width: 42px; text-align: center }
   main { flex: 1; min-height: 0; background-image: radial-gradient(#cdd8ce 1px, transparent 1px); background-size: 16px 16px }
@@ -27,7 +26,7 @@
 </head>
 <body>
 <header><h1>Chat Agent · 钩子装配图</h1></header>
-<nav aria-label="画布"><button id="runtime" aria-pressed="true">Agent Runtime</button><button id="loop" aria-pressed="false">Agent Loop</button><button id="reset">总览</button><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
+<nav aria-label="画布"><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
 <main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <script>
 const part = (name, summary, contract, children = [], relation = '包含') =>
@@ -36,6 +35,8 @@ const part = (name, summary, contract, children = [], relation = '包含') =>
 const mount = (name, summary, contract) => part(name, summary, contract, [], '挂载');
 const hook = (name, scope, mounts) =>
   part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '提供');
+
+const loopFactory = mount('Loop 工厂', '装配模型、工具与停止策略', '工厂方法 · 创建本轮 Agent Loop');
 
 const runtime = part('Agent Runtime', '实例与回合生命周期', '钩子注册表 · 按实例绑定处理器', [
   hook('onAgentRegister', '实例注册', [
@@ -47,7 +48,7 @@ const runtime = part('Agent Runtime', '实例与回合生命周期', '钩子注�
   hook('onTurnStart', '新回合建立', [
     mount('历史窗口', '选择本轮可见的历史与工作区记忆', '策略模式 · 按上下文预算裁剪'),
     mount('上下文', '绑定本轮输入、指令与能力快照', '快照在回合间隔离'),
-    mount('Loop 工厂', '装配模型、工具与停止策略', '工厂方法 · 创建本轮 Agent Loop'),
+    loopFactory,
   ]),
   hook('onTurnSuspend', '回合挂起', [
     mount('检查点', '保存消息、剩余预算与待决命令', '备忘录模式 · 绑定回合与定义版本'),
@@ -92,8 +93,8 @@ const loop = part('Agent Loop', '单回合执行内核', '模板方法 · 由钩
   ]),
 ]);
 
-let host = runtime;
-const expanded = new Set([runtime, runtime.children[0]]);
+const branches = [runtime, ...runtime.children, loop, ...loop.children];
+const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 294, height = 84, column = 374, row = 102;
 let scale = 1, left = 0, topY = 0, extent = { w: 1, h: 1 };
@@ -118,14 +119,20 @@ function render(focusNode) {
     positions.push(here);
     return here;
   }
-  place(host, 0);
+  place(runtime, 0);
+  const runtimeLeaves = leaves;
+  const factory = positions.find(position => position.node === loopFactory);
+  leaves = 0;
+  const loopRoot = place(loop, depthMax + 1);
+  if (factory) edges.push([factory, loopRoot]);
   paper.replaceChildren();
-  extent = { w: depthMax * column + width, h: (leaves - 1) * row + height };
+  extent = { w: depthMax * column + width, h: (Math.max(runtimeLeaves, leaves) - 1) * row + height };
   for (const [parent, child] of edges) {
     const x = parent.x + width, y = parent.y + height / 2;
     const end = child.y + height / 2, mid = (x + child.x) / 2;
     svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end }, paper);
-    if (child.node.relation !== '包含') svg('text', { class: 'relation', x: child.x - 30, y: end - 8 }, paper, child.node.relation);
+    const relation = child.node === loop ? '创建' : child.node.relation;
+    if (relation !== '包含') svg('text', { class: 'relation', x: child.x - 30, y: end - 8 }, paper, relation);
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
@@ -206,20 +213,11 @@ paper.addEventListener('wheel', event => {
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? paper.clientHeight : 1);
   zoom(Math.exp(-Math.max(-300, Math.min(300, delta)) * .003));
 }, { passive: false });
-function selectHost(selected) {
-  host = selected;
-  document.querySelector('#runtime').setAttribute('aria-pressed', String(host === runtime));
-  document.querySelector('#loop').setAttribute('aria-pressed', String(host === loop));
-  expanded.clear();
-  expanded.add(host);
-  expanded.add(host.children[0]);
+document.querySelector('#fit').onclick = () => {
+  branches.forEach(node => expanded.add(node));
   render();
   fit();
-}
-document.querySelector('#runtime').onclick = () => selectHost(runtime);
-document.querySelector('#loop').onclick = () => selectHost(loop);
-document.querySelector('#reset').onclick = () => selectHost(host);
-document.querySelector('#fit').onclick = fit;
+};
 document.querySelector('#plus').onclick = () => zoom(1.25);
 document.querySelector('#minus').onclick = () => zoom(.8);
 window.addEventListener('resize', fit);
