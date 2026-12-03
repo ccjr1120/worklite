@@ -205,7 +205,10 @@ describe('Chat', () => {
     await setup();
     db.update(agents).set({ systemPrompt: 'Single configured prompt.' }).where(eq(agents.id, chat)).run();
     db.update(chatConfigurations).set({ extensionPrompt: 'Legacy extension must not load.' }).run();
-    db.insert(chatMemories).values({ id: 'memory', workspaceId: 'workspace_personal', category: 'preference', content: 'Memory must not be injected.' }).run();
+    db.insert(chatMemories).values([
+      { id: 'memory_rule', workspaceId: 'workspace_personal', category: 'rule', content: 'Always-rule is injected.' },
+      { id: 'memory', workspaceId: 'workspace_personal', category: 'preference', content: 'On-demand memory must not be injected.' },
+    ]).run();
     gateway.generateAgentStep.mockResolvedValue(reply('Done'));
     const first = await executions.create(request, 'personal', chat, { message: 'Hello' });
     await settled(first.id);
@@ -213,7 +216,8 @@ describe('Chat', () => {
     expect(snapshot.agent.systemPrompt).toBe('Single configured prompt.');
     expect(snapshot.agent).not.toHaveProperty('runtime');
     expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('Single configured prompt.');
-    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).not.toContain('Memory must not be injected.');
+    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).toContain('Always-rule is injected.');
+    expect(gateway.generateAgentStep.mock.calls.at(-1)![0].systemPrompt).not.toContain('On-demand memory must not be injected.');
   });
 
   it.each(['native', 'claude', 'codex'] as const)('rejects the removed %s runtime setting without a partial write', async (kind) => {

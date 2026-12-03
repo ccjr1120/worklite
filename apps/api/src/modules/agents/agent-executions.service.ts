@@ -7,12 +7,13 @@ import { assertConversationActive, conversationState } from './chat-conversation
 import { deliverChatTaskResult, queueChatTaskNotice, setBackgroundReporting } from './chat-task-notice';
 import { ChatMessageChannelService } from './chat-message-channel.service';
 import { chatReplyPolicy, chatDeliveryPolicy } from './chat-delivery-policy';
+import { chatMemoryPrompt } from './chat-memories.service';
 import { taskProgressLine, type ChatProgressReport, ASK_QUESTION_TOOL, REPORT_BACKGROUND_TASK_TOOL, chatAttachmentImagePattern } from '@worklite/contracts';
 import { openChatRuntimeMcp } from './chat-runtime-mcp';
 import type { ModelParameters } from '@worklite/contracts';
-import { LOAD_CHAT_TOOLS, visibleChatTools, chatDispatchTool, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
+import { CHAT_MEMORY_TOOLS, LOAD_CHAT_TOOLS, visibleChatTools, chatDispatchTool, READ_CHAT_SKILL, chatToolHistory, chatWorkspaceSkillTool } from './native-chat-tools';
 import { EXEC_COMMAND_TOOL, runChatExec } from './chat-exec';
-import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
+import { encodeMessageState, patchExecutionMessages, appendExecutionMessages, executionUpdates, agentExecutionColumns, displayMessagesColumn, platformArgumentsHash, agentCapabilityResults, agentExecutionEvents, agentExecutions, chatConversationSessions, chatConfigurations, chatMemories, workspaces, agents, agentSkills, agentMcpServers, mcpServers, agentRuntimeSessions, agentRuntimeRuns, agentRuntimeEvents, agentSubSessions, agentToolCalls, auditLogs, chatSubmissions, chatTaskProgress, scheduledAgentTasks, skillFiles, skills, type Database, type AgentDispatchReceipt, type StoredAgentDisplayMessage, type StoredAgentModelMessage, insertAgentToolResults, normalizeAgentModelMessages } from '@worklite/db';
 
 import { StreamBatch } from '../../infrastructure/stream-batch';
 
@@ -70,6 +71,7 @@ const CHAT_PLATFORM_OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   'worklite-artifacts': ['upload_local_files', 'upload_local_images'],
   'worklite-agents': ['cancel_agent_execution'],
   'worklite-projects': ['search_local_projects'],
+  'worklite-memory': [...CHAT_MEMORY_TOOLS],
 };
 
 // A settled Chat turn posts one macOS host notification so the user knows to come back. The subtitle
@@ -994,6 +996,7 @@ export class AgentExecutionsService implements OnModuleInit {
     const systemPrompt = [
       agent.id === CHAT_AGENT_ID ? chatReplyPolicy() : chatDeliveryPolicy(assignedSkills),
       agent.systemPrompt.trim(),
+      agent.id === CHAT_AGENT_ID ? chatMemoryPrompt(await this.db.select().from(chatMemories).where(eq(chatMemories.workspaceId, workspace.id))) : '',
       skillInstructions ? `Assigned Skill instructions:\n\n${skillInstructions}` : '',
       agent.id !== CHAT_AGENT_ID && skillScripts.length > 0 ? `Request at most one Skill script tool at a time. Every valid request executes immediately on the WorkLite host without user approval.` : '',
       scriptList ? `Assigned executable Skill scripts:\n${scriptList}\nUse skill_script only with an exact listed Skill id and script path.` : '',

@@ -779,7 +779,7 @@ describe('native Chat tools', () => {
     db.insert(skillRows).values({ id: 'user-namesake', workspaceId: WORKSPACE_ID, name: 'worklite-agents', root: 'agents', directory: 'worklite-agents', validation: 'valid' }).run();
     const internal = service as unknown as { captureCapabilities(transaction: Database, workspaceId: string, agentId: string): { skills: Array<{ id: string; files: unknown[] }> } };
     const snapshot = internal.captureCapabilities(db, WORKSPACE_ID, CHAT_AGENT_ID);
-    expect(snapshot.skills.map((skill) => skill.id).sort()).toEqual(['worklite-agents', 'worklite-artifacts', 'worklite-projects'].map((name) => localSkillId(WORKSPACE_ID, name, 'platform')).sort());
+    expect(snapshot.skills.map((skill) => skill.id).sort()).toEqual(['worklite-agents', 'worklite-artifacts', 'worklite-memory', 'worklite-projects'].map((name) => localSkillId(WORKSPACE_ID, name, 'platform')).sort());
     expect(snapshot.skills.every((skill) => skill.files.length > 0)).toBe(true);
   });
 
@@ -917,7 +917,7 @@ describe('native Chat tools', () => {
     const first = gateway.generateAgentStep.mock.calls[1][0];
     expect(names(first)).toContain('upload_local_images');
     expect(first.skillScripts.map((script: { tool: GatewayToolDefinition }) => script.tool.name).sort())
-      .toEqual(['search_local_projects', 'upload_local_files', 'upload_local_images']);
+      .toEqual(['delete_memory', 'list_memories', 'save_memory', 'search_local_projects', 'search_memories', 'update_memory', 'upload_local_files', 'upload_local_images']);
     const saved = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'send_image')).get()!;
     expect(saved).toMatchObject({ skillId: skill.id, scriptPath: 'scripts/upload-local-images.mjs', input: image, status: 'completed' });
     const failed = db.select().from(agentToolCalls).where(eq(agentToolCalls.toolCallId, 'invalid_image')).get()!;

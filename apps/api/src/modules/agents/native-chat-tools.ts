@@ -11,6 +11,8 @@ const chatToolGroups = {
   evidence: ['investigate_chat', 'read_history_archive'],
 } as const;
 
+export const CHAT_MEMORY_TOOLS = ['search_memories', 'list_memories', 'save_memory', 'update_memory', 'delete_memory'] as const;
+
 export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
   name: 'load_chat_tools',
   description: 'Enable tools for this turn: tasks (delegate, continue, progress), schedules (recurring work), local (commands, projects, attachments), evidence (usage, failures, archived output).',
@@ -18,7 +20,7 @@ export const LOAD_CHAT_TOOLS: GatewayToolDefinition = {
 };
 
 export function visibleChatTools(messages: readonly StoredAgentModelMessage[], turnStart: number): Set<string> {
-  const visible = new Set(['load_chat_tools', 'inspect_agents', 'search_local_projects', 'ask_question', 'read_skill']);
+  const visible = new Set(['load_chat_tools', 'inspect_agents', 'search_local_projects', 'ask_question', 'read_skill', ...CHAT_MEMORY_TOOLS]);
   // Keep dispatch available when the immediately preceding turn already identifies the task.
   for (let i = turnStart - 1; i >= 0; i--) {
     const message = messages[i]!;

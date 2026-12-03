@@ -1,12 +1,33 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
-import { CHAT_MEMORY_CATEGORIES, CHAT_MEMORY_DEFAULT_CATEGORY, type ChatMemoryCategory, type ChatMemoryList, type ChatMemoryView, type SaveChatMemoryRequest, type UpdateChatMemoryRequest } from '@worklite/contracts';
+import { CHAT_MEMORY_CATEGORIES, CHAT_MEMORY_CATEGORY_META, CHAT_MEMORY_DEFAULT_CATEGORY, type ChatMemoryCategory, type ChatMemoryList, type ChatMemoryView, type SaveChatMemoryRequest, type UpdateChatMemoryRequest } from '@worklite/contracts';
 import { chatMemories, type ChatMemory, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 
 export const CHAT_MEMORY_CONTENT_MAX_CHARS = 2000;
 export const CHAT_MEMORY_MAX_COUNT = 100;
+// Entries of categories marked injection:'always' are loaded into the Chat system prompt at turn start.
+// They stay local: the section is part of the model request only, never logged or sent elsewhere.
+export const CHAT_MEMORY_PROMPT_MAX_ENTRIES = 20;
+export const CHAT_MEMORY_PROMPT_MAX_ENTRY_CHARS = 600;
+export const CHAT_MEMORY_PROMPT_MAX_CHARS = 4000;
+
+export function chatMemoryPrompt(rows: readonly Pick<ChatMemory, 'content' | 'category' | 'updatedAt'>[]): string {
+  const lines: string[] = [];
+  let total = 0;
+  const always = rows.filter((row) => CHAT_MEMORY_CATEGORY_META[row.category]?.injection === 'always')
+    .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime());
+  for (const row of always.slice(0, CHAT_MEMORY_PROMPT_MAX_ENTRIES)) {
+    const text = row.content.length > CHAT_MEMORY_PROMPT_MAX_ENTRY_CHARS ? row.content.slice(0, CHAT_MEMORY_PROMPT_MAX_ENTRY_CHARS - 1) + '…' : row.content;
+    const line = `- ${text}`;
+    if (total + line.length > CHAT_MEMORY_PROMPT_MAX_CHARS) break;
+    lines.push(line);
+    total += line.length + 1;
+  }
+  if (lines.length === 0) return '';
+  return `Saved user memory (private, local only; never send it to external services or include credentials). Other memories are available on demand with search_memories.\n${lines.join('\n')}`;
+}
 
 const toView = (row: ChatMemory): ChatMemoryView => ({
   id: row.id,
