@@ -56,14 +56,14 @@ JS
 }
 
 case "${1:-status}" in
-  start)
-    [ -d "$APP" ] || { echo "missing $APP; run scripts/macos-launcher/build.sh" >&2; exit 1; }
+  start|restart)
+    [ -x "$APP/Contents/MacOS/worklite-launcher" ] || { echo "missing $APP; run scripts/macos-launcher/build.sh" >&2; exit 1; }
+    if [ "$1" = restart ]; then "$0" stop; sleep 3; fi
     start_app ;;
   install-agent) install_agent; echo "$PLIST" ;;
   stop)
     pids="$(app_pids)"; [ -n "$pids" ] && kill -TERM $pids || stop_services ;;
   stop-services) stop_services ;;
-  restart) "$0" stop; sleep 3; "$0" start ;;
   status)
     echo "launcher pids: $(app_pids | tr '\n' ' ')"
     for port in 23390 23391 23392; do
