@@ -27,6 +27,7 @@ PL
 }
 
 start_app() {
+  if [ -n "$(app_pids)" ]; then return 0; fi
   if [ "$(launchctl managername)" = Aqua ]; then open -a "$APP"
   elif [ "$UID_NUM" = 0 ]; then launchctl asuser "$UID_NUM" open -a "$APP"
   else
@@ -36,7 +37,13 @@ start_app() {
   fi
 }
 
-app_pids() { pgrep -f "$APP/Contents/MacOS/worklite-launcher" || true; }
+app_pids() {
+  ps -ax -o pid=,comm= | awk -v app="$APP/Contents/MacOS/worklite-launcher" '{
+    pid = $1
+    sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+    if ($0 == app) print pid
+  }'
+}
 
 stop_services() {
   [ -f "$CURRENT" ] || return 0
@@ -58,7 +65,15 @@ JS
 case "${1:-status}" in
   start|restart)
     [ -x "$APP/Contents/MacOS/worklite-launcher" ] || { echo "missing $APP; run scripts/macos-launcher/build.sh" >&2; exit 1; }
-    if [ "$1" = restart ]; then "$0" stop; sleep 3; fi
+    if [ "$1" = restart ]; then
+      "$0" stop
+      sleep 3
+      for ((attempt = 0; attempt < 50; attempt++)); do
+        [ -n "$(app_pids)" ] || break
+        sleep 0.2
+      done
+      if [ -n "$(app_pids)" ]; then echo "WorkLite.app is still stopping" >&2; exit 1; fi
+    fi
     start_app ;;
   install-agent) install_agent; echo "$PLIST" ;;
   stop)
