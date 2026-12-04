@@ -1,19 +1,21 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { openSync, closeSync, fstatSync, readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:https';
 import { isIP } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { clientReleaseRoute, clientReleaseVersion } from './cli/client-release.mjs';
-import { createRemoteSessions, sessionSeconds } from './remote-web-sessions.mjs';
+import { hash } from './remote-credentials.mjs';
+import { createRemoteGateway, gatewayKeysPath, isGatewayModelPath, supportsGatewayModelRequest } from './remote-gateway.mjs';
+import { createRemoteSessions } from './remote-web-sessions.mjs';
 
 const loginPath = '/worklite/login';
 const sessionPath = '/worklite/session';
 const logoutPath = '/worklite/logout';
 const cookieName = '__Host-worklite';
+const browserCookieSeconds = 400 * 24 * 60 * 60;
 const loginWindow = 60_000;
-const maxLoginBody = 4096;
-const hash = (value) => createHash('sha256').update(value).digest();
+const maxAuthBody = 4096;
 
 export function loadRemoteWebConfig(path) {
   let source;
@@ -48,6 +50,7 @@ export function loadRemoteWebConfig(path) {
     username,
     passwordHash: hash(password),
     sessionFile: relativeToConfig('remote-web-sessions.json'),
+    gatewayKeyStorePath: relativeToConfig('remote-gateway-keys.json'),
   };
 }
 
@@ -99,16 +102,24 @@ ${message ? `<p role="alert">${message}</p>` : ''}
   });
 }
 
-function authError(response, status, message, headers) {
-  send(response, status, JSON.stringify({ message }), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+function json(response, status, value, headers) {
+  send(response, status, JSON.stringify(value), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
 }
 
-async function loginBody(request) {
+function authError(response, status, message, headers) {
+  json(response, status, { message }, headers);
+}
+
+function sessionCookie(id, age = browserCookieSeconds) {
+  return `${cookieName}=${id}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict`;
+}
+
+async function authBody(request) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxLoginBody) return null;
+    if (size > maxAuthBody) return null;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -121,13 +132,18 @@ function proxyHeaders(headers, exclude) {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !hop.has(name) && !name.startsWith('x-forwarded-')));
 }
 
-function proxy(request, response, webPort, signal) {
+function proxy(request, response, webPort, url, signal, modelRequest = false) {
+  const headers = proxyHeaders(request.headers, ['authorization', 'cookie', 'forwarded', 'host', 'x-api-key']);
+  if (modelRequest) {
+    for (const name of Object.keys(headers)) if (name.startsWith('x-worklite-')) delete headers[name];
+    headers['x-worklite-surface'] = 'external';
+  }
   const upstream = httpRequest({
     hostname: '127.0.0.1',
     port: webPort,
-    path: request.url,
+    path: url.pathname + url.search,
     method: request.method,
-    headers: { ...proxyHeaders(request.headers, ['authorization', 'cookie', 'forwarded', 'host']), host: `127.0.0.1:${webPort}` },
+    headers: { ...headers, host: `127.0.0.1:${webPort}` },
     signal,
   }, (incoming) => {
     response.writeHead(incoming.statusCode, proxyHeaders(incoming.headers, [
@@ -137,7 +153,7 @@ function proxy(request, response, webPort, signal) {
     incoming.pipe(response);
   });
   upstream.on('error', (error) => {
-    if (response.headersSent || signal.aborted) response.destroy(error);
+    if (response.headersSent || signal?.aborted) response.destroy(error);
     else authError(response, 502, 'WorkLite is starting or unavailable.');
   });
   response.on('close', () => { if (!response.writableFinished) upstream.destroy(); });
@@ -159,6 +175,7 @@ function serveClientRelease(request, response, path) {
 
 export function createRemoteWeb(config, webPort, clientReleasePath) {
   const sessions = createRemoteSessions(config);
+  const gateway = createRemoteGateway(config.gatewayKeyStorePath);
   let attempts = new Map();
   let resetAttemptsAt = 0;
   let totalAttempts = 0;
@@ -171,6 +188,17 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       return authError(response, 400, 'Invalid WorkLite request.');
     }
     const url = new URL(request.url, config.origin);
+    if (url.pathname.startsWith('//')) return authError(response, 400, 'Invalid WorkLite request.');
+    const path = url.pathname.toLowerCase();
+    if (isGatewayModelPath(path)) {
+      if (!gateway.accepts(request.headers)) {
+        return json(response, 401, { error: { message: 'A valid Gateway API key is required.' } });
+      }
+      if (!supportsGatewayModelRequest(path.replace(/\/$/, ''), request.method)) {
+        return authError(response, 404, 'Gateway model endpoint not found.');
+      }
+      return proxy(request, response, webPort, url, undefined, true);
+    }
     const readOnly = request.method === 'GET' || request.method === 'HEAD';
     if (!readOnly && request.headers.origin !== config.origin) return authError(response, 403, 'Invalid request origin.');
     const bearer = request.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1];
@@ -202,7 +230,7 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       const type = request.headers['content-type']?.split(';')[0];
       const cli = type === 'application/json';
       if (!cli && type !== 'application/x-www-form-urlencoded') return authError(response, 415, 'Unsupported login format.');
-      const body = await loginBody(request);
+      const body = await authBody(request);
       if (body === null) return authError(response, 413, 'Login request is too large.', { Connection: 'close' });
       let username, password, next = '/';
       if (cli) {
@@ -226,8 +254,8 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
         return cli ? authError(response, 503, 'Could not save the WorkLite session.')
           : loginPage(response, next, 503, '暂时无法保存登录状态，请重试。');
       }
-      if (cli) return send(response, 200, JSON.stringify({ token: id }), { 'Content-Type': 'application/json; charset=utf-8' });
-      return redirect(response, next, { 'Set-Cookie': `${cookieName}=${id}; Path=/; Max-Age=${sessionSeconds}; HttpOnly; Secure; SameSite=Strict` });
+      if (cli) return json(response, 200, { token: id });
+      return redirect(response, next, { 'Set-Cookie': sessionCookie(id) });
     }
 
     if (url.pathname === logoutPath) {
@@ -238,7 +266,7 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
         return authError(response, 503, 'Could not end the WorkLite session.');
       }
       if (bearer) return send(response, 204);
-      return redirect(response, loginPath, { 'Set-Cookie': `${cookieName}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
+      return redirect(response, loginPath, { 'Set-Cookie': sessionCookie('', 0) });
     }
     if (!session) {
       if (request.method === 'GET' && (request.headers['sec-fetch-mode'] === 'navigate'
@@ -247,19 +275,46 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       }
       return authError(response, 401, 'Log in to WorkLite first.', { 'X-WorkLite-Auth': 'required' });
     }
+    if (!bearer && cookie) response.setHeader('Set-Cookie', sessionCookie(cookie));
     if (url.pathname === sessionPath) {
       return request.method === 'GET' ? send(response, 204) : authError(response, 405, 'Method not allowed.');
     }
+    if (path === gatewayKeysPath) {
+      if (request.method === 'GET') return json(response, 200, gateway.list());
+      if (request.method !== 'POST') return authError(response, 405, 'Method not allowed.');
+      if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+        return authError(response, 415, 'Expected an application/json request.');
+      }
+      const body = await authBody(request);
+      if (body === null) return authError(response, 413, 'API key name request is too large.', { Connection: 'close' });
+      let name;
+      try { name = JSON.parse(body)?.name; }
+      catch { return authError(response, 400, 'Invalid Gateway API key request.'); }
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 64) {
+        return authError(response, 400, 'API key names must contain 1–64 characters.');
+      }
+      if (session.aborted) return authError(response, 401, 'Log in to WorkLite first.', { 'X-WorkLite-Auth': 'required' });
+      return json(response, 201, gateway.generate(name.trim()));
+    }
+    if (path.startsWith(gatewayKeysPath + '/')) {
+      const id = path.slice(gatewayKeysPath.length + 1);
+      if (request.method !== 'DELETE' || !/^[a-f0-9-]{36}$/.test(id)) {
+        return authError(response, 404, 'Gateway API key endpoint not found.');
+      }
+      gateway.revoke(id);
+      return send(response, 204);
+    }
     if (url.pathname === clientReleaseRoute) return serveClientRelease(request, response, clientReleasePath);
-    proxy(request, response, webPort, session.controller.signal);
+    proxy(request, response, webPort, url, session);
   }
 
   const server = createServer({
     cert: config.certificate, key: config.key, minVersion: 'TLSv1.2', headersTimeout: 10_000, requestTimeout: 30_000,
   }, (request, response) => {
-    void handle(request, response).catch(() => {
+    void handle(request, response).catch((error) => {
+      console.error('WorkLite HTTPS request failed:', error.message);
       if (response.headersSent) response.destroy();
-      else authError(response, 400, 'Invalid WorkLite request.');
+      else authError(response, 500, 'WorkLite could not process the request.');
     });
   });
   server.on('close', sessions.close);

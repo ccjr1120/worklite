@@ -66,8 +66,13 @@ basicConstraints=critical,CA:TRUE
   const eventStreamClosed = new Promise((resolve) => { closeEventStream = resolve; });
   const upstream = createServer(async (request, response) => {
     const { method, url, headers } = request;
-    calls.push({ method, url, cookie: headers.cookie, authorization: headers.authorization });
+    calls.push({ method, url, cookie: headers.cookie, authorization: headers.authorization, key: headers['x-api-key'], surface: headers['x-worklite-surface'] });
     if (url === '/api/health') return response.end('{"status":"ok"}');
+    if (url === '/api/gateway/v1/models') return response.end('{"data":[{"id":"test/model"}]}');
+    if (url === '/api/gateway/v1/chat/completions') {
+      const body = Buffer.concat(await Array.fromAsync(request)).toString();
+      return response.end(body);
+    }
     if (url === '/api/conversations') return response.end('{"id":"conv_remote","channel":"cli"}');
     if (url === '/api/conversations/conv_remote/messages') {
       assert.equal((await Array.fromAsync(request)).map(String).join(''), '{"text":"Hello from CLI"}');
@@ -130,13 +135,8 @@ basicConstraints=critical,CA:TRUE
   const loggedIn = await web('/worklite/login', form({ password, next: '/architecture' }));
   assert.equal(loggedIn.headers.location, '/architecture');
   const [cookie] = loggedIn.headers['set-cookie'];
-  assert.match(cookie, /^__Host-worklite=[a-f0-9]{64}; Path=\/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict$/);
+  assert.match(cookie, /^__Host-worklite=[a-f0-9]{64}; Path=\/; Max-Age=34560000; HttpOnly; Secure; SameSite=Strict$/);
   const headers = { Cookie: cookie.split(';')[0] };
-  const saved = await readFile(config.sessionFile, 'utf8');
-  assert.equal((await stat(config.sessionFile)).mode & 0o777, 0o600);
-  assert.ok(!saved.includes(headers.Cookie.split('=')[1]));
-  await stopRemote();
-  await startRemote();
   assert.equal((await web('/architecture', { headers })).body, 'WorkLite preview');
   assert.equal((await web('/worklite/session', { headers })).status, 204);
   assert.equal((await web('/api/settings', { headers, method: 'PATCH' })).status, 403);
@@ -160,6 +160,65 @@ basicConstraints=critical,CA:TRUE
   assert.equal(chat.code, 0, chat.err);
   assert.match(chat.out, /Reply from remote/);
   assert.equal((await cli(env, ['status'])).code, 0);
+  assert.equal((await web('/api/health', { headers })).status, 401);
+
+  const keysPath = '/api/gateway/api-keys';
+  const modelsPath = '/api/gateway/v1/models';
+  const admin = { Authorization: `Bearer ${token}`, Origin: origin };
+  const generate = (extraHeaders, name = 'External project') => web(keysPath, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...extraHeaders }, body: JSON.stringify({ name }),
+  });
+  assert.equal((await web(modelsPath)).status, 401);
+  assert.equal((await web(modelsPath, { headers: admin })).status, 401);
+  assert.equal((await web('/api/gateway/../gateway/V1/models/', { headers: admin })).status, 401);
+  assert.equal((await generate({ Origin: origin })).status, 401);
+  assert.equal((await generate({ Authorization: admin.Authorization })).status, 403);
+  assert.equal((await generate(admin, ' ')).status, 400);
+
+  const webLogin = await web('/worklite/login', form({ password }));
+  const browserHeaders = { Cookie: webLogin.headers['set-cookie'][0].split(';')[0] };
+  assert.equal((await web(modelsPath, { headers: browserHeaders })).status, 401);
+
+  const created = await generate({ ...browserHeaders, Origin: origin });
+  assert.equal(created.status, 201);
+  assert.equal(created.headers['cache-control'], 'private, no-store');
+  const { id, name, key } = JSON.parse(created.body);
+  assert.match(key, /^wlg_[a-f0-9]{64}$/);
+  const modelAuth = { Authorization: `Bearer ${key}` };
+  assert.deepEqual(JSON.parse((await web(keysPath, { headers: admin })).body), [{ id, name }]);
+  assert.equal((await web(keysPath, { headers: modelAuth })).status, 401);
+  assert.equal((await web('/api/gateway/providers', { headers: modelAuth })).status, 401);
+  assert.equal((await generate({ ...modelAuth, Origin: origin })).status, 401);
+  assert.equal((await web(`${keysPath}/${id}`, { method: 'DELETE', headers: { ...modelAuth, Origin: origin } })).status, 401);
+  assert.equal((await web('/api/gateway/v1/unknown', { headers: modelAuth })).status, 404);
+  assert.deepEqual(JSON.parse((await web(modelsPath, { headers: modelAuth })).body), { data: [{ id: 'test/model' }] });
+  const completion = await web('/api/gateway/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'x-api-key': key, 'X-WorkLite-Surface': 'chat', 'Content-Type': 'application/json' },
+    body: '{"model":"test/model"}',
+  });
+  assert.equal(completion.status, 200);
+  assert.equal(JSON.parse(completion.body).model, 'test/model');
+  assert.equal(calls.at(-1).surface, 'external');
+  assert.equal((await stat(config.gatewayKeyStorePath)).mode & 0o777, 0o600);
+  assert.equal((await stat(config.sessionFile)).mode & 0o777, 0o600);
+  assert.ok(!(await readFile(config.gatewayKeyStorePath, 'utf8')).includes(key));
+  const sessionFile = await readFile(config.sessionFile, 'utf8');
+  assert.ok(!sessionFile.includes(token));
+  assert.ok(!sessionFile.includes(browserHeaders.Cookie.split('=')[1]));
+  assert.ok(JSON.parse(sessionFile).entries.every((entry) => /^[a-f0-9]{64}$/.test(entry)));
+
+  await stopRemote();
+  await startRemote();
+  assert.equal((await cli(env, ['status'])).code, 0);
+  const restoredBrowser = await web('/worklite/session', { headers: browserHeaders });
+  assert.equal(restoredBrowser.status, 204);
+  assert.match(restoredBrowser.headers['set-cookie'][0], /Max-Age=34560000/);
+  assert.equal((await web('/worklite/session', { headers })).status, 401);
+  assert.equal((await web(modelsPath, { headers: modelAuth })).status, 200);
+  assert.equal((await web(`${keysPath}/${id}`, { method: 'DELETE', headers: admin })).status, 204);
+  assert.equal((await web(modelsPath, { headers: modelAuth })).status, 401);
+  assert.deepEqual(JSON.parse((await web(keysPath, { headers: admin })).body), []);
   await t.test('wlc installs only a changed client version before running it', async () => {
     const bin = join(directory, 'bin');
     await mkdir(bin);
@@ -198,21 +257,20 @@ printf 'installed\\n' >> "$WORKLITE_INSTALL_LOG"
     assert.match(refused.err, /invalid client release/);
     assert.equal(await readFile(installLog, 'utf8'), 'installed\ninstalled\n');
   });
-  assert.ok(calls.every((call) => call.authorization === undefined && call.cookie === undefined));
-  await stopRemote();
-  await startRemote();
-  assert.equal((await cli(env, ['status'])).code, 0);
+  assert.ok(calls.every((call) => call.authorization === undefined && call.cookie === undefined && call.key === undefined));
+  const independent = JSON.parse((await generate(admin, 'Independent key')).body);
   assert.equal((await cli(env, ['logout'])).code, 0);
   await stopRemote();
   await startRemote();
   assert.equal((await web('/api/health', { headers: { Authorization: `Bearer ${token}` } })).status, 401);
   await assert.rejects(stat(sessionPath), { code: 'ENOENT' });
+  assert.equal((await web(modelsPath, { headers: modelAuth })).status, 401);
+  assert.equal((await web('/worklite/session', { headers: browserHeaders })).status, 204);
 
-  const secondLogin = await web('/worklite/login', form({ password }));
-  const [secondCookie] = secondLogin.headers['set-cookie'];
   await stopRemote();
   await writeFile(join(directory, 'password'), 'rotated password');
   Object.assign(config, { passwordHash: loadRemoteWebConfig(configPath).passwordHash });
   await startRemote();
-  assert.equal((await web('/worklite/session', { headers: { Cookie: secondCookie.split(';')[0] } })).status, 401);
+  assert.equal((await web('/worklite/session', { headers: browserHeaders })).status, 401);
+  assert.equal((await web(modelsPath, { headers: { Authorization: `Bearer ${independent.key}` } })).status, 200);
 });

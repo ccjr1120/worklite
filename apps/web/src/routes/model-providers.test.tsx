@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
-import type { LocalClaudeProxyRequest, ModelProviderView, SubscriptionAccount, SubscriptionSignIn } from '@worklite/contracts';
+import type { GatewayApiKey, LocalClaudeProxyRequest, ModelProviderView, SubscriptionAccount, SubscriptionSignIn } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { GatewayKeys } from '@/features/model-providers/gateway-keys';
 import { Route } from './model-providers';
 import { Route as LocalClaudeRoute } from './model-providers_.claude-code';
 
@@ -25,6 +26,9 @@ const deleteProvider = vi.hoisted(() => vi.fn(async () => ({})));
 const testProvider = vi.hoisted(() => vi.fn(async () => ({ connection: 'connected', model: 'gpt-4o', protocol: 'openai/chat', prompt: '你好', response: '测试回复' })));
 const discoverModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gemini-4-hydrogen'] })));
 const discoverSavedModels = vi.hoisted(() => vi.fn(async () => ({ models: ['gpt-4o', 'gpt-fixture'] })));
+const gatewayKeys = vi.hoisted(() => vi.fn(async (): Promise<GatewayApiKey[]> => []));
+const generateGatewayKey = vi.hoisted(() => vi.fn(async (name: string) => ({ id: 'key-id', name, key: 'fixture-secret' })));
+const revokeGatewayKey = vi.hoisted(() => vi.fn(async (_id: string) => undefined));
 const subscriptionAccounts = vi.hoisted(() => vi.fn(async (): Promise<SubscriptionAccount[]> => []));
 const subscriptionAccountAction = vi.hoisted(() => vi.fn(async () => undefined));
 const startSubscriptionSignIn = vi.hoisted(() => vi.fn(async (): Promise<SubscriptionSignIn> => ({ id: 'test-session', state: 'waiting' })));
@@ -43,6 +47,9 @@ vi.mock('@/api/client', () => ({
     testModelProvider: testProvider,
     discoverModelProviderModels: discoverModels,
     discoverSavedProviderModels: discoverSavedModels,
+    gatewayKeys,
+    generateGatewayKey,
+    revokeGatewayKey,
     subscriptionAccounts,
     subscriptionAccountAction,
     startSubscriptionSignIn,
@@ -102,6 +109,25 @@ describe('model providers page', () => {
     expect(list.getByRole('button', { name: '创建提供商' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '模型提供商' })).not.toBeInTheDocument();
     expect(screen.queryByText(/自定义请求头仅可写入/)).not.toBeInTheDocument();
+  });
+
+  it('shows a generated Gateway key once and revokes it by ID', async () => {
+    gatewayKeys.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'key-id', name: 'My client' }]);
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={cache}><GatewayKeys /></QueryClientProvider>);
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    fireEvent.change(screen.getByRole('textbox', { name: '密钥名称' }), { target: { value: 'My client' } });
+    fireEvent.click(screen.getByRole('button', { name: '生成密钥' }));
+    const created = within(await screen.findByRole('dialog', { name: '已生成 Gateway API 密钥' }));
+    expect(created.getByText('fixture-secret')).toBeVisible();
+    expect(generateGatewayKey).toHaveBeenCalledWith('My client');
+    fireEvent.click(created.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByText('fixture-secret')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '撤销' }));
+    const confirm = within(screen.getByRole('dialog', { name: '撤销「My client」？' }));
+    fireEvent.click(confirm.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(revokeGatewayKey).toHaveBeenCalledWith('key-id'));
+    await waitFor(() => expect(screen.queryByText('My client')).not.toBeInTheDocument());
   });
 
   it('applies independent Claude Code model mappings and restores the last configuration', async () => {

@@ -90,7 +90,23 @@
       "models": "可用模型",
       "example": "连接示例",
       "copyExample": "复制示例",
-      "copied": "已复制"
+      "copied": "已复制",
+      "keys": {
+        "title": "Gateway API 密钥",
+        "name": "密钥名称",
+        "generate": "生成密钥",
+        "generated": "已生成 Gateway API 密钥",
+        "saveNow": "完整密钥仅在生成时显示，请立即保存。",
+        "copy": "复制密钥",
+        "copyFailed": "复制失败，请手动选择并复制密钥。",
+        "loading": "正在加载密钥…",
+        "loadFailed": "无法加载 Gateway API 密钥。",
+        "generateFailed": "生成密钥失败。",
+        "revoke": "撤销",
+        "revokeTitle": "撤销「{{name}}」？",
+        "revokeDescription": "使用此密钥发起的新模型请求将被拒绝。",
+        "revokeFailed": "撤销密钥失败。"
+      }
     },
     "localClaudeProxy": {
       "title": "本机 Claude Code 代理",

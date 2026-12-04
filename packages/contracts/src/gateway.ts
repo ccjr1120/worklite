@@ -8,6 +8,9 @@ export type GatewayView = {
   updatedAt: string;
 };
 
+export type GatewayApiKey = { id: string; name: string };
+export type GeneratedGatewayApiKey = GatewayApiKey & { key: string };
+
 export const LOCAL_CLAUDE_MODEL_ROLES = ['default', 'haiku', 'sonnet', 'opus', 'fable', 'subagent'] as const;
 export type LocalClaudeModelRole = typeof LOCAL_CLAUDE_MODEL_ROLES[number];
 export type LocalClaudeProxyModels = Record<LocalClaudeModelRole, string | null>;

@@ -75,6 +75,8 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.querySelector('[data-from="消息渠道"][data-to="CLI"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="任务状态快照"][data-to="CLI"]')).toBeNull();
   expect(canvas.textContent).toContain('GET /api/message-channels/messages/bg-tasks');
+  expect(canvas.querySelector('[data-from="Gateway API Key"][data-to="Gateway 模型 API"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="WorkLite 登录会话"][data-to="Gateway 密钥管理"]')).not.toBeNull();
   view.dispatchEvent(new MouseEvent('click'));
   expect(canvas.querySelector('[aria-label="coder 实例"]')?.getAttribute('aria-expanded')).toBe('false');
 });

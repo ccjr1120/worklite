@@ -24,6 +24,7 @@ import { useLocale } from '@/components/locale-provider';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SubscriptionAccounts } from '@/features/model-providers/subscription-accounts';
 import { ProviderEditor } from '@/features/model-providers/provider-editor';
+import { GatewayKeys } from '@/features/model-providers/gateway-keys';
 import { GatewayStatistics } from '@/features/logs/gateway-statistics';
 import { GatewayRequestLogs, type RequestLogFilters } from '@/features/logs/request-logs';
 
@@ -373,10 +374,11 @@ function GatewayPanel({ providers }: { providers: ModelProviderView[] }) {
   const { data: gateway } = useGatewayQuery();
   const status = gateway?.status ?? 'starting';
   const running = status === 'running';
+  const remote = typeof window !== 'undefined' && window.location.protocol === 'https:';
   const publicBaseUrl = `${typeof window === 'undefined' ? '' : window.location.origin}/api/gateway/v1`;
   const namespacedModels = providers.flatMap((provider) => provider.models.map((model) => `${provider.name}/${model}`));
   const exampleModel = namespacedModels[0] ?? '<providerName>/<modelId>';
-  const configExample = JSON.stringify({ base_url: publicBaseUrl, api_key: 'not-required', model: exampleModel }, null, 2);
+  const configExample = JSON.stringify({ base_url: publicBaseUrl, api_key: remote ? '<gateway-api-key>' : 'not-required', model: exampleModel }, null, 2);
   async function copyValue(value: string) { if (!navigator.clipboard) return; await navigator.clipboard.writeText(value); toast.success(t('providers.gateway.copied')); }
   return <section aria-labelledby="gateway-title" className="w-full rounded-xl border border-border bg-surface p-4 shadow-xs">
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -393,6 +395,7 @@ function GatewayPanel({ providers }: { providers: ModelProviderView[] }) {
       <span className="font-mono">{gateway ? `http://${gateway.host}:${gateway.port}` : t('providers.gateway.loading')}</span>
     </div>
     {gateway?.error ? <p className="text-[13px] text-danger" role="alert">{gateway.error}</p> : null}
+    {remote ? <GatewayKeys /> : null}
     <details className="group mt-4 border-t border-border pt-3">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">
         {t('providers.gateway.integrationTitle')}

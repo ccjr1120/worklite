@@ -1,4 +1,4 @@
-import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkspaceSettingsView } from '@worklite/contracts';
+import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayApiKey, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, GeneratedGatewayApiKey, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkspaceSettingsView } from '@worklite/contracts';
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly requestLogId?: string, public readonly testInput?: SystemOneTestInput, public readonly code?: string) {
@@ -112,6 +112,9 @@ export const api = {
   settings: () => apiGet<WorkspaceSettingsView>('/api/settings'),
   updateSettings: (input: UpdateWorkspaceSettingsRequest) => apiPatch<WorkspaceSettingsView>('/api/settings', input),
   gateway: () => apiGet<GatewayView>('/api/gateway'),
+  gatewayKeys: () => apiGet<GatewayApiKey[]>('/api/gateway/api-keys'),
+  generateGatewayKey: (name: string) => apiPost<GeneratedGatewayApiKey>('/api/gateway/api-keys', { name }),
+  revokeGatewayKey: (id: string) => apiDelete(`/api/gateway/api-keys/${encodeURIComponent(id)}`),
   localClaudeProxy: () => apiGet<LocalClaudeProxyView>('/api/gateway/local-claude-proxy'),
   updateLocalClaudeProxy: (input: LocalClaudeProxyRequest) => apiPatch<LocalClaudeProxyView>('/api/gateway/local-claude-proxy', input),
   gatewayStats: (query: GatewayStatsQuery = {}) => {

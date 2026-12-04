@@ -99,9 +99,15 @@ worklite logout
 
 如果默认安装路径已有一个 WorkLite 启动脚本，可以用 `WORKLITE_CLI_BIN_DIR="$HOME/.local/worklite-client/bin" pnpm cli:install` 把客户端装到独立目录。把该目录放到当前 shell 的 `PATH` 最前面即可使用客户端。
 
-CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。Web 和 CLI 登录会话有效期为 12 小时，重新部署或重启后仍可使用未到期的会话。会话摘要和到期时间保存在服务端 `~/.worklite/remote-web-sessions.json`，登出或修改管理员密码会让相应会话失效。
+CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。WorkLite 登录会话在服务端没有固定有效期，会话摘要保存在 `~/.worklite/remote-web-sessions.json`，服务器重启后仍有效。退出登录会撤销当前会话，修改管理员密码并重启会撤销此前的登录会话。浏览器 Cookie 在访问时续期，清除 Cookie 后需要重新登录。
 
 在客户端运行 `pnpm cli:install-wlc` 安装 `wlc`。用 `wlc login https://10.100.10.107:23443` 登录一次，之后直接运行 `wlc`。每次进入 Chat 前，`wlc` 都会通过 HTTPS 检查服务端已发布的客户端。版本变化时，它会先验证并安装到 `~/.worklite/cli/client-releases/`，再进入 Chat。服务端运行 `pnpm --filter @worklite/cli build` 即可发布客户端更新。
+
+## 远程 Gateway API Key
+
+通过 HTTPS 登录 WorkLite，在「模型提供商」页面的 Gateway 区域生成 API 密钥。完整密钥只显示一次，可以按名称撤销。密钥的摘要持久化在服务端，重启后仍可使用。
+
+第三方客户端使用 `https://10.100.10.107:23443/api/gateway/v1` 作为 Base URL，通过 `Authorization: Bearer <gateway-api-key>` 或 `x-api-key` 传入密钥。客户端需要信任签发 HTTPS 证书的 CA。用 `GET /models` 查看模型 ID，模型名格式为 `供应商名/模型名`。
 
 ## Gateway 会话回放
 
