@@ -26,8 +26,8 @@ test('installer creates an idempotent command link and refuses foreign entries',
   const directory = join(root, '.data');
   mkdirSync(directory, { recursive: true });
   const home = mkdtempSync(join(directory, 'cli-install-test-'));
-  const install = () => spawnSync(process.execPath, [join(root, 'scripts/install-command.mjs')], {
-    env: { ...process.env, HOME: home }, encoding: 'utf8',
+  const install = (directory = '') => spawnSync(process.execPath, [join(root, 'scripts/install-command.mjs')], {
+    env: { ...process.env, HOME: home, WORKLITE_CLI_BIN_DIR: directory }, encoding: 'utf8',
   });
   try {
     assert.equal(install().status, 0);
@@ -39,5 +39,8 @@ test('installer creates an idempotent command link and refuses foreign entries',
     const refused = install();
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /already exists and points elsewhere/);
+    const clientBin = join(home, 'worklite-client', 'bin');
+    assert.equal(install(clientBin).status, 0);
+    assert.equal(readlinkSync(join(clientBin, 'worklite')), join(root, 'scripts/worklite.mjs'));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

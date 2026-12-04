@@ -1,6 +1,7 @@
 import { addAbortSignal } from 'node:stream';
-import { ApiClient, SessionStore, apiBaseUrl, conversationEvents, conversationPath, readableError } from './cli/client.mjs';
+import { SessionStore, conversationEvents, conversationPath, readableError } from './cli/client.mjs';
 import { InputHistory } from './cli/input-history.mjs';
+import { connectClient } from './cli/remote-session.mjs';
 import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
 import { RELOAD_EXIT_CODE } from './cli/launch.mjs';
 import { CliError } from './cli/options.mjs';
@@ -244,10 +245,10 @@ export async function run(options = {}, {
     const batchMode = options.print || options.json || options.noInput || !input.isTTY;
     const timeout = batchMode ? AbortSignal.timeout((options.timeout ?? 300) * 1000) : undefined;
     const signal = timeout ? AbortSignal.any([timeout, controller.signal]) : controller.signal;
-    const baseUrl = apiBaseUrl(options.apiUrl, env);
-    const client = new ApiClient(baseUrl);
-    const store = new SessionStore(baseUrl, env.WORKLITE_CLI_HOME);
-    const history = new InputHistory(baseUrl, env.WORKLITE_CLI_HOME);
+    const client = connectClient({ apiUrl: options.apiUrl, env });
+    if (client.token && !batchMode) await client.request('/health', { signal });
+    const store = new SessionStore(client.baseUrl, env.WORKLITE_CLI_HOME);
+    const history = new InputHistory(client.baseUrl, env.WORKLITE_CLI_HOME);
     const id = options.resume ?? (options.continue ? store.load() : null);
     const detail = id ? await loadConversation(client, id, signal) : undefined;
     if (id) store.save(id);

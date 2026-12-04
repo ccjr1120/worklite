@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const directory = join(homedir(), '.local', 'bin');
+const directory = resolve(process.env.WORKLITE_CLI_BIN_DIR || join(homedir(), '.local', 'bin'));
 const link = join(directory, 'worklite');
 const target = join(dirname(fileURLToPath(import.meta.url)), 'worklite.mjs');
 mkdirSync(directory, { recursive: true });
@@ -15,5 +15,5 @@ if (existsSync(link) || (() => { try { return lstatSync(link).isSymbolicLink(); 
 } else symlinkSync(target, link);
 console.log(`Installed worklite at ${link}`);
 if (!(process.env.PATH ?? '').split(delimiter).includes(directory)) {
-  console.log(`Add ${directory} to your PATH, for example: export PATH="$HOME/.local/bin:$PATH"`);
+  console.log(`Add ${directory} to your PATH.`);
 }

@@ -17,6 +17,9 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     },
   });
   if (!response.ok) {
+    if (response.status === 401 && response.headers.get('x-worklite-auth') === 'required') {
+      window.location.reload();
+    }
     let message = `Request failed: ${response.status}`;
     let requestLogId: string | undefined;
     let testInput: SystemOneTestInput | undefined;

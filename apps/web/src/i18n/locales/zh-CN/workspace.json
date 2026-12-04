@@ -40,6 +40,7 @@
   "collapseNavigation": "收起侧边栏",
   "expandNavigation": "展开侧边栏",
   "reload": "刷新页面",
+  "logout": "退出登录",
   "route": {
     "loading": "正在加载页面...",
     "errorTitle": "无法加载此页面",

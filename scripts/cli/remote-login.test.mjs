@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createRemoteWeb, loadRemoteWebConfig } from '../remote-web.mjs';
+
+const entry = fileURLToPath(new URL('../worklite.mjs', import.meta.url));
+const password = 'a-test-only-worklite-password';
+
+async function cli(env, args, input = '') {
+  const child = spawn(process.execPath, [entry, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.end(input);
+  let out = '', err = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  const [code] = await once(child, 'close');
+  return { code, out, err };
+}
+
+function browser(origin, certificate, path, { headers, method, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest(origin + path, { ca: certificate, headers, method, agent: false }, async (response) => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString() });
+      } catch (error) { reject(error); }
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+
+test('remote Web and the installed CLI authenticate over HTTPS before reaching WorkLite', { timeout: 20_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-remote-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const configPath = join(directory, 'remote-web.json');
+  const certificatePath = join(directory, 'cert.pem');
+  await writeFile(join(directory, 'openssl.cnf'), `[req]
+distinguished_name=subject
+x509_extensions=extensions
+[subject]
+[extensions]
+subjectAltName=IP:127.0.0.1
+basicConstraints=critical,CA:TRUE
+`);
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+    '-config', join(directory, 'openssl.cnf'), '-keyout', join(directory, 'key.pem'), '-out', certificatePath], { stdio: 'ignore' });
+  await writeFile(configPath, JSON.stringify({
+    origin: 'https://127.0.0.1', listenHost: '127.0.0.1', passwordFile: 'password', certificateFile: 'cert.pem', keyFile: 'key.pem',
+  }));
+  await writeFile(join(directory, 'password'), `${password}\n`, { mode: 0o600 });
+  const config = loadRemoteWebConfig(configPath);
+  const calls = [];
+  let closeEventStream;
+  const eventStreamClosed = new Promise((resolve) => { closeEventStream = resolve; });
+  const upstream = createServer(async (request, response) => {
+    const { method, url, headers } = request;
+    calls.push({ method, url, cookie: headers.cookie, authorization: headers.authorization });
+    if (url === '/api/health') return response.end('{"status":"ok"}');
+    if (url === '/api/conversations') return response.end('{"id":"conv_remote","channel":"cli"}');
+    if (url === '/api/conversations/conv_remote/messages') {
+      assert.equal((await Array.fromAsync(request)).map(String).join(''), '{"text":"Hello from CLI"}');
+      return response.writeHead(202).end();
+    }
+    if (url === '/api/conversations/conv_remote/events?after=0') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const message = { id: 'msg_remote', conversationId: 'conv_remote', kind: 'note', sequence: 1, payload: { text: 'Reply from remote' } };
+      return response.end(`data: ${JSON.stringify({ type: 'message', message })}\n\ndata: {"type":"busy","busy":false}\n\n`);
+    }
+    if (url === '/api/open-events') {
+      response.on('close', closeEventStream);
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': connected\n\n');
+      return;
+    }
+    response.end('WorkLite preview');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => {
+    upstream.closeAllConnections();
+    return new Promise((resolve) => upstream.close(resolve));
+  });
+  const remote = createRemoteWeb(config, upstream.address().port);
+  remote.listen(0, '127.0.0.1');
+  await once(remote, 'listening');
+  t.after(() => {
+    remote.closeAllConnections();
+    return new Promise((resolve) => remote.close(resolve));
+  });
+  const origin = `https://127.0.0.1:${remote.address().port}`;
+  Object.assign(config, { origin, host: new URL(origin).host });
+  const web = (path, options) => browser(origin, config.certificate, path, options);
+  const form = (fields, sender = origin) => ({
+    method: 'POST', body: new URLSearchParams(fields).toString(),
+    headers: { Origin: sender, 'Content-Type': 'application/x-www-form-urlencoded' },
+  });
+
+  assert.equal((await web('/api/health')).status, 401);
+  assert.equal(calls.length, 0);
+  const initialPage = await web('/architecture', { headers: { Accept: 'text/html' } });
+  assert.equal(initialPage.headers.location, '/worklite/login?next=%2Farchitecture');
+  assert.match((await web(initialPage.headers.location)).body, /登录 WorkLite/);
+  assert.equal((await web('/worklite/login', form({ password }, 'https://other.example'))).status, 403);
+  assert.equal((await web('/worklite/login', form({ password: 'incorrect' }))).status, 401);
+
+  const loggedIn = await web('/worklite/login', form({ password, next: '/architecture' }));
+  assert.equal(loggedIn.headers.location, '/architecture');
+  const [cookie] = loggedIn.headers['set-cookie'];
+  assert.match(cookie, /^__Host-worklite=[a-f0-9]{64}; Path=\/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict$/);
+  const headers = { Cookie: cookie.split(';')[0] };
+  assert.equal((await web('/architecture', { headers })).body, 'WorkLite preview');
+  assert.equal((await web('/worklite/session', { headers })).status, 204);
+  assert.equal((await web('/api/settings', { headers, method: 'PATCH' })).status, 403);
+  const events = httpsRequest(`${origin}/api/open-events`, { ca: config.certificate, headers });
+  events.end();
+  const [eventResponse] = await once(events, 'response');
+  assert.equal(eventResponse.statusCode, 200);
+  eventResponse.resume();
+  const browserLogout = await web('/worklite/logout', { method: 'POST', headers: { ...headers, Origin: origin } });
+  assert.equal(browserLogout.headers.location, '/worklite/login');
+  await eventStreamClosed;
+  assert.equal((await web('/api/health', { headers })).status, 401);
+
+  const env = { ...process.env, WORKLITE_CLI_HOME: directory, WORKLITE_API_URL: '', NODE_EXTRA_CA_CERTS: certificatePath };
+  const login = await cli(env, ['login', origin], `${password}\n`);
+  assert.equal(login.code, 0, login.err);
+  const sessionPath = join(directory, 'remote-session.json');
+  assert.equal((await stat(sessionPath)).mode & 0o777, 0o600);
+  const { token } = JSON.parse(await readFile(sessionPath, 'utf8'));
+  const chat = await cli(env, ['chat', '-p', 'Hello from CLI']);
+  assert.equal(chat.code, 0, chat.err);
+  assert.match(chat.out, /Reply from remote/);
+  assert.equal((await cli(env, ['status'])).code, 0);
+  assert.ok(calls.every((call) => call.authorization === undefined && call.cookie === undefined));
+  assert.equal((await cli(env, ['logout'])).code, 0);
+  assert.equal((await web('/api/health', { headers: { Authorization: `Bearer ${token}` } })).status, 401);
+  await assert.rejects(stat(sessionPath), { code: 'ENOENT' });
+});

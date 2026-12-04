@@ -65,6 +65,37 @@ worklite chat --json "你好"
 
 默认使用 OpenTUI 渲染 Markdown 和问题选项。`--plain` 使用线性终端，`--api-url` 或 `WORKLITE_API_URL` 可指定服务地址。单次模式等待回复和已派发任务完成，遇到待答问题时退出码为 3。`--continue` 按 API 地址恢复最近使用的终端会话。会话入口和输入历史默认保存在 `~/.worklite/cli/`，可用 `WORKLITE_CLI_HOME` 指定其他目录。
 
+## 通过 HTTPS 登录远端 WorkLite
+
+在运行 WorkLite 的主机上创建 `~/.worklite/remote-web.json`。以下示例把 HTTPS 入口绑定到主机的内网地址。
+
+```json
+{
+  "origin": "https://10.100.10.107:23443",
+  "listenHost": "10.100.10.107",
+  "certificateFile": "remote-fullchain.pem",
+  "keyFile": "remote-key.pem",
+  "passwordFile": "remote-web.password"
+}
+```
+
+证书必须覆盖 `origin` 中的主机名或 IP。浏览器和 Node.js 都需要信任签发方。使用组织内 CA 时，CLI 可以通过 `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` 加载 CA 证书。文件路径相对于配置文件。密码文件需要权限 `0600` 或更严格，可以用 `(umask 077; openssl rand -hex 24 > ~/.worklite/remote-web.password)` 生成。持有此管理员密码的人可以操作服务器上的 WorkLite。
+
+在主机上部署此版本并执行 `worklite restart`。浏览器访问配置的 HTTPS 地址即可登录。客户端必须能直接访问主机的 HTTPS 端口，例如通过同一局域网或 VPN。
+
+在客户端的项目目录中运行 `pnpm cli:install` 安装终端客户端，然后用服务器地址登录：
+
+```sh
+worklite login https://10.100.10.107:23443
+worklite chat
+worklite status
+worklite logout
+```
+
+如果默认安装路径已有一个 WorkLite 启动脚本，可以用 `WORKLITE_CLI_BIN_DIR="$HOME/.local/worklite-client/bin" pnpm cli:install` 把客户端装到独立目录。把该目录放到当前 shell 的 `PATH` 最前面即可使用客户端。
+
+CLI 登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。会话有效期为 12 小时，服务器重启后需要重新登录。
+
 ## Gateway 会话回放
 
 Gateway 默认只保存请求元数据和用量。需要回放时，在部署进程的环境中设置以下变量并重启 Gateway。使用托管部署时，在运行部署命令的环境中设置这些变量。

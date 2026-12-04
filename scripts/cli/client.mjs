@@ -25,7 +25,7 @@ export function apiBaseUrl(override, env = process.env, currentPath = deployment
   const explicit = override ?? env.WORKLITE_API_URL;
   let value = explicit;
   if (!value) {
-    if (!existsSync(currentPath)) throw new CliError('No local deployment found. Run worklite start first, or pass --api-url URL.');
+    if (!existsSync(currentPath)) throw new CliError('No WorkLite connection. Run worklite login <https://host> for a remote server or worklite start for a local deployment.');
     let state;
     try { state = JSON.parse(readFileSync(currentPath, 'utf8')); } catch { throw new CliError('Cannot read deployment state. Run worklite start to repair.'); }
     const port = state.ports?.[1];
@@ -70,14 +70,28 @@ export function readableError(error) {
 }
 
 export class ApiClient {
-  constructor(baseUrl, { fetchImpl = fetch, requestTimeout = 15000 } = {}) { this.baseUrl = baseUrl; this.fetch = fetchImpl; this.requestTimeout = requestTimeout; }
+  constructor(baseUrl, { fetchImpl = fetch, requestTimeout = 15000, token } = {}) {
+    this.baseUrl = baseUrl;
+    this.fetch = fetchImpl;
+    this.requestTimeout = requestTimeout;
+    this.token = token;
+  }
   async response(path, { signal, timeout = this.requestTimeout, ...init } = {}) {
     try {
+      const headers = new Headers({ Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers });
+      if (this.token) {
+        headers.set('Authorization', `Bearer ${this.token}`);
+        headers.set('Origin', new URL(this.baseUrl).origin);
+      }
       const response = await this.fetch(`${this.baseUrl}${path}`, {
         ...init,
-        headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
+        ...(this.token ? { redirect: 'error' } : {}),
+        headers,
         signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
       });
+      if (response.status === 401 && response.headers.get('x-worklite-auth') === 'required') {
+        throw new CliError(`WorkLite login required. Run worklite login ${new URL(this.baseUrl).origin}.`, 1, 401);
+      }
       if (!response.ok) {
         let message = `Request failed (HTTP ${response.status}).`;
         try { const body = await response.json(); if (body.message) message = Array.isArray(body.message) ? body.message.join('; ') : String(body.message); } catch { /* Preserve HTTP status for non-JSON errors. */ }

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createRemoteWeb, loadRemoteWebConfig } from './remote-web.mjs';
 
 const releaseRoot = process.env.WORKLITE_RELEASE_ROOT;
 if (!releaseRoot) throw new Error('A managed release root is required.');
@@ -17,6 +19,18 @@ for (const [executable, args, cwd] of commands) {
   children.push(child);
   child.once('error', () => void stop(1));
   child.once('exit', () => { if (!stopping) void stop(1); });
+}
+if (environment.WORKLITE_PREFLIGHT !== '1') {
+  try {
+    const config = loadRemoteWebConfig(join(homedir(), '.worklite', 'remote-web.json'));
+    if (config) {
+      const remote = createRemoteWeb(config, Number(environment.WEB_PORT));
+      remote.on('error', (error) => console.error(`WorkLite remote access unavailable: ${error.message}`));
+      remote.listen(config.port, config.listenHost, () => console.log(`WorkLite remote access: ${config.origin}`));
+    }
+  } catch (error) {
+    console.error(`WorkLite remote access unavailable: ${error.message}`);
+  }
 }
 async function stop(code) {
   if (stopping) return;

@@ -10,6 +10,8 @@ Usage: worklite [options]
 
 Commands:
   chat       Open Chat (starts a new session by default)
+  login      Sign in to a remote server (worklite login https://host)
+  logout     Sign out of the remote server
   sessions   List sessions (--search <query>)
   status     Check service connection
   start      Start the deployed release
@@ -48,7 +50,7 @@ const values = new Map([['-r', 'resume'], ['--resume', 'resume'], ['--api-url', 
 export function parseArgs(argv) {
   const options = { command: 'chat', prompt: '', timeout: 300 };
   const args = [...argv];
-  if (['chat', 'sessions', 'status', 'start', 'restart', 'help'].includes(args[0])) options.command = args.shift();
+  if (['chat', 'login', 'logout', 'sessions', 'status', 'start', 'restart', 'help'].includes(args[0])) options.command = args.shift();
   else if (args[0] && !args[0].startsWith('-')) throw new CliError(`Unknown command: ${args[0]}. Run worklite --help for usage.`, 2);
   const words = [];
   for (let i = 0; i < args.length; i++) {
@@ -77,6 +79,9 @@ export function parseArgs(argv) {
   for (const key of Object.keys(options)) {
     if (!['command', 'prompt'].includes(key) && !(key === 'timeout' && options.timeout === 300) && !allowed.has(key)) throw new CliError(`${options.command} does not support option ${key}.`, 2);
   }
-  if (options.command !== 'chat' && options.prompt) throw new CliError(`${options.command} does not accept a prompt argument.`, 2);
+  if (options.command === 'login' && words.length !== 1) throw new CliError('Usage: worklite login https://host', 2);
+  if (options.command !== 'chat' && options.command !== 'login' && options.prompt) {
+    throw new CliError(`${options.command} does not accept a prompt argument.`, 2);
+  }
   return options;
 }

@@ -1,6 +1,7 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import {
   KeyRound,
+  LogOut,
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
@@ -8,7 +9,7 @@ import {
   Settings,
   Network,
 } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { APP_VERSION_LABEL } from '@/app-version';
 import { Button } from '@/components/ui/button';
@@ -53,6 +54,15 @@ function Sidebar({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navRef = useRef<HTMLElement>(null);
   const [pill, setPill] = useState<{ top: number; height: number } | null>(null);
+  const [remoteSession, setRemoteSession] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch('/worklite/session', { signal: controller.signal }).then((response) => {
+      if (response.status === 204) setRemoteSession(true);
+    }).catch(() => { /* The local workspace has no remote login. */ });
+    return () => controller.abort();
+  }, []);
 
   function primaryActive(id: NavItem['id'], to: string) {
     if (id === 'settings') return pathname.startsWith('/settings');
@@ -153,6 +163,24 @@ function Sidebar({
           ))}
         </div>
       </nav>
+      {remoteSession ? (
+        <form action="/worklite/logout" method="post" className="border-t border-border p-2">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="submit"
+                variant="ghost"
+                aria-label={t('logout')}
+                className={cn('w-full text-muted-foreground', !collapsed && 'justify-start')}
+              >
+                <LogOut aria-hidden="true" />
+                {!collapsed ? t('logout') : null}
+              </Button>
+            </TooltipTrigger>
+            {collapsed ? <TooltipContent side="right">{t('logout')}</TooltipContent> : null}
+          </Tooltip>
+        </form>
+      ) : null}
       {onToggleCollapsed ? (
         <div className={cn('flex h-14 shrink-0 items-center border-t border-torder px-2', collapsed ? 'justify-center px-1.5' : 'justify-between pl-3')}>
           {!collapsed ? <span className="text-[11px] font-medium text-muted-foreground">{t('nav.title')}</span> : null}
