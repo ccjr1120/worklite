@@ -70,7 +70,7 @@ const channels = part('消息渠道', '接收统一消息类型与载荷', '按�
 ], '输出至');
 const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', replyFormats, '挂载');
 
-function agentInstance(name, role, purpose, mounts, subagents = []) {
+function agentInstance(name, role, purpose, mounts) {
   const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，执行后记录结果', [
     hook('beforeToolCall', '检查待执行的工具调用', mounts.beforeTool),
     hook('afterToolCall', '记录工具结果', mounts.afterTool),
@@ -80,7 +80,7 @@ function agentInstance(name, role, purpose, mounts, subagents = []) {
     hook('onTurnStart', '回合开始', [...mounts.start, loop]),
     hook('onTurnEnd', '回合结束', mounts.end),
   ]);
-  return part(name, role, purpose, [runtime, ...subagents]);
+  return part(name, role, purpose, [runtime]);
 }
 
 const chatDirectory = '~/.worklite/agents/chat-agent/';
@@ -108,6 +108,7 @@ const coder = agentInstance('coder 实例', '负责代码工作的 Agent', '承�
       part('执行命令', '运行项目检查并收集输出。', 'Claude CLI 工具示例：Bash。'),
       part('run_sub_agent', '从 coder 所属的子 Agent 中选择执行者。', '传入子任务目标、约束和工作目录，接收子任务结果。'),
     ], '挂载'),
+    part('子 Agent 装配', '从 coder 包的 subagents/ 目录加载子 Agent 定义。', '注册到 coder，供 run_sub_agent 按任务选择。', [coderChild], '挂载'),
     mount('执行引擎绑定', '从共享 Runtime 选择 Codex App Server 或 Claude CLI。', '每次执行绑定一个引擎，续办时关联原引擎会话。'),
   ],
   start: [
@@ -116,7 +117,7 @@ const coder = agentInstance('coder 实例', '负责代码工作的 Agent', '承�
   beforeTool: [mount('调用校验', '按本次任务的工作目录核对文件与命令参数。', '使用当前编码引擎已开放的工具。')],
   afterTool: [mount('变更与验证', '记录文件修改、命令结果和检查输出。', '将结果与对应的工具调用关联。')],
   end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
-}, [coderChild]);
+});
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
     part('任务目录', 'chan-agent/bg-tasks/xxx', 'xxx 表示该后台任务的目录名。'),
