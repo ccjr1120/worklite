@@ -72,7 +72,7 @@ test('the interactive footer loads only the open conversation and refreshes afte
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     if (url.pathname === `/api/conversations/${id}`) {
-      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false, createdAt }, messages: [], openQuestions: [] }));
+      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false, createdAt }, messages: [], queuedMessages: [], openQuestions: [] }));
     }
     if (url.pathname === '/api/gateway/stats') {
       queries.push(Object.fromEntries(url.searchParams));
@@ -94,7 +94,7 @@ test('the interactive footer loads only the open conversation and refreshes afte
   await once(server, 'listening');
   let close;
   const terminal = {
-    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {},
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {}, setQueue() {},
     setChatUsage(stats) { events.emit('usage', stats.summary.totalTokens); },
     close() { close(); },
     whenClosed: new Promise((resolve) => { close = resolve; }),
@@ -138,7 +138,7 @@ test('the task panel reads the server before Chat creates a conversation', { tim
   const views = [];
   let close;
   const terminal = {
-    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {},
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {}, setQueue() {},
     close() { close(); },
     whenClosed: new Promise((resolve) => { close = resolve; }),
     setBackgroundTasks(view) {
@@ -154,4 +154,83 @@ test('the task panel reads the server before Chat creates a conversation', { tim
     { running: [job], completed: [] },
     { running: [], completed: [{ id: job.id, title: job.title, status: 'completed' }] },
   ]);
+});
+
+test('interactive input is submitted in order and Escape recalls the latest queued draft', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-cli-queue-'));
+  const id = 'conv_queue';
+  const events = new EventEmitter();
+  const requests = [];
+  const toolView = [];
+  const printed = [];
+  const drafts = [];
+  const queued = { id: 'queued', text: 'second\nline' };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const path = `/api/conversations/${id}`;
+    if (url.pathname === path) {
+      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: true }, messages: [], queuedMessages: [], openQuestions: [] }));
+    }
+    if (url.pathname === `${path}/events`) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.write('data: {"type":"busy","busy":true}\n\n');
+      return events.emit('stream', (event) => response.write(`data: ${JSON.stringify(event)}\n\n`));
+    }
+    let body = '';
+    for await (const data of request) body += data;
+    requests.push([url.pathname.slice(path.length), JSON.parse(body)]);
+    if (url.pathname === `${path}/interrupt`) return response.end(JSON.stringify({ withdrawn: queued }));
+    if (url.pathname === `${path}/messages` || url.pathname === `${path}/cancel`) return response.writeHead(202).end();
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  let close;
+  const terminal = {
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {},
+    setQueue(entries) { events.emit('queue', entries); },
+    tool(call) { toolView.push(call); events.emit('tool', call); },
+    print(text) { printed.push(text); },
+    restoreDraft(text) { drafts.push(text); },
+    close() { close(); },
+    whenClosed: new Promise((resolve) => { close = resolve; }),
+  };
+  t.after(() => terminal.close());
+  const stream = once(events, 'stream');
+  const chat = run({ resume: id, apiUrl: `http://127.0.0.1:${server.address().port}/api` }, {
+    input: { isTTY: true }, env: { WORKLITE_CLI_HOME: directory }, terminalFactory: () => terminal,
+  });
+  const [send] = await stream;
+  await Promise.all([terminal.onLine('first'), terminal.onLine(queued.text)]);
+  const queue = once(events, 'queue');
+  send({ type: 'queue', queuedMessages: [queued] });
+  assert.deepEqual(await queue, [[queued]]);
+  await terminal.onEscape(true);
+  await terminal.onEscape(false);
+  assert.deepEqual(drafts, [queued.text]);
+  await terminal.onLine('/bad-command');
+  assert.match(printed.at(-1), /Unknown command/);
+  await terminal.onLine('/cancel');
+  assert.deepEqual(requests, [
+    ['/messages', { text: 'first' }],
+    ['/messages', { text: queued.text }],
+    ['/interrupt', { queuedMessageId: queued.id }],
+    ['/cancel', { clearQueue: true }],
+  ]);
+
+  const start = once(events, 'tool');
+  const call = { id: 'call', name: 'read' };
+  send({ type: 'tool', call });
+  await start;
+  const finish = once(events, 'tool');
+  send({ type: 'message', message: { id: 'tool-result', conversationId: id, sequence: 1, kind: 'tool', payload: { ...call, status: 'completed' } } });
+  await finish;
+  assert.deepEqual(toolView, [{ ...call, status: 'running' }, { ...call, status: 'completed' }]);
+  await terminal.onLine('/exit');
+  assert.equal(await chat, 0);
 });

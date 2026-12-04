@@ -3,7 +3,7 @@ import { isAbsolute, extname, basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import type { Response } from 'express';
 import type {
-  AnswerConversationQuestionRequest, ConversationChannel, ConversationDetail, ConversationStreamEvent, ConversationSummary, SendConversationMessageRequest,
+  AnswerConversationQuestionRequest, ConversationChannel, ConversationDetail, ConversationStreamEvent, ConversationSummary, QueuedConversationMessage, SendConversationMessageRequest,
 } from '@worklite/contracts';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { ChatService } from './chat.service';
@@ -37,7 +37,10 @@ export class ConversationsController implements OnModuleDestroy {
 
   @Get(':id')
   detail(@Param('id') id: string): ConversationDetail {
-    return { conversation: this.summary(this.conversations.get(id)), messages: this.conversations.messages(id), openQuestions: this.tasks.openQuestions(id) };
+    return {
+      conversation: this.summary(this.conversations.get(id)), messages: this.conversations.messages(id),
+      queuedMessages: this.chat.queuedMessages(id), openQuestions: this.tasks.openQuestions(id),
+    };
   }
 
   @Delete(':id')
@@ -64,10 +67,17 @@ export class ConversationsController implements OnModuleDestroy {
     this.chat.answer(id, body.questionId, body.text);
   }
 
+  @Post(':id/interrupt')
+  @HttpCode(200)
+  interrupt(@Param('id') id: string, @Body() body?: { queuedMessageId?: string }): { withdrawn?: QueuedConversationMessage } {
+    if (body?.queuedMessageId !== undefined && typeof body.queuedMessageId !== 'string') throw new BadRequestException('queuedMessageId 须为字符串。');
+    return { withdrawn: this.chat.interrupt(id, body?.queuedMessageId) };
+  }
+
   @Post(':id/cancel')
   @HttpCode(202)
-  cancel(@Param('id') id: string): void {
-    this.chat.cancel(id);
+  cancel(@Param('id') id: string, @Body() body?: { clearQueue?: boolean }): void {
+    this.chat.cancel(id, body?.clearQueue === true);
   }
 
   @Post(':id/tasks/:taskId/cancel')
@@ -94,7 +104,7 @@ export class ConversationsController implements OnModuleDestroy {
     });
   }
 
-  /** Server-sent events: missed messages after the cursor, then live messages, reply deltas and busy state. */
+  /** Server-sent events: missed messages after the cursor, then live messages, reply deltas and current turn state. */
   @Get(':id/events')
   @Header('Cache-Control', 'no-cache, no-transform')
   events(@Param('id') id: string, @Headers('last-event-id') lastEventId: string | undefined, @Query('after') after: string | undefined, @Res() response: Response): void {
@@ -118,6 +128,9 @@ export class ConversationsController implements OnModuleDestroy {
     const unsubscribe = this.conversations.subscribe((conversationId, event) => { if (conversationId === id) send(event); });
     for (const message of this.conversations.messages(id, cursor)) send({ type: 'message', message });
     send({ type: 'busy', busy: this.chat.isBusy(id) });
+    send({ type: 'queue', queuedMessages: this.chat.queuedMessages(id) });
+    const call = this.chat.activeTool(id);
+    if (call) send({ type: 'tool', call });
     send({ type: 'questions', openQuestions: this.tasks.openQuestions(id) });
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
     response.on('close', () => {

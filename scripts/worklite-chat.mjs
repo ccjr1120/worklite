@@ -83,7 +83,7 @@ async function batch(client, store, detail, prompt, { options, output, signal })
   for await (const event of conversationEvents(client, id, { after, signal })) {
     if (event.type === 'message') {
       const message = event.message;
-      if (message.kind === 'input') continue;
+      if (message.kind === 'input' || message.kind === 'tool') continue;
       messages.push(message);
       if (message.kind === 'progress') {
         for (const item of message.payload.items) if (isActive(item.status)) tasks.add(item.id);
@@ -125,13 +125,21 @@ async function interactive(client, store, history, detail, prompt, { input, outp
   let watch;
   let exitCode = 0;
   let busy = false;
-  let writing = false;
+  let requests = Promise.resolve();
+  let exiting = false;
+  let interrupting = false;
   let delta = '';
   let openQuestions = [];
+  let queuedMessages = [];
   const questions = new Map();
 
   function showQuestion() {
     terminal.setQuestion(questions.get(openQuestions[0]));
+  }
+
+  function setQueue(entries) {
+    queuedMessages = entries;
+    terminal.setQueue(entries);
   }
 
   function add(message) {
@@ -139,7 +147,9 @@ async function interactive(client, store, history, detail, prompt, { input, outp
       delta = '';
       terminal.setDelta('');
     }
-    if (message.kind === 'progress') {
+    if (message.kind === 'tool') {
+      terminal.tool(message.payload);
+    } else if (message.kind === 'progress') {
       for (const item of message.payload.items) terminal.progress(item.id, progressText(item));
     } else if (message.kind === 'result') {
       terminal.progress(message.payload.taskId, '');
@@ -162,6 +172,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     delta = '';
     terminal.reset();
     terminal.setBusy(busy);
+    setQueue(snapshot ? snapshot.queuedMessages : []);
     for (const message of snapshot?.messages ?? []) add(message);
     showQuestion();
     if (!id) return;
@@ -184,6 +195,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
       try {
         const onRetry = () => {
           reconnecting = true;
+          terminal.clearTool?.();
           delta = '';
           terminal.setDelta('');
         };
@@ -192,6 +204,12 @@ async function interactive(client, store, history, detail, prompt, { input, outp
           switch (event.type) {
             case 'message': add(event.message); break;
             case 'delta': delta += event.text; terminal.setDelta(delta); break;
+            case 'queue': setQueue(event.queuedMessages); break;
+            case 'tool':
+              delta = '';
+              terminal.setDelta('');
+              terminal.tool({ ...event.call, status: 'running' });
+              break;
             case 'busy': {
               const refresh = !event.busy && (busy || reconnecting);
               busy = event.busy;
@@ -211,51 +229,97 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     })();
   }
 
-  async function cancel(taskId) {
-    if (!id) return;
-    const path = taskId ? `tasks/${encodeURIComponent(taskId)}/cancel` : 'cancel';
-    await post(client, `${conversationPath(id)}/${path}`, undefined, signal);
+  function schedule(action) {
+    requests = requests.then(async () => {
+      if (!signal.aborted) await action();
+    }).catch((error) => {
+      if (!signal.aborted) terminal.print(`Error: ${readableError(error).message}`);
+    });
+    return requests;
   }
 
-  terminal.onLine = async (line) => {
-    const text = line.trim();
-    if (!text) return;
-    const [command, arg] = text.split(/\s+/, 2);
-    if (command === '/exit') return terminal.close();
-    if (command === '/reload') { exitCode = RELOAD_EXIT_CODE; return terminal.close(); }
-    if (writing) return terminal.print('A request is already being sent.');
-    writing = true;
-    try {
-      if (command === '/help') terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(16)} ${value}`).join('\n'));
-      else if (command === '/new') { store.save(null); attach(undefined); }
-      else if (command === '/sessions') terminal.print(formatSessions(await listSessions(client, { signal })));
-      else if (command === '/resume') {
-        if (!arg) throw new CliError('Usage: /resume ID', 2);
-        const next = await loadConversation(client, arg, signal);
-        store.save(arg);
-        attach(next);
-      } else if (command === '/cancel') await cancel(arg);
-      else {
-        const questionId = openQuestions[0];
-        if (busy && !questionId) {
-          terminal.restoreDraft?.(line);
-          return terminal.print('Wait for the reply or use /cancel.');
-        }
-        if (!id) attach(undefined, await openConversation(client, store, signal));
-        const option = /^\d+$/.test(text) ? questions.get(questionId)?.options?.[Number(text) - 1] : undefined;
-        const endpoint = questionId ? 'answers' : 'messages';
-        await post(client, `${conversationPath(id)}/${endpoint}`, questionId ? { questionId, text: option ?? line } : { text: line }, signal);
-        history.record(line);
-      }
-    } catch (error) {
-      if (!signal.aborted) terminal.print(`Error: ${readableError(error).message}`);
-    } finally {
-      writing = false;
+  async function submit(line, { answerOnly = false } = {}) {
+    const questionId = openQuestions[0];
+    if (answerOnly && !questionId) throw new CliError('No pending question.');
+    if (!id) attach(undefined, await openConversation(client, store, signal));
+    if (questionId) {
+      const text = line.trim();
+      const option = /^\d+$/.test(text) ? questions.get(questionId)?.options?.[Number(text) - 1] : undefined;
+      await post(client, `${conversationPath(id)}/answers`, { questionId, text: option ?? line }, signal);
+      openQuestions = openQuestions.filter((pending) => pending !== questionId);
+      showQuestion();
+    } else {
+      await post(client, `${conversationPath(id)}/messages`, { text: line }, signal);
     }
+  }
+
+  async function cancel(taskId) {
+    if (id) {
+      const path = taskId ? `tasks/${encodeURIComponent(taskId)}/cancel` : 'cancel';
+      await post(client, `${conversationPath(id)}/${path}`, taskId ? undefined : { clearQueue: true }, signal);
+    }
+  }
+
+  terminal.onLine = (line) => {
+    const text = line.trim();
+    if (!text || exiting) return;
+    const [, command, arg = ''] = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
+    if (command === '/exit' || command === '/reload') {
+      exiting = true;
+      if (command === '/reload') exitCode = RELOAD_EXIT_CODE;
+      return schedule(() => terminal.close());
+    }
+    if (!command) history.record(line);
+    return schedule(async () => {
+      switch (command) {
+        case '/help': {
+          const commands = Object.entries(COMMANDS).map(([name, [description, args]]) =>
+            [name, args].filter(Boolean).join(' ').padEnd(20) + description);
+          terminal.print(commands.join('\n') +
+            '\n\nEnter send · Tab complete · ↑/↓ select or recall input\n' +
+            'Esc dismisses the menu. With an empty draft, Esc recalls the last queued message or stops the reply.');
+          break;
+        }
+        case '/new': store.save(null); attach(undefined); break;
+        case '/sessions': terminal.print(formatSessions(await listSessions(client, { search: arg, signal }))); break;
+        case '/resume': {
+          if (!arg) throw new CliError('Usage: /resume ID', 2);
+          const next = await loadConversation(client, arg, signal);
+          store.save(arg);
+          attach(next);
+          break;
+        }
+        case '/history':
+          if (id) attach(await loadConversation(client, id, signal));
+          else terminal.print('No conversation to reload.');
+          break;
+        case '/status':
+          terminal.print(!id ? 'New conversation' : `${busy ? 'Replying' : openQuestions.length ? 'Waiting for an answer' : 'Idle'} · ${id}`);
+          break;
+        case '/answer':
+          if (!arg) throw new CliError('Usage: /answer TEXT', 2);
+          await submit(arg, { answerOnly: true });
+          break;
+        case '/cancel': await cancel(arg); break;
+        case undefined: await submit(line); break;
+        default: throw new CliError(`Unknown command ${command}. Run /help for commands.`);
+      }
+    });
+  };
+  terminal.onEscape = (hasDraft) => {
+    if (hasDraft || exiting || interrupting) return;
+    interrupting = true;
+    const target = id;
+    const queuedMessageId = queuedMessages.at(-1)?.id;
+    return schedule(async () => {
+      if (!id || (target && target !== id)) return;
+      const { withdrawn } = await post(client, `${conversationPath(id)}/interrupt`, { queuedMessageId }, signal);
+      if (withdrawn) terminal.restoreDraft(withdrawn.text);
+    }).finally(() => { interrupting = false; });
   };
   terminal.onInterrupt = () => {
-    if (!busy) terminal.close();
-    else void cancel().catch((error) => terminal.print(`Error: ${readableError(error).message}`));
+    if (exiting) return;
+    return schedule(() => busy || queuedMessages.length ? cancel() : terminal.close());
   };
   const close = () => terminal.close();
   signal.addEventListener('abort', close, { once: true });

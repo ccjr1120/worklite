@@ -94,3 +94,69 @@ test('shows the global running and completed lists on the left across chat reset
     await terminal.whenClosed;
   }
 });
+
+test('renders the input queue and updates a tool in place', async () => {
+  const setup = await createTestRenderer({ width: 90, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  try {
+    terminal.start();
+    terminal.setBusy(true);
+    terminal.tool({ id: 'call', name: 'read', status: 'running' });
+    terminal.setQueue([{ id: 'second', text: 'Next message\nSecond line' }]);
+    await setup.flush();
+    const running = setup.captureCharFrame();
+    expect(running).toContain('● read · running');
+    expect(running).toContain('Queue');
+    expect(running).toContain('› Next message');
+    expect(running).not.toContain('Thinking…');
+    terminal.tool({ id: 'call', name: 'read', status: 'completed' });
+    terminal.setQueue([]);
+    await setup.flush();
+    const finished = setup.captureCharFrame();
+    expect(finished).toContain('✓ read · completed');
+    expect(finished).not.toContain('read · running');
+    expect(finished).not.toContain('Next message');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
+test('uses slash completion and closes menus before passing Escape to the conversation', async () => {
+  const { renderer, mockInput, flush } = await createTestRenderer({ width: 100, height: 26, kittyKeyboard: true });
+  const terminal = new OpenTuiTerminal(renderer);
+  const lines = [];
+  const escapes = [];
+  terminal.onLine = (line) => lines.push(line);
+  terminal.onEscape = (hasDraft) => escapes.push(hasDraft);
+  try {
+    terminal.start();
+    await mockInput.typeText('/res');
+    await flush();
+    expect(terminal.menu.options.map(({ name }) => name)).toEqual(['/resume ID']);
+    mockInput.pressTab();
+    await mockInput.typeText('conv_example');
+    mockInput.pressEnter();
+    await flush();
+    expect(lines).toEqual(['/resume conv_example']);
+
+    await mockInput.typeText('/he');
+    mockInput.pressEscape();
+    await flush();
+    expect(terminal.menu.visible).toBe(false);
+    expect(terminal.editor.plainText).toBe('/he');
+    expect(escapes).toEqual([]);
+    terminal.editor.setText('');
+    terminal.setQuestion({ questionId: 'question', options: ['Yes', 'No'] });
+    mockInput.pressEscape();
+    await flush();
+    expect(terminal.menu.visible).toBe(false);
+    expect(escapes).toEqual([]);
+    mockInput.pressEscape();
+    await flush();
+    expect(escapes).toEqual([false]);
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});

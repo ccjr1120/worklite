@@ -66,6 +66,7 @@ export function wechatText(message: ConversationMessage): string[] {
     ].join('\n'));
     case 'result': return formatWechatReply(`【${STATUS_LABELS[message.payload.status]}】${message.payload.title}\n\n${message.payload.text}`);
     case 'artifact': return message.payload.description ? formatWechatReply(message.payload.description) : [];
+    case 'tool': return [];
     case 'input': return [];
   }
 }

@@ -2,7 +2,7 @@ import {
   BoxRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable, SyntaxStyle, TextAttributes,
   TextareaRenderable, TextRenderable, createCliRenderer,
 } from '@opentui/core';
-import { terminalText } from '../../../scripts/cli/terminal.mjs';
+import { commandOptions, terminalText, toolLabel } from '../../../scripts/cli/terminal.mjs';
 
 const palette = {
   text: '#dce3ed', muted: '#8996a8', accent: '#82c8bb', border: '#4c817b',
@@ -69,6 +69,7 @@ export class OpenTuiTerminal {
     this.history = inputHistory;
     this.historyIndex = -1;
     this.rows = new Map();
+    this.toolRows = new Map();
     this.colors = noColor || 'NO_COLOR' in process.env
       ? { ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text }
       : palette;
@@ -111,6 +112,18 @@ export class OpenTuiTerminal {
     this.scroll.add(this.status);
     this.scroll.add(this.tasks);
 
+    const queue = new BoxRenderable(renderer, { flexDirection: 'column', flexShrink: 0, visible: false });
+    queue.add(new TextRenderable(renderer, { content: 'Queue', fg: c.muted, height: 1, flexShrink: 0 }));
+    const queueScroll = new ScrollBoxRenderable(renderer, {
+      width: '100%', stickyScroll: true, stickyStart: 'bottom', scrollX: false,
+      scrollbarOptions: { visible: false },
+    });
+    const queueText = new TextRenderable(renderer, { width: '100%', fg: c.muted, wrapMode: 'none', flexShrink: 0 });
+    queueScroll.focusable = false;
+    queueScroll.add(queueText);
+    queue.add(queueScroll);
+    this.queue = { box: queue, scroll: queueScroll, text: queueText, entries: [] };
+
     this.menu = new SelectRenderable(renderer, {
       width: '100%', height: 1, visible: false, showDescription: false,
       showScrollIndicator: false, wrapSelection: true,
@@ -126,12 +139,17 @@ export class OpenTuiTerminal {
       textColor: c.text, focusedTextColor: c.text, cursorColor: c.accent, placeholderColor: c.muted,
       backgroundColor: 'transparent', focusedBackgroundColor: 'transparent',
     });
-    this.editor.onContentChange = () => this.resizeEditor();
+    this.editor.onContentChange = () => {
+      this.resizeEditor();
+      if (this.dismissedCommand !== this.editor.plainText) this.dismissedCommand = undefined;
+      this.updateMenu();
+    };
     composer.add(this.editor);
     this.info = new TextRenderable(renderer, {
       content: '', fg: c.muted, width: '100%', height: 1, flexShrink: 0, paddingX: 1, wrapMode: 'none', selectable: false,
     });
     chat.add(this.scroll);
+    chat.add(queue);
     chat.add(this.menu);
     chat.add(composer);
     chat.add(this.info);
@@ -143,6 +161,8 @@ export class OpenTuiTerminal {
     this.resizeListener = () => {
       this.layoutTaskPanel();
       this.resizeEditor();
+      this.renderQueue();
+      this.renderMenu();
       this.updateFooter();
     };
     this.resizeListener();
@@ -230,6 +250,28 @@ export class OpenTuiTerminal {
     if (key.ctrl && key.name === 'c') { stop(); this.onInterrupt(); return; }
     if (key.ctrl && key.name === 'd' && !this.editor.plainText) { stop(); this.close(); return; }
     if (key.name === 'f1') { stop(); void this.onLine('/help'); return; }
+    this.updateMenu();
+    if (key.name === 'escape') {
+      stop();
+      if (this.menu.visible) {
+        if (this.menuMode === 'command') this.dismissedCommand = this.editor.plainText;
+        else this.dismissedQuestion = this.question;
+        this.updateMenu();
+      } else {
+        void this.onEscape(Boolean(this.editor.plainText));
+      }
+      return;
+    }
+    if (key.name === 'tab' && this.menu.visible && this.menuMode === 'command') {
+      stop();
+      const choice = this.menu.getSelectedOption();
+      if (choice) {
+        this.editor.setText(`${choice.value} `);
+        this.editor.gotoBufferEnd();
+      }
+      this.updateMenu();
+      return;
+    }
     if (key.name === 'pageup' || key.name === 'pagedown') {
       stop();
       this.scroll.scrollBy(key.name === 'pageup' ? -1 : 1, 'viewport');
@@ -246,20 +288,21 @@ export class OpenTuiTerminal {
         return;
       }
       const choice = this.menu.visible ? this.menu.getSelectedOption() : undefined;
-      const line = draft.trim() ? draft : choice?.value;
-      if (!line) return;
+      const line = choice && (this.menuMode === 'command' || !draft.trim()) ? choice.value : draft;
+      if (!line.trim()) return;
       this.editor.setText('');
       this.historyIndex = -1;
-      if (draft && !draft.startsWith('/')) this.history = [draft, ...this.history.filter((item) => item !== draft)].slice(0, 200);
+      if (draft && !line.startsWith('/')) this.history = [draft, ...this.history.filter((item) => item !== draft)].slice(0, 200);
       void this.onLine(line);
       return;
     }
-    if ((key.name === 'up' || key.name === 'down') && (!this.editor.plainText || this.historyIndex >= 0)) {
-      stop();
+    if (key.name === 'up' || key.name === 'down') {
       if (this.menu.visible) {
+        stop();
         if (key.name === 'up') this.menu.moveUp();
         else this.menu.moveDown();
-      } else {
+      } else if (!this.editor.plainText || this.historyIndex >= 0) {
+        stop();
         this.historyIndex = key.name === 'up' ? Math.min(this.history.length - 1, this.historyIndex + 1) : Math.max(-1, this.historyIndex - 1);
         this.editor.setText(this.history[this.historyIndex] ?? '');
       }
@@ -319,32 +362,105 @@ export class OpenTuiTerminal {
     row.content = terminalText(text);
   }
 
+  tool(call) {
+    let row = this.toolRows.get(call.id);
+    if (!row) {
+      row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', flexShrink: 0, wrapMode: 'word' });
+      this.toolRows.set(call.id, row);
+      this.transcript.add(row);
+    }
+    row.content = toolLabel(call);
+    if (call.status === 'running') this.activeTool = call.id;
+    else if (this.activeTool === call.id) this.activeTool = undefined;
+    this.updateStatus();
+  }
+
+  clearTool() {
+    const row = this.toolRows.get(this.activeTool);
+    if (!row) return;
+    this.transcript.remove(row);
+    row.destroyRecursively();
+    this.toolRows.delete(this.activeTool);
+    this.activeTool = undefined;
+    this.updateStatus();
+  }
+
+  setQueue(entries) {
+    this.queue.entries = entries;
+    this.renderQueue();
+  }
+
+  renderQueue() {
+    const { entries, box, scroll, text } = this.queue;
+    box.visible = entries.length > 0;
+    scroll.height = Math.max(1, Math.min(entries.length, 4, Math.floor(this.renderer.height / 5)));
+    text.content = entries.map((entry) => `› ${fit(singleLine(entry.text), this.chatWidth - 4)}`).join('\n');
+  }
+
   setBusy(busy) {
     this.busy = busy;
-    this.status.visible = busy && !this.stream.box.visible;
+    if (!busy) this.clearTool();
+    this.updateStatus();
   }
 
   setDelta(text) {
     this.stream.body.content = terminalText(text);
     this.stream.box.visible = Boolean(text);
-    this.status.visible = Boolean(this.busy && !text);
+    this.updateStatus();
+  }
+
+  updateStatus() {
+    this.status.visible = Boolean(this.busy && !this.stream.box.visible && !this.activeTool);
   }
 
   setQuestion(question) {
-    const options = (question?.options ?? []).map((name, index) => ({ name: terminalText(name), description: '', value: String(index + 1) }));
-    this.menu.options = options;
-    this.menu.height = Math.max(1, Math.min(6, options.length));
-    this.menu.visible = options.length > 0;
+    if (this.question !== question) this.dismissedQuestion = undefined;
+    this.question = question;
     this.editor.placeholder = question ? 'Answer' : 'Ask anything';
+    this.updateMenu();
   }
 
-  restoreDraft(text) { this.editor.setText(text); }
+  updateMenu() {
+    const draft = this.editor.plainText;
+    const prefix = /^\/\S*$/.test(draft) && draft !== this.dismissedCommand ? draft : undefined;
+    const { question } = this;
+    const showQuestion = !draft && question?.options?.length && this.dismissedQuestion !== question;
+    const menuKey = prefix ?? (showQuestion ? question : undefined);
+    if (menuKey === this.menuKey) return;
+    this.menuKey = menuKey;
+    this.menuMode = prefix ? 'command' : showQuestion ? 'question' : undefined;
+    const options = prefix
+      ? commandOptions(prefix).map(([name, [description, args]]) => ({
+        name: [name, args].filter(Boolean).join(' '), description, value: name,
+      }))
+      : showQuestion
+        ? question.options.map((name, index) => ({ name: terminalText(name), description: '', value: String(index + 1) }))
+        : [];
+    this.menu.options = options;
+    this.renderMenu();
+  }
+
+  renderMenu() {
+    this.menu.height = Math.max(1, Math.min(this.menu.options.length, 6, Math.floor(this.renderer.height / 4)));
+    this.menu.visible = this.menu.options.length > 0;
+  }
+
+  restoreDraft(text) {
+    const draft = this.editor.plainText;
+    this.editor.setText(draft ? `${text}\n${draft}` : text);
+    this.editor.gotoBufferEnd();
+    this.historyIndex = -1;
+    this.resizeEditor();
+    this.updateMenu();
+  }
 
   reset() {
     for (const child of this.transcript.getChildren()) {
       this.transcript.remove(child);
       child.destroyRecursively();
     }
+    this.toolRows.clear();
+    this.activeTool = undefined;
     for (const id of this.rows.keys()) this.progress(id, '');
     this.setDelta('');
     this.setQuestion(undefined);

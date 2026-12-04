@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { dirname, isAbsolute } from 'node:path';
 import { addTool, modelLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
+import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { agentsRoot, readChatModels, readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
 import { BgTasksService, view, type BgTask, type BgTaskEvent, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
@@ -10,6 +12,13 @@ import { connectMcpServers, type McpConnections } from './chat-mcp';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { fileTools, type ToolExecutor } from '../agent-packages/file-tools';
 import { ConversationsService } from './conversations.service';
+
+type TurnQueue = {
+  pending: QueuedConversationMessage[];
+  controller: AbortController;
+  activeTool?: ConversationToolCall;
+  finished?: Promise<void>;
+};
 
 type ChatInput = { conversationId: string; text: string };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
@@ -36,8 +45,7 @@ function dispatchReply(messages: readonly LoopMessage[]): string | undefined {
 export class ChatService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ChatService.name);
   private instance?: Promise<AgentInstance<ChatState, ChatInput>>;
-  private readonly queues = new Map<string, Promise<unknown>>();
-  private readonly busy = new Map<string, AbortController>();
+  private readonly queues = new Map<string, TurnQueue>();
   private readonly lastProgress = new Map<string, number>();
   private unsubscribe?: () => void;
   private stopping = false;
@@ -54,10 +62,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     this.stopping = true;
-    for (const controller of this.busy.values()) controller.abort(new Error('WorkLite is shutting down.'));
+    for (const queue of this.queues.values()) queue.controller.abort(new Error('WorkLite is shutting down.'));
     const instance = await this.instance?.catch(() => undefined);
     await instance?.assembly.state.mcp?.close();
-    await Promise.allSettled(this.queues.values());
+    await Promise.allSettled([...this.queues.values()].map((queue) => queue.finished));
     this.unsubscribe?.();
   }
 
@@ -65,25 +73,67 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     return this.queues.has(conversationId);
   }
 
-  /** Accepts user input; turns of one conversation run one after another. */
+  queuedMessages(conversationId: string): QueuedConversationMessage[] {
+    return this.queues.get(conversationId)?.pending.slice() ?? [];
+  }
+
+  activeTool(conversationId: string): ConversationToolCall | undefined {
+    return this.queues.get(conversationId)?.activeTool;
+  }
+
+  /** Admits input in order, adding it to the transcript when its turn starts. */
   send(conversationId: string, text: string): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
-    this.conversations.get(conversationId);
+    const { channel } = this.conversations.get(conversationId);
+    const queue = this.queues.get(conversationId);
+    if (queue) {
+      queue.pending.push({ id: randomUUID(), text });
+      this.publishQueue(conversationId);
+      return;
+    }
     this.conversations.append(conversationId, 'input', { text });
-    const previous = this.queues.get(conversationId) ?? Promise.resolve();
-    const start = () => this.turn(conversationId, text);
-    const next = previous.then(start, start);
+    const next: TurnQueue = { pending: [], controller: new AbortController() };
     this.queues.set(conversationId, next);
-    const settle = () => {
-      if (this.queues.get(conversationId) !== next) return;
-      this.queues.delete(conversationId);
-      this.conversations.publish(conversationId, { type: 'busy', busy: false });
-    };
-    void next.then(settle, (error: unknown) => {
+    next.finished = this.drain(conversationId, channel, next, text);
+  }
+
+  interrupt(conversationId: string, queuedMessageId?: string): QueuedConversationMessage | undefined {
+    this.conversations.get(conversationId);
+    const pending = this.queues.get(conversationId)?.pending;
+    if (queuedMessageId && pending?.at(-1)?.id !== queuedMessageId) {
+      throw new ConflictException('队列已更新，请重试。');
+    }
+    const withdrawn = pending?.pop();
+    if (withdrawn) this.publishQueue(conversationId);
+    else this.cancel(conversationId);
+    return withdrawn;
+  }
+
+  private publishQueue(conversationId: string): void {
+    this.conversations.publish(conversationId, { type: 'queue', queuedMessages: this.queuedMessages(conversationId) });
+  }
+
+  private async drain(conversationId: string, channel: ConversationChannel, queue: TurnQueue, first: string): Promise<void> {
+    let text: string | undefined = first;
+    try {
+      while (text !== undefined && !this.stopping) {
+        this.conversations.publish(conversationId, { type: 'busy', busy: true });
+        await this.turn(conversationId, text, channel, queue);
+        text = this.stopping ? undefined : queue.pending.shift()?.text;
+        if (text !== undefined) {
+          queue.controller = new AbortController();
+          this.publishQueue(conversationId);
+          this.conversations.append(conversationId, 'input', { text });
+        }
+      }
+    } catch (error) {
       this.logger.error(error);
-      settle();
-    });
+    } finally {
+      this.queues.delete(conversationId);
+      if (queue.pending.length) this.publishQueue(conversationId);
+      this.conversations.publish(conversationId, { type: 'busy', busy: false });
+    }
   }
 
   answer(conversationId: string, questionId: string, text: string): void {
@@ -91,31 +141,46 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     this.conversations.append(conversationId, 'input', { text });
   }
 
-  cancel(conversationId: string): void {
-    this.busy.get(conversationId)?.abort(new Error('已取消本轮回复。'));
+  cancel(conversationId: string, clearQueue = false): void {
+    const queue = this.queues.get(conversationId);
+    if (!queue) return;
+    if (clearQueue && queue.pending.length) {
+      queue.pending.length = 0;
+      this.publishQueue(conversationId);
+    }
+    queue.controller.abort(new Error('已取消本轮回复。'));
   }
 
-  private async turn(conversationId: string, text: string): Promise<void> {
-    if (this.stopping) {
-      this.conversations.append(conversationId, 'note', { text: 'WorkLite 已关闭，本轮回复未开始。' });
-      return;
-    }
-    const controller = new AbortController();
-    this.busy.set(conversationId, controller);
-    this.conversations.publish(conversationId, { type: 'busy', busy: true });
+  private async turn(conversationId: string, text: string, channel: ConversationChannel, queue: TurnQueue): Promise<void> {
+    const { signal } = queue.controller;
+    const finishTool = (status: ConversationPayloads['tool']['status']) => {
+      const call = queue.activeTool;
+      if (!call) return;
+      queue.activeTool = undefined;
+      this.conversations.append(conversationId, 'tool', { ...call, status });
+    };
     try {
       const chat = await (this.instance ??= this.register());
       await chat.turn({ conversationId, text }, {
-        signal: controller.signal,
-        onEvent: (event) => { if (event.type === 'text-delta') this.conversations.publish(conversationId, { type: 'delta', text: event.delta }); },
+        signal,
+        onEvent: (event) => {
+          if (event.type === 'text-delta') {
+            this.conversations.publish(conversationId, { type: 'delta', text: event.delta });
+          } else if (channel === 'cli' && event.type === 'tool-call') {
+            const call = { id: randomUUID(), name: event.call.name };
+            queue.activeTool = call;
+            this.conversations.publish(conversationId, { type: 'tool', call });
+          } else if (event.type === 'tool-result') {
+            finishTool(signal.aborted ? 'cancelled' : event.message.isError ? 'failed' : 'completed');
+          }
+        },
       });
     } catch (error) {
+      finishTool(signal.aborted ? 'cancelled' : 'failed');
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-      const reason = controller.signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${cause instanceof Error ? cause.message : String(cause)}`;
-      if (!controller.signal.aborted) this.logger.warn(`Chat turn in ${conversationId} failed: ${error instanceof Error ? error.stack : String(error)}`);
+      const reason = signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${cause instanceof Error ? cause.message : String(cause)}`;
+      if (!signal.aborted) this.logger.warn(`Chat turn in ${conversationId} failed: ${error instanceof Error ? error.stack : String(error)}`);
       this.conversations.append(conversationId, 'note', { text: reason });
-    } finally {
-      this.busy.delete(conversationId);
     }
   }
 

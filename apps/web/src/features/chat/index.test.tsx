@@ -40,7 +40,7 @@ it('replays messages, answers an open question and renders the result attachment
     payload: { taskId: 'task', title: 'Report', status: 'completed', text: 'Report ready.', attachments: ['/tmp/report.pdf'] },
   };
   vi.spyOn(api, 'conversations').mockResolvedValue([conversation]);
-  vi.spyOn(api, 'conversation').mockResolvedValue({ conversation, messages: [initial], openQuestions: [] });
+  vi.spyOn(api, 'conversation').mockResolvedValue({ conversation, messages: [initial], queuedMessages: [], openQuestions: [] });
   const answer = vi.spyOn(api, 'answerQuestion').mockResolvedValue(undefined);
 
   render(<QueryClientProvider client={new QueryClient()}><ChatWorkspace /></QueryClientProvider>);

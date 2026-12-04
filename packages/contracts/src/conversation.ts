@@ -10,10 +10,15 @@ export type BgTaskList = {
   completed: BgTaskSummary[];
 };
 
-/** Payload of each unified reply type; every channel adapter renders these and only these. */
+export type QueuedConversationMessage = { id: string; text: string };
+export type ConversationToolCall = { id: string; name: string };
+
+/** Ordered conversation records and their channel-specific payloads. */
 export type ConversationPayloads = {
   /** The user's own input. */
   input: { text: string };
+  /** Terminal status of a Chat tool invocation in a CLI conversation. */
+  tool: ConversationToolCall & { status: 'completed' | 'failed' | 'cancelled' };
   /** 说明正文，可含 Markdown。 */
   note: { text: string };
   /** 任务条目清单，含标识、标题、状态，可附进展。 */
@@ -45,6 +50,7 @@ export type ConversationSummary = {
 export type ConversationDetail = {
   conversation: ConversationSummary;
   messages: ConversationMessage[];
+  queuedMessages: QueuedConversationMessage[];
   /** Questions still waiting for an answer. */
   openQuestions: string[];
 };
@@ -58,4 +64,6 @@ export type ConversationStreamEvent =
   | { type: 'message'; message: ConversationMessage }
   | { type: 'delta'; text: string }
   | { type: 'busy'; busy: boolean }
+  | { type: 'queue'; queuedMessages: QueuedConversationMessage[] }
+  | { type: 'tool'; call: ConversationToolCall }
   | { type: 'questions'; openQuestions: string[] };

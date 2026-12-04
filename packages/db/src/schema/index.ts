@@ -70,7 +70,7 @@ export const apiRequestLogs = sqliteTable('api_request_logs', {
 ]);
 
 export type StoredChannel = 'web' | 'cli' | 'wechat';
-export type StoredMessageKind = 'input' | 'note' | 'progress' | 'question' | 'result' | 'artifact';
+export type StoredMessageKind = 'input' | 'note' | 'progress' | 'question' | 'result' | 'artifact' | 'tool';
 export type StoredBgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export const conversations = sqliteTable('conversations', {

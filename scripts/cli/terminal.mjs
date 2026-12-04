@@ -2,14 +2,27 @@ import { createInterface } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 
 export const COMMANDS = {
-  '/new': 'Start a conversation',
-  '/sessions': 'List CLI conversations',
-  '/resume ID': 'Resume a CLI conversation',
-  '/cancel [TASK]': 'Stop the reply or cancel a background task',
-  '/reload': 'Reload the CLI',
-  '/help': 'Show available commands',
-  '/exit': 'Exit WorkLite',
+  '/new': ['Start a conversation'],
+  '/sessions': ['List CLI conversations', '[SEARCH]'],
+  '/resume': ['Resume a CLI conversation', 'ID'],
+  '/history': ['Reload the current transcript'],
+  '/status': ['Show conversation status'],
+  '/answer': ['Answer the current question', 'TEXT'],
+  '/cancel': ['Stop the reply and clear its queue, or cancel a background task', '[TASK]'],
+  '/reload': ['Reload the CLI'],
+  '/help': ['Show available commands and shortcuts'],
+  '/exit': ['Exit WorkLite'],
 };
+
+export function commandOptions(input) {
+  return Object.entries(COMMANDS).filter(([name]) => name.startsWith(input));
+}
+
+const toolMarkers = { running: '●', completed: '✓', failed: '×', cancelled: '–' };
+
+export function toolLabel({ name, status }) {
+  return `${toolMarkers[status]} ${terminalText(name).replace(/\s+/g, ' ')} · ${status}`;
+}
 
 export function terminalText(value) {
   return stripVTControlCharacters(String(value ?? '').replace(/\r\n?/g, '\n'))
@@ -19,30 +32,53 @@ export function terminalText(value) {
 
 export class ChatTerminal {
   constructor({ input, output, inputHistory }) {
+    this.input = input;
     this.output = output;
-    this.rl = createInterface({ input, output, terminal: Boolean(input.isTTY && output.isTTY), prompt: '> ', history: inputHistory });
-    this.whenClosed = new Promise((resolve) => this.rl.once('close', resolve));
+    this.continuation = '';
+    this.rl = createInterface({
+      input, output, terminal: Boolean(input.isTTY && output.isTTY), prompt: '> ', history: inputHistory,
+      completer: (line) => [line.startsWith('/') ? commandOptions(line).map(([name]) => `${name} `) : [], line],
+    });
+    this.onKeypress = (_text, key) => { if (key?.name === 'escape') this.onEscape(Boolean(this.rl.line || this.continuation)); };
+    this.whenClosed = new Promise((resolve) => this.rl.once('close', () => {
+      this.closed = true;
+      this.input.off('keypress', this.onKeypress);
+      resolve();
+    }));
   }
 
   start() {
-    let continuation = '';
     this.rl.on('line', (line) => {
       if (line.endsWith('\\')) {
-        continuation += line.slice(0, -1) + '\n';
+        this.continuation += line.slice(0, -1) + '\n';
         this.rl.prompt();
         return;
       }
-      const text = continuation + line;
-      continuation = '';
+      const text = this.continuation + line;
+      this.continuation = '';
       void Promise.resolve(this.onLine(text)).finally(() => { if (!this.closed) this.rl.prompt(); });
     });
     this.rl.on('SIGINT', () => this.onInterrupt());
+    this.input.on('keypress', this.onKeypress);
     this.rl.prompt();
   }
 
   print(text) { this.output.write(terminalText(text) + '\n'); }
   message(text) { this.print(text); }
   progress(_id, text) { this.print(text); }
+  tool(call) { this.print(toolLabel(call)); }
+  setQueue(entries) {
+    if (entries.length) this.print(`Queue (${entries.length})\n${entries.map(({ text }) => `  ${text.split('\n')[0]}`).join('\n')}`);
+  }
+  restoreDraft(text) {
+    const existing = this.continuation + (this.rl.line ?? '');
+    const lines = (existing ? `${text}\n${existing}` : text).split('\n');
+    const last = lines.pop();
+    this.continuation = lines.length ? lines.join('\n') + '\n' : '';
+    if (this.continuation) this.print(this.continuation.trimEnd());
+    this.rl.write(null, { ctrl: true, name: 'u' });
+    this.rl.write(last);
+  }
   setBusy() {}
   setDelta() {}
   setQuestion(question) {
