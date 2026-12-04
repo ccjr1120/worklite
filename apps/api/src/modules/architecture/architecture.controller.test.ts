@@ -26,7 +26,7 @@ async function configFile(path: string, content: string): Promise<void> {
 
 it('shows bundled definitions in an empty directory without writing files', async () => {
   const view = await architecture.configuration();
-  expect(view.agents.map(({ id, name }) => [id, name])).toEqual([['chat-agent', 'Chat'], ['coder', 'coder']]);
+  expect(view.agents.map(({ id, name }) => [id, name])).toEqual([['chat-agent', 'Chat'], ['coder', '代码助手']]);
   const chat = view.agents.find(agent => agent.id === 'chat-agent')!;
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.directory).toBe(join(directory, 'chat-agent'));

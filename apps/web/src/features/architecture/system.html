@@ -145,21 +145,21 @@ function childAgent(agent, coderDirectory) {
   const models = agent.model ?? (engine ? '' : (chatConfig?.models ?? []).join('\n'));
   const modelSource = agent.model ? '使用 AGENT.md 指定的模型。'
     : engine ? '使用执行引擎默认模型。' : '沿用 Chat 的模型顺序。';
-  const instance = agentInstance(agent.name, agent.description || '子 Agent 实例', '由 coder 根据任务目标选择。', {
+  const instance = agentInstance(agent.name, agent.description || '子 Agent 实例', '由代码助手根据任务目标选择。', {
     loopDescription: engine ? `通过绑定的执行引擎 ${engine} 处理本次委派。` : gatewayLoopDescription,
     loopMounts: [withDetails(mount('模型绑定', modelFile, modelSource), models)],
     register: [
       textMount('子 Agent 定义', agentFile, agent.instructions, '读取角色指令。'),
       mount('执行引擎绑定', engine ?? 'WorkLite', engine ? '每次委派开启子 Agent 自己的引擎会话。' : ''),
-      skillMount('从 coder 包分配的技能', agent.skills),
+      skillMount('从代码助手包分配的技能', agent.skills),
       part('Tools', '由子 Agent 定义分配 WorkLite 工具', agent.tools.length
         ? (engine ? '通过每轮 MCP 提供给执行引擎。' : '在 WorkLite 的 Agent Loop 中调用。') : '未分配 WorkLite 工具。',
         agent.tools.map(name => part(name, '', '')), '挂载'),
     ],
-    start: [mount('子任务上下文', '载入 coder 给出的目标、约束和工作目录。', '将本次调用关联到所属 coder 执行。')],
+    start: [mount('子任务上下文', '载入代码助手给出的目标、约束和工作目录。', '将本次调用关联到所属代码助手执行。')],
     beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎的工具授权沿用工作目录检查。' : '')],
     afterTool: [mount('工具结果', '把工具结果写入所属后台任务的活动记录。', engine ? '执行引擎在自己的回合中处理工具结果。' : 'agentLoop 将同一结果交回模型。')],
-    end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎提问和进展通过所属 coder 任务传回。' : '')],
+    end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎提问和进展通过所属代码助手任务传回。' : '')],
   });
   return { ...instance, subAgent: true, collapsed: true };
 }
@@ -173,10 +173,10 @@ function coderInstance(config) {
     loopDescription: '通过绑定的执行引擎运行编码任务，处理工具调用。',
     loopMounts: [],
     register: [
-      textMount('coder 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
+      textMount('代码助手系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', '执行引擎提供原生工具，WorkLite 注册委派工具。', '在当前 coder 注册的子 Agent 中选择执行者。', [delegateSubAgent], '挂载'),
-      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '注册到 coder，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
+      part('Tools', '执行引擎提供原生工具，WorkLite 注册委派工具。', '在当前代码助手注册的子 Agent 中选择执行者。', [delegateSubAgent], '挂载'),
+      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '注册到代码助手，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
       withDetails(mount('执行引擎绑定', engineNames[config.engine], config.model ?? '使用执行引擎默认模型'),
         directory + '/engine.json\n续办使用任务已保存的引擎与会话标识。'),
     ],
@@ -392,7 +392,7 @@ function render(focusNode) {
     ['Claude CLI', '在项目目录执行编码任务，以 session 标识续办。'],
   ]);
   svg('path', { class: 'edge', d: 'M862 84 H946' }, architecture);
-  svg('text', { class: 'relation', x: 904, y: 75 }, architecture, 'coder 调用');
+  svg('text', { class: 'relation', x: 904, y: 75 }, architecture, '代码助手调用');
   svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
   for (const agent of agents.values()) {

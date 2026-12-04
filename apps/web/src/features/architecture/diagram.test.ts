@@ -19,7 +19,7 @@ it('renders configured tools and child Agents and treats config text as data', (
       }],
       mcpServers: [{ name: 'docs-mcp', transport: 'stdio' }],
     }, {
-      id: 'coder', name: 'coder',
+      id: 'coder', name: '代码助手',
       directory: '/agents/coder', prompts: ['本地 coder 指令'], skills: [], engine: 'claude', model: 'provider/coder',
       subAgents: [
         { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', engine: 'codex', model: 'provider/review', skills: [], tools: ['read'] },
@@ -38,14 +38,14 @@ it('renders configured tools and child Agents and treats config text as data', (
 
   const canvas = document.querySelector('svg')!;
   const chat = canvas.querySelector('[aria-label="Chat 实例"]');
-  const coder = canvas.querySelector('[aria-label="coder 实例"]');
+  const coder = canvas.querySelector('[aria-label="代码助手 实例"]');
   expect(chat?.getAttribute('transform')).toBe('translate(0 338)');
   expect(coder?.getAttribute('transform')).toBe('translate(992 338)');
   expect(chat?.getAttribute('aria-expanded')).toBe('false');
   expect(coder?.getAttribute('aria-expanded')).toBe('false');
-  expect(canvas.querySelector('[data-from="后台任务（BG Task）"][data-to="coder 实例"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="后台任务（BG Task）"][data-to="代码助手 实例"]')).not.toBeNull();
   chat?.dispatchEvent(new MouseEvent('click'));
-  canvas.querySelector('[aria-label="coder 实例"]')?.dispatchEvent(new MouseEvent('click'));
+  canvas.querySelector('[aria-label="代码助手 实例"]')?.dispatchEvent(new MouseEvent('click'));
 
   expect(canvas.textContent).toContain('按本机配置派发任务');
   expect(canvas.textContent).toContain('docs-mcp');
@@ -101,7 +101,7 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.querySelector('[data-from="Gateway API Key"][data-to="Gateway 模型 API"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="WorkLite 登录会话"][data-to="Gateway 密钥管理"]')).not.toBeNull();
   view.dispatchEvent(new MouseEvent('click'));
-  expect(canvas.querySelector('[aria-label="coder 实例"]')?.getAttribute('aria-expanded')).toBe('false');
+  expect(canvas.querySelector('[aria-label="代码助手 实例"]')?.getAttribute('aria-expanded')).toBe('false');
 });
 
 it('creates instance nodes only for the agents in the server response', () => {
@@ -111,13 +111,13 @@ it('creates instance nodes only for the agents in the server response', () => {
   const document = new DOMParser().parseFromString(architectureDocument(configuration), 'text/html');
   runInNewContext(document.querySelector('script:not([type])')!.textContent!, { document, window: { addEventListener() {} } });
   expect(document.querySelector('[aria-label="Local Chat 实例"]')).not.toBeNull();
-  expect(document.querySelector('[aria-label="coder 实例"]')).toBeNull();
+  expect(document.querySelector('[aria-label="代码助手 实例"]')).toBeNull();
 });
 
 it('persists the iframe viewport and restores it on configuration refresh and remount', async () => {
   vi.useFakeTimers();
   const initial: ArchitectureConfiguration = {
-    agents: [{ id: 'coder', name: 'coder', directory: '/agents/coder', prompts: [], skills: [], engine: 'claude', model: null, subAgents: [] }],
+    agents: [{ id: 'coder', name: '代码助手', directory: '/agents/coder', prompts: [], skills: [], engine: 'claude', model: null, subAgents: [] }],
   };
   const updated: ArchitectureConfiguration = {
     agents: [{
@@ -132,7 +132,7 @@ it('persists the iframe viewport and restores it on configuration refresh and re
   try {
     const graph = page.getByTitle('Agent 运行架构图') as HTMLIFrameElement;
     expect(graph.getAttribute('srcdoc')).not.toContain('reviewer');
-    const viewport = { scale: 1.5, left: 240, top: 100, expanded: ['["coder 实例"]'] };
+    const viewport = { scale: 1.5, left: 240, top: 100, expanded: ['["代码助手 实例"]'] };
     window.dispatchEvent(new MessageEvent('message', { origin: 'null', data: { type: viewportMessage, viewport } }));
     expect(localStorage.getItem(viewportKey)).toBeNull();
     window.dispatchEvent(new MessageEvent('message', {

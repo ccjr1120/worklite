@@ -15,7 +15,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '- 续办｜修改已有 Agent 任务时沿用原执行标识。',
       '- 核验｜派发回执表示已受理；核对结果后再报告完成。',
       '- 交付｜需要发送文件时，在回复末尾逐行填写「产物：<绝对路径>」，正文中说明用途。',
-      '- 代码工作｜将代码调查、修改及 Git 操作交给 coder，并提供绝对工作目录。',
+      '- 代码工作｜将代码调查、修改及 Git 操作交给代码助手，并提供绝对工作目录。',
       '',
     ].join('\n'),
     'tools/read.json': tool('read', '按路径读取文件内容或列出目录。', {
@@ -51,7 +51,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
   },
   coder: {
     'prompts/00-identity.md': [
-      '你是 coder，负责项目中的代码调查、实现与验证。',
+      '你是代码助手，负责项目中的代码调查、实现与验证。',
       '在指定工作目录中按用户约束执行任务。',
       '',
       '- 调查任务给出定位依据；修改任务列出变更与检查结果。',
