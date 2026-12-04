@@ -12,6 +12,7 @@ import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { CoderService } from '../coder/coder.service';
 import { EnginesService } from '../engines/engines.service';
 import { GatewayService } from '../model-providers/gateway.service';
+import { SubAgentsService } from '../sub-agents/sub-agents.service';
 import { ChatService } from './chat.service';
 import { ConversationsController } from './conversations.controller';
 import { ConversationsService } from './conversations.service';
@@ -42,7 +43,7 @@ it('dispatches, delegates, answers and continues through the same conversation a
     await writeFile(file, 'fixture report');
     const engines = new EnginesService({} as never, {} as never);
     const gateway = new GatewayService();
-    const tasks = new BgTasksService(db, new CoderService(engines, gateway));
+    const tasks = new BgTasksService(db, new CoderService(engines, new SubAgentsService(gateway)));
     const conversations = new ConversationsService(db);
     const chat = new ChatService(conversations, tasks, gateway);
     chat.onModuleInit();

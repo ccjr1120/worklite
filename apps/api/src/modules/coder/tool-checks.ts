@@ -1,31 +1,5 @@
-import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { insideDirectory } from '../../infrastructure/working-directory';
 import type { EngineToolUse } from '../engines/engine.types';
-
-export function insideDirectory(root: string, path: string): boolean {
-  try {
-    const target = resolve(root, path);
-    const canonicalRoot = realpathSync(root);
-    let parent = target;
-    // A write can create the path. Resolve its nearest existing ancestor first.
-    for (;;) {
-      try {
-        return contains(canonicalRoot, resolve(realpathSync(parent), relative(parent, target)));
-      } catch (error) {
-        const ancestor = dirname(parent);
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === parent || lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
-        parent = ancestor;
-      }
-    }
-  } catch {
-    return false;
-  }
-}
-
-function contains(root: string, target: string): boolean {
-  const offset = relative(root, target);
-  return offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
-}
 
 /** A native engine tool use is checked against the task's working directory. */
 export function checkWorkingDirectory(use: EngineToolUse, workingDirectory: string): string | undefined {
