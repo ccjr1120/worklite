@@ -36,7 +36,7 @@ const mount = (name, summary, contract, entries = []) => ({
   ...part(name, summary, contract, [], '挂载'), entries,
 });
 const hook = (name, scope, mounts) =>
-  part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '提供');
+  part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '绑定');
 
 const channels = part('消息渠道', '共享同一份回复正文与附件引用', '渠道适配器决定呈现格式与投递方式', [
   part('Web', '在对话中显示 Markdown 正文和图片', '从执行快照与消息事件读取回复及附件'),
@@ -45,7 +45,7 @@ const channels = part('消息渠道', '共享同一份回复正文与附件引�
 ], '输出至');
 const replyDelivery = part('回复投递', '取当前回合生成的最终答复', '将统一回复交给消息渠道', [channels], '挂载');
 
-const loop = part('Agent Loop', '一次只推进当前回合', '模型选择工具或给出最终答复', [
+const loopHooks = [
   hook('beforeModelCall', '准备本次推理', [
     mount('模型请求', '系统指令、对话消息和四个工具的参数说明', '已有工具结果按调用标识附在消息中'),
   ]),
@@ -55,9 +55,9 @@ const loop = part('Agent Loop', '一次只推进当前回合', '模型选择工�
   hook('afterToolCall', '记录工具结果', [
     mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断'),
   ]),
-], '启动');
+];
 
-const runtime = part('Agent Runtime', 'WorkLite 对话 Agent · Chat 实例', '持有系统指令、模型、工具和会话消息', [
+const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [
   hook('onAgentRegister', '实例装配', [
     mount('Chat 系统提示词', 'You are Chat, the WorkLite conversation Agent.', '你是 Chat，WorkLite 的对话 Agent。'),
     mount('工具', 'Pi coding agent 默认工具集', '四个工具共用当前工作目录', [
@@ -69,12 +69,12 @@ const runtime = part('Agent Runtime', 'WorkLite 对话 Agent · Chat 实例', '�
   ]),
   hook('onTurnStart', '回合开始', [
     mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
-    loop,
   ]),
+  ...loopHooks,
   hook('onTurnEnd', '回合结束', [replyDelivery]),
 ]);
 
-const branches = [runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels];
+const branches = [chat, ...chat.children, replyDelivery, channels];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
@@ -90,7 +90,8 @@ function svg(tag, attrs, parent, value) {
 }
 
 function render(focusNode) {
-  let bottom = 0, depthMax = 0;
+  const architectureWidth = 720;
+  let bottom = 168, depthMax = 0;
   const positions = [], edges = [];
   function place(node, depth) {
     depthMax = Math.max(depthMax, depth);
@@ -105,9 +106,23 @@ function render(focusNode) {
     positions.push(here);
     return here;
   }
-  place(runtime, 0);
+  const root = place(chat, 0);
   paper.replaceChildren();
-  extent = { w: depthMax * column + width, h: bottom - 18 };
+  extent = { w: Math.max(architectureWidth, depthMax * column + width), h: bottom - 18 };
+  const architecture = svg('g', { role: 'group', 'aria-label': '通用架构' }, paper);
+  svg('rect', { width: architectureWidth, height: 112, rx: 10, fill: '#edf4ef', stroke: '#90aa9d' }, architecture);
+  svg('text', { x: 18, y: 26, fill: '#224b40', 'font-weight': 680 }, architecture, '通用架构');
+  function component(x, name, description) {
+    svg('rect', { x, y: 38, width: 300, height: 60, rx: 6, fill: '#fffef9', stroke: '#90aa9d' }, architecture);
+    svg('text', { x: x + 14, y: 63, fill: '#224b40', 'font-size': 18, 'font-weight': 680 }, architecture, name);
+    svg('text', { x: x + 14, y: 85, fill: '#50665e', 'font-size': 14 }, architecture, description);
+  }
+  component(18, 'Agent Runtime', '管理实例状态与回合生命周期');
+  component(402, 'Agent Loop', '协调单回合内的模型决策与工具执行');
+  svg('path', { class: 'edge', d: 'M318 68 H402' }, architecture);
+  svg('text', { class: 'relation', x: 360, y: 60 }, architecture, '承载');
+  svg('path', { class: 'edge', d: 'M168 112 V' + root.y }, paper);
+  svg('text', { class: 'relation', x: 168, y: 139 }, paper, '实例化');
   for (const [parent, child] of edges) {
     const x = parent.x + width, y = parent.center;
     const end = child.center, mid = (x + child.x) / 2;
@@ -117,8 +132,8 @@ function render(focusNode) {
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node === runtime || node === loop || node === channels;
-    const fill = node === loop ? '#544475' : '#225d4e';
+    const core = node === chat || node === channels;
+    const fill = '#225d4e';
     svg('rect', { width, height: nodeHeight(node), rx: 8, fill: core ? fill : '#fffef9', stroke: core ? fill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
     line(node.name, 25, 18, 680, core ? 'white' : '#224b40');
