@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat 与 coder 实例 · 钩子装配图</title>
+<title>Agent 运行架构图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #23483d; background: #fafbf5; font: 15px system-ui, "PingFang SC", sans-serif }
@@ -33,7 +33,7 @@
 </style>
 </head>
 <body>
-<header><h1>Chat 与 coder 实例 · 钩子装配图</h1></header>
+<header><h1>Agent 运行架构图</h1></header>
 <nav aria-label="画布"><button id="fit">查看全图</button><span id="config-status" hidden>在 WorkLite Web 中查看配置</span><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
 <main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <dialog id="node-details" aria-labelledby="detail-title">
@@ -98,10 +98,8 @@ function agentInstance(name, role, purpose, mounts) {
   return { ...part(name, role, purpose, [runtime]), agent: true };
 }
 
-const chatConfig = configuration?.chat;
-const coderConfig = configuration?.coder;
-const chatDirectory = chatConfig?.directory ?? '~/.worklite/agents/chat-agent';
-const coderDirectory = coderConfig?.directory ?? '~/.worklite/agents/coder';
+const configuredAgents = configuration?.agents ?? [];
+const chatConfig = configuredAgents.find(agent => agent.id === 'chat-agent');
 const engineNames = { codex: 'Codex App Server', claude: 'Claude CLI' };
 
 function textMount(name, location, text, description) {
@@ -121,14 +119,11 @@ function toolNode(tool) {
   return withDetails(part(tool.name, tool.description, ''), details);
 }
 
-const chatTools = chatConfig ? chatConfig.tools.map(toolNode) : [
-  part('run_bg_task', '派发 Agent 任务，或按任务标识续办。', '返回受理回执和任务标识。'),
-  part('read_background_progress', '按任务标识查询后台任务。', '返回任务状态、最近进展和执行结果。'),
-];
+const chatTools = (chatConfig?.tools ?? []).map(toolNode);
 const dispatchTask = chatTools.find(tool => tool.name === 'run_bg_task');
 const queryTask = chatTools.find(tool => tool.name === 'read_background_progress');
 
-function childAgent(agent) {
+function childAgent(agent, coderDirectory) {
   const directory = coderDirectory + '/subagents/' + agent.name;
   const instance = agentInstance(agent.name, agent.description || '子 Agent 实例', '由 coder 根据任务目标选择。', {
     register: [
@@ -146,27 +141,30 @@ function childAgent(agent) {
   return { ...instance, collapsed: true };
 }
 
-const subAgents = (coderConfig?.subAgents ?? []).map(childAgent);
-const coder = agentInstance('coder 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
-  register: [
-    textMount('coder 系统提示词', coderDirectory + '/prompts/', coderConfig?.prompts.join('\n\n'), '注册时载入系统指令。'),
-    skillMount(coderDirectory + '/skills/', coderConfig?.skills ?? []),
-    part('Tools', '由执行引擎提供本地编码工具', '在 coder 所属的子 Agent 中选择委派目标。', [
-      part('run_sub_agent', '传入子任务目标、约束和工作目录。', '接收子任务回报。'),
-    ], '挂载'),
-    part('子 Agent 装配', coderDirectory + '/subagents/', subAgents.length ? '注册到 coder，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
-    mount('执行引擎绑定', coderConfig ? engineNames[coderConfig.engine] : 'Codex App Server 或 Claude CLI',
-      coderConfig ? (coderConfig.model ?? '使用执行引擎默认模型') : '续办时关联原引擎会话。'),
-  ],
-  start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时关联原执行记录与引擎会话。')],
-  beforeTool: [mount('调用校验', '按本次任务的工作目录核对文件与命令参数。', '使用当前编码引擎已开放的工具。')],
-  afterTool: [mount('变更与验证', '记录文件修改、命令结果和检查输出。', '将结果与对应的工具调用关联。')],
-  end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
-});
+function coderInstance(config) {
+  const directory = config.directory;
+  const subAgents = config.subAgents.map(agent => childAgent(agent, directory));
+  return agentInstance(config.name + ' 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
+    register: [
+      textMount('coder 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令。'),
+      skillMount(directory + '/skills/', config.skills),
+      part('Tools', '由执行引擎提供本地编码工具', '在 coder 所属的子 Agent 中选择委派目标。', [
+        part('run_sub_agent', '传入子任务目标、约束和工作目录。', '接收子任务回报。'),
+      ], '挂载'),
+      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '注册到 coder，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
+      mount('执行引擎绑定', engineNames[config.engine], config.model ?? '使用执行引擎默认模型'),
+    ],
+    start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时关联原执行记录与引擎会话。')],
+    beforeTool: [mount('调用校验', '按本次任务的工作目录核对文件与命令参数。', '使用当前编码引擎已开放的工具。')],
+    afterTool: [mount('变更与验证', '记录文件修改、命令结果和检查输出。', '将结果与对应的工具调用关联。')],
+    end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
+  });
+}
+const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
-    part('任务目录', chatDirectory + '/bg-tasks/<任务 ID>', 'xxx 表示该后台任务的目录名。'),
-    part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。', [coder]),
+    ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '')] : []),
+    taskAgent,
   ]),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
     part('待执行', '任务对象已建立，等待开始执行。', '派发回执携带任务标识。'),
@@ -176,32 +174,43 @@ const background = part('后台任务（BG Task）', '独立管理任务对象�
     part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
   ]),
 ]);
-const chat = agentInstance('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', {
-  register: [
-    textMount('Chat 系统提示词', chatDirectory + '/prompts/', chatConfig?.prompts.join('\n\n'), '注册时载入本轮提示词的基础指令。'),
-    skillMount(chatDirectory + '/skills/', chatConfig?.skills ?? []),
-    part('Tools', chatDirectory + '/tools/', '按名称绑定参数说明与执行器。', chatTools, '挂载'),
-    part('MCP 服务配置', chatDirectory + '/mcps.json',
-      chatConfig?.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
-      (chatConfig?.mcpServers ?? []).map(({ name, transport }) =>
-        part(name, transport === 'http' ? 'HTTP' : 'stdio', '')
-      ), '挂载'),
-    textMount('模型绑定', chatDirectory + '/model.json', chatConfig?.models.join('\n'), '按配置顺序选择模型。'),
-  ],
-  start: [
-    mount('动态提示词', '在内存中组装本轮系统提示词。', '固定指令附上当前技能清单、可用工具摘要和工作目录。'),
-    mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
-  ],
-  beforeTool: [mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数')],
-  afterTool: [mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断')],
-  end: [replyDelivery],
-});
+function chatInstance(config) {
+  const directory = config.directory;
+  return agentInstance(config.name + ' 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', {
+    register: [
+      textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入本轮提示词的基础指令。'),
+      skillMount(directory + '/skills/', config.skills),
+      part('Tools', directory + '/tools/', '按名称绑定参数说明与执行器。', chatTools, '挂载'),
+      part('MCP 服务配置', directory + '/mcps.json',
+        config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
+        config.mcpServers.map(({ name, transport }) =>
+          part(name, transport === 'http' ? 'HTTP' : 'stdio', '')
+        ), '挂载'),
+      textMount('模型绑定', directory + '/model.json', config.models.join('\n'), '按配置顺序选择模型。'),
+    ],
+    start: [
+      mount('动态提示词', '在内存中组装本轮系统提示词。', '固定指令附上当前技能清单、可用工具摘要和工作目录。'),
+      mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
+    ],
+    beforeTool: [mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数')],
+    afterTool: [mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断')],
+    end: [replyDelivery],
+  });
+}
+const agents = new Map(configuredAgents.map(config => [config.id,
+  config.id === 'chat-agent' ? chatInstance(config) : coderInstance(config),
+]));
+const coder = agents.get('coder');
+const roots = [...agents.values()].flatMap(node => node === coder ? [background, node] : [node]);
+if (chatConfig && !coder) roots.push(background);
 const moduleFill = '#225d4e';
 function expandableNodes(node) {
   return node.children.length ? [node, ...node.children.flatMap(expandableNodes)] : [];
 }
-const branches = [...expandableNodes(chat), ...expandableNodes(channels), ...expandableNodes(background)];
-const expanded = new Set(branches.filter(node => !node.collapsed));
+const branches = [...roots.flatMap(expandableNodes), ...expandableNodes(channels)];
+const overview = branches.filter(node => !roots.includes(node) && !node.collapsed);
+const expanded = new Set(overview);
+const fitButton = document.querySelector('#fit');
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
 let scale = 1, left = 0, topY = 0, extent = { w: 1, h: 1 };
@@ -230,22 +239,27 @@ function render(focusNode) {
     positions.push(here);
     return here;
   }
-  const root = place(chat, 0);
+  const rootPositions = new Map();
+  let nextColumn = 0;
+  for (const node of roots) {
+    const start = positions.length;
+    bottom = architectureHeight + 56;
+    rootPositions.set(node, place(node, nextColumn));
+    nextColumn = 1 + Math.max(...positions.slice(start).map(p => p.x / column));
+  }
   const callers = positions.filter(p => p.node === dispatchTask || p.node === queryTask);
-  const moduleColumn = 1 + Math.max(...positions.map(p => p.x / column));
-  const moduleStart = positions.length;
-  bottom = architectureHeight + 56;
-  const taskModule = place(background, moduleColumn);
-  if (callers.length) {
-    const target = callers.reduce((sum, p) => sum + p.center, 0) / callers.length;
-    const offset = Math.max(0, target - taskModule.center);
-    for (const p of positions.slice(moduleStart)) {
-      p.y += offset;
-      p.center += offset;
-    }
-    for (const caller of callers) {
-      edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : '查询进展']);
-    }
+  const taskModule = rootPositions.get(background);
+  const coderRoot = rootPositions.get(coder);
+  const chatRoot = rootPositions.get(agents.get('chat-agent'));
+  if (chatRoot && taskModule && dispatchTask && !callers.some(p => p.node === dispatchTask)) {
+    edges.push([chatRoot, taskModule, '派发 / 续办']);
+  }
+  for (const caller of callers) {
+    if (taskModule) edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : '查询进展']);
+  }
+  if (taskModule && coderRoot) {
+    const task = positions.find(p => p.node === taskAgent) ?? taskModule;
+    edges.push([task, coderRoot, '调度执行']);
   }
   const delivery = positions.find(position => position.node === replyDelivery);
   const verticalEdges = [], formatEdges = [];
@@ -283,7 +297,7 @@ function render(focusNode) {
   paper.replaceChildren();
   extent = {
     w: Math.max(architectureWidth, ...positions.map(p => p.x + width)),
-    h: Math.max(...positions.map(p => p.y + height)),
+    h: Math.max(architectureHeight, ...positions.map(p => p.y + height)),
   };
   const architecture = svg('g', { role: 'group', 'aria-label': '通用架构' }, paper);
   svg('rect', { width: architectureWidth, height: architectureHeight, rx: 10, fill: '#edf4ef', stroke: '#90aa9d' }, architecture);
@@ -316,19 +330,18 @@ function render(focusNode) {
   svg('text', { class: 'relation', x: 862, y: 26 }, architecture, '按实例配置绑定');
   svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
-  const coderCard = positions.find(p => p.node === coder);
-  if (coderCard) {
-    const x = coderCard.x + width / 2;
+  for (const agent of agents.values()) {
+    const card = rootPositions.get(agent);
+    const x = card.x + width / 2;
     const lane = architectureHeight + 24;
-    svg('path', { class: 'edge', d: 'M208 '+architectureHeight+' V'+lane+' H'+x+' V'+coderCard.y }, paper);
+    svg('path', { class: 'edge', d: 'M208 '+architectureHeight+' V'+lane+' H'+x+' V'+card.y }, paper);
     svg('text', { class: 'relation', x, y: lane + 20 }, paper, '实例化');
   }
-  svg('path', { class: 'edge', d: 'M208 ' + architectureHeight + ' V' + root.y }, paper);
-  svg('text', { class: 'relation', x: 208, y: architectureHeight + 27 }, paper, '实例化');
   for (const [parent, child, label] of edges) {
     const x = parent.x + width, y = parent.center;
     const end = child.center, mid = (x + child.x) / 2;
-    svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end }, paper);
+    svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end,
+      'data-from': parent.node.name, 'data-to': child.node.name }, paper);
     const relation = label ?? child.node.relation;
     if (relation !== '包含') svg('text', { class: 'relation', x: label ? x + 43 : child.x - 30, y: label ? y - 9 : end - 8 }, paper, relation);
   }
@@ -343,6 +356,7 @@ function render(focusNode) {
   for (const [group, item] of formatEdges) {
     svg('path', { class: 'edge', d: 'M '+(group.x + 8)+' '+(group.y + height)+' V'+item.center+' H'+item.x }, paper);
   }
+  let focusedGroup;
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
     const core = node.agent || node.name === 'Runtime 钩子装配' || node.name === 'Agent Loop' || node === channels || node === background;
@@ -385,8 +399,10 @@ function render(focusNode) {
     group.onkeydown = event => {
       if (['Enter', ' '].includes(event.key)) { event.preventDefault(); activate(); }
     };
-    if (node === focusNode) group.focus({ preventScroll: true });
+    if (node === focusNode) focusedGroup = group;
   }
+  fitButton.textContent = roots.length && branches.every(node => expanded.has(node)) ? '查看概览' : '查看全图';
+  focusedGroup?.focus?.({ preventScroll: true });
 }
 
 function draw() {
@@ -440,8 +456,10 @@ paper.addEventListener('wheel', event => {
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? paper.clientHeight : 1);
   zoom(Math.exp(-Math.max(-300, Math.min(300, delta)) * .003));
 }, { passive: false });
-document.querySelector('#fit').onclick = () => {
-  branches.forEach(node => expanded.add(node));
+fitButton.onclick = () => {
+  const nodes = branches.every(node => expanded.has(node)) ? overview : branches;
+  expanded.clear();
+  nodes.forEach(node => expanded.add(node));
   render();
   fit();
 };

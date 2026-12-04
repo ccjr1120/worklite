@@ -26,10 +26,13 @@ async function configFile(path: string, content: string): Promise<void> {
 
 it('shows bundled definitions in an empty directory without writing files', async () => {
   const view = await architecture.configuration();
-  expect(view.chat.directory).toBe(join(directory, 'chat-agent'));
-  expect(view.chat.tools.map(({ name }) => name)).toContain('run_bg_task');
-  expect(view.chat.models).toEqual([]);
-  expect(view.coder).toMatchObject({ engine: 'codex', model: null, subAgents: [{ name: 'investigator', tools: ['read'] }] });
+  expect(view.agents.map(({ id, name }) => [id, name])).toEqual([['chat-agent', 'Chat'], ['coder', 'coder']]);
+  const chat = view.agents.find(agent => agent.id === 'chat-agent')!;
+  const coder = view.agents.find(agent => agent.id === 'coder')!;
+  expect(chat.directory).toBe(join(directory, 'chat-agent'));
+  expect(chat.tools.map(({ name }) => name)).toContain('run_bg_task');
+  expect(chat.models).toEqual([]);
+  expect(coder).toMatchObject({ engine: 'codex', model: null, subAgents: [{ name: 'investigator', tools: ['read'] }] });
   expect(await readdir(directory)).toEqual([]);
 });
 
@@ -50,14 +53,16 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   ]);
 
   const view = await architecture.configuration();
-  expect(view.chat.prompts).toEqual(['本地 Chat 指令']);
-  expect(view.chat.models).toEqual(['provider/fast', 'provider/fallback']);
-  expect(view.chat.tools.find(({ name }) => name === 'read')).toEqual({
+  const chat = view.agents.find(agent => agent.id === 'chat-agent')!;
+  const coder = view.agents.find(agent => agent.id === 'coder')!;
+  expect(chat.prompts).toEqual(['本地 Chat 指令']);
+  expect(chat.models).toEqual(['provider/fast', 'provider/fallback']);
+  expect(chat.tools.find(({ name }) => name === 'read')).toEqual({
     name: 'read', description: '读取项目说明',
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],
   });
-  expect(view.chat.mcpServers).toEqual([{ name: 'docs', transport: 'http' }]);
-  expect(view.coder).toMatchObject({
+  expect(chat.mcpServers).toEqual([{ name: 'docs', transport: 'http' }]);
+  expect(coder).toMatchObject({
     engine: 'claude', model: 'provider/coder',
     subAgents: [{
       name: 'investigator', description: '调查实现', model: 'provider/review',
@@ -67,5 +72,8 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
 
   await configFile('coder/subagents/reviewer/AGENT.md', '你负责审查。');
   const updated = await architecture.configuration();
-  expect(updated.coder.subAgents.map(({ name }) => name)).toEqual(['investigator', 'reviewer']);
+  expect(updated.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['investigator', 'reviewer']);
+  await rm(join(directory, 'coder/subagents/reviewer'), { recursive: true });
+  const afterRemoval = await architecture.configuration();
+  expect(afterRemoval.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['investigator']);
 });

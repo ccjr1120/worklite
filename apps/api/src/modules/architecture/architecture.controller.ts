@@ -1,5 +1,5 @@
 import { Controller, Get, Header, InternalServerErrorException } from '@nestjs/common';
-import type { ArchitectureConfiguration, ArchitectureTool } from '@worklite/contracts';
+import type { ArchitectureAgent, ArchitectureConfiguration, ArchitectureTool } from '@worklite/contracts';
 import {
   agentPackageDirectory, readChatModels, readCoderEngineConfig, readMcpConfig,
   readPrompts, readSubAgents, readToolFiles, scanSkills, type SkillEntry, type ToolFile,
@@ -12,34 +12,34 @@ export class ArchitectureController {
   @Header('Cache-Control', 'no-store')
   async configuration(): Promise<ArchitectureConfiguration> {
     try {
-      const [chat, coder] = await Promise.all([readChat(), readCoder()]);
-      return { chat, coder };
+      const agents = await Promise.all([readChat(), readCoder()]);
+      return { agents };
     } catch {
       throw new InternalServerErrorException('无法读取架构图配置，请检查 Agent 包目录中的配置文件。');
     }
   }
 }
 
-async function readChat(): Promise<ArchitectureConfiguration['chat']> {
+async function readChat(): Promise<Extract<ArchitectureAgent, { id: 'chat-agent' }>> {
   const directory = agentPackageDirectory('chat-agent');
   const [prompts, skills, models, tools, servers] = await Promise.all([
     readPrompts(directory, 'chat-agent'), scanSkills(directory), readChatModels({ required: false }),
     readToolFiles(directory, 'chat-agent'), readMcpConfig(directory),
   ]);
   return {
-    directory, prompts, skills: skills.map(skillView), models, tools: tools.map(toolView),
+    id: 'chat-agent', name: 'Chat', directory, prompts, skills: skills.map(skillView), models, tools: tools.map(toolView),
     mcpServers: servers.map(({ name, transport }) => ({ name, transport })),
   };
 }
 
-async function readCoder(): Promise<ArchitectureConfiguration['coder']> {
+async function readCoder(): Promise<Extract<ArchitectureAgent, { id: 'coder' }>> {
   const directory = agentPackageDirectory('coder');
   const [prompts, skills, config, subAgents] = await Promise.all([
     readPrompts(directory, 'coder'), scanSkills(directory), readCoderEngineConfig(directory),
     readSubAgents(directory, 'coder'),
   ]);
   return {
-    directory, prompts, skills: skills.map(skillView), ...config,
+    id: 'coder', name: 'coder', directory, prompts, skills: skills.map(skillView), ...config,
     subAgents: subAgents.map(({ name, description, instructions, model, skills: assigned, tools }) => ({
       name, description, instructions, model,
       skills: skills.filter((skill) => assigned.includes(skill.name)).map(skillView),

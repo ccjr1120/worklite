@@ -1,4 +1,4 @@
-import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkspaceSettingsView } from '@worklite/contracts';
+import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkspaceSettingsView } from '@worklite/contracts';
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly requestLogId?: string, public readonly testInput?: SystemOneTestInput, public readonly code?: string) {
@@ -94,6 +94,7 @@ function apiDelete<T = void>(path: string): Promise<T> {
 const conversationUrl = (id: string) => `/api/conversations/${encodeURIComponent(id)}`;
 
 export const api = {
+  architecture: (signal: AbortSignal) => apiRequest<ArchitectureConfiguration>('/api/architecture', { signal, cache: 'no-store' }),
   conversations: () => apiGet<ConversationSummary[]>('/api/conversations?channel=web'),
   createConversation: () => apiPost<ConversationSummary>('/api/conversations', { channel: 'web' }),
   conversation: (id: string, signal: AbortSignal) => apiRequest<ConversationDetail>(conversationUrl(id), { signal }),

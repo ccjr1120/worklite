@@ -6,19 +6,23 @@ export type ArchitectureTool = {
   parameters: Array<{ name: string; type?: string; description?: string; required: boolean }>;
 };
 
-type ArchitectureAgent = {
+type AgentPackageConfiguration = {
   directory: string;
   prompts: string[];
   skills: ArchitectureSkill[];
 };
 
-export type ArchitectureConfiguration = {
-  chat: ArchitectureAgent & {
+export type ArchitectureAgent = AgentPackageConfiguration & (
+  | {
+    id: 'chat-agent';
+    name: string;
     models: string[];
     tools: ArchitectureTool[];
     mcpServers: Array<{ name: string; transport: 'http' | 'stdio' }>;
-  };
-  coder: ArchitectureAgent & {
+  }
+  | {
+    id: 'coder';
+    name: string;
     engine: 'codex' | 'claude';
     model: string | null;
     subAgents: Array<{
@@ -29,5 +33,9 @@ export type ArchitectureConfiguration = {
       skills: ArchitectureSkill[];
       tools: string[];
     }>;
-  };
+  }
+);
+
+export type ArchitectureConfiguration = {
+  agents: ArchitectureAgent[];
 };
