@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat 实例 · 钩子装配图</title>
+<title>Chat 实例 · Pi 钩子装配图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #23483d; background: #fafbf5; font: 15px system-ui, "PingFang SC", sans-serif }
@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-<header><h1>Chat 实例 · 钩子装配图</h1></header>
+<header><h1>Chat 实例 · Pi 钩子装配图</h1></header>
 <nav aria-label="画布"><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
 <main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <script>
@@ -43,22 +43,29 @@ const channels = part('消息渠道', '共享同一份回复正文与附件引�
   part('CLI', '在终端渲染 Markdown 正文和附件链接', '按消息序号续接当前会话的输出'),
   part('微信', '向绑定的接收方发送文本、原生图片或文件', '长文本按 3500 字节分片，以回执续传去重'),
 ], '输出至');
-const replyDelivery = part('回复投递', '取当前回合生成的最终答复', '将统一回复交给消息渠道', [channels], '挂载');
+const replyDelivery = part('回复投递', '读取本次请求最终成功的助手答复', '中止或失败时不投递成功答复', [channels], '挂载');
 
-const loopHooks = [
-  hook('beforeModelCall', '准备本次推理', [
-    mount('模型请求', '系统指令、对话消息和四个工具的参数说明', '已有工具结果按调用标识附在消息中'),
-  ]),
-  hook('afterModelCall', '接收模型决策', [
-    mount('决策结果', '工具调用包含名称、参数和调用标识', '最终答复交给 Runtime 结束回合'),
-  ]),
-  hook('afterToolCall', '记录工具结果', [
-    mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断'),
-  ]),
+const lifecycle = [
+  ['agent_start', '一次底层 Agent 运行开始。'],
+  ['turn_start', '开始一次模型轮次；同一请求可经历多轮。'],
+  ['message_end', '一条消息完成，可读取其完整内容。'],
+  ['turn_end', '本次模型响应及其工具执行已结束。'],
+  ['agent_end', '本次底层运行结束，宿主仍可能重试或续跑。'],
+];
+const callbacks = [
+  ['transformContext', '模型调用前可裁剪、补充或重排会话消息。'],
+  ['convertToLlm', '将 Agent 消息转换为模型可接受的消息。'],
+  ['beforeToolCall', '工具执行前检查已验证的参数，可阻止调用。'],
+  ['afterToolCall', '工具执行后可修订结果，再由 Loop 写入消息。'],
+];
+const hostEvents = [
+  ['before_agent_start', '输入展开后，可注入消息或调整运行提示词。'],
+  ['agent_before_settle', '收束前可追加记录或请求再继续一次。'],
+  ['agent_settled', '自动续跑已结束；宿主收到最终状态通知。'],
 ];
 
-const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [
-  hook('onAgentRegister', '实例装配', [
+const chat = part('Chat 实例', 'WorkLite 对话 Agent · 目标装配', '模型轮次、底层运行与宿主输出分别绑定', [
+  part('实例配置', '创建 Agent 时设置', '角色指令与可执行工具', [
     mount('Chat 系统提示词', 'You are Chat, the WorkLite conversation Agent.', '你是 Chat，WorkLite 的对话 Agent。'),
     mount('工具', 'Pi coding agent 默认工具集', '四个工具共用当前工作目录', [
       'read｜按路径读取文件，了解已有内容。',
@@ -67,11 +74,16 @@ const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子
       'write｜写入完整文件，可新建或覆盖。',
     ]),
   ]),
-  hook('onTurnStart', '回合开始', [
-    mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
+  hook('convertToLlm', 'Core · 消息转换回调', [
+    mount('对话消息', '将用户输入、助手答复、工具结果映射为模型消息', '工具结果以调用标识与原调用配对'),
   ]),
-  ...loopHooks,
-  hook('onTurnEnd', '回合结束', [replyDelivery]),
+  hook('message_end', 'Core · 消息完成事件', [
+    mount('答复候选', '读取本次请求已完成的助手消息', '保留答复正文，供宿主收束时取用'),
+  ]),
+  hook('afterToolCall', 'Core · 工具回调', [
+    mount('工具结果', '读取文件内容、修改结果或命令输出', '保留工具原有结果与错误标记，交回 Loop'),
+  ]),
+  hook('agent_settled', 'Pi 会话宿主 · 收束通知', [replyDelivery]),
 ]);
 
 const branches = [chat, ...chat.children, replyDelivery, channels];
@@ -90,7 +102,7 @@ function svg(tag, attrs, parent, value) {
 }
 
 function render(focusNode) {
-  const architectureWidth = 880, architectureHeight = 282;
+  const architectureWidth = 1296, architectureHeight = 404;
   let bottom = architectureHeight + 56, depthMax = 0;
   const positions = [], edges = [];
   function place(node, depth) {
@@ -111,10 +123,10 @@ function render(focusNode) {
   extent = { w: Math.max(architectureWidth, depthMax * column + width), h: bottom - 18 };
   const architecture = svg('g', { role: 'group', 'aria-label': '通用架构' }, paper);
   svg('rect', { width: architectureWidth, height: architectureHeight, rx: 10, fill: '#edf4ef', stroke: '#90aa9d' }, architecture);
-  svg('text', { x: 18, y: 26, fill: '#224b40', 'font-weight': 680 }, architecture, '通用架构');
+  svg('text', { x: 18, y: 26, fill: '#224b40', 'font-weight': 680 }, architecture, '通用架构 · Chat 相关的 Pi 接口');
   function component(x, name, hooks) {
     const panel = svg('g', { role: 'group', 'aria-label': name }, architecture);
-    svg('rect', { x, y: 38, width: 380, height: 228, rx: 6, fill: '#fffef9', stroke: '#90aa9d' }, panel);
+    svg('rect', { x, y: 38, width: 380, height: 45 + hooks.length * 61, rx: 6, fill: '#fffef9', stroke: '#90aa9d' }, panel);
     svg('text', { x: x + 14, y: 65, fill: '#224b40', 'font-size': 18, 'font-weight': 680 }, panel, name);
     hooks.forEach(([hookName, purpose], index) => {
       const y = 80 + 61 * index;
@@ -123,18 +135,9 @@ function render(focusNode) {
       svg('text', { x: x + 22, y: y + 42, fill: '#50665e', 'font-size': 14 }, panel, purpose);
     });
   }
-  component(18, 'Agent Runtime', [
-    ['onAgentRegister', '在实例注册时绑定角色指令与可用能力。'],
-    ['onTurnStart', '为新回合建立上下文，载入本轮输入与历史。'],
-    ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
-  ]);
-  component(482, 'Agent Loop', [
-    ['beforeModelCall', '根据当前上下文组装本次模型请求。'],
-    ['afterModelCall', '解析模型响应，识别工具调用或最终答复。'],
-    ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
-  ]);
-  svg('path', { class: 'edge', d: 'M398 56 H482' }, architecture);
-  svg('text', { class: 'relation', x: 440, y: 49 }, architecture, '承载');
+  component(18, 'Agent Runtime · Core 生命周期事件', lifecycle);
+  component(458, 'Agent Loop · Core 回调', callbacks);
+  component(898, 'Pi 会话宿主 · 扩展事件', hostEvents);
   svg('path', { class: 'edge', d: 'M208 ' + architectureHeight + ' V' + root.y }, paper);
   svg('text', { class: 'relation', x: 208, y: architectureHeight + 27 }, paper, '实例化');
   for (const [parent, child] of edges) {
