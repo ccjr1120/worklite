@@ -80,11 +80,11 @@ const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，�
 ], '启动');
 
 const chatDirectory = '~/.worklite/agents/chat-agent/';
-const background = mount('后台任务调度', '将专业任务交给负责的顶层 Agent', '以执行标识关联派发、进展、提问和结果。', [
-  'inspect_agents｜按职责与能力选择执行 Agent。',
-  'run_bg_task｜创建任务，或按原执行标识继续任务。',
-  'read_background_progress｜读取进展、待答问题与结果。',
-  'answer_background_question｜将用户答案交回指定任务。',
+const background = part('后台任务调度', '将专业任务交给负责的顶层 Agent', '以执行标识关联派发、进展、提问和结果。', [
+  part('inspect_agents', '按职责与能力选择执行 Agent。', ''),
+  part('run_bg_task', '创建任务，或按原执行标识继续任务。', ''),
+  part('read_background_progress', '读取进展、待答问题与结果。', ''),
+  part('answer_background_question', '将用户答案交回指定任务。', ''),
 ]);
 const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
   hook('onAgentRegister', '实例装配', [
@@ -100,12 +100,13 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
       '将名称、用途和说明文件位置登记到技能清单。',
       '选用技能时，按登记的位置读取完整说明。',
     ]),
-    { ...mount('Tools', chatDirectory + 'tools/', '读取工具定义，按名称绑定参数说明与执行器。', [
-      'read｜按路径读取文件，了解已有内容。',
-      'bash｜运行 shell 命令，取得输出和退出状态。',
-      'edit｜匹配原文，对文件做局部替换。',
-      'write｜写入完整文件，可新建或覆盖。',
-    ]), children: [background] },
+    part('Tools', chatDirectory + 'tools/', '读取工具定义，按名称绑定参数说明与执行器。', [
+      part('read', '按路径读取文件，了解已有内容。', ''),
+      part('bash', '运行 shell 命令，取得输出和退出状态。', ''),
+      part('edit', '匹配原文，对文件做局部替换。', ''),
+      part('write', '写入完整文件，可新建或覆盖。', ''),
+      background,
+    ], '挂载'),
     mount('MCP 服务配置', chatDirectory + 'mcps.json', '读取已配置的服务及其连接参数。', [
       '按配置建立连接，向各服务查询可用工具。',
       '登记工具名、用途和参数，调用时路由到所属服务。',
