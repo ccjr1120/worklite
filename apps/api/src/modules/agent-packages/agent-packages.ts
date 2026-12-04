@@ -2,6 +2,7 @@ import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import type { SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS } from './defaults';
@@ -137,6 +138,7 @@ export type SubAgentDefinition = {
   name: string;
   description: string;
   instructions: string;
+  engine: SubAgentEngine;
   model: string | null;
   /** Skill names from the coder package's skills/ assigned to this sub-Agent. */
   skills: string[];
@@ -145,7 +147,7 @@ export type SubAgentDefinition = {
   directory: string;
 };
 
-/** subagents/<name>/AGENT.md: frontmatter (description, model, skills, tools) and the role instructions. */
+/** subagents/<name>/AGENT.md: frontmatter (description, engine, model, skills, tools) and the role instructions. */
 export async function readSubAgents(directory: string, defaults?: AgentPackageName): Promise<SubAgentDefinition[]> {
   const source = packageSource(directory, defaults);
   const agents: SubAgentDefinition[] = [];
@@ -156,10 +158,14 @@ export async function readSubAgents(directory: string, defaults?: AgentPackageNa
     });
     if (content === undefined) continue;
     const { data, body } = splitFrontmatter(content);
+    const engine = data.engine === undefined || data.engine === 'native'
+      ? 'native' : ENGINE_NAMES.find((name) => name === data.engine);
+    if (!engine) throw new Error(`${join(directory, 'subagents', name, 'AGENT.md')} 的 engine 须为 native、codex 或 claude。`);
     agents.push({
       name,
       description: typeof data.description === 'string' ? data.description.trim() : '',
       instructions: body.trim(),
+      engine,
       model: typeof data.model === 'string' && data.model.trim() ? data.model.trim() : null,
       skills: stringList(data.skills),
       tools: stringList(data.tools),

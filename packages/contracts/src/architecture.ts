@@ -1,4 +1,5 @@
 export type ArchitectureSkill = { name: string; description: string };
+export type SubAgentEngine = 'native' | 'codex' | 'claude';
 
 export type ArchitectureTool = {
   name: string;
@@ -29,6 +30,7 @@ export type ArchitectureAgent = AgentPackageConfiguration & (
       name: string;
       description: string;
       instructions: string;
+      engine: SubAgentEngine;
       model: string | null;
       skills: ArchitectureSkill[];
       tools: string[];

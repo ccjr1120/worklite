@@ -7,6 +7,9 @@ import { insideDirectory } from '../../infrastructure/working-directory';
 import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition, type ToolFile } from '../agent-packages/agent-packages';
 import { AGENT_PACKAGE_DEFAULTS } from '../agent-packages/defaults';
 import { FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
+import type { EngineToolUse } from '../engines/engine.types';
+import { EnginesService } from '../engines/engines.service';
+import { checkWorkingDirectory } from '../engines/tool-checks';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { GatewayService } from '../model-providers/gateway.service';
 
@@ -15,6 +18,8 @@ type SubAgentTask = {
   constraints: string;
   workingDirectory: string;
   parentTask: { id: string; conversationId: string; directory: string };
+  onProgress(tool: string): Promise<void>;
+  onQuestion(question: string, options?: string[]): Promise<string | undefined>;
 };
 
 export type RegisteredSubAgent = {
@@ -27,7 +32,7 @@ type SubAgentState = { skills: SkillEntry[] };
 
 @Injectable()
 export class SubAgentsService {
-  constructor(private readonly gateway: GatewayService) {}
+  constructor(private readonly gateway: GatewayService, private readonly engines: EnginesService) {}
 
   /** Creates the child instances for one coder registration. */
   async register(packageDirectory: string, packageSkills: readonly SkillEntry[]): Promise<Map<string, RegisteredSubAgent>> {
@@ -46,17 +51,33 @@ export class SubAgentsService {
     return agents;
   }
 
+  private loop({ engine, model }: SubAgentDefinition): AgentDefinition<SubAgentState, SubAgentInput>['loop'] {
+    if (engine !== 'native') return this.engines.loop(({ input, assembly }) => ({
+      engine,
+      model,
+      workingDirectory: input.workingDirectory,
+      onSession: () => {}, // A child starts its own session for each delegation.
+      skills: assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
+      correlation: { surface: 'coder', conversationId: input.parentTask.conversationId },
+      onActivity: (activity) => {
+        if (activity.phase === 'tool-started' && activity.tool) return input.onProgress(activity.tool);
+      },
+      onQuestion: (question, options) => input.onQuestion(question, options),
+    }));
+
+    return (turn, { input }) => {
+      const adapter = gatewayModel(async () => this.gateway.publicModelCandidates(model ? [model] : await readChatModels()), {
+        surface: 'coder', conversationId: input.parentTask.conversationId,
+      });
+      return agentLoop(adapter)(turn, turn.context);
+    };
+  }
+
   private definition(definition: SubAgentDefinition, packageSkills: readonly SkillEntry[]): AgentDefinition<SubAgentState, SubAgentInput> {
     return {
       name: definition.name,
       state: () => ({ skills: [] }),
-      loop: (turn, { input }) => {
-        const models = definition.model;
-        const model = gatewayModel(async () => this.gateway.publicModelCandidates(models ? [models] : await readChatModels()), {
-          surface: 'coder', conversationId: input.parentTask.conversationId,
-        });
-        return agentLoop(model)(turn, turn.context);
-      },
+      loop: this.loop(definition),
       hooks: {
         onAgentRegister: [{
           name: '子 Agent 定义',
@@ -87,8 +108,13 @@ export class SubAgentsService {
           name: '调用校验',
           run: ({ call, tool, turn, reject }) => {
             const { workingDirectory } = turn.input;
+            if (!tool) {
+              const rejection = checkWorkingDirectory(call.input as EngineToolUse, workingDirectory);
+              if (rejection) reject(rejection);
+              return;
+            }
             const value = call.input as Record<string, unknown>;
-            const issue = tool && toolInputIssues(value, tool.inputSchema)[0];
+            const issue = toolInputIssues(value, tool.inputSchema)[0];
             if (issue) { reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
             const path = call.name === 'bash' ? value.cwd ?? workingDirectory : value.path;
             const skillFile = call.name === 'read' && turn.assembly.state.skills.some((skill) => skill.file === path);

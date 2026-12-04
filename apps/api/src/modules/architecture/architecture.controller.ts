@@ -41,8 +41,8 @@ async function readCoder(): Promise<Extract<ArchitectureAgent, { id: 'coder' }>>
   ]);
   return {
     id: 'coder', name: 'coder', directory, prompts, skills: skills.map(skillView), ...config,
-    subAgents: subAgents.map(({ name, description, instructions, model, skills: assigned, tools }) => ({
-      name, description, instructions, model,
+    subAgents: subAgents.map(({ name, description, instructions, engine, model, skills: assigned, tools }) => ({
+      name, description, instructions, engine, model,
       skills: skills.filter((skill) => assigned.includes(skill.name)).map(skillView),
       tools: FILE_TOOL_NAMES.filter((tool) => tools.includes(tool)),
     })),

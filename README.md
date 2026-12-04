@@ -37,12 +37,24 @@ worklite restart
 | `chat-agent/mcps.json` | 将 HTTP 或 stdio MCP 服务的工具注册到 Chat |
 | `coder/prompts/*.md`、`coder/skills/` | coder 的系统指令和技能 |
 | `coder/engine.json` | 选择 `codex` 或 `claude`，并可指定 `model` |
-| `coder/subagents/<名称>/AGENT.md` | 定义子 Agent 的指令及 `description`、`model`、`skills`、`tools` |
+| `coder/subagents/<名称>/AGENT.md` | 定义子 Agent 的指令及 `description`、`engine`、`model`、`skills`、`tools` |
 | `chat-agent/bg-tasks/<任务 ID>/` | 各任务的要求、后续要求与工具记录 |
 
 通过 `WORKLITE_AGENTS_DIR` 可指定另一个 Agent 包根目录。MCP 配置形如 `{"servers":{"docs":{"url":"https://example.com/mcp"}}}`。stdio 服务使用 `command`、`args` 和 `env`，HTTP 服务可配置 `headers`。
 
-coder 默认使用本机 Codex App Server。其 Gateway 模型须支持 Responses 协议。Claude 使用 Claude Agent SDK，可使用 Anthropic Messages 协议的 Gateway 模型。省略 `model` 时，执行引擎选择其默认模型。子 Agent 使用配置的 Gateway 模型，省略时使用 Chat 的模型选择。子 Agent 的 `tools` 可分配 `read`、`edit`、`write` 或 `bash`。
+coder 默认使用本机 Codex App Server。其 Gateway 模型须支持 Responses 协议。Claude Code 使用 Claude Agent SDK，可使用 Anthropic Messages 协议的 Gateway 模型。省略 `model` 时，执行引擎选择其默认模型。
+
+子 Agent 独立选择 `engine: native`、`engine: codex` 或 `engine: claude`。默认 `native`，使用 WorkLite 的 Agent Loop 和配置的 Gateway 模型，省略 `model` 时采用 Chat 的模型配置。`codex` 和 `claude` 各自使用对应引擎，每次委派开启自己的引擎会话。子 Agent 的 `tools` 可分配 `read`、`edit`、`write` 或 `bash`。外部引擎通过 MCP 使用这些 WorkLite 工具，其原生工具沿用引擎的工作目录检查。
+
+例如，要让 `im-cc` 使用 Claude Code，在 `coder/subagents/im-cc/AGENT.md` 写入以下配置。`im-codex` 可用同样的格式并指定 `engine: codex`。
+
+```markdown
+---
+description: 实现并验证代码变更
+engine: claude
+---
+按 coder 提供的目标和约束执行，回报变更与验证结果。
+```
 
 Chat 接收的代码任务需要项目绝对路径。派发后任务独立执行，状态依次为待执行、执行中及完成、失败或取消。结束后通过原任务 ID 续办会恢复同一个执行引擎会话。后台任务可以在当前对话内提问，Web 和终端支持选择答案，微信接受编号或文字。WorkLite 重启时将中断的后台任务记为失败。
 

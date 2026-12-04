@@ -1,5 +1,5 @@
 import { insideDirectory } from '../../infrastructure/working-directory';
-import type { EngineToolUse } from '../engines/engine.types';
+import type { EngineToolUse } from './engine.types';
 
 /** A native engine tool use is checked against the task's working directory. */
 export function checkWorkingDirectory(use: EngineToolUse, workingDirectory: string): string | undefined {

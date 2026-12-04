@@ -22,8 +22,8 @@ it('renders configured tools and child Agents and treats config text as data', (
       id: 'coder', name: 'coder',
       directory: '/agents/coder', prompts: ['本地 coder 指令'], skills: [], engine: 'claude', model: 'provider/coder',
       subAgents: [
-        { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', model: 'provider/review', skills: [], tools: ['read'] },
-        { name: 'investigator', description: '调查实现', instructions: '本地调查指令', model: null, skills: [], tools: ['read'] },
+        { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', engine: 'codex', model: 'provider/review', skills: [], tools: ['read'] },
+        { name: 'investigator', description: '调查实现', instructions: '本地调查指令', engine: 'native', model: null, skills: [], tools: ['read'] },
       ],
     }],
   };
@@ -68,8 +68,11 @@ it('renders configured tools and child Agents and treats config text as data', (
   canvas.querySelector('[aria-label="子 Agent 定义"]')!.dispatchEvent(new MouseEvent('click'));
   expect(document.querySelector('#detail-body')?.textContent).toBe('本地审查指令');
   const loopDescriptions = Array.from(canvas.querySelectorAll('[aria-label="Agent Loop"] title'), (title) => title.textContent);
-  expect(loopDescriptions.filter((description) => description?.includes('agentLoop 经 Gateway'))).toHaveLength(2);
-  expect(loopDescriptions.filter((description) => description?.includes('通过绑定的执行引擎'))).toHaveLength(1);
+  expect(loopDescriptions.some((description) => description?.includes('Codex App Server'))).toBe(true);
+  canvas.querySelector('[aria-label="investigator"]')!.dispatchEvent(new MouseEvent('click'));
+  const expandedLoopDescriptions = Array.from(canvas.querySelectorAll('[aria-label="Agent Loop"] title'), (title) => title.textContent);
+  expect(expandedLoopDescriptions.filter((description) => description?.includes('agentLoop 经 Gateway'))).toHaveLength(2);
+  expect(expandedLoopDescriptions.filter((description) => description?.includes('通过绑定的执行引擎'))).toHaveLength(2);
 
   const view = document.querySelector('#fit')!;
   view.dispatchEvent(new MouseEvent('click'));
@@ -119,7 +122,7 @@ it('persists the iframe viewport and restores it on configuration refresh and re
   const updated: ArchitectureConfiguration = {
     agents: [{
       ...initial.agents[0], id: 'coder', engine: 'claude', model: null,
-      subAgents: [{ name: 'reviewer', description: '', instructions: '审查变更', model: null, skills: [], tools: [] }],
+      subAgents: [{ name: 'reviewer', description: '', instructions: '审查变更', engine: 'native', model: null, skills: [], tools: [] }],
     }],
   };
   const fetchArchitecture = vi.fn(async () => Response.json(updated));

@@ -138,22 +138,28 @@ const queryTask = chatTools.find(tool => tool.name === 'read_background_progress
 
 function childAgent(agent, coderDirectory) {
   const directory = coderDirectory + '/subagents/' + agent.name;
-  const modelFile = agent.model ? directory + '/AGENT.md'
+  const agentFile = directory + '/AGENT.md';
+  const engine = agent.engine === 'native' ? null : engineNames[agent.engine];
+  const modelFile = agent.model || engine ? agentFile
     : (chatConfig?.directory ?? 'chat-agent') + '/model.json';
-  const models = agent.model ? [agent.model] : (chatConfig?.models ?? []);
+  const models = agent.model ?? (engine ? '' : (chatConfig?.models ?? []).join('\n'));
+  const modelSource = agent.model ? '使用 AGENT.md 指定的模型。'
+    : engine ? '使用执行引擎默认模型。' : '沿用 Chat 的模型顺序。';
   const instance = agentInstance(agent.name, agent.description || '子 Agent 实例', '由 coder 根据任务目标选择。', {
-    loopDescription: gatewayLoopDescription,
-    loopMounts: [textMount('模型绑定', modelFile, models.join('\n'), agent.model ? '使用 AGENT.md 指定的模型。' : '沿用 Chat 的模型顺序。')],
+    loopDescription: engine ? `通过绑定的执行引擎 ${engine} 处理本次委派。` : gatewayLoopDescription,
+    loopMounts: [withDetails(mount('模型绑定', modelFile, modelSource), models)],
     register: [
-      textMount('子 Agent 定义', directory + '/AGENT.md', agent.instructions, '读取角色指令。'),
+      textMount('子 Agent 定义', agentFile, agent.instructions, '读取角色指令。'),
+      mount('执行引擎绑定', engine ?? 'WorkLite', engine ? '每次委派开启子 Agent 自己的引擎会话。' : ''),
       skillMount('从 coder 包分配的技能', agent.skills),
-      part('Tools', '由子 Agent 定义分配', agent.tools.length ? '注册工具并校验调用。' : '未分配工具',
+      part('Tools', '由子 Agent 定义分配 WorkLite 工具', agent.tools.length
+        ? (engine ? '通过每轮 MCP 提供给执行引擎。' : '在 WorkLite 的 Agent Loop 中调用。') : '未分配 WorkLite 工具。',
         agent.tools.map(name => part(name, '', '')), '挂载'),
     ],
     start: [mount('子任务上下文', '载入 coder 给出的目标、约束和工作目录。', '将本次调用关联到所属 coder 执行。')],
-    beforeTool: [mount('调用校验', '核对工具是否已分配给当前子 Agent。', '按工具契约检查参数。')],
-    afterTool: [mount('工具结果', '把工具结果写入所属后台任务的活动记录。', 'agentLoop 将同一结果交回模型。')],
-    end: [mount('子任务回报', '将最终文本作为 run_sub_agent 的工具结果。', '执行失败时，工具结果携带错误。')],
+    beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎的工具授权沿用工作目录检查。' : '')],
+    afterTool: [mount('工具结果', '把工具结果写入所属后台任务的活动记录。', engine ? '执行引擎在自己的回合中处理工具结果。' : 'agentLoop 将同一结果交回模型。')],
+    end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎提问和进展通过所属 coder 任务传回。' : '')],
   });
   return { ...instance, subAgent: true, collapsed: true };
 }

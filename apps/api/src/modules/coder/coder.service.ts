@@ -7,8 +7,8 @@ import { insideDirectory } from '../../infrastructure/working-directory';
 import { readCoderEngineConfig, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
 import type { EngineActivity, EngineName, EngineToolUse } from '../engines/engine.types';
 import { EnginesService, type EngineTurnSettings } from '../engines/engines.service';
+import { checkWorkingDirectory } from '../engines/tool-checks';
 import { SubAgentsService, type RegisteredSubAgent } from '../sub-agents/sub-agents.service';
-import { checkWorkingDirectory } from './tool-checks';
 
 export type CoderTask = {
   id: string;
@@ -175,16 +175,20 @@ export class CoderService {
     const name = String(input.agent);
     const child = parent.assembly.state.subAgents.get(name);
     if (!child) throw new Error(`子 Agent ${name} 不存在。`);
+    const { observer } = parent.input;
+    const onProgress = (tool: string) => observer.onProgress(`${name}：${tool}`);
     return child.run({
       goal: String(input.goal ?? ''),
       constraints: String(input.constraints ?? ''),
       workingDirectory: String(input.workingDirectory),
       parentTask: parent.input.task,
+      onProgress,
+      onQuestion: (question, options) => observer.onQuestion(question, options),
     }, {
       signal,
       onEvent: (event) => {
         if (event.type === 'tool-call') {
-          void parent.input.observer.onProgress(`${name}：${event.call.name}`).catch(() => undefined);
+          void onProgress(event.call.name).catch(() => undefined);
         }
       },
     });
