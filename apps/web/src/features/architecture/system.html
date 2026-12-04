@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat Agent · 目标钩子装配图</title>
+<title>最小 Agent · 目标钩子装配图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #23483d; background: #fafbf5; font: 15px system-ui, "PingFang SC", sans-serif }
@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-<header><h1>Chat Agent · 目标钩子装配图</h1></header>
+<header><h1>最小 Agent · 目标钩子装配图</h1></header>
 <nav aria-label="画布"><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
 <main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <script>
@@ -38,114 +38,43 @@ const mount = (name, summary, contract, entries = []) => ({
 const hook = (name, scope, mounts) =>
   part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '提供');
 
-const loopFactory = mount('Loop 工厂', '本轮模型、工具目录、停止条件', '以能力快照创建本轮 Agent Loop');
-
 const channels = part('消息渠道', '共享同一份回复正文与附件引用', '渠道适配器决定呈现格式与投递方式', [
   part('Web', '在对话中显示 Markdown 正文和图片', '从执行快照与消息事件读取回复及附件'),
   part('CLI', '在终端渲染 Markdown 正文和附件链接', '按消息序号续接当前会话的输出'),
   part('微信', '向绑定的接收方发送文本、原生图片或文件', '长文本按 3500 字节分片，以回执续传去重'),
 ], '输出至');
-const replyDelivery = part('回复投递', '取已提交的回复正文和附件引用', '将统一回复交给消息渠道', [channels], '挂载');
+const replyDelivery = part('回复投递', '取当前回合生成的最终答复', '将统一回复交给消息渠道', [channels], '挂载');
 
-const runtime = part('Agent Runtime', '实例与回合生命周期', '钩子注册表 · 按实例绑定处理器', [
-  hook('onAgentRegister', '实例注册', [
-    mount('系统提示词', '角色、委派、交付与恢复规则', '每轮与 Agent 指令一起交给模型', [
-      '角色｜直接处理对话、查询、技能和附件。',
-      '委派｜代码工作交给 coder，发布与部署交给对应 Agent。',
-      '上下文｜转交用户原话、限制、项目目录与相关附件。',
-      '续办｜修改原任务时沿用原执行标识。',
-      '核验｜先查执行结果，再向用户报告完成。',
-      '恢复｜写入结果不明确时先核对，再决定是否重试。',
-      '交付｜保留工具返回的附件链接；缺必要信息才提问。',
-    ]),
-    mount('工作区 Skills', '配置项为技能标识、名称、用途和说明', '目标配置选用以下技能', [
-      'worklite-projects｜查找本机登记的项目与工作目录。',
-      'worklite-artifacts｜将本机图片、文件登记为会话附件。',
-      'worklite-memory｜检索与维护工作区保存的长期记忆。',
-      'worklite-agents｜查询 Agent 配置、模型与运行记录。',
-    ]),
-    mount('内置工具', '基础工具与按需启用的工具组', '每项为模型可选择的工具名及用途', [
-      'load_chat_tools｜为本轮启用指定工具组。',
-      'inspect_agents｜查看 Agent 的职责和实际能力。',
-      'run_bg_task｜派发新任务或继续原执行。',
-      'read_background_progress｜读取后台进度和回报。',
-      'list_agent_executions｜按 Agent 查询最近执行。',
-      'read_agent_execution｜读取某次执行的记录与失败原因。',
-      'ask_question｜向用户提出阻塞任务的问题。',
-      'answer_background_question｜把答案交给等待中的任务。',
-      'set_background_reporting｜调整后台任务的回报方式。',
-      'cancel_agent_execution｜停止指定执行。',
-      'search_local_projects｜按项目名查本机工作目录。',
-      'read_skill｜按标识读取已分配技能的完整说明。',
-      'exec_command｜在指定目录执行命令或技能脚本。',
-      'upload_local_images｜登记图片并返回可交付的引用。',
-      'upload_local_files｜登记其他文件并返回附件引用。',
-      'search_memories｜按关键词检索长期记忆。',
-      'list_memories｜列出当前工作区记忆。',
-      'save_memory｜保存新的长期约定。',
-      'update_memory｜修订一条已有记忆。',
-      'delete_memory｜删除指定记忆。',
-      'prepare_bg_task_directory｜准备后台任务工作目录。',
-      'manage_agent_schedule｜管理 Agent 的定时任务。',
-      'query_agents｜查找可配置的 Agent。',
-      'get_agent_model｜读取 Agent 的模型配置。',
-      'update_agent｜保存指定 Agent 的配置变更。',
-      'investigate_chat｜调查平台异常、用量和网关日志。',
-      'read_history_archive｜读取历史归档的完整输出。',
-    ]),
-    mount('MCP 工具', '目标配置选用 worklite-volcengine-search', '适配器向模型公开网页读取能力', [
-      'web_fetch｜读取指定公开网址的页面标题和正文。',
+const loop = part('Agent Loop', '一次只推进当前回合', '模型选择工具或给出最终答复', [
+  hook('beforeModelCall', '准备本次推理', [
+    mount('模型请求', '系统指令、对话消息和四个工具的参数说明', '已有工具结果按调用标识附在消息中'),
+  ]),
+  hook('afterModelCall', '接收模型决策', [
+    mount('决策结果', '工具调用包含名称、参数和调用标识', '最终答复交给 Runtime 结束回合'),
+  ]),
+  hook('afterToolCall', '记录工具结果', [
+    mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断'),
+  ]),
+], '启动');
+
+const runtime = part('Agent Runtime', '单个 Agent 实例', '持有系统指令、模型、工具和会话消息', [
+  hook('onAgentRegister', '实例装配', [
+    mount('系统提示词', '在当前工作目录完成用户交给你的任务。', '先读相关内容，按需修改，再验证并报告结果。'),
+    mount('工具', 'Pi coding agent 默认工具集', '四个工具共用当前工作目录', [
+      'read｜按路径读取文件，了解已有内容。',
+      'bash｜运行 shell 命令，取得输出和退出状态。',
+      'edit｜匹配原文，对文件做局部替换。',
+      'write｜写入完整文件，可新建或覆盖。',
     ]),
   ]),
-  hook('onTurnStart', '新回合建立', [
-    mount('历史窗口', '最近的用户消息、答复、工具调用与结果', '保留当前回合和配对的调用结果'),
-    mount('上下文', '用户原话、附件、会话标识、系统指令', '附本轮模型、可见工具与技能清单'),
-    loopFactory,
+  hook('onTurnStart', '回合开始', [
+    mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
+    loop,
   ]),
-  hook('onTurnSuspend', '回合挂起', [
-    mount('检查点', '保存消息、剩余预算与待决命令', '备忘录模式 · 绑定回合与定义版本'),
-    mount('等待条件', '记录待补输入或工具确认', '绑定唤醒条件与回合标识'),
-  ]),
-  hook('onTurnResume', '挂起回合恢复', [
-    mount('快照恢复', '还原同一回合的上下文与预算', '校验定义版本与唤醒条件'),
-    mount('命令核对', '对齐已确认结果与待决命令', '副作用未知的调用进入待确认状态'),
-  ]),
-  hook('onTurnEnd', '回合进入终态', [
-    mount('结果提交', '保存完整答复、消息与结束原因', '保存回合标识、答复正文和附件引用'),
-    replyDelivery,
-    mount('终态通知', '完成通知附结果；失败通知附失败原因', '等待输入时，通知附上待答问题'),
-  ]),
-  hook('onAgentDispose', '实例释放', [
-    mount('执行回收', '取消活动回合并收回执行句柄', '回收取消信号、运行句柄与未完成的等待项'),
-    mount('资源解绑', '解除工具、MCP 连接与观察者绑定', '释放该实例拥有的资源'),
-  ]),
+  hook('onTurnEnd', '回合结束', [replyDelivery]),
 ]);
 
-const loop = part('Agent Loop', '单回合执行内核', '模板方法 · 由钩子装配执行策略', [
-  hook('beforeModelCall', '模型调用扩展点', [
-    mount('请求装配', '系统指令、对话历史、工具名与参数说明', '附选定模型、采样参数和输出预算'),
-    mount('预算检查', '检查剩余步数、时限与取消信号', '策略模式 · 预算耗尽返回结束原因'),
-  ]),
-  hook('afterModelCall', '完整模型响应扩展点', [
-    mount('决策解析', '把响应解析为答复或工具命令', '答复保留正文；命令保留工具名、参数与调用号'),
-    mount('用量记录', '输入、输出 token 数与模型标识', '用调用标识归集到本轮用量'),
-  ]),
-  hook('beforeToolCall', '工具调用扩展点', [
-    mount('调用校验', '检查能力授权、参数与调用标识', '检查必填参数、可见工具清单与重复调用号'),
-    mount('资源策略', '为命令选择串行或并行执行约束', '同目录写操作互斥，独立只读查询可并行'),
-  ]),
-  hook('afterToolCall', '工具完成扩展点', [
-    mount('结果适配', '归一化成功、失败与待确认结果', '命令返回退出码和输出；附件返回文件引用'),
-    mount('资源释放', '归还本次命令持有的执行资源', '失败与取消同样释放'),
-  ]),
-  hook('onLoopDecision', '循环决策扩展点', [
-    mount('插话收集', '读取当前回合已接纳的补充输入', '按消息标识合并进决策上下文'),
-    mount('后续任务', '检查待处理的补充要求', '向停止策略提供待办集合'),
-    mount('停止策略', '综合答复、待办、预算与取消状态', '返回继续、挂起或结束判定'),
-  ]),
-]);
-
-const branches = [runtime, ...runtime.children, replyDelivery, channels, loop, ...loop.children];
+const branches = [runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
@@ -177,18 +106,13 @@ function render(focusNode) {
     return here;
   }
   place(runtime, 0);
-  const runtimeBottom = bottom;
-  const factory = positions.find(position => position.node === loopFactory);
-  bottom = 0;
-  const loopRoot = place(loop, depthMax + 1);
-  if (factory) edges.push([factory, loopRoot]);
   paper.replaceChildren();
-  extent = { w: depthMax * column + width, h: Math.max(runtimeBottom, bottom) - 18 };
+  extent = { w: depthMax * column + width, h: bottom - 18 };
   for (const [parent, child] of edges) {
     const x = parent.x + width, y = parent.center;
     const end = child.center, mid = (x + child.x) / 2;
     svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end }, paper);
-    const relation = child.node === loop ? '创建' : child.node.relation;
+    const relation = child.node.relation;
     if (relation !== '包含') svg('text', { class: 'relation', x: child.x - 30, y: end - 8 }, paper, relation);
   }
   for (const { node, x, y } of positions) {
