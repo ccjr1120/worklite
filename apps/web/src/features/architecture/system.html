@@ -90,8 +90,8 @@ function svg(tag, attrs, parent, value) {
 }
 
 function render(focusNode) {
-  const architectureWidth = 720;
-  let bottom = 168, depthMax = 0;
+  const architectureWidth = 880, architectureHeight = 282;
+  let bottom = architectureHeight + 56, depthMax = 0;
   const positions = [], edges = [];
   function place(node, depth) {
     depthMax = Math.max(depthMax, depth);
@@ -110,19 +110,33 @@ function render(focusNode) {
   paper.replaceChildren();
   extent = { w: Math.max(architectureWidth, depthMax * column + width), h: bottom - 18 };
   const architecture = svg('g', { role: 'group', 'aria-label': '通用架构' }, paper);
-  svg('rect', { width: architectureWidth, height: 112, rx: 10, fill: '#edf4ef', stroke: '#90aa9d' }, architecture);
+  svg('rect', { width: architectureWidth, height: architectureHeight, rx: 10, fill: '#edf4ef', stroke: '#90aa9d' }, architecture);
   svg('text', { x: 18, y: 26, fill: '#224b40', 'font-weight': 680 }, architecture, '通用架构');
-  function component(x, name, description) {
-    svg('rect', { x, y: 38, width: 300, height: 60, rx: 6, fill: '#fffef9', stroke: '#90aa9d' }, architecture);
-    svg('text', { x: x + 14, y: 63, fill: '#224b40', 'font-size': 18, 'font-weight': 680 }, architecture, name);
-    svg('text', { x: x + 14, y: 85, fill: '#50665e', 'font-size': 14 }, architecture, description);
+  function component(x, name, hooks) {
+    const panel = svg('g', { role: 'group', 'aria-label': name }, architecture);
+    svg('rect', { x, y: 38, width: 380, height: 228, rx: 6, fill: '#fffef9', stroke: '#90aa9d' }, panel);
+    svg('text', { x: x + 14, y: 65, fill: '#224b40', 'font-size': 18, 'font-weight': 680 }, panel, name);
+    hooks.forEach(([hookName, purpose], index) => {
+      const y = 80 + 61 * index;
+      svg('rect', { x: x + 12, y, width: 356, height: 53, rx: 5, fill: '#f3f7f3' }, panel);
+      svg('text', { x: x + 22, y: y + 21, fill: '#224b40', 'font-weight': 650 }, panel, hookName);
+      svg('text', { x: x + 22, y: y + 42, fill: '#50665e', 'font-size': 14 }, panel, purpose);
+    });
   }
-  component(18, 'Agent Runtime', '管理实例状态与回合生命周期');
-  component(402, 'Agent Loop', '协调单回合内的模型决策与工具执行');
-  svg('path', { class: 'edge', d: 'M318 68 H402' }, architecture);
-  svg('text', { class: 'relation', x: 360, y: 60 }, architecture, '承载');
-  svg('path', { class: 'edge', d: 'M168 112 V' + root.y }, paper);
-  svg('text', { class: 'relation', x: 168, y: 139 }, paper, '实例化');
+  component(18, 'Agent Runtime', [
+    ['onAgentRegister', '在实例注册时绑定角色指令与可用能力。'],
+    ['onTurnStart', '为新回合建立上下文，载入本轮输入与历史。'],
+    ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
+  ]);
+  component(482, 'Agent Loop', [
+    ['beforeModelCall', '根据当前上下文组装本次模型请求。'],
+    ['afterModelCall', '解析模型响应，识别工具调用或最终答复。'],
+    ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
+  ]);
+  svg('path', { class: 'edge', d: 'M398 56 H482' }, architecture);
+  svg('text', { class: 'relation', x: 440, y: 49 }, architecture, '承载');
+  svg('path', { class: 'edge', d: 'M208 ' + architectureHeight + ' V' + root.y }, paper);
+  svg('text', { class: 'relation', x: 208, y: architectureHeight + 27 }, paper, '实例化');
   for (const [parent, child] of edges) {
     const x = parent.x + width, y = parent.center;
     const end = child.center, mid = (x + child.x) / 2;
