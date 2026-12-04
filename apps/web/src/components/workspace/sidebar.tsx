@@ -10,7 +10,6 @@ import {
   Network,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { APP_VERSION_LABEL } from '@/app-version';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -22,19 +21,19 @@ import { cn } from '@/lib/utils';
 const navigationGroups = [
   {
     id: 'workspace',
-    labelKey: 'nav.workspace',
+    label: '工作区',
     items: [
-      { id: 'chat', labelKey: 'nav.chat', to: '/chat', icon: MessageSquareText },
-      { id: 'architecture', labelKey: 'nav.architecture', to: '/architecture', icon: Network },
+      { id: 'chat', label: 'Chat', to: '/chat', icon: MessageSquareText },
+      { id: 'architecture', label: 'Agent 架构图', to: '/architecture', icon: Network },
     ],
   },
   {
     id: 'configuration',
-    labelKey: 'nav.configuration',
+    label: '配置',
     items: [
-      { id: 'providers', labelKey: 'nav.modelProviders', to: '/model-providers', icon: KeyRound },
-      { id: 'logs', labelKey: 'nav.logs', to: '/logs', icon: ScrollText },
-      { id: 'settings', labelKey: 'nav.settings', to: '/settings/appearance', icon: Settings },
+      { id: 'providers', label: '模型提供商', to: '/model-providers', icon: KeyRound },
+      { id: 'logs', label: '日志', to: '/logs', icon: ScrollText },
+      { id: 'settings', label: '设置', to: '/settings/appearance', icon: Settings },
     ],
   },
 ] as const;
@@ -50,7 +49,6 @@ function Sidebar({
   onNavigate?: () => void;
   onToggleCollapsed?: () => void;
 }) {
-  const { t } = useTranslation('workspace');
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navRef = useRef<HTMLElement>(null);
   const [pill, setPill] = useState<{ top: number; height: number } | null>(null);
@@ -85,7 +83,7 @@ function Sidebar({
 
   function primaryLink(item: NavItem) {
     const active = primaryActive(item.id, item.to);
-    const label = t(item.labelKey);
+    const label = item.label;
     const content = (
       <Link
         to={item.to}
@@ -116,7 +114,7 @@ function Sidebar({
             <button
               type="button"
               onClick={reloadPage}
-              aria-label={`${t('reload')} · ${APP_VERSION_LABEL}`}
+              aria-label={`刷新页面 · ${APP_VERSION_LABEL}`}
               className={cn(
                 'wl-press flex w-full items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-surface-subtle',
                 collapsed && 'flex-col justify-center gap-1 px-0',
@@ -130,10 +128,10 @@ function Sidebar({
               </span>
             </button>
           </TooltipTrigger>
-          {collapsed ? <TooltipContent side="right">{t('reload')}</TooltipContent> : null}
+          {collapsed ? <TooltipContent side="right">刷新页面</TooltipContent> : null}
         </Tooltip>
       </div>
-      <nav id="workspace-sidebar-navigation" ref={navRef} className="relative flex-1 overflow-y-auto px-2 pb-3 pt-3" aria-label={t('nav.title')}>
+      <nav id="workspace-sidebar-navigation" ref={navRef} className="relative flex-1 overflow-y-auto px-2 pb-3 pt-3" aria-label="导航">
         {pill ? (
           <span
             aria-hidden="true"
@@ -145,7 +143,7 @@ function Sidebar({
           {navigationGroups.map((group, groupIndex) => (
             <section
               key={group.id}
-              aria-label={collapsed ? t(group.labelKey) : undefined}
+              aria-label={collapsed ? group.label : undefined}
               aria-labelledby={collapsed ? undefined : `sidebar-${group.id}`}
               className="flex flex-col gap-0.5"
             >
@@ -153,7 +151,7 @@ function Sidebar({
                 groupIndex > 0 ? <div className="mx-2 mb-2 h-px bg-border" aria-hidden="true" /> : null
               ) : (
                 <p id={`sidebar-${group.id}`} className="px-2.5 pb-1.5 text-[11px] font-medium text-muted-foreground">
-                  {t(group.labelKey)}
+                  {group.label}
                 </p>
               )}
               <ul className="flex flex-col gap-0.5">
@@ -170,20 +168,20 @@ function Sidebar({
               <Button
                 type="submit"
                 variant="ghost"
-                aria-label={t('logout')}
+                aria-label="退出登录"
                 className={cn('w-full text-muted-foreground', !collapsed && 'justify-start')}
               >
                 <LogOut aria-hidden="true" />
-                {!collapsed ? t('logout') : null}
+                {!collapsed ? '退出登录' : null}
               </Button>
             </TooltipTrigger>
-            {collapsed ? <TooltipContent side="right">{t('logout')}</TooltipContent> : null}
+            {collapsed ? <TooltipContent side="right">退出登录</TooltipContent> : null}
           </Tooltip>
         </form>
       ) : null}
       {onToggleCollapsed ? (
         <div className={cn('flex h-14 shrink-0 items-center border-t border-torder px-2', collapsed ? 'justify-center px-1.5' : 'justify-between pl-3')}>
-          {!collapsed ? <span className="text-[11px] font-medium text-muted-foreground">{t('nav.title')}</span> : null}
+          {!collapsed ? <span className="text-[11px] font-medium text-muted-foreground">导航</span> : null}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -191,7 +189,7 @@ function Sidebar({
                 variant="ghost"
                 size="icon-compact"
                 onClick={onToggleCollapsed}
-                aria-label={t(collapsed ? 'expandNavigation' : 'collapseNavigation')}
+                aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
                 aria-expanded={!collapsed}
                 aria-controls="workspace-sidebar-navigation"
                 className="text-muted-foreground hover:text-foreground"
@@ -199,7 +197,7 @@ function Sidebar({
                 {collapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="right">{t(collapsed ? 'expandNavigation' : 'collapseNavigation')}</TooltipContent>
+            <TooltipContent side="right">{collapsed ? '展开侧边栏' : '收起侧边栏'}</TooltipContent>
           </Tooltip>
         </div>
       ) : null}

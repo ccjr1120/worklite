@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import type { GatewayApiKey } from '@worklite/contracts';
 import { useState, type FormEvent } from 'react';
-import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { ConfirmDialog } from '@/components/confirm-dialog';
@@ -11,7 +10,6 @@ import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 
 export function GatewayKeys() {
-  const { t } = useTranslation(['settings', 'common']);
   const keys = useQuery({ queryKey: ['gateway-api-keys'], queryFn: api.gatewayKeys });
   const [name, setName] = useState('');
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
@@ -31,7 +29,7 @@ export function GatewayKeys() {
       setGeneratedKey(created.key);
       void keys.refetch();
     } catch {
-      setGenerateError(t('providers.gateway.keys.generateFailed'));
+      setGenerateError('生成密钥失败。');
     } finally {
       setBusy(false);
     }
@@ -46,7 +44,7 @@ export function GatewayKeys() {
       setPendingRevoke(null);
       void keys.refetch();
     } catch {
-      setRevokeError(t('providers.gateway.keys.revokeFailed'));
+      setRevokeError('撤销密钥失败。');
     } finally {
       setBusy(false);
     }
@@ -56,26 +54,26 @@ export function GatewayKeys() {
     if (!generatedKey) return;
     try {
       await navigator.clipboard.writeText(generatedKey);
-      toast.success(t('providers.gateway.copied'));
+      toast.success('已复制');
     } catch {
-      toast.error(t('providers.gateway.keys.copyFailed'));
+      toast.error('复制失败，请手动选择并复制密钥。');
     }
   }
 
   return (
     <section aria-labelledby="gateway-keys-title" className="mt-4 border-t border-border pt-3">
-      <h3 id="gateway-keys-title" className="text-sm font-semibold">{t('providers.gateway.keys.title')}</h3>
+      <h3 id="gateway-keys-title" className="text-sm font-semibold">Gateway API 密钥</h3>
       <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => void generate(event)}>
-        <Field className="w-full max-w-72" htmlFor="gateway-key-name" label={t('providers.gateway.keys.name')}>
+        <Field className="w-full max-w-72" htmlFor="gateway-key-name" label="密钥名称">
           <Input id="gateway-key-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={64} required />
         </Field>
         <Button type="submit" variant="secondary" disabled={busy || !name.trim()}>
-          {t('providers.gateway.keys.generate')}
+          生成密钥
         </Button>
       </form>
       {generateError ? <p className="mt-2 text-sm text-danger" role="alert">{generateError}</p> : null}
-      {keys.isPending ? <p className="mt-2 text-sm text-muted-foreground" role="status">{t('providers.gateway.keys.loading')}</p> : null}
-      {keys.isError ? <p className="mt-2 text-sm text-danger" role="alert">{t('providers.gateway.keys.loadFailed')}</p> : null}
+      {keys.isPending ? <p className="mt-2 text-sm text-muted-foreground" role="status">正在加载密钥…</p> : null}
+      {keys.isError ? <p className="mt-2 text-sm text-danger" role="alert">无法加载 Gateway API 密钥。</p> : null}
       {keys.data?.length ? (
         <ul className="mt-3 divide-y divide-border rounded-md border border-border">
           {keys.data.map((key) => (
@@ -84,7 +82,7 @@ export function GatewayKeys() {
               <Button type="button" variant="ghost" size="compact" disabled={busy} onClick={() => {
                 setRevokeError('');
                 setPendingRevoke(key);
-              }}>{t('providers.gateway.keys.revoke')}</Button>
+              }}>撤销</Button>
             </li>
           ))}
         </ul>
@@ -92,22 +90,22 @@ export function GatewayKeys() {
       <Dialog open={generatedKey !== null} onOpenChange={(open) => { if (!open) setGeneratedKey(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t('providers.gateway.keys.generated')}</DialogTitle>
-            <DialogDescription>{t('providers.gateway.keys.saveNow')}</DialogDescription>
+            <DialogTitle>已生成 Gateway API 密钥</DialogTitle>
+            <DialogDescription>完整密钥仅在生成时显示，请立即保存。</DialogDescription>
           </DialogHeader>
           <code className="select-all break-all rounded-md border border-border p-3 text-sm">{generatedKey}</code>
           <DialogFooter>
-            <Button type="button" onClick={() => void copy()}>{t('providers.gateway.keys.copy')}</Button>
+            <Button type="button" onClick={() => void copy()}>复制密钥</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
       <ConfirmDialog
         open={pendingRevoke !== null}
         onOpenChange={(open) => { if (!open) setPendingRevoke(null); }}
-        title={t('providers.gateway.keys.revokeTitle', { name: pendingRevoke?.name })}
-        description={t('providers.gateway.keys.revokeDescription')}
-        confirmLabel={t('providers.gateway.keys.revoke')}
-        cancelLabel={t('common:actions.cancel')}
+        title={`撤销「${pendingRevoke?.name}」？`}
+        description="使用此密钥发起的新模型请求将被拒绝。"
+        confirmLabel="撤销"
+        cancelLabel="取消"
         busy={busy}
         error={revokeError}
         onConfirm={() => void revoke()}

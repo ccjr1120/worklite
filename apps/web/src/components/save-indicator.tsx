@@ -1,15 +1,13 @@
 import { Check, CloudOff, LoaderCircle } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
 type SaveState = 'saved' | 'saving' | 'unsaved';
 
 function SaveIndicator({ state }: { state: SaveState }) {
-  const { t } = useTranslation('common');
   const config = {
-    saved: { label: t('saveState.saved'), icon: Check },
-    saving: { label: t('saveState.saving'), icon: LoaderCircle },
-    unsaved: { label: t('saveState.unsaved'), icon: CloudOff },
+    saved: { label: '已保存', icon: Check },
+    saving: { label: '保存中', icon: LoaderCircle },
+    unsaved: { label: '有未保存的更改', icon: CloudOff },
   }[state];
   const Icon = config.icon;
 

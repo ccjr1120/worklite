@@ -1,7 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { LoaderCircle, Monitor, Moon, Sun } from 'lucide-react';
 import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/components/theme-provider';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
@@ -14,7 +13,6 @@ export const Route = createFileRoute('/settings/appearance')({
 });
 
 function AppearanceSettingsPage() {
-  const { t } = useTranslation('settings');
   const { appearance, setAppearance } = useTheme();
   const [saveError, setSaveError] = useState('');
   const [pendingTheme, setPendingTheme] = useState<Appearance | null>(null);
@@ -28,7 +26,7 @@ function AppearanceSettingsPage() {
     try {
       await setAppearance(next);
     } catch {
-      setSaveError(t('appearance.saveFailed'));
+      setSaveError('无法保存该偏好设置。');
       await setAppearance(previous).catch(() => undefined);
     } finally {
       setPendingTheme(null);
@@ -36,17 +34,17 @@ function AppearanceSettingsPage() {
   }
 
   const themeOptions: { value: Appearance; label: string; description: string; icon: typeof Sun }[] = [
-    { value: 'system', label: t('appearance.theme.system'), description: t('appearance.theme.systemDescription'), icon: Monitor },
-    { value: 'light', label: t('appearance.theme.light'), description: t('appearance.theme.lightDescription'), icon: Sun },
-    { value: 'dark', label: t('appearance.theme.dark'), description: t('appearance.theme.darkDescription'), icon: Moon },
+    { value: 'system', label: '跟随系统', description: '跟随操作系统设置。', icon: Monitor },
+    { value: 'light', label: '浅色', description: '清晰、开阔的表面。', icon: Sun },
+    { value: 'dark', label: '深色', description: '专注的蓝灰色表面。', icon: Moon },
   ];
 
   return (
     <div className="mx-auto w-full max-w-[840px] px-4 py-6 md:px-6 md:py-8">
-      <WorkspaceChrome crumbs={[{ label: t('nav.title') }, { label: t('nav.appearance') }]} />
-      <PageHeading title={t('appearance.title')} />
+      <WorkspaceChrome crumbs={[{ label: '设置' }, { label: '外观' }]} />
+      <PageHeading title="外观" />
 
-      <h2 className="mt-8 text-base font-semibold">{t('appearance.theme.title')}</h2>
+      <h2 className="mt-8 text-base font-semibold">主题</h2>
       <RadioGroup className="mt-3 gap-3" value={appearance} onValueChange={(value) => void selectTheme(value as Appearance)}>
         {themeOptions.map((option) => {
           const Icon = option.icon;

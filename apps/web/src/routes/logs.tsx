@@ -1,6 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { BarChart3, PieChart, ScrollText, Timer } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES, type GatewayRequestLogStatusClass, type GatewayStatsGroupBy, type GatewaySurface } from '@worklite/contracts';
 import { PageHeading } from '@/components/page-heading';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -99,7 +98,6 @@ export const Route = createFileRoute('/logs')({
 });
 
 function LogsPage() {
-  const { t } = useTranslation(['logs', 'workspace']);
   const navigate = useNavigate();
   const search = Route.useSearch();
   const { data: providers = [] } = useModelProvidersQuery();
@@ -169,17 +167,17 @@ function LogsPage() {
 
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-6 md:py-8">
-      <WorkspaceChrome crumbs={[{ label: t('workspace:nav.logs') }]} />
-      <PageHeading title={t('logs:title')} />
+      <WorkspaceChrome crumbs={[{ label: '日志' }]} />
+      <PageHeading title="日志" />
       <div className="mt-6">
         <TimeRangeControl range={range} onRangeChange={changeRange} />
       </div>
       <Tabs value={search.tab} onValueChange={changeTab} className="mt-4">
         <TabsList>
-          <TabsTrigger value="statistics"><BarChart3 className="size-4" aria-hidden="true" />{t('logs:views.statistics')}</TabsTrigger>
-          <TabsTrigger value="usage"><PieChart className="size-4" aria-hidden="true" />{t('logs:views.usage')}</TabsTrigger>
-          <TabsTrigger value="requests"><ScrollText className="size-4" aria-hidden="true" />{t('logs:views.requests')}</TabsTrigger>
-          <TabsTrigger value="api"><Timer className="size-4" aria-hidden="true" />{t('logs:views.api')}</TabsTrigger>
+          <TabsTrigger value="statistics"><BarChart3 className="size-4" aria-hidden="true" />统计</TabsTrigger>
+          <TabsTrigger value="usage"><PieChart className="size-4" aria-hidden="true" />按功能用量</TabsTrigger>
+          <TabsTrigger value="requests"><ScrollText className="size-4" aria-hidden="true" />请求日志</TabsTrigger>
+          <TabsTrigger value="api"><Timer className="size-4" aria-hidden="true" />本地接口</TabsTrigger>
         </TabsList>
         <TabsContent value="statistics">
           <GatewayStatistics

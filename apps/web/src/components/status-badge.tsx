@@ -1,5 +1,4 @@
 import { Ban, CheckCircle2, CircleDashed, Hourglass, LoaderCircle, Pause, XCircle } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
@@ -65,6 +64,37 @@ const STATUS_CONFIG: Record<StatusKey, StatusMeta> = {
   gateway_running: { tone: 'success', icon: CheckCircle2, live: true },
 };
 
+const STATUS_LABELS: Record<StatusKey, string> = {
+  queued: '排队中',
+  running: '运行中',
+  paused: '已暂停',
+  waiting_for_input: '等待输入',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  superseded: '已被取代',
+  idle: '空闲',
+  draft: '草稿',
+  published: '已发布',
+  connected: '已连接',
+  disabled: '已禁用',
+  disconnected: '未连接',
+  unreachable: '无法连接',
+  auth_failed: '认证失败',
+  unconfigured: '未配置',
+  valid: '有效',
+  invalid: '无效',
+  pending: '校验中',
+  available: '可用',
+  missing: '不可用',
+  qr_pending: '等待扫码',
+  error: '错误',
+  stopped: '已停止',
+  starting: '启动中',
+  stopping: '停止中',
+  gateway_running: '运行中',
+};
+
 /** Maps domain-specific statuses onto the shared presentation keys. */
 function toStatusKey(status: string): StatusKey {
   if (status === 'succeeded') return 'completed';
@@ -87,7 +117,6 @@ type StatusBadgeProps = {
 };
 
 function StatusBadge({ status, label, className }: StatusBadgeProps) {
-  const { t } = useTranslation('common');
   const config = STATUS_CONFIG[status];
   const Icon = config.icon;
 
@@ -96,7 +125,7 @@ function StatusBadge({ status, label, className }: StatusBadgeProps) {
       {config.live
         ? <span className={cn('wl-live !size-1.5', status === 'waiting_for_input' || status === 'qr_pending' ? 'wl-breathe' : undefined)} aria-hidden="true" />
         : <Icon className={cn('size-3.5', config.spin && 'motion-safe:animate-spin', config.pop && 'wl-check-pop')} aria-hidden="true" />}
-      <span>{label ?? t(`status.${status}`)}</span>
+      <span>{label ?? STATUS_LABELS[status]}</span>
     </Badge>
   );
 }

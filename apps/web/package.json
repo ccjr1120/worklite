@@ -5,8 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "typecheck": "tsc --noEmit && node ./scripts/check-locale-keys.mjs",
-    "check:locales": "node ./scripts/check-locale-keys.mjs",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0",
     "generate:routes": "tsr generate"
   },
@@ -29,12 +28,10 @@
     "@worklite/ui": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
-    "i18next": "^26.3.6",
     "lucide-react": "^0.541.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
-    "react-i18next": "^17.0.11",
     "sonner": "^2.0.8",
     "streamdown": "2.6.0",
     "use-stick-to-bottom": "1.1.6"

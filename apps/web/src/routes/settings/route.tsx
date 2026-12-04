@@ -1,5 +1,4 @@
 import { createFileRoute, Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { useTranslation } from 'react-i18next';
 import { APP_VERSION_LABEL } from '@/app-version';
 import { cn } from '@/lib/utils';
 
@@ -8,16 +7,15 @@ export const Route = createFileRoute('/settings')({
 });
 
 function SettingsLayout() {
-  const { t } = useTranslation('settings');
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const items = [
-    { id: 'appearance', label: t('nav.appearance'), to: '/settings/appearance' },
+    { id: 'appearance', label: '外观', to: '/settings/appearance' },
   ] as const;
 
   return (
     <div className="flex min-h-full">
       <nav className="w-full border-b border-border p-3 md:w-52 md:shrink-0 md:border-b-0 md:border-r md:p-4">
-        <p className="mb-2 px-2 text-xs font-medium text-muted-foreground">{t('nav.title')}</p>
+        <p className="mb-2 px-2 text-xs font-medium text-muted-foreground">设置</p>
         <ul className="flex gap-1 overflow-x-auto md:block md:space-y-0.5">
           {items.map((item) => {
             const active = pathname.endsWith(`/settings/${item.id}`);
@@ -38,7 +36,7 @@ function SettingsLayout() {
           })}
         </ul>
         <p className="mt-4 hidden px-2 text-xs text-muted-foreground md:block">
-          {t('nav.version')} <span className="font-mono">{APP_VERSION_LABEL}</span>
+          版本 <span className="font-mono">{APP_VERSION_LABEL}</span>
         </p>
       </nav>
       <div className="min-w-0 flex-1">

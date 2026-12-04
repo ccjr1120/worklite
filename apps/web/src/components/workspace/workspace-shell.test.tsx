@@ -1,7 +1,6 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import '@/i18n/config';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { WorkspaceChrome } from './workspace-chrome';
 import { WorkspaceShell } from './workspace-shell';

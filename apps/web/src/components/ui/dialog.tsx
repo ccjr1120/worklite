@@ -1,7 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import type { ComponentProps } from 'react';
-import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { focusRing } from '@/components/ui/interaction';
 
@@ -20,7 +19,6 @@ function DialogOverlay({ className, ...props }: ComponentProps<typeof DialogPrim
 // The positioning transform lives in the wl-dialog keyframes, so the dialog rises
 // and scales in from its centered position and reverses on close.
 function DialogContent({ className, children, ...props }: ComponentProps<typeof DialogPrimitive.Content>) {
-  const { t } = useTranslation('common');
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -34,7 +32,7 @@ function DialogContent({ className, children, ...props }: ComponentProps<typeof 
         {children}
         <DialogPrimitive.Close className={cn('wl-press absolute right-3.5 top-3.5 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-subtle hover:text-foreground active:bg-border', focusRing)}>
           <X className="size-4" />
-          <span className="sr-only">{t('actions.close')}</span>
+          <span className="sr-only">关闭</span>
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
     </DialogPortal>

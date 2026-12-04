@@ -1,5 +1,4 @@
 import { useEffect, useId, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { focusRingInset } from '@/components/ui/interaction';
@@ -17,11 +16,11 @@ const PRESET_MS: Record<RangePreset, number> = {
   '30d': 30 * 24 * 60 * 60 * 1000,
 };
 
-const PRESET_LABEL_KEYS: Record<RangePreset, string> = {
-  '1h': 'range.last1h',
-  '24h': 'range.last24h',
-  '7d': 'range.last7d',
-  '30d': 'range.last30d',
+const PRESET_LABELS: Record<RangePreset, string> = {
+  '1h': '最近 1 小时',
+  '24h': '最近 24 小时',
+  '7d': '最近 7 天',
+  '30d': '最近 30 天',
 };
 
 /**
@@ -57,7 +56,6 @@ function fromLocalInputValue(value: string): string | null {
 }
 
 function TimeRangeControl({ range, onRangeChange }: { range: LogsTimeRange; onRangeChange: (next: LogsTimeRange) => void }) {
-  const { t } = useTranslation('logs');
   const fieldId = useId();
   const startId = `${fieldId}-start`;
   const endId = `${fieldId}-end`;
@@ -83,8 +81,8 @@ function TimeRangeControl({ range, onRangeChange }: { range: LogsTimeRange; onRa
   }
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-xs lg:flex-row lg:items-end lg:justify-between" aria-label={t('range.label')}>
-      <SegmentedRadioGroup label={t('range.label')}>
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-xs lg:flex-row lg:items-end lg:justify-between" aria-label="时间范围">
+      <SegmentedRadioGroup label="时间范围">
         {RANGE_PRESETS.map((preset) => {
           const selected = range.kind === 'preset' && range.preset === preset;
           return (
@@ -100,14 +98,14 @@ function TimeRangeControl({ range, onRangeChange }: { range: LogsTimeRange; onRa
                 focusRingInset,
               )}
             >
-              {t(PRESET_LABEL_KEYS[preset] as 'range.last24h')}
+              {PRESET_LABELS[preset]}
             </button>
           );
         })}
       </SegmentedRadioGroup>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <div className="flex flex-col gap-1">
-          <label htmlFor={startId} className="text-xs font-medium text-muted-foreground">{t('range.start')}</label>
+          <label htmlFor={startId} className="text-xs font-medium text-muted-foreground">开始时间</label>
           <Input
             id={startId}
             type="datetime-local"
@@ -119,7 +117,7 @@ function TimeRangeControl({ range, onRangeChange }: { range: LogsTimeRange; onRa
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label htmlFor={endId} className="text-xs font-medium text-muted-foreground">{t('range.end')}</label>
+          <label htmlFor={endId} className="text-xs font-medium text-muted-foreground">结束时间</label>
           <Input
             id={endId}
             type="datetime-local"
@@ -131,10 +129,10 @@ function TimeRangeControl({ range, onRangeChange }: { range: LogsTimeRange; onRa
           />
         </div>
         <Button type="button" variant="secondary" onClick={applyCustom} disabled={!applicable}>
-          {t('range.apply')}
+          应用
         </Button>
       </div>
-      {inverted ? <p id={invalidId} role="alert" className="text-[13px] text-danger lg:basis-full lg:text-right">{t('range.invalid')}</p> : null}
+      {inverted ? <p id={invalidId} role="alert" className="text-[13px] text-danger lg:basis-full lg:text-right">开始时间必须早于结束时间。</p> : null}
     </section>
   );
 }

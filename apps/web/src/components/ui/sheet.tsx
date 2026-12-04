@@ -1,7 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import type { ComponentProps } from 'react';
-import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { focusRing } from '@/components/ui/interaction';
 
@@ -19,7 +18,6 @@ function SheetContent({
   side = 'right',
   ...props
 }: ComponentProps<typeof DialogPrimitive.Content> & { side?: 'right' | 'left' | 'bottom' }) {
-  const { t } = useTranslation('common');
   return (
     <DialogPrimitive.Portal>
       <SheetOverlay />
@@ -36,7 +34,7 @@ function SheetContent({
         {children}
         <DialogPrimitive.Close className={cn('wl-press absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-subtle hover:text-foreground active:bg-border', focusRing)}>
           <X className="size-4" />
-          <span className="sr-only">{t('actions.close')}</span>
+          <span className="sr-only">关闭</span>
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>

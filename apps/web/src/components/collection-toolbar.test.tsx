@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import '@/i18n/config';
 import { CollectionToolbar } from './collection-toolbar';
 afterEach(cleanup);
 function Search() { const [value, setValue] = useState('Agent'); return <CollectionToolbar search={value} onSearchChange={setValue} placeholder="查找" />; }

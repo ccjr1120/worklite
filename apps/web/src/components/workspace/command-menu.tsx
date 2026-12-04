@@ -1,6 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
 import { KeyRound, MessageSquareText, ScrollText } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import {
   CommandDialog,
   CommandEmpty,
@@ -11,7 +10,6 @@ import {
 } from '@/components/ui/command';
 
 function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const { t } = useTranslation('workspace');
   const navigate = useNavigate();
 
   function closeAndGo(run: () => void) {
@@ -21,16 +19,16 @@ function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (ope
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput placeholder={t('command.placeholder')} />
+      <CommandInput placeholder="搜索 Agent 和目标…" />
       <CommandList>
-        <CommandEmpty>{t('command.empty')}</CommandEmpty>
-        <CommandGroup heading={t('command.navigation')}>
-          <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/chat' }))}><MessageSquareText className="size-4" />{t('nav.chat')}</CommandItem>
+        <CommandEmpty>没有匹配的目标。</CommandEmpty>
+        <CommandGroup heading="导航">
+          <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/chat' }))}><MessageSquareText className="size-4" />Chat</CommandItem>
           <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/model-providers' }))}>
-            <KeyRound className="size-4" /> {t('nav.modelProviders')}
+            <KeyRound className="size-4" /> 模型提供商
           </CommandItem>
           <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/logs', search: { tab: 'statistics', range: '24h' } }))}>
-            <ScrollText className="size-4" /> {t('nav.logs')}
+            <ScrollText className="size-4" /> 日志
           </CommandItem>
         </CommandGroup>
       </CommandList>

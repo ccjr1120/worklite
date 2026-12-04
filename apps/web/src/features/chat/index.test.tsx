@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ConversationMessage, ConversationStreamEvent } from '@worklite/contracts';
 import { api } from '@/api/client';
-import '@/i18n/config';
 import { ChatWorkspace } from './index';
 
 vi.mock('@tanstack/react-router', () => ({

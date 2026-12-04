@@ -1,6 +1,5 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import '@/i18n/config';
 import StreamingMarkdownView from './streaming-markdown-view';
 
 describe('local image Artifacts in Web Chat Markdown', () => {

@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import '@/i18n/config';
 import StreamingMarkdownView from './streaming-markdown-view';
 import { MarkdownImage } from './markdown-image';
 

@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import '@/i18n/config';
 import type { GatewayApiKey, LocalClaudeProxyRequest, ModelProviderView, SubscriptionAccount, SubscriptionSignIn } from '@worklite/contracts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { GatewayKeys } from '@/features/model-providers/gateway-keys';
@@ -61,7 +60,6 @@ vi.mock('@/api/client', () => ({
   },
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { invalidateQueries: vi.fn(() => Promise.resolve()) } }));
-vi.mock('@/components/locale-provider', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
 vi.mock('@/components/workspace/workspace-chrome', () => ({ WorkspaceChrome: () => null }));
 vi.mock('@/features/logs/gateway-statistics', () => ({ GatewayStatistics: () => null }));
 vi.mock('@/features/logs/request-logs', () => ({ GatewayRequestLogs: () => null }));

@@ -1,7 +1,6 @@
 import type { ModelProviderProtocol, ModelProviderView } from '@worklite/contracts';
 import { ChevronDown, GripVertical, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { PasswordInput } from '@/components/password-input';
@@ -146,7 +145,6 @@ type ProviderEditorProps = {
 };
 
 export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved, onDelete }: ProviderEditorProps) {
-  const { t } = useTranslation(['settings', 'common']);
   const [name, setName] = useState(provider?.name ?? '');
   const [protocol, setProtocol] = useState<ModelProviderProtocol | ''>(provider?.protocol ?? '');
   const [baseURL, setBaseURL] = useState(provider?.baseURL ?? '');
@@ -163,18 +161,18 @@ export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved
 
   function connection() {
     if (!protocol) {
-      setProtocolError(t('providers.protocolRequired'));
+      setProtocolError('保存或获取模型前请先选择协议。');
       return;
     }
     const url = baseURL.trim();
     if (!url) {
-      setBaseURLError(t('providers.baseURLRequired'));
+      setBaseURLError('保存或获取模型前请先填写 Base URL。');
       return;
     }
     try {
       return { protocol, baseURL: url, headers: parseHeaders(headersText), apiKey: apiKey.trim() || undefined };
     } catch {
-      setHeadersError(t('providers.headersError'));
+      setHeadersError('请输入 Header 名称和值均为字符串的 JSON 对象。');
       setAdvanced(true);
     }
   }
@@ -189,10 +187,10 @@ export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved
     try {
       if (provider) await api.updateModelProvider(workspaceSlug, provider.id, input);
       else await api.saveModelProvider(workspaceSlug, input);
-      toast.success(t(provider ? 'providers.saved' : 'providers.created'));
+      toast.success(provider ? '提供商已保存' : '提供商已创建');
       onSaved();
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : t('providers.saveFailed'));
+      setSaveError(error instanceof Error ? error.message : '无法保存提供商。');
     } finally {
       setPending(undefined);
     }
@@ -205,7 +203,7 @@ export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved
     if (!settings) return;
     const stored = provider && !settings.apiKey && !settings.headers && settings.baseURL === provider.baseURL && settings.protocol === provider.protocol;
     if (!stored && !settings.apiKey) {
-      setModelsError(t('providers.modelsApiKeyRequired'));
+      setModelsError('请先输入 API 密钥再获取模型。');
       return;
     }
     setPending('discover');
@@ -215,9 +213,9 @@ export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved
         : await api.discoverModelProviderModels(settings);
       const additions = [...new Set(result.models)].filter((model) => !models.includes(model));
       setModels([...models, ...additions]);
-      toast.success(additions.length ? t('providers.modelsFetched', { count: additions.length }) : t('providers.noNewModels'));
+      toast.success(additions.length ? `已添加 ${additions.length} 个模型` : '没有可添加的新模型');
     } catch (error) {
-      setModelsError(error instanceof Error ? error.message : t('providers.modelsFetchFailed'));
+      setModelsError(error instanceof Error ? error.message : '无法从此提供商获取模型。');
     } finally {
       setPending(undefined);
     }
@@ -227,17 +225,17 @@ export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen && !pending) onClose(); }}>
       <DialogContent className="max-w-2xl" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>{t(provider ? 'providers.editTitle' : 'providers.createTitle')}</DialogTitle>
+          <DialogTitle>{provider ? '编辑模型提供商' : '创建模型提供商'}</DialogTitle>
         </DialogHeader>
         <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); void save(); }} aria-busy={Boolean(pending)}>
           {saveError ? <p className="text-[13px] text-danger" role="alert">{saveError}</p> : null}
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t('providers.name')} htmlFor="provider-name">
-              <Input id="provider-name" autoComplete="off" placeholder={t('providers.namePlaceholder')} value={name} onChange={(event) => setName(event.target.value)} disabled={Boolean(pending)} />
+            <Field label="提供商名称" htmlFor="provider-name">
+              <Input id="provider-name" autoComplete="off" placeholder="OpenAI" value={name} onChange={(event) => setName(event.target.value)} disabled={Boolean(pending)} />
             </Field>
-            <Field label={t('providers.protocol')} htmlFor="provider-protocol" error={protocolError}>
+            <Field label="协议" htmlFor="provider-protocol" error={protocolError}>
               <Select value={protocol} onValueChange={(value) => { setProtocol(value as ModelProviderProtocol); setProtocolError(''); }} disabled={Boolean(pending)}>
-                <SelectTrigger id="provider-protocol" aria-invalid={Boolean(protocolError)}><SelectValue placeholder={t('providers.protocolPlaceholder')} /></SelectTrigger>
+                <SelectTrigger id="provider-protocol" aria-invalid={Boolean(protocolError)}><SelectValue placeholder="选择协议" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="openai/chat">openai/chat</SelectItem>
                   <SelectItem value="openai/responses">openai/responses</SelectItem>
@@ -247,42 +245,42 @@ export function ProviderEditor({ provider, workspaceSlug, open, onClose, onSaved
               </Select>
             </Field>
           </div>
-          <Field label={t('providers.baseURL')} htmlFor="provider-base-url" error={baseURLError}>
-            <Input id="provider-base-url" autoComplete="off" placeholder={t('providers.baseURLPlaceholder')} value={baseURL} aria-invalid={Boolean(baseURLError)} onChange={(event) => { setBaseURL(event.target.value); setBaseURLError(''); }} disabled={Boolean(pending)} />
+          <Field label="Base URL" htmlFor="provider-base-url" error={baseURLError}>
+            <Input id="provider-base-url" autoComplete="off" placeholder="https://api.example.com/v1" value={baseURL} aria-invalid={Boolean(baseURLError)} onChange={(event) => { setBaseURL(event.target.value); setBaseURLError(''); }} disabled={Boolean(pending)} />
           </Field>
-          <Field label={t('providers.apiKey')} htmlFor="provider-api-key" hint={provider?.maskedKey ? t('providers.keepApiKey') : undefined}>
-            <PasswordInput id="provider-api-key" autoComplete="off" placeholder={provider?.maskedKey || t('providers.secretPlaceholder')} value={apiKey} onChange={(event) => setApiKey(event.target.value)} disabled={Boolean(pending)} />
+          <Field label="API 密钥" htmlFor="provider-api-key" hint={provider?.maskedKey ? '留空保留当前密钥' : undefined}>
+            <PasswordInput id="provider-api-key" autoComplete="off" placeholder={provider?.maskedKey || '新密钥'} value={apiKey} onChange={(event) => setApiKey(event.target.value)} disabled={Boolean(pending)} />
           </Field>
-          <Field label={t('providers.models')} htmlFor="provider-models" error={modelsError}>
-            <ModelList id="provider-models" value={models} onChange={(value) => { setModels(value); setModelsError(''); }} removeLabel={(model) => t('providers.removeModel', { model })} editLabel={(model) => t('providers.editModel', { model })} addPlaceholder={t('providers.addModelPlaceholder')} emptyLabel={t('providers.emptyModels')} disabled={Boolean(pending)} />
+          <Field label="模型" htmlFor="provider-models" error={modelsError}>
+            <ModelList id="provider-models" value={models} onChange={(value) => { setModels(value); setModelsError(''); }} removeLabel={(model) => `删除 ${model}`} editLabel={(model) => `修改 ${model}`} addPlaceholder="输入模型 ID 后按回车添加" emptyLabel="暂无已配置模型。" disabled={Boolean(pending)} />
             <div className="flex items-center justify-between gap-3">
               <Button type="button" variant="secondary" size="compact" onClick={() => void discover()} disabled={Boolean(pending) || protocol === 'typesafe/systemone'}>
                 {pending === 'discover' ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-                {t(pending === 'discover' ? 'providers.fetchingModels' : 'providers.fetchModels')}
+                {pending === 'discover' ? '正在获取模型...' : '获取模型'}
               </Button>
-              <span className="text-xs tabular-nums text-muted-foreground">{t('providers.modelCount', { count: models.length })}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">{`已配置 ${models.length} 个`}</span>
             </div>
           </Field>
           <div className="border-t border-border pt-2">
             <Button type="button" variant="ghost" size="compact" className="w-full justify-between px-0" aria-expanded={advanced} aria-controls="provider-advanced" onClick={() => setAdvanced(!advanced)}>
-              {t('providers.advanced')}<ChevronDown aria-hidden="true" className={advanced ? 'rotate-180' : undefined} />
+              高级设置<ChevronDown aria-hidden="true" className={advanced ? 'rotate-180' : undefined} />
             </Button>
             <div id="provider-advanced" className="pt-2" hidden={!advanced}>
-              <Field label={t('providers.headers')} htmlFor="provider-headers" error={headersError}>
-                <Textarea id="provider-headers" autoComplete="off" className="min-h-24 font-mono text-[13px]" placeholder={t('providers.headersPlaceholder')} value={headersText} aria-invalid={Boolean(headersError)} onChange={(event) => { setHeadersText(event.target.value); setHeadersError(''); }} disabled={Boolean(pending)} />
+              <Field label="自定义请求头" htmlFor="provider-headers" error={headersError}>
+                <Textarea id="provider-headers" autoComplete="off" className="min-h-24 font-mono text-[13px]" placeholder={'{\n  "X-Workspace": "personal"\n}'} value={headersText} aria-invalid={Boolean(headersError)} onChange={(event) => { setHeadersText(event.target.value); setHeadersError(''); }} disabled={Boolean(pending)} />
               </Field>
             </div>
           </div>
           <DialogFooter>
             {onDelete ? (
               <Button type="button" variant="ghost" className="text-danger sm:mr-auto" onClick={onDelete} disabled={Boolean(pending)}>
-                <Trash2 aria-hidden="true" />{t('providers.delete')}
+                <Trash2 aria-hidden="true" />删除提供商
               </Button>
             ) : null}
-            <Button type="button" variant="secondary" onClick={onClose} disabled={Boolean(pending)}>{t('common:actions.cancel')}</Button>
+            <Button type="button" variant="secondary" onClick={onClose} disabled={Boolean(pending)}>取消</Button>
             <Button type="submit" disabled={Boolean(pending) || !name.trim()}>
               {pending === 'save' ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : null}
-              {t(provider ? 'providers.editAction' : 'providers.createAction')}
+              {provider ? '保存修改' : '创建提供商'}
             </Button>
           </DialogFooter>
         </form>

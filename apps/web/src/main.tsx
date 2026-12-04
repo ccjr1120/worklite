@@ -9,7 +9,6 @@ import { RouteError, RoutePending } from './components/route-boundaries';
 import { queryClient } from './lib/query-client';
 import { APP_BUILD_TAG, APP_VERSION, APP_VERSION_LABEL } from './app-version';
 import { createStaleBuildCheck } from './lib/stale-build';
-import './i18n/config';
 import './styles/index.css';
 
 const badgeStyle = 'padding:3px 7px;font:600 11px/1.6 ui-sans-serif,system-ui,sans-serif;color:#fff;';

@@ -1,7 +1,6 @@
 import { Command as CommandPrimitive } from 'cmdk';
 import type { ComponentProps, ReactNode } from 'react';
 import { Search } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { Root as VisuallyHidden } from '@radix-ui/react-visually-hidden';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
@@ -20,12 +19,11 @@ function CommandDialog({
   children,
   ...props
 }: ComponentProps<typeof Dialog> & { children: ReactNode }) {
-  const { t } = useTranslation('workspace');
   return (
     <Dialog {...props}>
       <DialogContent className="max-w-xl gap-0 overflow-hidden p-0 [&>button:last-child]:hidden">
         <VisuallyHidden>
-          <DialogTitle>{t('command.title')}</DialogTitle>
+          <DialogTitle>命令菜单</DialogTitle>
         </VisuallyHidden>
         <Command className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-input-wrapper]_svg]:h-4 [&_[cmdk-input-wrapper]_svg]:w-4">
           {children as unknown as ComponentProps<typeof CommandPrimitive>['children']}

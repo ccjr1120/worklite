@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '@/i18n/config';
 import { ModelParametersFields } from './model-parameters-fields';
 
 afterEach(cleanup);

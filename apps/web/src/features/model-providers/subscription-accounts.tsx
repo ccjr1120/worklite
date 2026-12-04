@@ -5,18 +5,28 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '@/api/client';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { useLocale } from '@/components/locale-provider';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { formatNumber } from '@/i18n/format';
+import { formatNumber } from '@/lib/format';
 
 const accountKey = ['subscription-accounts'] as const;
 const MILLISECONDS_PER_DAY = 86_400_000;
+
+const SERVICE_LABELS: Record<SubscriptionProvider, string> = {
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
+const SIGN_IN_LABELS: Record<string, string> = {
+  waiting: '等待授权',
+  done: '账号已连接',
+  failed: '登录失败',
+  canceled: '登录已取消',
+};
 
 type SignIn = { provider: SubscriptionProvider; view?: SubscriptionSignIn };
 type AccountAction = { id: string; action: SubscriptionAction };
@@ -25,26 +35,24 @@ type AccountError = AccountAction & { message: string };
 const signInExpired = (error: unknown) => error instanceof ApiError && error.status === 404;
 
 function SubscriptionQuotaBars({ quota }: { quota: SubscriptionAccount['quota'] }) {
-  const { t } = useTranslation('settings');
-  const { locale } = useLocale();
-  if (!quota.length) return <p className="text-xs text-muted-foreground">{t('providers.subscriptions.quotaUnavailable')}</p>;
+  if (!quota.length) return <p className="text-xs text-muted-foreground">暂无额度数据</p>;
 
   return (
     <ul className="space-y-1.5">
       {quota.map(({ name, remaining }) => {
-        const percentage = formatNumber(remaining, locale);
+        const percentage = formatNumber(remaining);
         const separator = name.lastIndexOf(' · ');
         const prefix = separator < 0 ? '' : name.slice(0, separator + 3);
         const window = name.slice(prefix.length);
         const hours = /^(\d+(?:\.\d+)?)[ _-]*(?:h|hours?)$/i.exec(window);
-        const period = /^week(?:ly)?$/i.test(window) ? t('providers.subscriptions.weeklyQuota')
-          : hours ? t('providers.subscriptions.hourlyQuota', { hours: hours[1] }) : window;
+        const period = /^week(?:ly)?$/i.test(window) ? '每周剩余'
+          : hours ? `${hours[1]} 小时剩余` : window;
         const label = `${prefix}${period}`;
         return (
           <li key={name} className="grid grid-cols-[minmax(0,1fr)_clamp(2.5rem,24%,5.5rem)_3.25rem] items-center gap-2 text-xs">
             <span className="min-w-0 break-words text-muted-foreground">{label}</span>
             <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining}
-              aria-valuetext={t('providers.subscriptions.remaining', { remaining: percentage })}
+              aria-valuetext={`剩余 ${percentage}%`}
               className="h-1.5 overflow-hidden rounded-full bg-surface-subtle">
               <div className="h-full rounded-full bg-primary motion-safe:transition-[width]" style={{ width: `${remaining}%` }} />
             </div>
@@ -57,22 +65,21 @@ function SubscriptionQuotaBars({ quota }: { quota: SubscriptionAccount['quota'] 
 }
 
 function SubscriptionResetCredits({ credits, observedAt }: { credits: SubscriptionAccount['resetCredits']; observedAt: number }) {
-  const { t } = useTranslation('settings');
   const date = credits?.nextExpiresAt;
   const days = date ? Math.ceil((Date.parse(date) - observedAt) / MILLISECONDS_PER_DAY) : 0;
 
   return (
     <dl className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border/75 pt-2.5 text-xs">
       <div className="flex items-baseline gap-1.5">
-        <dt className="text-muted-foreground">{t('providers.subscriptions.resetCredits')}</dt>
+        <dt className="text-muted-foreground">重置卡</dt>
         <dd className="font-medium tabular-nums">
-          {credits ? t('providers.subscriptions.resetCreditCount', { count: credits.availableCount }) : t('providers.subscriptions.resetCreditsUnavailable')}
+          {credits ? `${credits.availableCount} 张` : '暂无数据'}
         </dd>
       </div>
       {date && days > 0 ? (
         <div className="flex flex-wrap items-baseline gap-x-1.5">
-          <dt className="text-muted-foreground">{t('providers.subscriptions.nextResetExpiry')}</dt>
-          <dd className="font-medium tabular-nums"><time dateTime={date}>{t('providers.subscriptions.nextResetExpiryDays', { count: days })}</time></dd>
+          <dt className="text-muted-foreground">最近到期</dt>
+          <dd className="font-medium tabular-nums"><time dateTime={date}>{`${days} 天内`}</time></dd>
         </div>
       ) : null}
     </dl>
@@ -80,7 +87,6 @@ function SubscriptionResetCredits({ credits, observedAt }: { credits: Subscripti
 }
 
 export function SubscriptionAccounts() {
-  const { t } = useTranslation(['settings', 'common']);
   const cache = useQueryClient();
   const [session, setSession] = useState<SignIn>();
   const [authorizationResponse, setAuthorizationResponse] = useState('');
@@ -117,7 +123,7 @@ export function SubscriptionAccounts() {
     setSignInBusy(true);
     setSignInError('');
     try { await action(); }
-    catch (error) { setSignInError(error instanceof Error ? error.message : t('providers.subscriptions.actionError')); }
+    catch (error) { setSignInError(error instanceof Error ? error.message : '订阅账号操作失败。'); }
     finally { setSignInBusy(false); }
   }
 
@@ -142,7 +148,7 @@ export function SubscriptionAccounts() {
       ]);
       setRemoving(undefined);
     } catch (error) {
-      setAccountError({ id: account.id, action, message: error instanceof Error ? error.message : t('providers.subscriptions.actionError') });
+      setAccountError({ id: account.id, action, message: error instanceof Error ? error.message : '订阅账号操作失败。' });
     } finally {
       setAccountAction(undefined);
     }
@@ -152,22 +158,22 @@ export function SubscriptionAccounts() {
     <div className="space-y-3 rounded-md bg-surface-subtle p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span role="status" className={current.state === 'failed' || signInExpired(progress.error) ? 'text-sm text-danger' : 'text-sm text-muted-foreground'}>
-          {signInExpired(progress.error) ? t('providers.subscriptions.expired')
-            : current.error || t(`providers.subscriptions.signIn.${current.state}`)}
+          {signInExpired(progress.error) ? '授权已过期，请重新连接'
+            : current.error || SIGN_IN_LABELS[current.state]}
         </span>
         {waiting ? (
           <Button type="button" size="compact" variant="ghost" disabled={signInBusy} onClick={() => void runSignIn(async () => {
             await api.cancelSubscriptionSignIn(current.id);
             setSession(undefined);
             setAuthorizationResponse('');
-          })}>{t('common:actions.cancel')}</Button>
+          })}>取消</Button>
         ) : (
-          <Button type="button" size="compact" variant="ghost" onClick={() => { setSession(undefined); setSignInError(''); }}>{t('common:actions.close')}</Button>
+          <Button type="button" size="compact" variant="ghost" onClick={() => { setSession(undefined); setSignInError(''); }}>关闭</Button>
         )}
       </div>
       {waiting && current.url ? (
         <Button asChild size="compact" variant="secondary">
-          <a href={current.url} target="_blank" rel="noopener noreferrer">{t('providers.subscriptions.authorize')}<ExternalLink aria-hidden="true" /></a>
+          <a href={current.url} target="_blank" rel="noopener noreferrer">打开官方授权页面<ExternalLink aria-hidden="true" /></a>
         </Button>
       ) : null}
       {waiting && current.paste ? (
@@ -181,10 +187,10 @@ export function SubscriptionAccounts() {
             await progress.refetch();
           });
         }}>
-          <Field label={t(current.paste === 'callback' ? 'providers.subscriptions.remoteCallback' : 'providers.subscriptions.googleResponse')} htmlFor="subscription-response" className="min-w-40 flex-1">
+          <Field label={current.paste === 'callback' ? '远程授权时粘贴完整回调地址' : 'Google 授权码或完整回调地址'} htmlFor="subscription-response" className="min-w-40 flex-1">
             <Input id="subscription-response" autoComplete="off" value={authorizationResponse} onChange={(event) => setAuthorizationResponse(event.target.value)} disabled={signInBusy} />
           </Field>
-          <Button type="submit" disabled={signInBusy || !authorizationResponse.trim()}>{t('providers.subscriptions.submit')}</Button>
+          <Button type="submit" disabled={signInBusy || !authorizationResponse.trim()}>提交</Button>
         </form>
       ) : null}
       {progress.isError && !signInExpired(progress.error) ? <p className="text-sm text-danger" role="alert">{progress.error.message}</p> : null}
@@ -193,33 +199,33 @@ export function SubscriptionAccounts() {
 
   return (
     <section aria-labelledby="subscription-accounts-title" className="w-full max-w-3xl space-y-3">
-      <h2 id="subscription-accounts-title" className="text-sm font-semibold">{t('providers.subscriptions.title')}</h2>
+      <h2 id="subscription-accounts-title" className="text-sm font-semibold">账号池</h2>
       {accounts.isPending ? (
-        <p className="text-sm text-muted-foreground" role="status">{t('providers.subscriptions.loading')}</p>
+        <p className="text-sm text-muted-foreground" role="status">正在加载订阅账号…</p>
       ) : accounts.isError ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm text-danger" role="alert">{accounts.error.message}</p>
-          <Button type="button" size="compact" variant="secondary" onClick={() => void accounts.refetch()} disabled={accounts.isFetching}>{t('common:actions.retry')}</Button>
+          <Button type="button" size="compact" variant="secondary" onClick={() => void accounts.refetch()} disabled={accounts.isFetching}>重试</Button>
         </div>
       ) : null}
       <div className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] items-stretch gap-3">
         {SUBSCRIPTION_PROVIDERS.map((provider) => {
           const group = (accounts.data ?? []).filter((account) => account.provider === provider);
-          const label = t(`providers.subscriptions.services.${provider}`);
+          const label = SERVICE_LABELS[provider];
           return (
             <section key={provider} id={`subscription-${provider}`} aria-labelledby={`subscription-${provider}-title`} tabIndex={-1}
               className="w-full min-w-0 max-w-sm overflow-hidden rounded-xl border border-border bg-surface shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle/35 px-3.5 py-2.5">
                 <h3 id={`subscription-${provider}-title`} className="text-sm font-semibold">{label}</h3>
                 <Button type="button" variant="secondary" size="compact" disabled={signInBusy || waiting} onClick={() => connect(provider)}>
-                  <Plus aria-hidden="true" />{t('providers.subscriptions.add', { provider: label })}
+                  <Plus aria-hidden="true" />{`连接 ${label}`}
                 </Button>
               </div>
               {session?.provider === provider ? (
                 <div className="space-y-2 px-3.5 py-3">
                   {signInBusy && !current ? (
                     <p role="status" className="text-sm text-muted-foreground">
-                      {t('providers.subscriptions.starting')}
+                      正在准备授权…
                     </p>
                   ) : null}
                   {signInPanel}
@@ -237,10 +243,10 @@ export function SubscriptionAccounts() {
                             <p className="min-w-0 text-[13px] font-semibold [overflow-wrap:anywhere]">{account.label}</p>
                             <div className="flex items-center gap-2">
                               {busy ? <LoaderCircle className="size-4 text-muted-foreground motion-safe:animate-spin" aria-hidden="true" /> : null}
-                              <span className="whitespace-nowrap text-xs text-muted-foreground">{t(account.enabled ? 'providers.subscriptions.enabled' : 'providers.subscriptions.disabled')}</span>
-                              <Switch checked={account.enabled} disabled={Boolean(accountAction)} aria-label={t('providers.subscriptions.enableAccount', { account: account.label })}
+                              <span className="whitespace-nowrap text-xs text-muted-foreground">{account.enabled ? '已启用' : '已停用'}</span>
+                              <Switch checked={account.enabled} disabled={Boolean(accountAction)} aria-label={`启用 ${account.label}`}
                                 onCheckedChange={(enabled) => void changeAccount(account, enabled ? 'enable' : 'disable')} />
-                              <Button type="button" size="icon-compact" variant="ghost" aria-label={t('providers.subscriptions.removeAccount', { account: account.label })} disabled={Boolean(accountAction)} onClick={() => {
+                              <Button type="button" size="icon-compact" variant="ghost" aria-label={`移除 ${account.label}`} disabled={Boolean(accountAction)} onClick={() => {
                                 setAccountError(undefined);
                                 setRemoving(account);
                               }}><Trash2 aria-hidden="true" /></Button>
@@ -255,16 +261,16 @@ export function SubscriptionAccounts() {
                       );
                     })}
                   </ul>
-                ) : <p className="px-3.5 py-4 text-sm text-muted-foreground">{t('providers.subscriptions.empty')}</p>
+                ) : <p className="px-3.5 py-4 text-sm text-muted-foreground">暂无订阅账号。</p>
               ) : null}
             </section>
           );
         })}
       </div>
       <ConfirmDialog open={Boolean(removing)} onOpenChange={(open) => { if (!open) setRemoving(undefined); }}
-        title={t('providers.subscriptions.removeTitle', { account: removing?.label })}
-        description={t('providers.subscriptions.removeDescription')}
-        confirmLabel={t('providers.subscriptions.remove')} cancelLabel={t('common:actions.cancel')}
+        title={`移除 ${removing?.label}？`}
+        description="移除后需要重新连接此账号。"
+        confirmLabel="移除" cancelLabel="取消"
         busy={accountAction?.action === 'remove'} error={accountError?.action === 'remove' ? accountError.message : undefined}
         onConfirm={() => { if (removing) void changeAccount(removing, 'remove'); }} />
     </section>

@@ -1,5 +1,4 @@
 import { AlertCircle } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -12,8 +11,7 @@ type ErrorStateProps = {
 };
 
 function ErrorState({ title, description, actionLabel, onAction, className }: ErrorStateProps) {
-  const { t } = useTranslation('common');
-  const label = actionLabel ?? t('actions.tryAgain');
+  const label = actionLabel ?? '重试';
 
   return (
     <div role="alert" className={cn('wl-enter flex items-start gap-3 rounded-xl border border-danger/25 bg-danger-subtle px-5 py-4', className)}>

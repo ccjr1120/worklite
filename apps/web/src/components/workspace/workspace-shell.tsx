@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useRouterState } from '@tanstack/react-router';
 import { Menu } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { Sidebar } from '@/components/workspace/sidebar';
 import { ContextBar } from '@/components/workspace/context-bar';
 import { CommandMenu } from '@/components/workspace/command-menu';
@@ -17,7 +16,6 @@ import { useMediaQuery } from '@/hooks/use-media-query';
 import { cn } from '@/lib/utils';
 
 function WorkspaceShell() {
-  const { t } = useTranslation('workspace');
   const isChat = useRouterState({
     select: (state) => state.matches.some((match) => match.routeId === '/chat'),
   });
@@ -48,21 +46,21 @@ function WorkspaceShell() {
   }, []);
 
   const mobileNavigation = isMobile ? (
-    <Button type="button" variant="ghost" size="icon-compact" aria-label={t('openNavigation')} onClick={() => setMobileNavOpen(true)}>
+    <Button type="button" variant="ghost" size="icon-compact" aria-label="打开导航" onClick={() => setMobileNavOpen(true)}>
       <Menu className="size-4" />
     </Button>
   ) : null;
 
   return (
     <div className="wl-workspace flex flex-col bg-background">
-      <a href="#workspace-main" className="wl-skip-link">{t('skipToContent')}</a>
+      <a href="#workspace-main" className="wl-skip-link">跳转到主要内容</a>
       <OfflineBanner />
       <div className="flex min-h-0 flex-1">
         {isMobile ? (
           <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
             <SheetContent side="left" className="p-0 sm:max-w-[232px]">
               <SheetHeader className="sr-only">
-                <SheetTitle>{t('nav.title')}</SheetTitle>
+                <SheetTitle>导航</SheetTitle>
               </SheetHeader>
               <Sidebar collapsed={false} onNavigate={() => setMobileNavOpen(false)} />
             </SheetContent>

@@ -1,4 +1,4 @@
-import type { AppLocale } from './locale';
+const LOCALE = 'zh-CN';
 
 function toDate(value: Date | string | number): Date | null {
   if (value instanceof Date) {
@@ -15,29 +15,29 @@ function toDate(value: Date | string | number): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-export function formatDateTime(value: Date | string | number, locale: AppLocale): string {
+export function formatDateTime(value: Date | string | number): string {
   const date = toDate(value);
   if (!date) {
     return String(value);
   }
 
-  return new Intl.DateTimeFormat(locale, {
+  return new Intl.DateTimeFormat(LOCALE, {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);
 }
 
-export function formatNumber(value: number, locale: AppLocale): string {
-  return new Intl.NumberFormat(locale).format(value);
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat(LOCALE).format(value);
 }
 
 /** Token usage always uses k with one decimal place. */
-export function formatTokenCount(value: number, locale: AppLocale): string {
-  return `${new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value / 1_000)}k`;
+export function formatTokenCount(value: number): string {
+  return `${new Intl.NumberFormat(LOCALE, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value / 1_000)}k`;
 }
 
-export function formatCurrency(value: number, locale: AppLocale, currency = 'USD'): string {
-  return new Intl.NumberFormat(locale, {
+export function formatCurrency(value: number, currency = 'USD'): string {
+  return new Intl.NumberFormat(LOCALE, {
     style: 'currency',
     currency,
     minimumFractionDigits: 2,
@@ -60,11 +60,11 @@ export function formatDuration(totalMilliseconds: number): string {
   return `${minutes}:${seconds}`;
 }
 
-export function formatList(values: Iterable<string>, locale: AppLocale): string {
+export function formatList(values: Iterable<string>): string {
   const items = [...values];
   if (items.length === 0) {
     return '';
   }
 
-  return new Intl.ListFormat(locale, { style: 'narrow', type: 'conjunction' }).format(items);
+  return new Intl.ListFormat(LOCALE, { style: 'narrow', type: 'conjunction' }).format(items);
 }
