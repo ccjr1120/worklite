@@ -54,17 +54,30 @@ const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，�
   ]),
 ], '启动');
 
+const chatDirectory = '~/.worklite/agents/chat-agent/';
 const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
   hook('onAgentRegister', '实例装配', [
-    mount('Chat 系统提示词', 'You are Chat, the WorkLite conversation Agent.', '你是 Chat，WorkLite 的对话 Agent。'),
-    mount('工具', 'Pi coding agent 默认工具集', '四个工具共用当前工作目录', [
+    mount('Chat 系统提示词', chatDirectory + 'prompts/', '注册时读取固定指令，作为回合提示词的基础。', [
+      'You are Chat, the WorkLite conversation Agent.',
+      '你是 Chat，WorkLite 的对话 Agent。',
+    ]),
+    mount('Skills', chatDirectory + 'skills/', '扫描技能子目录，从 SKILL.md 提取名称与用途。', [
+      '将名称、用途和说明文件位置登记到技能清单。',
+      '选用技能时，按登记的位置读取完整说明。',
+    ]),
+    mount('Tools', chatDirectory + 'tools/', '读取工具定义，按名称绑定参数说明与执行器。', [
       'read｜按路径读取文件，了解已有内容。',
       'bash｜运行 shell 命令，取得输出和退出状态。',
       'edit｜匹配原文，对文件做局部替换。',
       'write｜写入完整文件，可新建或覆盖。',
     ]),
+    mount('MCP 服务配置', chatDirectory + 'mcps.json', '读取已配置的服务及其连接参数。', [
+      '按配置建立连接，向各服务查询可用工具。',
+      '登记工具名、用途和参数，调用时路由到所属服务。',
+    ]),
   ]),
   hook('onTurnStart', '回合开始', [
+    mount('动态提示词', '在内存中组装本轮系统提示词。', '固定指令附上当前技能清单、可用工具摘要和工作目录。'),
     mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
     loop,
   ]),
