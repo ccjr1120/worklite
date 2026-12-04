@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -61,4 +61,57 @@ test('single-run JSON follows a background task across a stream reconnect', asyn
   assert.deepEqual(submitted, { text: 'Read file' });
   assert.deepEqual(cursors, ['0', '1']);
   assert.deepEqual(JSON.parse(text), { conversationId, messages: [progress, result] });
+});
+
+test('the interactive footer loads only the open conversation and refreshes after a reply', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-cli-usage-'));
+  const id = 'conv_usage';
+  const createdAt = '2026-11-01T12:00:00.000Z';
+  const events = new EventEmitter();
+  const queries = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.pathname === `/api/conversations/${id}`) {
+      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false, createdAt }, messages: [], openQuestions: [] }));
+    }
+    if (url.pathname === '/api/gateway/stats') {
+      queries.push(Object.fromEntries(url.searchParams));
+      return response.end(JSON.stringify({ summary: { totalTokens: queries.length === 1 ? 200 : 500 }, breakdown: [] }));
+    }
+    if (url.pathname === `/api/conversations/${id}/events`) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.write('data: {"type":"busy","busy":false}\n\n');
+      return events.emit('stream', response);
+    }
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  let close;
+  const terminal = {
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {},
+    setChatUsage(stats) { events.emit('usage', stats.summary.totalTokens); },
+    close() { close(); },
+    whenClosed: new Promise((resolve) => { close = resolve; }),
+  };
+  t.after(() => terminal.close());
+  const stream = once(events, 'stream');
+  const before = once(events, 'usage');
+  const chat = run({ resume: id, apiUrl: `http://127.0.0.1:${server.address().port}/api` }, {
+    input: { isTTY: true }, env: { WORKLITE_CLI_HOME: directory }, terminalFactory: () => terminal,
+  });
+  const [send] = await stream;
+  assert.deepEqual(await before, [200]);
+  const after = once(events, 'usage');
+  send.write('data: {"type":"busy","busy":true}\n\ndata: {"type":"busy","busy":false}\n\n');
+  assert.deepEqual(await after, [500]);
+  const scope = { surface: 'chat', conversationId: id, from: createdAt };
+  assert.deepEqual(queries, [scope, scope]);
+  terminal.close();
+  assert.equal(await chat, 0);
 });

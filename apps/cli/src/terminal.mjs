@@ -1,8 +1,55 @@
 import {
-  BoxRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable, SyntaxStyle,
+  BoxRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable, SyntaxStyle, TextAttributes,
   TextareaRenderable, TextRenderable, createCliRenderer,
 } from '@opentui/core';
 import { terminalText } from '../../../scripts/cli/terminal.mjs';
+
+const palette = {
+  text: '#dce3ed', muted: '#8996a8', accent: '#82c8bb', border: '#4c817b',
+  selection: '#253b40', error: '#ed9393', code: '#a7c7ef',
+};
+const tokenCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const graphemes = new Intl.Segmenter();
+const cellWidth = (value) => globalThis.Bun.stringWidth(value);
+const tokens = (value) => tokenCount.format(value).toLowerCase();
+
+function fit(text, width) {
+  if (width <= 0) return '';
+  if (cellWidth(text) <= width) return text;
+  let clipped = '';
+  let remaining = width - 1;
+  for (const { segment } of graphemes.segment(text)) {
+    remaining -= cellWidth(segment);
+    if (remaining < 0) break;
+    clipped += segment;
+  }
+  return clipped + '…';
+}
+
+function usageLabel(stats, width) {
+  const summary = stats?.summary;
+  if (!summary) return fit('Chat tokens —', width);
+  const hit = summary.cacheReadTokens ?? 0;
+  const miss = (summary.promptTokens ?? 0) + (summary.cacheCreationTokens ?? 0);
+  const output = summary.completionTokens ?? 0;
+  const count = summary.totalTokens ?? (miss + hit + output);
+  const total = `Chat tokens ${summary.usageRequests || !summary.requests ? tokens(count) : '—'}`;
+  const compact = `${total} · hit ${tokens(hit)}`;
+  const detailed = `${total} (miss ${tokens(miss)} · cache hit ${tokens(hit)} · out ${tokens(output)})`;
+  const breakdown = stats.breakdown ?? [];
+  const model = breakdown[0]?.model;
+  const label = model
+    ? terminalText([breakdown[0].provider, model].filter(Boolean).join('/')).replace(/\s+/g, ' ')
+    : '';
+  const models = breakdown.length > 1 ? `${label} +${breakdown.length - 1}` : label;
+  const separator = ' · ';
+  const reserve = models ? Math.min(12, cellWidth(models)) + cellWidth(separator) : 0;
+  const usage = summary.usageRequests
+    ? [detailed, compact, total].find((part) => cellWidth(part) + reserve <= width) ?? total
+    : total;
+  const room = width - cellWidth(usage) - cellWidth(separator);
+  return models && room >= 6 ? `${fit(models, room)}${separator}${usage}` : fit(usage, width);
+}
 
 export async function createOpenTuiTerminal(settings) {
   const renderer = await createCliRenderer({
@@ -19,48 +66,94 @@ export class OpenTuiTerminal {
     this.history = inputHistory;
     this.historyIndex = -1;
     this.rows = new Map();
-    const text = noColor || 'NO_COLOR' in process.env ? '#dce3ed' : '#82c8bb';
+    this.colors = noColor || 'NO_COLOR' in process.env
+      ? { ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text }
+      : palette;
+    const c = this.colors;
     this.syntax = SyntaxStyle.fromStyles({
-      'markup.heading': { bold: true },
+      default: { fg: RGBA.fromHex(c.text) },
+      'markup.heading': { fg: RGBA.fromHex(c.accent), bold: true },
       'markup.strong': { bold: true },
       'markup.italic': { italic: true },
-      'markup.link': { fg: RGBA.fromHex(text), underline: true },
+      'markup.link': { fg: RGBA.fromHex(c.accent), underline: true },
+      'markup.raw': { fg: RGBA.fromHex(c.code) },
     }, renderer.nativeScene);
 
-    this.layout = new BoxRenderable(renderer, { flexDirection: 'column', width: '100%', height: '100%' });
+    this.layout = new BoxRenderable(renderer, { flexDirection: 'column', width: '100%', height: '100%', paddingX: 1 });
     this.scroll = new ScrollBoxRenderable(renderer, {
       flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
     });
     this.transcript = new BoxRenderable(renderer, { width: '100%', flexDirection: 'column', gap: 1, flexShrink: 0 });
-    this.delta = this.markdown('');
-    this.delta.visible = false;
-    this.status = new TextRenderable(renderer, { content: 'Thinking…', height: 1, visible: false });
-    this.tasks = new BoxRenderable(renderer, { width: '100%', flexDirection: 'column', flexShrink: 0 });
+    this.stream = this.messageRow('', 'note', true);
+    this.stream.box.visible = false;
+    this.status = new TextRenderable(renderer, { content: 'Thinking…', fg: c.muted, height: 1, visible: false });
+    this.tasks = new BoxRenderable(renderer, { width: '100%', flexDirection: 'column', flexShrink: 0, visible: false });
+    this.scroll.add(new TextRenderable(renderer, {
+      content: 'WorkLite', fg: c.accent, attributes: TextAttributes.BOLD, height: 1, flexShrink: 0, selectable: false,
+    }));
     this.scroll.add(this.transcript);
-    this.scroll.add(this.delta);
+    this.scroll.add(this.stream.box);
     this.scroll.add(this.status);
+    this.scroll.add(this.tasks);
 
     this.menu = new SelectRenderable(renderer, {
       width: '100%', height: 1, visible: false, showDescription: false,
       showScrollIndicator: false, wrapSelection: true,
+      backgroundColor: 'transparent', selectedBackgroundColor: c.selection, textColor: c.text, selectedTextColor: c.accent,
     });
+    const composer = new BoxRenderable(renderer, {
+      width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'],
+      borderColor: c.border, paddingX: 1,
+    });
+    composer.add(new TextRenderable(renderer, { content: '› ', fg: c.accent, width: 2, height: 1, flexShrink: 0, selectable: false }));
     this.editor = new TextareaRenderable(renderer, {
-      width: '100%', height: 3, flexShrink: 0, placeholder: 'Message', wrapMode: 'word',
+      height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, placeholder: 'Ask anything', wrapMode: 'word',
+      textColor: c.text, focusedTextColor: c.text, cursorColor: c.accent, placeholderColor: c.muted,
+      backgroundColor: 'transparent', focusedBackgroundColor: 'transparent',
+    });
+    this.editor.onContentChange = () => this.resizeEditor();
+    composer.add(this.editor);
+    this.info = new TextRenderable(renderer, {
+      content: '', fg: c.muted, width: '100%', height: 1, flexShrink: 0, paddingX: 1, wrapMode: 'none', selectable: false,
     });
     this.layout.add(this.scroll);
-    this.layout.add(this.tasks);
     this.layout.add(this.menu);
-    this.layout.add(this.editor);
+    this.layout.add(composer);
+    this.layout.add(this.info);
+    this.scroll.focusable = false;
+    this.menu.focusable = false;
     renderer.root.add(this.layout);
     this.keyListener = (key) => this.keypress(key);
+    this.resizeListener = () => {
+      this.resizeEditor();
+      this.updateFooter();
+    };
+    this.updateFooter();
   }
 
   get whenClosed() { return this.renderer.closed; }
 
   start() {
     this.renderer.keyInput.on('keypress', this.keyListener);
+    this.renderer.on('resize', this.resizeListener);
     this.editor.focus();
+  }
+
+  resizeEditor() {
+    const maximum = Math.max(1, Math.min(5, Math.floor(this.renderer.height / 3)));
+    const width = Math.max(1, this.renderer.width - 6);
+    const lines = this.editor.editorView.measureForDimensions(width, maximum)?.lineCount ?? this.editor.lineCount;
+    this.editor.height = Math.max(1, Math.min(maximum, lines));
+  }
+
+  updateFooter() {
+    this.info.content = usageLabel(this.usage, Math.max(0, this.renderer.width - 4));
+  }
+
+  setChatUsage(stats) {
+    this.usage = stats;
+    this.updateFooter();
   }
 
   keypress(key) {
@@ -104,18 +197,40 @@ export class OpenTuiTerminal {
     }
   }
 
-  markdown(text) {
-    return new MarkdownRenderable(this.renderer, { content: text, syntaxStyle: this.syntax, conceal: true, width: '100%', flexShrink: 0 });
+  messageRow(text, kind, streaming = false) {
+    const r = this.renderer, c = this.colors;
+    const user = kind === 'input';
+    const box = new BoxRenderable(r, { flexDirection: 'row', width: '100%', flexShrink: 0 });
+    const marker = new TextRenderable(r, { content: user ? '› ' : '• ', fg: c.accent, width: 2, height: 1, flexShrink: 0 });
+    const column = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 });
+    const options = { content: terminalText(text), fg: c.text, width: '100%', flexShrink: 0, selectionBg: c.selection };
+    const body = user
+      ? new TextRenderable(r, { ...options, wrapMode: 'word' })
+      : new MarkdownRenderable(r, {
+        ...options, syntaxStyle: this.syntax, conceal: true, streaming,
+        tableOptions: { style: 'columns', widthMode: 'full', wrapMode: 'word' },
+        renderBlock: (block) => {
+          if (block.index === 0) marker.content = block.kind === 'list' ? '  ' : '• ';
+        },
+      });
+    column.add(body);
+    box.add(marker);
+    box.add(column);
+    return { box, body };
   }
 
   print(text) {
-    this.transcript.add(new TextRenderable(this.renderer, { content: terminalText(text), width: '100%', wrapMode: 'word', flexShrink: 0 }));
+    const clean = terminalText(text);
+    this.transcript.add(new TextRenderable(this.renderer, {
+      content: clean, fg: clean.startsWith('Error:') ? this.colors.error : this.colors.muted,
+      width: '100%', wrapMode: 'word', flexShrink: 0,
+    }));
   }
 
   message(text, kind) {
     if (!text) return;
-    if (kind === 'input') this.print(text);
-    else this.transcript.add(this.markdown(terminalText(text)));
+    const body = kind === 'input' && text.startsWith('> ') ? text.slice(2) : text;
+    this.transcript.add(this.messageRow(body, kind).box);
   }
 
   progress(id, text) {
@@ -123,22 +238,27 @@ export class OpenTuiTerminal {
     if (!text) {
       if (row) { this.tasks.remove(row); row.destroyRecursively(); }
       this.rows.delete(id);
+      this.tasks.visible = this.rows.size > 0;
       return;
     }
     if (!row) {
-      row = new TextRenderable(this.renderer, { content: '', width: '100%', height: 1, wrapMode: 'none' });
+      row = new TextRenderable(this.renderer, { content: '', fg: this.colors.muted, width: '100%', height: 1, wrapMode: 'none' });
       this.rows.set(id, row);
       this.tasks.add(row);
+      this.tasks.visible = true;
     }
     row.content = terminalText(text);
   }
 
-  setBusy(busy) { this.status.visible = busy && !this.delta.visible; }
+  setBusy(busy) {
+    this.busy = busy;
+    this.status.visible = busy && !this.stream.box.visible;
+  }
 
   setDelta(text) {
-    this.delta.content = terminalText(text);
-    this.delta.visible = Boolean(text);
-    if (text) this.status.visible = false;
+    this.stream.body.content = terminalText(text);
+    this.stream.box.visible = Boolean(text);
+    this.status.visible = Boolean(this.busy && !text);
   }
 
   setQuestion(question) {
@@ -146,7 +266,7 @@ export class OpenTuiTerminal {
     this.menu.options = options;
     this.menu.height = Math.max(1, Math.min(6, options.length));
     this.menu.visible = options.length > 0;
-    this.editor.placeholder = question ? 'Answer' : 'Message';
+    this.editor.placeholder = question ? 'Answer' : 'Ask anything';
   }
 
   restoreDraft(text) { this.editor.setText(text); }
@@ -159,12 +279,14 @@ export class OpenTuiTerminal {
     for (const id of this.rows.keys()) this.progress(id, '');
     this.setDelta('');
     this.setQuestion(undefined);
+    this.setChatUsage(undefined);
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
     this.renderer.keyInput.off('keypress', this.keyListener);
+    this.renderer.off('resize', this.resizeListener);
     this.renderer.destroy();
   }
 }

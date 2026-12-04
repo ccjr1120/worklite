@@ -60,12 +60,12 @@ const isActive = (status) => status === 'pending' || status === 'running';
 async function openConversation(client, store, signal) {
   const conversation = await post(client, '/conversations', { channel: 'cli' }, signal);
   store.save(conversation.id);
-  return conversation.id;
+  return conversation;
 }
 
 async function batch(client, store, detail, prompt, { options, output, signal }) {
   if (!prompt.trim()) throw new CliError('A prompt is required in single-run mode.', 2);
-  const id = detail?.conversation.id ?? await openConversation(client, store, signal);
+  const id = detail?.conversation.id ?? (await openConversation(client, store, signal)).id;
   const after = detail?.messages.at(-1)?.sequence ?? 0;
   const [questionId] = detail?.openQuestions ?? [];
   await post(client, `${conversationPath(id)}/${questionId ? 'answers' : 'messages'}`,
@@ -139,10 +139,11 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     }
   }
 
-  function attach(snapshot, conversationId) {
+  function attach(snapshot, conversation = snapshot?.conversation) {
     watch?.abort();
     watch = new AbortController();
     const streamSignal = AbortSignal.any([signal, watch.signal]);
+    const conversationId = conversation?.id;
     id = conversationId;
     questions.clear();
     openQuestions = snapshot?.openQuestions ?? [];
@@ -154,14 +155,42 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     showQuestion();
     if (!id) return;
     const after = snapshot?.messages.at(-1)?.sequence ?? 0;
+    let usageRequest;
+    let reconnecting = false;
+    function refreshUsage() {
+      if (!terminal.setChatUsage) return;
+      usageRequest?.abort();
+      usageRequest = new AbortController();
+      const usageSignal = AbortSignal.any([streamSignal, usageRequest.signal]);
+      const query = new URLSearchParams({ surface: 'chat', conversationId });
+      if (conversation.createdAt) query.set('from', conversation.createdAt);
+      void client.request(`/gateway/stats?${query}`, { signal: usageSignal }).then((stats) => {
+        if (!usageSignal.aborted) terminal.setChatUsage(stats);
+      }).catch(() => { /* Usage is supplementary to the conversation stream. */ });
+    }
+    refreshUsage();
     void (async () => {
       try {
-        for await (const event of conversationEvents(client, conversationId, { after, signal: streamSignal, onRetry: () => terminal.setDelta('') })) {
+        const onRetry = () => {
+          reconnecting = true;
+          delta = '';
+          terminal.setDelta('');
+        };
+        for await (const event of conversationEvents(client, conversationId, { after, signal: streamSignal, onRetry })) {
           if (streamSignal.aborted) break;
           switch (event.type) {
             case 'message': add(event.message); break;
             case 'delta': delta += event.text; terminal.setDelta(delta); break;
-            case 'busy': busy = event.busy; delta = ''; terminal.setDelta(''); terminal.setBusy(busy); break;
+            case 'busy': {
+              const refresh = !event.busy && (busy || reconnecting);
+              busy = event.busy;
+              reconnecting = false;
+              delta = '';
+              terminal.setDelta('');
+              terminal.setBusy(busy);
+              if (refresh) refreshUsage();
+              break;
+            }
             case 'questions': openQuestions = event.openQuestions; showQuestion(); break;
           }
         }
@@ -187,13 +216,13 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     writing = true;
     try {
       if (command === '/help') terminal.print(Object.entries(COMMANDS).map(([key, value]) => `${key.padEnd(16)} ${value}`).join('\n'));
-      else if (command === '/new') { store.save(null); attach(undefined, undefined); }
+      else if (command === '/new') { store.save(null); attach(undefined); }
       else if (command === '/sessions') terminal.print(formatSessions(await listSessions(client, { signal })));
       else if (command === '/resume') {
         if (!arg) throw new CliError('Usage: /resume ID', 2);
         const next = await loadConversation(client, arg, signal);
         store.save(arg);
-        attach(next, arg);
+        attach(next);
       } else if (command === '/cancel') await cancel(arg);
       else {
         const questionId = openQuestions[0];
@@ -222,7 +251,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
   try {
     signal.throwIfAborted();
     terminal.start();
-    attach(detail, detail?.conversation.id);
+    attach(detail);
     if (prompt) await terminal.onLine(prompt);
     await terminal.whenClosed;
     signal.throwIfAborted();
