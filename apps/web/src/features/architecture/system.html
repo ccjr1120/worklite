@@ -97,9 +97,18 @@ const coderChild = agentInstance('子 Agent 实例', '由 coder 按任务选择�
 
 const coder = agentInstance('coder 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
   register: [
-    mount('coder 角色指令', '根据任务要求调查或修改项目代码。', '核验变更，报告结果和失败原因。'),
-    mount('run_sub_agent', '从 coder 所属的子 Agent 中选择执行者。', '传入子任务目标、约束和工作目录，接收子任务结果。'),
-    mount('编码引擎', '绑定为 coder 配置的执行引擎。', '在任务指定的项目目录执行。'),
+    mount('coder 系统提示词', '你是 coder，负责项目中的代码调查、实现与验证。', '在指定工作目录中按用户约束执行任务。', [
+      '调查任务给出定位依据；修改任务列出变更与检查结果。',
+      '委派子任务时明确目标与约束，核验结果后向父任务回报。',
+    ]),
+    part('Tools', '装配所选引擎开放的编码工具与子任务委派工具。', '文件与命令工具的名称随引擎变化。', [
+      part('读取文件', '读取项目文件以定位实现。', 'Claude CLI 工具示例：Read。'),
+      part('编辑文件', '匹配原文并修改指定内容。', 'Claude CLI 工具示例：Edit。'),
+      part('写入文件', '创建文件或写入完整内容。', 'Claude CLI 工具示例：Write。'),
+      part('执行命令', '运行项目检查并收集输出。', 'Claude CLI 工具示例：Bash。'),
+      part('run_sub_agent', '从 coder 所属的子 Agent 中选择执行者。', '传入子任务目标、约束和工作目录，接收子任务结果。'),
+    ], '挂载'),
+    mount('执行引擎绑定', '从共享 Runtime 选择 Codex App Server 或 Claude CLI。', '每次执行绑定一个引擎，续办时关联原引擎会话。'),
   ],
   start: [
     mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时关联原执行记录与引擎会话。'),
@@ -176,7 +185,7 @@ function svg(tag, attrs, parent, value) {
 }
 
 function render(focusNode) {
-  const architectureWidth = 880, architectureHeight = 282;
+  const architectureWidth = 1344, architectureHeight = 282;
   let bottom = architectureHeight + 56;
   const positions = [], edges = [];
   function place(node, depth) {
@@ -269,6 +278,12 @@ function render(focusNode) {
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);
+  component(946, '执行引擎', [
+    ['Codex App Server', '在项目目录执行编码任务，以 thread 标识续办。'],
+    ['Claude CLI', '在项目目录执行编码任务，以 session 标识续办。'],
+  ]);
+  svg('path', { class: 'edge', d: 'M398 56 H420 V30 H1136 V38' }, architecture);
+  svg('text', { class: 'relation', x: 862, y: 26 }, architecture, '按实例配置绑定');
   svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
   const coderCard = positions.find(p => p.node === coder);
