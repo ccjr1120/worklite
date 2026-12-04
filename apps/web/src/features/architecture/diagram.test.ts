@@ -23,7 +23,7 @@ it('renders configured tools and child Agents and treats config text as data', (
       directory: '/agents/coder', prompts: ['本地 coder 指令'], skills: [], engine: 'claude', model: 'provider/coder',
       subAgents: [
         { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', engine: 'codex', model: 'provider/review', skills: [], tools: ['read'] },
-        { name: 'investigator', description: '调查实现', instructions: '本地调查指令', engine: 'native', model: null, skills: [], tools: ['read'] },
+        { name: 'scout', description: '调查实现', instructions: '本地调查指令', engine: 'native', model: null, skills: [], tools: ['read'] },
       ],
     }],
   };
@@ -51,7 +51,7 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.textContent).toContain('docs-mcp');
   expect(canvas.textContent).toContain('provider/coder');
   expect(canvas.querySelector('[aria-label="reviewer"]')?.getAttribute('aria-expanded')).toBe('false');
-  expect(canvas.querySelector('[aria-label="investigator"]')?.getAttribute('aria-expanded')).toBe('false');
+  expect(canvas.querySelector('[aria-label="scout"]')?.getAttribute('aria-expanded')).toBe('false');
 
   const modal = document.querySelector('dialog')!;
   const showModal = vi.fn();
@@ -69,7 +69,7 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(document.querySelector('#detail-body')?.textContent).toBe('本地审查指令');
   const loopDescriptions = Array.from(canvas.querySelectorAll('[aria-label="Agent Loop"] title'), (title) => title.textContent);
   expect(loopDescriptions.some((description) => description?.includes('Codex App Server'))).toBe(true);
-  canvas.querySelector('[aria-label="investigator"]')!.dispatchEvent(new MouseEvent('click'));
+  canvas.querySelector('[aria-label="scout"]')!.dispatchEvent(new MouseEvent('click'));
   const expandedLoopDescriptions = Array.from(canvas.querySelectorAll('[aria-label="Agent Loop"] title'), (title) => title.textContent);
   expect(expandedLoopDescriptions.filter((description) => description?.includes('agentLoop 经 Gateway'))).toHaveLength(2);
   expect(expandedLoopDescriptions.filter((description) => description?.includes('通过绑定的执行引擎'))).toHaveLength(2);
@@ -87,7 +87,7 @@ it('renders configured tools and child Agents and treats config text as data', (
   for (const kind of ['note', 'artifact']) {
     expect(canvas.querySelector(`[data-from="回复投递"][data-to="${kind}"]`)).not.toBeNull();
   }
-  expect(canvas.querySelector('[data-from="run_sub_agent"][data-to="investigator"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="run_sub_agent"][data-to="scout"]')).not.toBeNull();
   const bindings = Array.from(canvas.querySelectorAll('[aria-label="模型绑定"]'));
   const explicit = bindings.find((node) => node.textContent?.includes('reviewer/AGENT.md'));
   const inherited = bindings.find((node) => node.textContent?.includes('沿用 Chat 的模型顺序'));

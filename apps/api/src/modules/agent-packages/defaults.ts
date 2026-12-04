@@ -58,16 +58,5 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '- 委派子任务时明确目标与约束，核验结果后向父任务回报。',
       '',
     ].join('\n'),
-    'subagents/investigator/AGENT.md': [
-      '---',
-      'description: 只读调查代码，回报定位依据。',
-      'tools: [read]',
-      '---',
-      '',
-      '你是 investigator，coder 的只读调查子 Agent。',
-      '按给出的目标在工作目录中定位相关代码，不修改任何文件。',
-      '回报结论，并为每条结论附上文件路径和行号作为依据。',
-      '',
-    ].join('\n'),
   },
 };

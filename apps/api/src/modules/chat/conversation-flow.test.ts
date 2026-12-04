@@ -1,6 +1,6 @@
 /* @vitest-environment node */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -39,11 +39,14 @@ it('dispatches, delegates, answers and continues through the same conversation a
   const directory = await mkdtemp(join(tmpdir(), 'worklite-flow-'));
   const db = createDb(':memory:');
   const previous = process.env.WORKLITE_AGENTS_DIR;
-  process.env.WORKLITE_AGENTS_DIR = join(directory, 'agents');
+  const agents = join(directory, 'agents');
+  process.env.WORKLITE_AGENTS_DIR = agents;
   try {
     await initializeDatabase(db);
     const file = join(directory, 'report.txt');
     await writeFile(file, 'fixture report');
+    await mkdir(join(agents, 'coder/subagents/scout'), { recursive: true });
+    await writeFile(join(agents, 'coder/subagents/scout/AGENT.md'), '---\ndescription: 只读调查夹具\nengine: native\ntools: [read]\n---\n读取夹具文件并回报内容。');
     const engines = new EnginesService({} as never, {} as never);
     const gateway = new GatewayService();
     const tasks = new BgTasksService(db, new CoderService(engines, new SubAgentsService(gateway, engines)));
@@ -67,7 +70,7 @@ it('dispatches, delegates, answers and continues through the same conversation a
       try {
         const { content } = await client.callTool({
           name: 'run_sub_agent',
-          arguments: { agent: 'investigator', goal: 'Read the fixture report', workingDirectory: directory },
+          arguments: { agent: 'scout', goal: 'Read the fixture report', workingDirectory: directory },
         }) as { content: Array<{ text: string }> };
         expect(content[0].text).toBe('Sub-agent read the fixture.');
       } finally {
