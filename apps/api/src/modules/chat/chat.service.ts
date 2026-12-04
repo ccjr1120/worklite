@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { dirname, isAbsolute } from 'node:path';
-import { addTool, modelLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
+import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { agentsRoot, readChatModels, readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
@@ -210,7 +210,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
       loop: (turn, { input }) => {
         let candidates: Promise<ModelCandidate[]> | undefined;
         const model = gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId });
-        return modelLoop(model, { maxSteps: 40, replyWhenEmpty: dispatchReply })(turn, turn.context);
+        return agentLoop(model, { maxSteps: 40, replyWhenEmpty: dispatchReply })(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [

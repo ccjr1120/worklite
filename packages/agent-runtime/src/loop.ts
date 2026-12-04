@@ -15,7 +15,7 @@ export class AgentLoopError extends Error {
   }
 }
 
-export type ModelLoopOptions = {
+export type AgentLoopOptions = {
   maxSteps?: number;
   replyWhenEmpty?: (messages: readonly LoopMessage[]) => string | undefined;
 };
@@ -24,12 +24,12 @@ export type ModelLoopOptions = {
  * The native Agent Loop: ask the model, check every requested call with beforeToolCall, run the
  * accepted ones, and write each result or error back with afterToolCall so the model can continue.
  */
-export function modelLoop(model: ModelAdapter, options: ModelLoopOptions = {}): LoopDriver {
+export function agentLoop(model: ModelAdapter, options: AgentLoopOptions = {}): LoopDriver {
   const maxSteps = options.maxSteps ?? 24;
-  return (turn) => runModelLoop(model, maxSteps, options.replyWhenEmpty, turn);
+  return (turn) => runAgentLoop(model, maxSteps, options.replyWhenEmpty, turn);
 }
 
-async function runModelLoop(model: ModelAdapter, maxSteps: number, replyWhenEmpty: ModelLoopOptions['replyWhenEmpty'], turn: LoopTurn): Promise<LoopOutcome> {
+async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyWhenEmpty: AgentLoopOptions['replyWhenEmpty'], turn: LoopTurn): Promise<LoopOutcome> {
   const { signal } = turn;
   const tools = new Map(turn.tools.map((tool) => [tool.name, tool]));
   const definitions = turn.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));

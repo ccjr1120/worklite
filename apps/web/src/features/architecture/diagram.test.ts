@@ -67,6 +67,9 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.querySelector('[aria-label="reviewer"]')?.getAttribute('aria-expanded')).toBe('true');
   canvas.querySelector('[aria-label="子 Agent 定义"]')!.dispatchEvent(new MouseEvent('click'));
   expect(document.querySelector('#detail-body')?.textContent).toBe('本地审查指令');
+  const loopDescriptions = Array.from(canvas.querySelectorAll('[aria-label="Agent Loop"] title'), (title) => title.textContent);
+  expect(loopDescriptions.filter((description) => description?.includes('agentLoop 经 Gateway'))).toHaveLength(2);
+  expect(loopDescriptions.filter((description) => description?.includes('通过绑定的执行引擎'))).toHaveLength(1);
 
   const view = document.querySelector('#fit')!;
   view.dispatchEvent(new MouseEvent('click'));

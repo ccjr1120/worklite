@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { isAbsolute } from 'node:path';
-import { addTool, modelLoop, registerAgent, type AgentDefinition, type TurnOptions } from '@worklite/agent-runtime';
+import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnOptions } from '@worklite/agent-runtime';
 import { toolInputIssues } from '@worklite/model-gateway';
 import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
@@ -55,7 +55,7 @@ export class SubAgentsService {
         const model = gatewayModel(async () => this.gateway.publicModelCandidates(models ? [models] : await readChatModels()), {
           surface: 'coder', conversationId: input.parentTask.conversationId,
         });
-        return modelLoop(model)(turn, turn.context);
+        return agentLoop(model)(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [{

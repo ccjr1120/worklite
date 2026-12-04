@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { addTool, modelLoop, registerAgent, type AgentDefinition, type ModelAdapter, type ModelStep, type Tool } from './index.ts';
+import { addTool, agentLoop, registerAgent, type AgentDefinition, type ModelAdapter, type ModelStep, type Tool } from './index.ts';
 
 const reply = (text: string): ModelStep => ({ message: { role: 'assistant', content: [{ type: 'text', text }] }, toolCalls: [] });
 const calls = (...items: Array<[string, string, unknown]>): ModelStep => ({
@@ -22,7 +22,7 @@ function definition(model: ModelAdapter, overrides: Partial<AgentDefinition<{ se
   return {
     name: 'test',
     state: () => ({ seen: [] }),
-    loop: modelLoop(model, { maxSteps: 3 }),
+    loop: agentLoop(model, { maxSteps: 3 }),
     hooks: {
       onAgentRegister: [{ name: 'prompt', run: ({ assembly }) => { assembly.instructions.push('Base.'); addTool(assembly, add); } }],
       onTurnStart: [{ name: 'messages', run: (ctx) => { ctx.instructions += '\nDynamic.'; ctx.messages.push({ role: 'user', content: ctx.input }); } }],

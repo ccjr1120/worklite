@@ -94,9 +94,10 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
   ]),
 ], '输出至');
 const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', replyFormats, '挂载');
+const gatewayLoopDescription = 'agentLoop 经 Gateway 调用模型并回传工具结果。';
 
 function agentInstance(name, role, purpose, mounts) {
-  const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，执行后记录结果', [
+  const loop = part('Agent Loop', '执行本轮任务', mounts.loopDescription, [
     hook('beforeToolCall', '检查待执行的工具调用', mounts.beforeTool),
     hook('afterToolCall', '记录工具结果', mounts.afterTool),
   ], '启动');
@@ -136,6 +137,7 @@ const queryTask = chatTools.find(tool => tool.name === 'read_background_progress
 function childAgent(agent, coderDirectory) {
   const directory = coderDirectory + '/subagents/' + agent.name;
   const instance = agentInstance(agent.name, agent.description || '子 Agent 实例', '由 coder 根据任务目标选择。', {
+    loopDescription: gatewayLoopDescription,
     register: [
       textMount('子 Agent 定义', directory + '/AGENT.md', agent.instructions, '读取角色指令。'),
       mount('模型绑定', agent.model ?? '使用 Chat 模型配置', ''),
@@ -155,6 +157,7 @@ function coderInstance(config) {
   const directory = config.directory;
   const subAgents = config.subAgents.map(agent => childAgent(agent, directory));
   return agentInstance(config.name + ' 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
+    loopDescription: '通过绑定的执行引擎运行编码任务，处理工具调用。',
     register: [
       textMount('coder 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令。'),
       skillMount(directory + '/skills/', config.skills),
@@ -189,6 +192,7 @@ const background = part('后台任务（BG Task）', '独立管理任务对象�
 function chatInstance(config) {
   const directory = config.directory;
   return agentInstance(config.name + ' 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', {
+    loopDescription: gatewayLoopDescription,
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入本轮提示词的基础指令。'),
       skillMount(directory + '/skills/', config.skills),
