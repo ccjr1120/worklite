@@ -1,4 +1,5 @@
 import { addAbortSignal } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SessionStore, conversationEvents, conversationPath, readableError } from './cli/client.mjs';
 import { InputHistory } from './cli/input-history.mjs';
 import { connectClient } from './cli/remote-session.mjs';
@@ -108,8 +109,18 @@ async function batch(client, store, detail, prompt, { options, output, signal })
   return messages.some((message) => message.kind === 'result' && message.payload.status !== 'completed') ? 1 : 0;
 }
 
+async function pollBackgroundTasks(client, terminal, signal) {
+  while (!signal.aborted) {
+    const snapshot = await client.request('/bg-tasks', { signal, timeout: 5000 }).catch(() => null);
+    if (signal.aborted) break;
+    terminal.setBackgroundTasks(snapshot);
+    await delay(2000, undefined, { signal }).catch(() => {});
+  }
+}
+
 async function interactive(client, store, history, detail, prompt, { input, output, options, signal, terminalFactory }) {
   const terminal = await terminalFactory({ input, output, noColor: options.noColor, inputHistory: history.load() });
+  const taskList = terminal.setBackgroundTasks ? new AbortController() : null;
   let id;
   let watch;
   let exitCode = 0;
@@ -251,12 +262,14 @@ async function interactive(client, store, history, detail, prompt, { input, outp
   try {
     signal.throwIfAborted();
     terminal.start();
+    if (taskList) void pollBackgroundTasks(client, terminal, AbortSignal.any([signal, taskList.signal]));
     attach(detail);
     if (prompt) await terminal.onLine(prompt);
     await terminal.whenClosed;
     signal.throwIfAborted();
     return exitCode;
   } finally {
+    taskList?.abort();
     watch?.abort();
     signal.removeEventListener('abort', close);
     terminal.close();

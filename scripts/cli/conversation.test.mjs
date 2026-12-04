@@ -115,3 +115,43 @@ test('the interactive footer loads only the open conversation and refreshes afte
   terminal.close();
   assert.equal(await chat, 0);
 });
+
+test('the task panel reads the server before Chat creates a conversation', { timeout: 6000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-cli-task-list-'));
+  const requests = [];
+  const job = { id: 'remote-web-job', title: 'Review report', status: 'running', progress: 'Checking figures' };
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    if (request.url !== '/api/bg-tasks') return response.writeHead(404).end();
+    const list = requests.length === 1
+      ? { running: [job], completed: [] }
+      : { running: [], completed: [{ id: job.id, title: job.title, status: 'completed' }] };
+    response.end(JSON.stringify(list));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const views = [];
+  let close;
+  const terminal = {
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {},
+    close() { close(); },
+    whenClosed: new Promise((resolve) => { close = resolve; }),
+    setBackgroundTasks(view) {
+      views.push(view);
+      if (views.length === 2) this.close();
+    },
+  };
+  assert.equal(await run({ apiUrl: `http://127.0.0.1:${server.address().port}/api` }, {
+    input: { isTTY: true }, env: { WORKLITE_CLI_HOME: directory }, terminalFactory: () => terminal,
+  }), 0);
+  assert.deepEqual(requests, ['/api/bg-tasks', '/api/bg-tasks']);
+  assert.deepEqual(views, [
+    { running: [job], completed: [] },
+    { running: [], completed: [{ id: job.id, title: job.title, status: 'completed' }] },
+  ]);
+});

@@ -71,6 +71,8 @@ it('renders configured tools and child Agents and treats config text as data', (
   const view = document.querySelector('#fit')!;
   view.dispatchEvent(new MouseEvent('click'));
   expect(view.textContent).toBe('查看概览');
+  expect(canvas.querySelector('[data-from="CLI 后台任务列表"][data-to="任务列表接口"]')).not.toBeNull();
+  expect(canvas.textContent).toContain('GET /api/bg-tasks');
   view.dispatchEvent(new MouseEvent('click'));
   expect(canvas.querySelector('[aria-label="coder 实例"]')?.getAttribute('aria-expanded')).toBe('false');
 });

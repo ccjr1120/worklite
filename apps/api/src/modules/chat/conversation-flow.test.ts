@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createDb, initializeDatabase } from '@worklite/db';
+import { bgTasks, createDb, initializeDatabase } from '@worklite/db';
 import type { ModelAdapter, ModelStep } from '@worklite/agent-runtime';
 import { expect, it, vi } from 'vitest';
+import { BgTasksController } from '../bg-tasks/bg-tasks.controller';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { CoderService } from '../coder/coder.service';
 import { EnginesService } from '../engines/engines.service';
@@ -44,6 +45,7 @@ it('dispatches, delegates, answers and continues through the same conversation a
     const engines = new EnginesService({} as never, {} as never);
     const gateway = new GatewayService();
     const tasks = new BgTasksService(db, new CoderService(engines, new SubAgentsService(gateway)));
+    const taskList = new BgTasksController(tasks);
     const conversations = new ConversationsService(db);
     const chat = new ChatService(conversations, tasks, gateway);
     chat.onModuleInit();
@@ -90,6 +92,8 @@ it('dispatches, delegates, answers and continues through the same conversation a
     try {
       api.send(id, { text: 'Dispatch a coder task' });
       await vi.waitFor(() => expect(api.detail(id).openQuestions).toHaveLength(1));
+      const [running] = tasks.list(id);
+      expect(taskList.overview()).toMatchObject({ running: [{ id: running.id, status: 'running' }], completed: [] });
       const [questionId] = api.detail(id).openQuestions;
       api.answer(id, { questionId, text: 'Yes' });
       await vi.waitFor(() => {
@@ -103,6 +107,7 @@ it('dispatches, delegates, answers and continues through the same conversation a
         text: expect.stringContaining('后台任务已受理'),
       });
       const [task] = tasks.list(id);
+      expect(taskList.overview()).toMatchObject({ running: [], completed: [{ id: task.id, status: 'completed' }] });
       expect(await readFile(join(task.directory, 'activity.jsonl'), 'utf8')).toContain('fixture report');
       api.send(id, { text: 'Continue' });
       await vi.waitFor(() => expect(api.detail(id).messages.filter((message) => message.kind === 'result')).toHaveLength(2));
@@ -119,5 +124,39 @@ it('dispatches, delegates, answers and continues through the same conversation a
     if (previous === undefined) delete process.env.WORKLITE_AGENTS_DIR;
     else process.env.WORKLITE_AGENTS_DIR = previous;
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('lists tasks across channels with the latest seven terminal results', async () => {
+  const db = createDb(':memory:');
+  try {
+    await initializeDatabase(db);
+    const conversations = new ConversationsService(db);
+    const web = conversations.create('web');
+    const wechat = conversations.create('wechat');
+    const fields = {
+      agent: 'coder' as const, requirement: 'Internal requirement', workingDirectory: '/private', directory: '/private/task',
+    };
+    const recent = Array.from({ length: 8 }, (_, i) => ({
+      ...fields, id: `finished-${i}`, conversationId: web.id, title: `Finished task ${i}`,
+      status: i === 7 ? 'cancelled' as const : i === 6 ? 'failed' as const : 'completed' as const,
+      updatedAt: new Date(1700000000000 + i),
+    }));
+    db.insert(bgTasks).values([
+      ...recent,
+      { ...fields, id: 'web-task', conversationId: web.id, title: 'Web task', status: 'running', progress: 'Reading project', createdAt: new Date(1700000000000) },
+      { ...fields, id: 'wechat-task', conversationId: wechat.id, title: 'WeChat task', status: 'pending', createdAt: new Date(1700000000001) },
+    ]).run();
+
+    const api = new BgTasksController(new BgTasksService(db, {} as CoderService));
+    const overview = api.overview();
+    expect(overview.running).toEqual([
+      { id: 'web-task', title: 'Web task', status: 'running', progress: 'Reading project' },
+      { id: 'wechat-task', title: 'WeChat task', status: 'pending', progress: '' },
+    ]);
+    expect(overview.completed.map(({ id }) => id)).toEqual(recent.slice(1).reverse().map(({ id }) => id));
+    expect(overview.completed.slice(0, 2).map(({ status }) => status)).toEqual(['cancelled', 'failed']);
+  } finally {
+    db.$client.close();
   }
 });

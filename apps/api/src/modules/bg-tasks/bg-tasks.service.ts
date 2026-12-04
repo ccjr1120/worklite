@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import { randomUUID } from 'node:crypto';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import type { BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { agentPackageDirectory } from '../agent-packages/agent-packages';
@@ -37,6 +38,8 @@ export type TaskProgressView = {
 };
 
 const ACTIVE: BgTaskStatus[] = ['pending', 'running'];
+const TERMINAL: BgTaskStatus[] = ['completed', 'failed', 'cancelled'];
+const RECENT_TASK_LIMIT = 7;
 
 export function bgTasksRoot(): string {
   return join(agentPackageDirectory('chat-agent'), 'bg-tasks');
@@ -125,6 +128,16 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
 
   list(conversationId: string): BgTask[] {
     return this.db.select().from(bgTasks).where(eq(bgTasks.conversationId, conversationId)).all();
+  }
+
+  overview(): BgTaskList {
+    const fields = { id: bgTasks.id, title: bgTasks.title, status: bgTasks.status };
+    return this.db.transaction((tx) => ({
+      running: tx.select({ ...fields, progress: bgTasks.progress }).from(bgTasks).where(inArray(bgTasks.status, ACTIVE))
+        .orderBy(asc(bgTasks.createdAt), asc(bgTasks.id)).all(),
+      completed: tx.select(fields).from(bgTasks).where(inArray(bgTasks.status, TERMINAL))
+        .orderBy(desc(bgTasks.updatedAt), desc(bgTasks.id)).limit(RECENT_TASK_LIMIT).all(),
+    }));
   }
 
   hasActive(conversationId: string): boolean {

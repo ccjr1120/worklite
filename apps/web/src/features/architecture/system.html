@@ -60,6 +60,7 @@ const replyFormats = [
   part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
+const cliTaskList = part('CLI 后台任务列表', 'OpenTUI 左侧定时读取任务状态', '显示 Running Tasks 和最近结束的 Completed Tasks。');
 const channels = part('消息渠道', '接收统一消息类型与载荷', '按渠道绑定选择对应适配器。', [
   part('Web', '浏览器对话', '从执行快照和事件读取消息。', [
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
@@ -70,10 +71,11 @@ const channels = part('消息渠道', '接收统一消息类型与载荷', '按�
   ]),
   part('CLI', '交互式终端', '按消息序号接续输出，使用终端 Markdown 渲染。', [
     part('note', '在消息区按终端宽度排版正文和代码。', ''),
-    part('progress', '任务行显示执行状态和最近上报的一步。', ''),
+    part('progress', '窄窗口在当前对话显示任务进展。', ''),
     part('question', '题干写入对话；有选项时显示选择菜单。', ''),
     part('result', '在消息区输出结论与正文，保留附件链接。', ''),
     part('artifact', '把产物引用解析为可打开的预览链接。', ''),
+    cliTaskList,
   ]),
   part('微信', '私聊消息', '发往已绑定的接收方，按分片回执续传。', [
     part('note', '表格转逐行键值，链接显示标签和完整网址。', ''),
@@ -161,7 +163,9 @@ function coderInstance(config) {
   });
 }
 const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
-const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
+const taskListApi = part('任务列表接口', 'GET /api/bg-tasks', '直接返回所有渠道的待执行、执行中和最近结束任务。');
+const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '渠道通过任务列表接口直接读取后台任务。', [
+  taskListApi,
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
     ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '')] : []),
     taskAgent,
@@ -294,6 +298,9 @@ function render(focusNode) {
       });
     }
   }
+  const cliList = positions.find(p => p.node === cliTaskList);
+  const listApi = positions.find(p => p.node === taskListApi);
+  if (cliList && listApi) edges.push([cliList, listApi, '直接读取']);
   paper.replaceChildren();
   extent = {
     w: Math.max(architectureWidth, ...positions.map(p => p.x + width)),

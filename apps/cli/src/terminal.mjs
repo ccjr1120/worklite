@@ -12,6 +12,9 @@ const tokenCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximum
 const graphemes = new Intl.Segmenter();
 const cellWidth = (value) => globalThis.Bun.stringWidth(value);
 const tokens = (value) => tokenCount.format(value).toLowerCase();
+const taskMarkers = { pending: '○', running: '●', completed: '✓', failed: '×', cancelled: '–' };
+const taskLabels = { pending: 'Pending', failed: 'Failed', cancelled: 'Cancelled' };
+const singleLine = (text) => terminalText(text).split('\n').find((line) => line.trim())?.trim() ?? '';
 
 function fit(text, width) {
   if (width <= 0) return '';
@@ -79,7 +82,18 @@ export class OpenTuiTerminal {
       'markup.raw': { fg: RGBA.fromHex(c.code) },
     }, renderer.nativeScene);
 
-    this.layout = new BoxRenderable(renderer, { flexDirection: 'column', width: '100%', height: '100%', paddingX: 1 });
+    this.layout = new BoxRenderable(renderer, { flexDirection: 'row', width: '100%', height: '100%' });
+    this.sidebar = new BoxRenderable(renderer, {
+      height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
+      border: ['right'], borderColor: c.border, overflow: 'hidden',
+    });
+    this.runningTaskList = this.createTaskList('Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
+    this.completedTaskList = this.createTaskList('Completed Tasks', { flexShrink: 0 });
+    this.layout.add(this.sidebar);
+
+    const chat = new BoxRenderable(renderer, {
+      height: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, paddingX: 1,
+    });
     this.scroll = new ScrollBoxRenderable(renderer, {
       flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
@@ -117,19 +131,21 @@ export class OpenTuiTerminal {
     this.info = new TextRenderable(renderer, {
       content: '', fg: c.muted, width: '100%', height: 1, flexShrink: 0, paddingX: 1, wrapMode: 'none', selectable: false,
     });
-    this.layout.add(this.scroll);
-    this.layout.add(this.menu);
-    this.layout.add(composer);
-    this.layout.add(this.info);
+    chat.add(this.scroll);
+    chat.add(this.menu);
+    chat.add(composer);
+    chat.add(this.info);
+    this.layout.add(chat);
     this.scroll.focusable = false;
     this.menu.focusable = false;
     renderer.root.add(this.layout);
     this.keyListener = (key) => this.keypress(key);
     this.resizeListener = () => {
+      this.layoutTaskPanel();
       this.resizeEditor();
       this.updateFooter();
     };
-    this.updateFooter();
+    this.resizeListener();
   }
 
   get whenClosed() { return this.renderer.closed; }
@@ -142,18 +158,71 @@ export class OpenTuiTerminal {
 
   resizeEditor() {
     const maximum = Math.max(1, Math.min(5, Math.floor(this.renderer.height / 3)));
-    const width = Math.max(1, this.renderer.width - 6);
+    const width = Math.max(1, this.chatWidth - 6);
     const lines = this.editor.editorView.measureForDimensions(width, maximum)?.lineCount ?? this.editor.lineCount;
     this.editor.height = Math.max(1, Math.min(maximum, lines));
   }
 
   updateFooter() {
-    this.info.content = usageLabel(this.usage, Math.max(0, this.renderer.width - 4));
+    this.info.content = usageLabel(this.usage, Math.max(0, this.chatWidth - 4));
   }
 
   setChatUsage(stats) {
     this.usage = stats;
     this.updateFooter();
+  }
+
+  createTaskList(title, scrollOptions) {
+    const r = this.renderer;
+    this.sidebar.add(new TextRenderable(r, {
+      content: title, fg: this.colors.accent, height: 1, flexShrink: 0, attributes: TextAttributes.BOLD, selectable: false,
+    }));
+    const scroll = new ScrollBoxRenderable(r, {
+      width: '100%', scrollX: false, scrollbarOptions: { visible: false }, ...scrollOptions,
+    });
+    const text = new TextRenderable(r, { width: '100%', fg: this.colors.text, wrapMode: 'none', flexShrink: 0 });
+    scroll.add(text);
+    scroll.focusable = false;
+    this.sidebar.add(scroll);
+    return { scroll, text };
+  }
+
+  layoutTaskPanel() {
+    const { width, height } = this.renderer;
+    const visible = width >= 72 && height >= 10;
+    const sidebarWidth = visible ? Math.min(32, Math.floor(width * 0.3)) : 0;
+    this.sidebar.width = sidebarWidth;
+    this.sidebar.visible = visible;
+    this.chatWidth = width - sidebarWidth;
+    this.renderTaskLists();
+  }
+
+  setBackgroundTasks(snapshot) {
+    this.backgroundTasks = snapshot;
+    this.renderTaskLists();
+  }
+
+  renderTaskLists() {
+    const view = this.backgroundTasks;
+    this.tasks.visible = this.rows.size > 0 && (!this.sidebar.visible || !view);
+    if (!this.sidebar.visible) return;
+    const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
+    const lines = (tasks, empty) => tasks?.length
+      ? tasks.flatMap((task) => {
+        const label = taskLabels[task.status] ? ` · ${taskLabels[task.status]}` : '';
+        const title = fit(singleLine(task.title), width - 2 - cellWidth(label));
+        const progress = singleLine(task.progress);
+        return [`${taskMarkers[task.status]} ${title}${label}`, ...(progress ? [`  ${fit(progress, width - 2)}`] : [])];
+      })
+      : [fit(empty, width)];
+    const running = lines(view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
+    const completed = lines(view?.completed, view ? 'No completed tasks' : '—');
+    const limit = Math.floor(this.renderer.height / 3);
+    this.completedTaskList.scroll.height = Math.max(1, Math.min(limit, completed.length));
+    const text = running.join('\n');
+    const history = completed.join('\n');
+    if (text !== this.runningTaskList.text.plainText) this.runningTaskList.text.content = text;
+    if (history !== this.completedTaskList.text.plainText) this.completedTaskList.text.content = history;
   }
 
   keypress(key) {
@@ -238,14 +307,14 @@ export class OpenTuiTerminal {
     if (!text) {
       if (row) { this.tasks.remove(row); row.destroyRecursively(); }
       this.rows.delete(id);
-      this.tasks.visible = this.rows.size > 0;
+      this.tasks.visible = this.rows.size > 0 && (!this.sidebar.visible || !this.backgroundTasks);
       return;
     }
     if (!row) {
       row = new TextRenderable(this.renderer, { content: '', fg: this.colors.muted, width: '100%', height: 1, wrapMode: 'none' });
       this.rows.set(id, row);
       this.tasks.add(row);
-      this.tasks.visible = true;
+      this.tasks.visible = !this.sidebar.visible || !this.backgroundTasks;
     }
     row.content = terminalText(text);
   }

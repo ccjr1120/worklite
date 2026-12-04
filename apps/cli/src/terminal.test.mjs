@@ -28,7 +28,7 @@ test('renders typed messages, the latest progress and question choices', async (
 });
 
 test('shows per-conversation usage and keeps token totals visible on a narrow terminal', async () => {
-  const setup = await createTestRenderer({ width: 100, height: 24 });
+  const setup = await createTestRenderer({ width: 124, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
   try {
     terminal.start();
@@ -53,6 +53,42 @@ test('shows per-conversation usage and keeps token totals visible on a narrow te
     await setup.flush();
     expect(setup.captureCharFrame()).toContain('Chat tokens —');
     expect(setup.captureCharFrame()).not.toContain('1.5k');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
+test('shows the global running and completed lists on the left across chat resets', async () => {
+  const setup = await createTestRenderer({ width: 112, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  try {
+    terminal.start();
+    const running = { id: 'web-task', title: 'Web job', status: 'running', progress: 'Checking files' };
+    const done = { id: 'cli-task', title: 'CLI job', status: 'failed' };
+    terminal.setBackgroundTasks({ running: [running], completed: [done] });
+    terminal.progress('web-task', 'Duplicate inline progress');
+    await setup.flush();
+    const frame = setup.captureCharFrame().split('\n');
+    expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
+    expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeLessThan(terminal.chatWidth);
+    expect(frame.join('\n')).toContain('● Web job');
+    expect(frame.join('\n')).toContain('Checking files');
+    expect(frame.join('\n')).toContain('CLI job · Failed');
+    expect(frame.join('\n')).not.toContain('Duplicate inline progress');
+
+    terminal.reset();
+    terminal.setBackgroundTasks({ running: [], completed: [{ ...running, status: 'completed', progress: '' }, done] });
+    await setup.flush();
+    const finished = setup.captureCharFrame().split('\n');
+    const completedStart = finished.findIndex((row) => row.includes('Completed Tasks'));
+    expect(finished.findIndex((row) => row.includes('✓ Web job'))).toBeGreaterThan(completedStart);
+    expect(finished.join('\n')).toContain('No running tasks');
+
+    setup.resize(60, 18);
+    await setup.flush();
+    expect(setup.captureCharFrame()).not.toContain('Running Tasks');
+    expect(setup.captureCharFrame()).toContain('Ask anything');
   } finally {
     terminal.close();
     await terminal.whenClosed;

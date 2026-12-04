@@ -3,6 +3,13 @@ export type ConversationChannel = 'web' | 'cli' | 'wechat';
 
 export type BgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
+export type BgTaskSummary = { id: string; title: string; status: BgTaskStatus; progress?: string };
+
+export type BgTaskList = {
+  running: BgTaskSummary[];
+  completed: BgTaskSummary[];
+};
+
 /** Payload of each unified reply type; every channel adapter renders these and only these. */
 export type ConversationPayloads = {
   /** The user's own input. */
@@ -10,7 +17,7 @@ export type ConversationPayloads = {
   /** 说明正文，可含 Markdown。 */
   note: { text: string };
   /** 任务条目清单，含标识、标题、状态，可附进展。 */
-  progress: { items: Array<{ id: string; title: string; status: BgTaskStatus; progress?: string }> };
+  progress: { items: BgTaskSummary[] };
   /** 问题正文，可附选项和恢复操作信息。 */
   question: { questionId: string; text: string; options?: string[]; taskId?: string };
   /** 结果正文，可附完成情况、结论摘要和附件。 */
