@@ -156,7 +156,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
       terminal.message(messageText(client.baseUrl, message));
     } else {
       if (message.kind === 'question') questions.set(message.payload.questionId, message.payload);
-      terminal.message(messageText(client.baseUrl, message), message.kind);
+      terminal.message(messageText(client.baseUrl, message), message.kind, message.payload.replyDurationMs);
     }
   }
 
@@ -174,6 +174,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     terminal.setBusy(busy);
     setQueue(snapshot ? snapshot.queuedMessages : []);
     for (const message of snapshot?.messages ?? []) add(message);
+    if (!busy) terminal.setBusy(false);
     showQuestion();
     if (!id) return;
     const after = snapshot?.messages.at(-1)?.sequence ?? 0;

@@ -53,7 +53,7 @@ export function bgTasksRoot(): string {
 export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(BgTasksService.name);
   private readonly continuing = new Set<string>();
-  private readonly running = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private readonly running = new Map<string, { controller: AbortController; done: Promise<void>; startedAt: number }>();
   private readonly listeners = new Set<(event: BgTaskEvent) => void>();
   private readonly questions = new Map<string, { conversationId: string; taskId: string; resolve: (answer: string | undefined) => void }>();
 
@@ -132,9 +132,13 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
 
   overview(): BgTaskList {
     const fields = { id: bgTasks.id, title: bgTasks.title, status: bgTasks.status };
+    const now = performance.now();
     return this.db.transaction((tx) => ({
       running: tx.select({ ...fields, progress: bgTasks.progress }).from(bgTasks).where(inArray(bgTasks.status, ACTIVE))
-        .orderBy(asc(bgTasks.createdAt), asc(bgTasks.id)).all(),
+        .orderBy(asc(bgTasks.createdAt), asc(bgTasks.id)).all().map((task) => {
+          const run = task.status === 'running' ? this.running.get(task.id) : undefined;
+          return run ? { ...task, elapsedMs: Math.round(now - run.startedAt) } : task;
+        }),
       completed: tx.select(fields).from(bgTasks).where(inArray(bgTasks.status, TERMINAL))
         .orderBy(desc(bgTasks.updatedAt), desc(bgTasks.id)).limit(RECENT_TASK_LIMIT).all(),
     }));
@@ -161,8 +165,9 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   private start(task: BgTask): void {
     const controller = new AbortController();
     this.emit('status', task);
+    const startedAt = performance.now();
     const done = Promise.resolve().then(() => this.execute(task, controller.signal)).finally(() => this.running.delete(task.id));
-    this.running.set(task.id, { controller, done });
+    this.running.set(task.id, { controller, done, startedAt });
   }
 
   // 待执行 → 执行中 → 已完成 / 失败 / 已取消

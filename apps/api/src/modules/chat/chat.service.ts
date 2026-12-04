@@ -20,7 +20,7 @@ type TurnQueue = {
   finished?: Promise<void>;
 };
 
-type ChatInput = { conversationId: string; text: string };
+type ChatInput = { conversationId: string; text: string; startedAt: number };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
@@ -38,6 +38,13 @@ function dispatchReply(messages: readonly LoopMessage[]): string | undefined {
     return receipt.accepted ? [receipt.taskId] : [];
   });
   return receipts.length ? `后台任务已受理：${receipts.join('、')}。` : undefined;
+}
+
+function toolSummary(name: string, input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return;
+  const values = input as Record<string, unknown>;
+  const value = name === 'bash' ? values.command : ['read', 'edit', 'write'].includes(name) ? values.path : undefined;
+  if (typeof value === 'string') return Array.from(value.trim().replace(/\s+/g, ' ')).slice(0, 200).join('') || undefined;
 }
 
 /** The Chat instance: assembled once by the shared Runtime, one serialized turn queue per conversation. */
@@ -153,21 +160,26 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
 
   private async turn(conversationId: string, text: string, channel: ConversationChannel, queue: TurnQueue): Promise<void> {
     const { signal } = queue.controller;
+    const startedAt = performance.now();
+    let toolStartedAt = startedAt;
     const finishTool = (status: ConversationPayloads['tool']['status']) => {
       const call = queue.activeTool;
       if (!call) return;
       queue.activeTool = undefined;
-      this.conversations.append(conversationId, 'tool', { ...call, status });
+      this.conversations.append(conversationId, 'tool', { ...call, status, durationMs: Math.round(performance.now() - toolStartedAt) });
     };
     try {
       const chat = await (this.instance ??= this.register());
-      await chat.turn({ conversationId, text }, {
+      await chat.turn({ conversationId, text, startedAt }, {
         signal,
         onEvent: (event) => {
           if (event.type === 'text-delta') {
             this.conversations.publish(conversationId, { type: 'delta', text: event.delta });
           } else if (channel === 'cli' && event.type === 'tool-call') {
-            const call = { id: randomUUID(), name: event.call.name };
+            const { name, input } = event.call;
+            const summary = toolSummary(name, input);
+            const call = { id: randomUUID(), name, ...(summary ? { summary } : {}) };
+            toolStartedAt = performance.now();
             queue.activeTool = call;
             this.conversations.publish(conversationId, { type: 'tool', call });
           } else if (event.type === 'tool-result') {
@@ -290,7 +302,9 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
           run: ({ input, outcome }) => {
             this.conversations.appendModelMessages(input.conversationId, [{ role: 'user', content: input.text }, ...outcome.messages]);
             const { summary, artifacts } = parseReport(outcome.reply);
-            if (summary) this.conversations.append(input.conversationId, 'note', { text: summary });
+            if (summary) this.conversations.append(input.conversationId, 'note', {
+              text: summary, replyDurationMs: Math.round(performance.now() - input.startedAt),
+            });
             for (const path of artifacts) this.conversations.append(input.conversationId, 'artifact', { path });
           },
         }],

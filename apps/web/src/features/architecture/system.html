@@ -62,7 +62,7 @@ const replyFormats = [
   part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
-const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '显示 Running Tasks 和最近结束的 Completed Tasks。');
+const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
   part('Web', '浏览器对话', '从会话详情和事件读取消息。', [
     part('远程登录', 'HTTPS 使用 HttpOnly 会话 Cookie。', '服务端持久化会话令牌摘要与到期时间，部署重启后继续验证同一会话。'),
@@ -74,10 +74,10 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
     part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
   ]),
   part('CLI', '交互式终端', '连接会话 API，按消息序号接续输出，并订阅队列与工具状态。', [
-    part('工具调用', 'Runtime 的 tool-call 事件经消息渠道和会话 SSE 发送。', 'CLI 就地更新工具名称和状态。结束状态写入对话记录供恢复会话时重放。'),
+    part('工具调用', 'Runtime 的调用与结果事件由 Chat 记录状态、摘要和耗时，经消息渠道和会话 SSE 发送。', '连续调用合并为最多两行，展示状态、次数、工具耗时和最近摘要。结束记录供恢复会话时重放。'),
     part('消息队列', 'POST /api/conversations/:id/messages 将消息加入服务端会话队列。', '消息渠道封装待执行消息，供会话详情和 SSE 输出。轮到消息时才写入对话记录并启动 Chat 回合。'),
     part('Esc 和命令', '空输入按 Esc 请求 POST /api/conversations/:id/interrupt。', '服务端撤回最后一条排队消息供编辑，队列为空时通过 AbortSignal 停止本轮。斜杠菜单在本地解析命令，/cancel 清空队列并停止本轮。'),
-    part('note', '在消息区按终端宽度排版正文和代码。', ''),
+    part('note', '在消息区按终端宽度排版正文和代码。', 'Chat 的最终回复携带服务端回合耗时，显示在正文下方。'),
     part('progress', '窄窗口在当前对话显示任务进展。', ''),
     part('question', '题干写入对话；有选项时显示选择菜单。', ''),
     part('result', '在消息区输出结论与正文，保留附件链接。', ''),
@@ -171,7 +171,7 @@ function coderInstance(config) {
   });
 }
 const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
-const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '交给消息渠道封装成 bg-task-list 消息。');
+const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '将任务状态提供给消息渠道。', [
   taskSnapshot,
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [

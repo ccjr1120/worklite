@@ -2,7 +2,7 @@ import {
   BoxRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable, SyntaxStyle, TextAttributes,
   TextareaRenderable, TextRenderable, createCliRenderer,
 } from '@opentui/core';
-import { commandOptions, terminalText, toolLabel } from '../../../scripts/cli/terminal.mjs';
+import { commandOptions, durationText, terminalText, toolGroupText } from '../../../scripts/cli/terminal.mjs';
 
 const palette = {
   text: '#dce3ed', muted: '#8996a8', accent: '#82c8bb', border: '#4c817b',
@@ -69,7 +69,7 @@ export class OpenTuiTerminal {
     this.history = inputHistory;
     this.historyIndex = -1;
     this.rows = new Map();
-    this.toolRows = new Map();
+    this.toolGroups = new Set();
     this.colors = noColor || 'NO_COLOR' in process.env
       ? { ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text }
       : palette;
@@ -160,6 +160,7 @@ export class OpenTuiTerminal {
     this.keyListener = (key) => this.keypress(key);
     this.resizeListener = () => {
       this.layoutTaskPanel();
+      for (const group of this.toolGroups) this.renderToolGroup(group);
       this.resizeEditor();
       this.renderQueue();
       this.renderMenu();
@@ -229,7 +230,8 @@ export class OpenTuiTerminal {
     const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
     const lines = (tasks, empty) => tasks?.length
       ? tasks.flatMap((task) => {
-        const label = taskLabels[task.status] ? ` · ${taskLabels[task.status]}` : '';
+        const detail = taskLabels[task.status] || (Number.isFinite(task.elapsedMs) ? durationText(task.elapsedMs) : '');
+        const label = detail ? ` · ${detail}` : '';
         const title = fit(singleLine(task.title), width - 2 - cellWidth(label));
         const progress = singleLine(task.progress);
         return [`${taskMarkers[task.status]} ${title}${label}`, ...(progress ? [`  ${fit(progress, width - 2)}`] : [])];
@@ -237,8 +239,9 @@ export class OpenTuiTerminal {
       : [fit(empty, width)];
     const running = lines(view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
     const completed = lines(view?.completed, view ? 'No completed tasks' : '—');
-    const limit = Math.floor(this.renderer.height / 3);
-    this.completedTaskList.scroll.height = Math.max(1, Math.min(limit, completed.length));
+    // Keep room for the first active task and its progress on short terminals.
+    const available = this.renderer.height - 7 - Math.min(2, running.length);
+    this.completedTaskList.scroll.height = Math.max(1, Math.min(3, available, completed.length));
     const text = running.join('\n');
     const history = completed.join('\n');
     if (text !== this.runningTaskList.text.plainText) this.runningTaskList.text.content = text;
@@ -328,21 +331,34 @@ export class OpenTuiTerminal {
     column.add(body);
     box.add(marker);
     box.add(column);
-    return { box, body };
+    return { box, body, column };
+  }
+
+  appendTranscript(row) {
+    // Keep the live tool after any message that arrived before its saved outcome.
+    const active = this.activeTool;
+    this.clearTool();
+    this.toolGroup = undefined;
+    this.transcript.add(row);
+    if (active) this.tool(active);
   }
 
   print(text) {
     const clean = terminalText(text);
-    this.transcript.add(new TextRenderable(this.renderer, {
+    this.appendTranscript(new TextRenderable(this.renderer, {
       content: clean, fg: clean.startsWith('Error:') ? this.colors.error : this.colors.muted,
       width: '100%', wrapMode: 'word', flexShrink: 0,
     }));
   }
 
-  message(text, kind) {
+  message(text, kind, replyDurationMs) {
     if (!text) return;
     const body = kind === 'input' && text.startsWith('> ') ? text.slice(2) : text;
-    this.transcript.add(this.messageRow(body, kind).box);
+    const row = this.messageRow(body, kind);
+    if (Number.isFinite(replyDurationMs)) row.column.add(new TextRenderable(this.renderer, {
+      content: `Took ${durationText(replyDurationMs)}`, fg: this.colors.muted, height: 1, flexShrink: 0,
+    }));
+    this.appendTranscript(row.box);
   }
 
   progress(id, text) {
@@ -363,25 +379,43 @@ export class OpenTuiTerminal {
   }
 
   tool(call) {
-    let row = this.toolRows.get(call.id);
-    if (!row) {
-      row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', flexShrink: 0, wrapMode: 'word' });
-      this.toolRows.set(call.id, row);
+    if (!this.toolGroup) {
+      const row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', flexShrink: 0, wrapMode: 'none' });
+      this.toolGroup = { row, calls: new Map() };
+      this.toolGroups.add(this.toolGroup);
       this.transcript.add(row);
     }
-    row.content = toolLabel(call);
-    if (call.status === 'running') this.activeTool = call.id;
-    else if (this.activeTool === call.id) this.activeTool = undefined;
+    if (call.status === 'running') this.activeTool = call;
+    else {
+      this.toolGroup.calls.set(call.id, call);
+      if (this.activeTool?.id === call.id) this.activeTool = undefined;
+    }
+    this.renderToolGroup(this.toolGroup);
     this.updateStatus();
   }
 
+  renderToolGroup(group) {
+    const calls = [...group.calls.values()];
+    if (group === this.toolGroup && this.activeTool) calls.push(this.activeTool);
+    const { heading, details, summary } = toolGroupText(calls);
+    const width = this.chatWidth - 2;
+    const reserve = cellWidth(details) + 3;
+    const title = width > reserve + 2 ? `${fit(heading, width - reserve)} · ${details}` : fit(`${heading} · ${details}`, width);
+    group.row.content = summary ? `${title}\n  ${fit(summary, width - 2)}` : title;
+    group.row.height = summary ? 2 : 1;
+  }
+
   clearTool() {
-    const row = this.toolRows.get(this.activeTool);
-    if (!row) return;
-    this.transcript.remove(row);
-    row.destroyRecursively();
-    this.toolRows.delete(this.activeTool);
+    if (!this.activeTool) return;
     this.activeTool = undefined;
+    const group = this.toolGroup;
+    if (group.calls.size) this.renderToolGroup(group);
+    else {
+      this.transcript.remove(group.row);
+      group.row.destroyRecursively();
+      this.toolGroups.delete(group);
+      this.toolGroup = undefined;
+    }
     this.updateStatus();
   }
 
@@ -459,7 +493,8 @@ export class OpenTuiTerminal {
       this.transcript.remove(child);
       child.destroyRecursively();
     }
-    this.toolRows.clear();
+    this.toolGroups.clear();
+    this.toolGroup = undefined;
     this.activeTool = undefined;
     for (const id of this.rows.keys()) this.progress(id, '');
     this.setDelta('');

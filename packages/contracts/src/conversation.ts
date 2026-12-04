@@ -5,7 +5,7 @@ export type ConversationChannel = 'web' | 'cli' | 'wechat';
 
 export type BgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
-export type BgTaskSummary = { id: string; title: string; status: BgTaskStatus; progress?: string };
+export type BgTaskSummary = { id: string; title: string; status: BgTaskStatus; progress?: string; elapsedMs?: number };
 
 export type BgTaskList = {
   running: BgTaskSummary[];
@@ -23,16 +23,16 @@ export type ChatUsageMessage = {
 };
 
 export type QueuedConversationMessage = { id: string; text: string };
-export type ConversationToolCall = { id: string; name: string };
+export type ConversationToolCall = { id: string; name: string; summary?: string };
 
 /** Ordered conversation records and their channel-specific payloads. */
 export type ConversationPayloads = {
   /** The user's own input. */
   input: { text: string };
   /** Terminal status of a Chat tool invocation in a CLI conversation. */
-  tool: ConversationToolCall & { status: 'completed' | 'failed' | 'cancelled' };
+  tool: ConversationToolCall & { status: 'completed' | 'failed' | 'cancelled'; durationMs: number };
   /** 说明正文，可含 Markdown。 */
-  note: { text: string };
+  note: { text: string; replyDurationMs?: number };
   /** 任务条目清单，含标识、标题、状态，可附进展。 */
   progress: { items: BgTaskSummary[] };
   /** 问题正文，可附选项和恢复操作信息。 */

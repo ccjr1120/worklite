@@ -97,7 +97,7 @@ it('dispatches, delegates, answers and continues through the same conversation a
       await vi.waitFor(() => expect(api.detail(id).openQuestions).toHaveLength(1));
       const [running] = tasks.list(id);
       expect(taskList.backgroundTasks()).toMatchObject({
-        type: 'bg-task-list', payload: { running: [{ id: running.id, status: 'running' }], completed: [] },
+        type: 'bg-task-list', payload: { running: [{ id: running.id, status: 'running', elapsedMs: expect.any(Number) }], completed: [] },
       });
       const [questionId] = api.detail(id).openQuestions;
       api.answer(id, { questionId, text: 'Yes' });
@@ -109,7 +109,7 @@ it('dispatches, delegates, answers and continues through the same conversation a
       });
       expect(api.detail(id).openQuestions).toEqual([]);
       expect(api.detail(id).messages.find((message) => message.kind === 'note')?.payload).toMatchObject({
-        text: expect.stringContaining('后台任务已受理'),
+        text: expect.stringContaining('后台任务已受理'), replyDurationMs: expect.any(Number),
       });
       expect(api.detail(id).messages.find((message) => message.kind === 'tool')?.payload).toMatchObject({
         name: 'run_bg_task', status: 'completed',
@@ -224,9 +224,11 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
     expect(() => api.interrupt(id, { queuedMessageId: queue[2].id })).toThrow('队列已更新');
     await vi.waitFor(() => expect(running).toEqual(['first']));
     const start = events.find((event) => event.type === 'tool');
-    expect(start?.call.name).toBe('read');
+    expect(start?.call).toMatchObject({ name: 'read', summary: 'relative' });
     expect(activeCalls).toEqual([start?.call]);
-    expect(api.detail(id).messages.find((message) => message.kind === 'tool')?.payload).toEqual({ ...start?.call, status: 'failed' });
+    expect(api.detail(id).messages.find((message) => message.kind === 'tool')?.payload).toEqual({
+      ...start?.call, status: 'failed', durationMs: expect.any(Number),
+    });
     expect(chat.activeTool(id)).toBeUndefined();
 
     api.cancel(id);

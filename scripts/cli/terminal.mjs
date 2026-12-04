@@ -20,8 +20,25 @@ export function commandOptions(input) {
 
 const toolMarkers = { running: '●', completed: '✓', failed: '×', cancelled: '–' };
 
-export function toolLabel({ name, status }) {
-  return `${toolMarkers[status]} ${terminalText(name).replace(/\s+/g, ' ')} · ${status}`;
+export function durationText(ms) {
+  if (ms < 1_000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`;
+  const seconds = Math.floor(ms / 1_000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export function toolGroupText(calls) {
+  const last = calls.at(-1);
+  const name = terminalText(last.name).replace(/\s+/g, ' ');
+  const failed = calls.filter((call) => call.status === 'failed').length;
+  const timings = calls.flatMap((call) => Number.isFinite(call.durationMs) ? [call.durationMs] : []);
+  const details = [
+    last.status, `${calls.length} ${calls.length === 1 ? 'call' : 'calls'}`,
+    failed && (last.status !== 'failed' || failed > 1) ? `${failed} failed` : '',
+    timings.length ? durationText(timings.reduce((sum, ms) => sum + ms, 0)) : '',
+  ].filter(Boolean).join(' · ');
+  const summary = terminalText(last.summary).replace(/\s+/g, ' ').trim();
+  return { heading: `${toolMarkers[last.status]} ${name}`, details, summary };
 }
 
 export function terminalText(value) {
@@ -35,6 +52,7 @@ export class ChatTerminal {
     this.input = input;
     this.output = output;
     this.continuation = '';
+    this.pendingTools = new Map();
     this.rl = createInterface({
       input, output, terminal: Boolean(input.isTTY && output.isTTY), prompt: '> ', history: inputHistory,
       completer: (line) => [line.startsWith('/') ? commandOptions(line).map(([name]) => `${name} `) : [], line],
@@ -63,12 +81,22 @@ export class ChatTerminal {
     this.rl.prompt();
   }
 
-  print(text) { this.output.write(terminalText(text) + '\n'); }
-  message(text) { this.print(text); }
-  progress(_id, text) { this.print(text); }
-  tool(call) { this.print(toolLabel(call)); }
+  flushTools() {
+    if (!this.pendingTools.size) return;
+    const { heading, details, summary } = toolGroupText([...this.pendingTools.values()]);
+    this.output.write(`${heading} · ${details}${summary ? `\n  ${summary}` : ''}\n`);
+    this.pendingTools.clear();
+  }
+  print(text) { this.flushTools(); this.output.write(terminalText(text) + '\n'); }
+  message(text, _kind, replyDurationMs) {
+    this.print(Number.isFinite(replyDurationMs) ? `${text}\nTook ${durationText(replyDurationMs)}` : text);
+  }
+  progress(_id, text) { if (text) this.output.write(terminalText(text) + '\n'); }
+  tool(call) { if (call.status !== 'running') this.pendingTools.set(call.id, call); }
   setQueue(entries) {
-    if (entries.length) this.print(`Queue (${entries.length})\n${entries.map(({ text }) => `  ${text.split('\n')[0]}`).join('\n')}`);
+    if (!entries.length) return;
+    const lines = entries.map(({ text }) => `  ${text.split('\n')[0]}`);
+    this.output.write(terminalText([`Queue (${entries.length})`, ...lines].join('\n')) + '\n');
   }
   restoreDraft(text) {
     const existing = this.continuation + (this.rl.line ?? '');
@@ -79,11 +107,11 @@ export class ChatTerminal {
     this.rl.write(null, { ctrl: true, name: 'u' });
     this.rl.write(last);
   }
-  setBusy() {}
+  setBusy(busy) { if (!busy) this.flushTools(); }
   setDelta() {}
   setQuestion(question) {
     if (question?.options?.length) this.print(question.options.map((option, index) => `  ${index + 1}. ${option}`).join('\n'));
   }
-  reset() {}
+  reset() { this.flushTools(); }
   close() { this.closed = true; this.rl.close(); }
 }

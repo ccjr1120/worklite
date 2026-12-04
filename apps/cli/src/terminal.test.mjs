@@ -64,7 +64,7 @@ test('shows the global running and completed lists on the left across chat reset
   const terminal = new OpenTuiTerminal(setup.renderer);
   try {
     terminal.start();
-    const running = { id: 'web-task', title: 'Web job', status: 'running', progress: 'Checking files' };
+    const running = { id: 'web-task', title: 'Web job', status: 'running', progress: 'Checking files', elapsedMs: 12_500 };
     const done = { id: 'cli-task', title: 'CLI job', status: 'failed' };
     terminal.setBackgroundTasks({ running: [running], completed: [done] });
     terminal.progress('web-task', 'Duplicate inline progress');
@@ -72,18 +72,32 @@ test('shows the global running and completed lists on the left across chat reset
     const frame = setup.captureCharFrame().split('\n');
     expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
     expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeLessThan(terminal.chatWidth);
-    expect(frame.join('\n')).toContain('● Web job');
+    expect(frame.join('\n')).toContain('● Web job · 12.5 s');
     expect(frame.join('\n')).toContain('Checking files');
     expect(frame.join('\n')).toContain('CLI job · Failed');
     expect(frame.join('\n')).not.toContain('Duplicate inline progress');
 
     terminal.reset();
-    terminal.setBackgroundTasks({ running: [], completed: [{ ...running, status: 'completed', progress: '' }, done] });
+    const completed = [{ id: running.id, title: running.title, status: 'completed' }, done, ...Array.from({ length: 5 }, (_, index) => ({
+      id: `older-${index}`, title: `Older job ${index}`, status: 'completed',
+    }))];
+    terminal.setBackgroundTasks({ running: [], completed });
     await setup.flush();
     const finished = setup.captureCharFrame().split('\n');
     const completedStart = finished.findIndex((row) => row.includes('Completed Tasks'));
     expect(finished.findIndex((row) => row.includes('✓ Web job'))).toBeGreaterThan(completedStart);
     expect(finished.join('\n')).toContain('No running tasks');
+    expect(finished.join('\n')).toContain('Older job 0');
+    expect(finished.join('\n')).not.toContain('Older job 1');
+    terminal.completedTaskList.scroll.scrollTo(4);
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain('Older job 4');
+
+    setup.resize(80, 10);
+    terminal.setBackgroundTasks({ running: [running], completed });
+    await setup.flush();
+    expect(terminal.completedTaskList.scroll.height).toBe(1);
+    expect(setup.captureCharFrame()).toContain('Checking files');
 
     setup.resize(60, 18);
     await setup.flush();
@@ -116,6 +130,51 @@ test('renders the input queue and updates a tool in place', async () => {
     expect(finished).toContain('✓ read · completed');
     expect(finished).not.toContain('read · running');
     expect(finished).not.toContain('Next message');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
+test('groups consecutive tools in two rows during execution and replay', async () => {
+  const setup = await createTestRenderer({ width: 90, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  const calls = Array.from({ length: 18 }, (_, index) => ({
+    id: String(index), name: 'bash', status: index === 2 ? 'failed' : 'completed',
+    durationMs: 100, summary: `command ${index} ${'argument '.repeat(20)}`,
+  }));
+  try {
+    terminal.start();
+    const render = async () => {
+      await setup.flush();
+      return setup.captureCharFrame();
+    };
+    const assertGroup = async () => {
+      const frame = await render();
+      expect(frame).toContain('✓ bash · completed · 18 calls · 1 failed · 1.8 s');
+      expect(frame).toContain('command 17');
+      expect(frame).not.toContain('command 16');
+      expect(frame).toContain('Took 2.5 s');
+      expect([...terminal.toolGroups].map(({ row }) => row.height)).toEqual([2, 1]);
+    };
+    const finishReply = () => {
+      terminal.message('Checks finished.', 'note', 2_500);
+      terminal.tool({ id: 'other', name: 'read', status: 'completed' });
+    };
+    for (const { id, name, summary, ...outcome } of calls) {
+      terminal.tool({ id, name, summary, status: 'running' });
+      terminal.tool({ id, name, summary, ...outcome });
+    }
+    terminal.tool({ id: 'active', name: 'read', status: 'running' });
+    expect(await render()).toContain('19 calls');
+    terminal.clearTool();
+    finishReply();
+    await assertGroup();
+
+    terminal.reset();
+    for (const call of calls) terminal.tool(call);
+    finishReply();
+    await assertGroup();
   } finally {
     terminal.close();
     await terminal.whenClosed;
