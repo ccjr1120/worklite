@@ -1,3 +1,5 @@
+import type { GatewayStats } from './gateway.ts';
+
 /** The channels a conversation can be bound to. */
 export type ConversationChannel = 'web' | 'cli' | 'wechat';
 
@@ -8,6 +10,16 @@ export type BgTaskSummary = { id: string; title: string; status: BgTaskStatus; p
 export type BgTaskList = {
   running: BgTaskSummary[];
   completed: BgTaskSummary[];
+};
+
+export type BgTaskListMessage = {
+  type: 'bg-task-list';
+  payload: BgTaskList;
+};
+
+export type ChatUsageMessage = {
+  type: 'chat-usage';
+  payload: GatewayStats;
 };
 
 /** Payload of each unified reply type; every channel adapter renders these and only these. */

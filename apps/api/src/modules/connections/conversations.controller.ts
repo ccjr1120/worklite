@@ -6,8 +6,9 @@ import type {
   AnswerConversationQuestionRequest, ConversationChannel, ConversationDetail, ConversationStreamEvent, ConversationSummary, SendConversationMessageRequest,
 } from '@worklite/contracts';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
-import { ChatService } from './chat.service';
-import { ConversationsService, type Conversation } from './conversations.service';
+import { ChatService } from '../chat/chat.service';
+import { ConversationsService, type Conversation } from '../chat/conversations.service';
+import { MessageChannelsService } from './message-channels.service';
 
 const CHANNELS: ConversationChannel[] = ['web', 'cli', 'wechat'];
 
@@ -23,6 +24,7 @@ export class ConversationsController implements OnModuleDestroy {
     private readonly conversations: ConversationsService,
     private readonly chat: ChatService,
     private readonly tasks: BgTasksService,
+    private readonly messages: MessageChannelsService,
   ) {}
 
   @Get()
@@ -37,7 +39,7 @@ export class ConversationsController implements OnModuleDestroy {
 
   @Get(':id')
   detail(@Param('id') id: string): ConversationDetail {
-    return { conversation: this.summary(this.conversations.get(id)), messages: this.conversations.messages(id), openQuestions: this.tasks.openQuestions(id) };
+    return { conversation: this.summary(this.conversations.get(id)), messages: this.messages.messages(id), openQuestions: this.messages.questions(id).openQuestions };
   }
 
   @Delete(':id')
@@ -78,7 +80,7 @@ export class ConversationsController implements OnModuleDestroy {
 
   @Get(':id/messages/:messageId/files/:index')
   async file(@Param('id') id: string, @Param('messageId') messageId: string, @Param('index') index: string, @Res() response: Response): Promise<void> {
-    const message = this.conversations.message(id, messageId);
+    const message = this.messages.message(id, messageId);
     const paths = message.kind === 'artifact' ? [message.payload.path] : message.kind === 'result' ? message.payload.attachments : [];
     const path = /^\d+$/.test(index) ? paths[Number(index)] : undefined;
     if (!path || !isAbsolute(path) || !(await stat(path).catch(() => undefined))?.isFile()) {
@@ -115,10 +117,10 @@ export class ConversationsController implements OnModuleDestroy {
         response.write(`data: ${JSON.stringify(event)}\n\n`);
       }
     };
-    const unsubscribe = this.conversations.subscribe((conversationId, event) => { if (conversationId === id) send(event); });
-    for (const message of this.conversations.messages(id, cursor)) send({ type: 'message', message });
+    const unsubscribe = this.messages.subscribe((conversationId, event) => { if (conversationId === id) send(event); });
+    for (const message of this.messages.messages(id, cursor)) send({ type: 'message', message });
     send({ type: 'busy', busy: this.chat.isBusy(id) });
-    send({ type: 'questions', openQuestions: this.tasks.openQuestions(id) });
+    send(this.messages.questions(id));
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
     response.on('close', () => {
       clearInterval(heartbeat);

@@ -4,7 +4,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import type { ConversationMessage, ConversationStreamEvent, WechatLoginView } from '@worklite/contracts';
 import { agentPackageDirectory } from '../../agent-packages/agent-packages';
-import { BgTasksService } from '../../bg-tasks/bg-tasks.service';
+import { MessageChannelsService } from '../message-channels.service';
 import { ChatService } from '../../chat/chat.service';
 import { ConversationsService } from '../../chat/conversations.service';
 import { ChatChannelConfigurationService } from '../chat-channel-configuration.service';
@@ -102,12 +102,12 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     private readonly configuration: ChatChannelConfigurationService,
     private readonly conversations: ConversationsService,
     private readonly chat: ChatService,
-    private readonly tasks: BgTasksService,
+    private readonly messages: MessageChannelsService,
   ) {}
 
   async onModuleInit(): Promise<void> {
     if (process.env.WORKLITE_PREFLIGHT === '1') return;
-    this.unsubscribe = this.conversations.subscribe((conversationId, event) => {
+    this.unsubscribe = this.messages.subscribe((conversationId, event) => {
       if (conversationId === this.conversationId && this.token) this.onEvent(event);
     });
     await this.connect();
@@ -321,9 +321,9 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     if (!text.trim()) return;
     if (!this.conversationId) await this.bind(this.conversations.create('wechat').id);
     // An open question is answered by the next text, oldest question first.
-    const [questionId] = this.tasks.openQuestions(this.conversationId);
+    const [questionId] = this.messages.questions(this.conversationId).openQuestions;
     if (questionId) {
-      const question = this.conversations.messages(this.conversationId).find((item) => item.kind === 'question' && item.payload.questionId === questionId);
+      const question = this.messages.messages(this.conversationId).find((item) => item.kind === 'question' && item.payload.questionId === questionId);
       const number = /^\d+$/.test(text.trim()) ? Number(text.trim()) : 0;
       const option = question?.kind === 'question' && number > 0 ? question.payload.options?.[number - 1] : undefined;
       this.chat.answer(this.conversationId, questionId, option ?? text);
@@ -387,7 +387,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     this.sending = true;
     let delay = 400;
     try {
-      const messages = this.conversations.messages(conversationId, this.deliveredSequence);
+      const messages = this.messages.messages(conversationId, this.deliveredSequence);
       const lastProgress = new Map<string, number>();
       for (const message of messages) {
         if (message.kind === 'progress') for (const item of message.payload.items) lastProgress.set(item.id, message.sequence);
@@ -419,7 +419,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`WeChat delivery paused: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.sending = false;
-      if (!this.stopped && this.conversationId && this.conversations.messages(this.conversationId, this.deliveredSequence).length) this.scheduleDelivery(delay);
+      if (!this.stopped && this.conversationId && this.messages.messages(this.conversationId, this.deliveredSequence).length) this.scheduleDelivery(delay);
     }
   }
 

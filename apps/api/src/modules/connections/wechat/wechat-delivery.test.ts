@@ -3,6 +3,7 @@ import { createDb, initializeDatabase } from '@worklite/db';
 import { expect, it, vi } from 'vitest';
 import { ConversationsService } from '../../chat/conversations.service';
 import { ChatChannelConfigurationService } from '../chat-channel-configuration.service';
+import { MessageChannelsService } from '../message-channels.service';
 import type { FetchLike } from './ilink';
 import { WechatService } from './wechat.service';
 
@@ -30,7 +31,8 @@ it('continues from the last acknowledged text fragment after a reconnect', async
     return new Response(JSON.stringify(sent.length === 2 ? { ret: -1 } : { ret: 0 }));
   };
   function connectService() {
-    const service = new WechatService(configuration, conversations, {} as never, {} as never);
+    const messages = new MessageChannelsService(conversations, {} as never, {} as never);
+    const service = new WechatService(configuration, conversations, {} as never, messages);
     Object.defineProperty(service, 'fetchImpl', { value: fakeFetch });
     return service;
   }

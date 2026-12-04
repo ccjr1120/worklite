@@ -60,8 +60,8 @@ const replyFormats = [
   part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
-const cliTaskList = part('CLI 后台任务列表', 'OpenTUI 左侧定时读取任务状态', '显示 Running Tasks 和最近结束的 Completed Tasks。');
-const channels = part('消息渠道', '接收统一消息类型与载荷', '按渠道绑定选择对应适配器。', [
+const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '显示 Running Tasks 和最近结束的 Completed Tasks。');
+const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
   part('Web', '浏览器对话', '从执行快照和事件读取消息。', [
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
     part('progress', '任务条目显示标题与状态，可展开查看进展。', ''),
@@ -76,6 +76,7 @@ const channels = part('消息渠道', '接收统一消息类型与载荷', '按�
     part('result', '在消息区输出结论与正文，保留附件链接。', ''),
     part('artifact', '把产物引用解析为可打开的预览链接。', ''),
     cliTaskList,
+    part('CLI 会话用量', '消费消息渠道输出的 chat-usage 消息', '在底部显示本会话模型和 token 用量。'),
   ]),
   part('微信', '私聊消息', '发往已绑定的接收方，按分片回执续传。', [
     part('note', '表格转逐行键值，链接显示标签和完整网址。', ''),
@@ -163,9 +164,9 @@ function coderInstance(config) {
   });
 }
 const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
-const taskListApi = part('任务列表接口', 'GET /api/bg-tasks', '直接返回所有渠道的待执行、执行中和最近结束任务。');
-const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '渠道通过任务列表接口直接读取后台任务。', [
-  taskListApi,
+const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '交给消息渠道封装成 bg-task-list 消息。');
+const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '将任务状态提供给消息渠道。', [
+  taskSnapshot,
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
     ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '')] : []),
     taskAgent,
@@ -298,9 +299,9 @@ function render(focusNode) {
       });
     }
   }
-  const cliList = positions.find(p => p.node === cliTaskList);
-  const listApi = positions.find(p => p.node === taskListApi);
-  if (cliList && listApi) edges.push([cliList, listApi, '直接读取']);
+  const snapshot = positions.find(p => p.node === taskSnapshot);
+  const messageChannels = positions.find(p => p.node === channels);
+  if (snapshot && messageChannels) edges.push([snapshot, messageChannels, '封装任务状态']);
   paper.replaceChildren();
   extent = {
     w: Math.max(architectureWidth, ...positions.map(p => p.x + width)),
@@ -345,12 +346,14 @@ function render(focusNode) {
     svg('text', { class: 'relation', x, y: lane + 20 }, paper, '实例化');
   }
   for (const [parent, child, label] of edges) {
-    const x = parent.x + width, y = parent.center;
-    const end = child.center, mid = (x + child.x) / 2;
-    svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end,
+    const reverse = child.x < parent.x;
+    const x = parent.x + (reverse ? 0 : width), y = parent.center;
+    const endX = child.x + (reverse ? width : 0), end = child.center, mid = (x + endX) / 2;
+    svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+endX+' '+end,
       'data-from': parent.node.name, 'data-to': child.node.name }, paper);
     const relation = label ?? child.node.relation;
-    if (relation !== '包含') svg('text', { class: 'relation', x: label ? x + 43 : child.x - 30, y: label ? y - 9 : end - 8 }, paper, relation);
+    const direction = reverse ? -1 : 1;
+    if (relation !== '包含') svg('text', { class: 'relation', x: label ? x + 43 * direction : endX - 30 * direction, y: label ? y - 9 : end - 8 }, paper, relation);
   }
   for (const [parent, child, inlet] of verticalEdges) {
     const x = parent.x + width / 2, y = parent.y + height;
