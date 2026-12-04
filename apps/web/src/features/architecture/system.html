@@ -38,14 +38,14 @@ const mount = (name, summary, contract, entries = []) => ({
 const hook = (name, scope, mounts) =>
   part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '绑定');
 
-const channels = part('消息渠道', 'Agent 统一回复格式', '按消息类型解析载荷，再由渠道决定呈现方式。', [
-  part('Agent 回复格式', '统一消息类型', '每种类型对应一份载荷。', [
-    part('note', '说明正文，可含 Markdown。', ''),
-    part('progress', '任务条目清单，含标识、标题、状态，可附进展。', ''),
-    part('question', '问题正文，可附选项和恢复操作信息。', ''),
-    part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
-    part('artifact', '产物标识或文件路径，可附说明。', ''),
-  ]),
+const replyFormats = [
+  part('note', '说明正文，可含 Markdown。', ''),
+  part('progress', '任务条目清单，含标识、标题、状态，可附进展。', ''),
+  part('question', '问题正文，可附选项和恢复操作信息。', ''),
+  part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
+  part('artifact', '产物标识或文件路径，可附说明。', ''),
+];
+const channels = part('消息渠道', '接收统一消息类型与载荷', '按渠道绑定选择对应适配器。', [
   part('Web', '浏览器对话', '从执行快照和事件读取消息。', [
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
     part('progress', '任务条目显示标题与状态，可展开查看进展。', ''),
@@ -68,7 +68,7 @@ const channels = part('消息渠道', 'Agent 统一回复格式', '按消息类�
     part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
   ]),
 ], '输出至');
-const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', [channels], '挂载');
+const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', replyFormats, '挂载');
 
 const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，执行后记录结果', [
   hook('beforeToolCall', '检查待执行的工具调用', [
@@ -153,7 +153,15 @@ function render(focusNode) {
     return child;
   }
   if (delivery && expanded.has(replyDelivery)) {
-    const hub = placeBelow(delivery, channels, delivery.x);
+    const formats = replyDelivery.children.map((format, i, siblings) =>
+      placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column));
+    const hubY = Math.max(...formats.map(item => item.y + nodeHeight(item.node))) + 90;
+    const hub = { node: channels, x: delivery.x, y: hubY, center: hubY + height / 2 };
+    positions.push(hub);
+    formats.forEach((format, i) => {
+      const inlet = hub.x + width * (i + 1) / (formats.length + 1);
+      verticalEdges.push([format, hub, inlet]);
+    });
     if (expanded.has(channels)) {
       channels.children.forEach((child, i, siblings) => {
         const group = placeBelow(hub, child, hub.x + (i - (siblings.length - 1) / 2) * column);
@@ -207,11 +215,13 @@ function render(focusNode) {
     const relation = child.node.relation;
     if (relation !== '包含') svg('text', { class: 'relation', x: child.x - 30, y: end - 8 }, paper, relation);
   }
-  for (const [parent, child] of verticalEdges) {
+  for (const [parent, child, inlet] of verticalEdges) {
     const x = parent.x + width / 2, y = parent.y + nodeHeight(parent.node);
     const midY = (y + child.y) / 2;
-    svg('path', { class: 'edge', d: 'M '+x+' '+y+' V'+midY+' H'+(child.x + width / 2)+' V'+child.y }, paper);
-    if (child.node === channels) svg('text', { class: 'relation', x, y: midY }, paper, channels.relation);
+    const path = inlet === undefined
+      ? 'M '+x+' '+y+' V'+midY+' H'+(child.x + width / 2)+' V'+child.y
+      : 'M '+x+' '+y+' C '+x+' '+midY+' '+inlet+' '+midY+' '+inlet+' '+child.y;
+    svg('path', { class: 'edge', d: path, 'data-from': parent.node.name, 'data-to': child.node.name }, paper);
   }
   for (const [group, item] of formatEdges) {
     svg('path', { class: 'edge', d: 'M '+(group.x + 8)+' '+(group.y + height)+' V'+item.center+' H'+item.x }, paper);
