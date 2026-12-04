@@ -80,22 +80,32 @@ const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，�
 ], '启动');
 
 const chatDirectory = '~/.worklite/agents/chat-agent/';
+const background = mount('后台任务调度', '将专业任务交给负责的顶层 Agent', '以执行标识关联派发、进展、提问和结果。', [
+  'inspect_agents｜按职责与能力选择执行 Agent。',
+  'run_bg_task｜创建任务，或按原执行标识继续任务。',
+  'read_background_progress｜读取进展、待答问题与结果。',
+  'answer_background_question｜将用户答案交回指定任务。',
+]);
 const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
   hook('onAgentRegister', '实例装配', [
     mount('Chat 系统提示词', chatDirectory + 'prompts/', '注册时读取固定指令，作为回合提示词的基础。', [
       'You are Chat, the WorkLite conversation Agent.',
       '你是 Chat，WorkLite 的对话 Agent。',
+      '委派｜代码工作交给 coder，部署和发布交给对应 Agent。',
+      '派发｜传递用户原话、约束、相关附件和已确认的项目目录。',
+      '续办｜用户修正原任务时，沿用同一执行标识。',
+      '核验｜派发回执表示已受理；核对结果后再报告完成。',
     ]),
     mount('Skills', chatDirectory + 'skills/', '扫描技能子目录，从 SKILL.md 提取名称与用途。', [
       '将名称、用途和说明文件位置登记到技能清单。',
       '选用技能时，按登记的位置读取完整说明。',
     ]),
-    mount('Tools', chatDirectory + 'tools/', '读取工具定义，按名称绑定参数说明与执行器。', [
+    { ...mount('Tools', chatDirectory + 'tools/', '读取工具定义，按名称绑定参数说明与执行器。', [
       'read｜按路径读取文件，了解已有内容。',
       'bash｜运行 shell 命令，取得输出和退出状态。',
       'edit｜匹配原文，对文件做局部替换。',
       'write｜写入完整文件，可新建或覆盖。',
-    ]),
+    ]), children: [background] },
     mount('MCP 服务配置', chatDirectory + 'mcps.json', '读取已配置的服务及其连接参数。', [
       '按配置建立连接，向各服务查询可用工具。',
       '登记工具名、用途和参数，调用时路由到所属服务。',
@@ -111,7 +121,10 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
 
 const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [runtime]);
 const moduleFill = '#225d4e';
-const branches = [chat, runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels, ...channels.children];
+function expandableNodes(node) {
+  return node.children.length ? [node, ...node.children.flatMap(expandableNodes)] : [];
+}
+const branches = [...expandableNodes(chat), ...expandableNodes(channels)];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
