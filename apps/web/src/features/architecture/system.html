@@ -38,42 +38,36 @@ const mount = (name, summary, contract, entries = []) => ({
 const hook = (name, scope, mounts) =>
   part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '绑定');
 
-const channel = (name, summary, contract, entries) => ({
-  ...part(name, summary, contract), entries,
-});
-
-const channels = {
-  ...part('消息渠道', 'Agent 统一回复格式', '按消息类型解析载荷，再由渠道决定呈现方式。', [
-    channel('Web', '浏览器对话', '从执行快照和事件读取消息。', [
-      'note｜把正文渲染为 Markdown，保留列表、链接与代码。',
-      'progress｜任务条目显示标题与状态，可展开查看进展。',
-      'question｜显示问题和可选答案，接受选择或文字回复。',
-      'result｜显示结论与正文，并呈现随结果交付的附件。',
-      'artifact｜图片可预览，文件通过附件引用打开或下载。',
-    ]),
-    channel('CLI', '交互式终端', '按消息序号接续输出，使用终端 Markdown 渲染。', [
-      'note｜在消息区按终端宽度排版正文和代码。',
-      'progress｜任务行显示执行状态和最近上报的一步。',
-      'question｜题干写入对话；有选项时显示选择菜单。',
-      'result｜在消息区输出结论与正文，保留附件链接。',
-      'artifact｜把产物引用解析为可打开的预览链接。',
-    ]),
-    channel('微信', '私聊消息', '发往已绑定的接收方，按分片回执续传。', [
-      'note｜表格转逐行键值，链接显示标签和完整网址。',
-      'progress｜合并任务更新，通知只取最近上报的一步。',
-      'question｜将问题与选项排成文本，由用户文字作答。',
-      'result｜正文按 3500 UTF-8 字节分片，附件单独发送。',
-      'artifact｜已登记图片发原生图片，其他附件发原生文件。',
-    ]),
-  ], '输出至'),
-  entries: [
-    'note｜说明正文，可含 Markdown。',
-    'progress｜任务条目清单，含标识、标题、状态，可附进展。',
-    'question｜问题正文，可附选项和恢复操作信息。',
-    'result｜结果正文，可附完成情况、结论摘要和附件。',
-    'artifact｜产物标识或文件路径，可附说明。',
-  ],
-};
+const channels = part('消息渠道', 'Agent 统一回复格式', '按消息类型解析载荷，再由渠道决定呈现方式。', [
+  part('Agent 回复格式', '统一消息类型', '每种类型对应一份载荷。', [
+    part('note', '说明正文，可含 Markdown。', ''),
+    part('progress', '任务条目清单，含标识、标题、状态，可附进展。', ''),
+    part('question', '问题正文，可附选项和恢复操作信息。', ''),
+    part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
+    part('artifact', '产物标识或文件路径，可附说明。', ''),
+  ]),
+  part('Web', '浏览器对话', '从执行快照和事件读取消息。', [
+    part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
+    part('progress', '任务条目显示标题与状态，可展开查看进展。', ''),
+    part('question', '显示问题和可选答案，接受选择或文字回复。', ''),
+    part('result', '显示结论与正文，并呈现随结果交付的附件。', ''),
+    part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
+  ]),
+  part('CLI', '交互式终端', '按消息序号接续输出，使用终端 Markdown 渲染。', [
+    part('note', '在消息区按终端宽度排版正文和代码。', ''),
+    part('progress', '任务行显示执行状态和最近上报的一步。', ''),
+    part('question', '题干写入对话；有选项时显示选择菜单。', ''),
+    part('result', '在消息区输出结论与正文，保留附件链接。', ''),
+    part('artifact', '把产物引用解析为可打开的预览链接。', ''),
+  ]),
+  part('微信', '私聊消息', '发往已绑定的接收方，按分片回执续传。', [
+    part('note', '表格转逐行键值，链接显示标签和完整网址。', ''),
+    part('progress', '合并任务更新，通知只取最近上报的一步。', ''),
+    part('question', '将问题与选项排成文本，由用户文字作答。', ''),
+    part('result', '正文按 3500 UTF-8 字节分片，附件单独发送。', ''),
+    part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
+  ]),
+], '输出至');
 const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', [channels], '挂载');
 
 const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，执行后记录结果', [
@@ -117,7 +111,7 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
 
 const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [runtime]);
 const moduleFill = '#225d4e';
-const branches = [chat, runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels];
+const branches = [chat, runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels, ...channels.children];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
@@ -150,7 +144,7 @@ function render(focusNode) {
   }
   const root = place(chat, 0);
   const delivery = positions.find(position => position.node === replyDelivery);
-  const verticalEdges = [];
+  const verticalEdges = [], formatEdges = [];
   function placeBelow(parent, node, x) {
     const y = parent.y + nodeHeight(parent.node) + 56;
     const child = { node, x, y, center: y + nodeHeight(node) / 2 };
@@ -162,7 +156,15 @@ function render(focusNode) {
     const hub = placeBelow(delivery, channels, delivery.x);
     if (expanded.has(channels)) {
       channels.children.forEach((child, i, siblings) => {
-        placeBelow(hub, child, hub.x + (i - (siblings.length - 1) / 2) * column);
+        const group = placeBelow(hub, child, hub.x + (i - (siblings.length - 1) / 2) * column);
+        if (!expanded.has(child)) return;
+        let y = group.y + height + 28;
+        for (const format of child.children) {
+          const item = { node: format, x: group.x + 24, y, center: y + nodeHeight(format) / 2 };
+          positions.push(item);
+          formatEdges.push([group, item]);
+          y += nodeHeight(format) + 14;
+        }
       });
     }
   }
@@ -210,6 +212,9 @@ function render(focusNode) {
     const midY = (y + child.y) / 2;
     svg('path', { class: 'edge', d: 'M '+x+' '+y+' V'+midY+' H'+(child.x + width / 2)+' V'+child.y }, paper);
     if (child.node === channels) svg('text', { class: 'relation', x, y: midY }, paper, channels.relation);
+  }
+  for (const [group, item] of formatEdges) {
+    svg('path', { class: 'edge', d: 'M '+(group.x + 8)+' '+(group.y + height)+' V'+item.center+' H'+item.x }, paper);
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
