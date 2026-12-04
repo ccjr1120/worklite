@@ -52,7 +52,7 @@ const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，�
   hook('afterToolCall', '记录工具结果', [
     mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断'),
   ]),
-], '承载');
+], '启动');
 
 const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
   hook('onAgentRegister', '实例装配', [
@@ -66,13 +66,14 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
   ]),
   hook('onTurnStart', '回合开始', [
     mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
+    loop,
   ]),
-  loop,
   hook('onTurnEnd', '回合结束', [replyDelivery]),
 ]);
 
 const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [runtime]);
-const branches = [chat, runtime, ...runtime.children, ...loop.children, replyDelivery, channels];
+const moduleFill = '#225d4e', hookFill = '#ede3fa';
+const branches = [chat, runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
@@ -112,26 +113,26 @@ function render(focusNode) {
   svg('text', { x: 18, y: 26, fill: '#224b40', 'font-weight': 680 }, architecture, '通用架构');
   function component(x, name, hooks) {
     const panel = svg('g', { role: 'group', 'aria-label': name }, architecture);
-    svg('rect', { x, y: 38, width: 380, height: 228, rx: 6, fill: '#fffef9', stroke: '#90aa9d' }, panel);
-    svg('text', { x: x + 14, y: 65, fill: '#224b40', 'font-size': 18, 'font-weight': 680 }, panel, name);
+    svg('rect', { x, y: 38, width: 380, height: 228, rx: 6, fill: moduleFill, stroke: '#90aa9d' }, panel);
+    svg('text', { x: x + 14, y: 65, fill: 'white', 'font-size': 18, 'font-weight': 680 }, panel, name);
     hooks.forEach(([hookName, purpose], index) => {
       const y = 80 + 61 * index;
-      svg('rect', { x: x + 12, y, width: 356, height: 53, rx: 5, fill: '#f3f7f3' }, panel);
+      svg('rect', { x: x + 12, y, width: 356, height: 53, rx: 5, fill: hookFill }, panel);
       svg('text', { x: x + 22, y: y + 21, fill: '#224b40', 'font-weight': 650 }, panel, hookName);
       svg('text', { x: x + 22, y: y + 42, fill: '#50665e', 'font-size': 14 }, panel, purpose);
     });
   }
   component(18, 'Agent Runtime', [
     ['onAgentRegister', '在实例注册时绑定角色指令与可用能力。'],
-    ['onTurnStart', '为新回合建立上下文，载入本轮输入与历史。'],
+    ['onTurnStart', '载入本轮输入与历史，再启动 Agent Loop。'],
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
   ]);
   component(482, 'Agent Loop', [
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);
-  svg('path', { class: 'edge', d: 'M398 56 H482' }, architecture);
-  svg('text', { class: 'relation', x: 440, y: 49 }, architecture, '承载');
+  svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
+  svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
   svg('path', { class: 'edge', d: 'M208 ' + architectureHeight + ' V' + root.y }, paper);
   svg('text', { class: 'relation', x: 208, y: architectureHeight + 27 }, paper, '实例化');
   for (const [parent, child] of edges) {
@@ -143,9 +144,9 @@ function render(focusNode) {
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node === chat || node === channels;
-    const fill = '#225d4e';
-    svg('rect', { width, height: nodeHeight(node), rx: 8, fill: core ? fill : '#fffef9', stroke: core ? fill : '#90aa9d' }, group);
+    const core = node === chat || node === runtime || node === loop || node === channels;
+    const fill = core ? moduleFill : node.relation === '绑定' ? hookFill : '#fffef9';
+    svg('rect', { width, height: nodeHeight(node), rx: 8, fill, stroke: core ? moduleFill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
     line(node.name, 25, 18, 680, core ? 'white' : '#224b40');
     line(node.summary, 49, 14, 480, core ? 'white' : '#294e43');
