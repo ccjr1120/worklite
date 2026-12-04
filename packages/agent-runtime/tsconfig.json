@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": "./src"
+    "allowImportingTsExtensions": true
   },
-  "include": ["src"]
+  "include": ["src", "vitest.config.ts"]
 }

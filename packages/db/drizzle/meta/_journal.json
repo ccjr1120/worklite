@@ -652,6 +652,13 @@
       "when": 1795800000012,
       "tag": "0096_schedule_cron",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1795800000013,
+      "tag": "0097_agent_architecture",
+      "breakpoints": true
     }
   ]
 }

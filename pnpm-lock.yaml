@@ -77,6 +77,9 @@ importers:
       '@nestjs/platform-express':
         specifier: ^11.1.5
         version: 11.1.29(@nestjs/common@11.1.29(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.1.29)
+      '@worklite/agent-runtime':
+        specifier: workspace:*
+        version: link:../../packages/agent-runtime
       '@worklite/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -315,7 +318,7 @@ importers:
         specifier: ^7.1.3
         version: 7.3.6(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(terser@5.50.0)(tsx@4.23.12)(yaml@2.9.0)
 
-  packages/agent-loop:
+  packages/agent-runtime:
     devDependencies:
       '@types/node':
         specifier: ^24.3.0
@@ -326,15 +329,6 @@ importers:
       vitest:
         specifier: ^3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(terser@5.50.0)(tsx@4.23.12)(yaml@2.9.0)
-
-  packages/agent-runtime:
-    devDependencies:
-      '@types/node':
-        specifier: ^24.3.0
-        version: 24.13.3
-      typescript:
-        specifier: ^5.9.2
-        version: 5.9.3
 
   packages/config:
     devDependencies:

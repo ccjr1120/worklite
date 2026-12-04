@@ -1078,3 +1078,53 @@ export const agentDraftRevisions = sqliteTable('agent_draft_revisions', {
   createdAt: timestamp('created_at'),
   updatedAt: timestamp('updated_at'),
 }, (table) => [index('agent_draft_revisions_publication_status_idx').on(table.publicationId, table.status)]);
+
+// ── Agent architecture: Chat conversations, delivered messages and background tasks ──
+
+export type StoredChannel = 'web' | 'cli' | 'wechat';
+export type StoredMessageKind = 'input' | 'note' | 'progress' | 'question' | 'result' | 'artifact';
+export type StoredBgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export const conversations = sqliteTable('conversations', {
+  id: text('id').primaryKey(),
+  channel: text('channel').$type<StoredChannel>().notNull(),
+  title: text('title').notNull().default(''),
+  createdAt: timestamp('created_at'),
+  updatedAt: timestamp('updated_at'),
+}, (table) => [index('conversations_updated_idx').on(table.updatedAt)]);
+
+/** Everything a channel shows: user input and the Agent's typed replies, in one ordered stream. */
+export const conversationMessages = sqliteTable('conversation_messages', {
+  id: text('id').primaryKey(),
+  conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  sequence: integer('sequence').notNull(),
+  kind: text('kind').$type<StoredMessageKind>().notNull(),
+  payload: text('payload', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp('created_at'),
+}, (table) => [uniqueIndex('conversation_messages_sequence_idx').on(table.conversationId, table.sequence)]);
+
+/** The Chat Agent Loop's model context: user input, assistant steps and tool results. */
+export const conversationModelMessages = sqliteTable('conversation_model_messages', {
+  conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  sequence: integer('sequence').notNull(),
+  message: text('message', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+}, (table) => [primaryKey({ columns: [table.conversationId, table.sequence] })]);
+
+export const bgTasks = sqliteTable('bg_tasks', {
+  id: text('id').primaryKey(),
+  conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  agent: text('agent').$type<'coder'>().notNull(),
+  title: text('title').notNull(),
+  requirement: text('requirement').notNull(),
+  constraints: text('constraints').notNull().default(''),
+  workingDirectory: text('working_directory').notNull(),
+  directory: text('directory').notNull(),
+  status: text('status').$type<StoredBgTaskStatus>().notNull().default('pending'),
+  progress: text('progress').notNull().default(''),
+  result: text('result', { mode: 'json' }).$type<{ summary: string; artifacts: string[] }>(),
+  error: text('error'),
+  engine: text('engine').$type<'codex' | 'claude'>(),
+  engineSessionId: text('engine_session_id'),
+  createdAt: timestamp('created_at'),
+  updatedAt: timestamp('updated_at'),
+}, (table) => [index('bg_tasks_conversation_idx').on(table.conversationId)]);
