@@ -103,11 +103,10 @@ function svg(tag, attrs, parent, value) {
 
 function render(focusNode) {
   const architectureWidth = 880, architectureHeight = 282;
-  let bottom = architectureHeight + 56, depthMax = 0;
+  let bottom = architectureHeight + 56;
   const positions = [], edges = [];
   function place(node, depth) {
-    depthMax = Math.max(depthMax, depth);
-    const kids = expanded.has(node) ? node.children.map(child => place(child, depth + 1)) : [];
+    const kids = expanded.has(node) && node !== replyDelivery ? node.children.map(child => place(child, depth + 1)) : [];
     const center = kids.length
       ? (kids[0].center + kids[kids.length - 1].center) / 2
       : bottom + nodeHeight(node) / 2;
@@ -119,8 +118,28 @@ function render(focusNode) {
     return here;
   }
   const root = place(chat, 0);
+  const delivery = positions.find(position => position.node === replyDelivery);
+  const verticalEdges = [];
+  function placeBelow(parent, node, x) {
+    const y = parent.y + nodeHeight(parent.node) + 56;
+    const child = { node, x, y, center: y + nodeHeight(node) / 2 };
+    positions.push(child);
+    verticalEdges.push([parent, child]);
+    return child;
+  }
+  if (delivery && expanded.has(replyDelivery)) {
+    const hub = placeBelow(delivery, channels, delivery.x);
+    if (expanded.has(channels)) {
+      channels.children.forEach((child, i, siblings) => {
+        placeBelow(hub, child, hub.x + (i - (siblings.length - 1) / 2) * column);
+      });
+    }
+  }
   paper.replaceChildren();
-  extent = { w: Math.max(architectureWidth, depthMax * column + width), h: bottom - 18 };
+  extent = {
+    w: Math.max(architectureWidth, ...positions.map(p => p.x + width)),
+    h: Math.max(...positions.map(p => p.y + nodeHeight(p.node))),
+  };
   const architecture = svg('g', { role: 'group', 'aria-label': '通用架构' }, paper);
   svg('rect', { width: architectureWidth, height: architectureHeight, rx: 10, fill: '#edf4ef', stroke: '#90aa9d' }, architecture);
   svg('text', { x: 18, y: 26, fill: '#224b40', 'font-weight': 680 }, architecture, '通用架构');
@@ -154,6 +173,12 @@ function render(focusNode) {
     svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end }, paper);
     const relation = child.node.relation;
     if (relation !== '包含') svg('text', { class: 'relation', x: child.x - 30, y: end - 8 }, paper, relation);
+  }
+  for (const [parent, child] of verticalEdges) {
+    const x = parent.x + width / 2, y = parent.y + nodeHeight(parent.node);
+    const midY = (y + child.y) / 2;
+    svg('path', { class: 'edge', d: 'M '+x+' '+y+' V'+midY+' H'+(child.x + width / 2)+' V'+child.y }, paper);
+    if (child.node === channels) svg('text', { class: 'relation', x, y: midY }, paper, channels.relation);
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
