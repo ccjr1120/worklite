@@ -41,8 +41,10 @@
   <pre id="detail-body"></pre>
 </dialog>
 <script id="architecture-config" type="application/json">null</script>
+<script id="architecture-viewport" type="application/json">null</script>
 <script>
 const configuration = JSON.parse(document.querySelector('#architecture-config').textContent);
+const savedViewport = JSON.parse(document.querySelector('#architecture-viewport').textContent);
 document.querySelector('#config-status').hidden = Boolean(configuration);
 
 const part = (name, summary, contract, children = [], relation = '包含') =>
@@ -62,7 +64,9 @@ const replyFormats = [
 ];
 const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '显示 Running Tasks 和最近结束的 Completed Tasks。');
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
-  part('Web', '浏览器对话', '从执行快照和事件读取消息。', [
+  part('Web', '浏览器对话', '从会话详情和事件读取消息。', [
+    part('远程登录', 'HTTPS 使用 HttpOnly 会话 Cookie。', '服务端持久化会话令牌摘要与到期时间，部署重启后继续验证同一会话。'),
+    part('架构图视图', '沙箱画布通过 postMessage 通知 Web。', 'Web 在 localStorage 保存缩放、位置与展开状态，并在加载时传回画布。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
     part('progress', '任务条目显示标题与状态，可展开查看进展。', ''),
     part('question', '显示问题和可选答案，接受选择或文字回复。', ''),
@@ -212,16 +216,27 @@ const coder = agents.get('coder');
 const roots = [...agents.values()].flatMap(node => node === coder ? [background, node] : [node]);
 if (chatConfig && !coder) roots.push(background);
 const moduleFill = '#225d4e';
-function expandableNodes(node) {
-  return node.children.length ? [node, ...node.children.flatMap(expandableNodes)] : [];
+const branchByPath = new Map();
+function indexBranches(node, parent) {
+  if (!node.children.length) return;
+  const path = [...parent, node.name];
+  branchByPath.set(JSON.stringify(path), node);
+  node.children.forEach(child => indexBranches(child, path));
 }
-const branches = [...roots.flatMap(expandableNodes), ...expandableNodes(channels)];
+[...roots, channels].forEach(node => indexBranches(node, []));
+const branches = [...branchByPath.values()];
 const overview = branches.filter(node => !roots.includes(node) && !node.collapsed);
-const expanded = new Set(overview);
+const expanded = new Set(savedViewport
+  ? savedViewport.expanded.map(path => branchByPath.get(path)).filter(Boolean)
+  : overview);
 const fitButton = document.querySelector('#fit');
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
-let scale = 1, left = 0, topY = 0, extent = { w: 1, h: 1 };
+let scale = savedViewport?.scale ?? 1;
+let left = savedViewport?.left ?? 0;
+let topY = savedViewport?.top ?? 0;
+let hasViewport = Boolean(savedViewport);
+let extent = { w: 1, h: 1 };
 
 function svg(tag, attrs, parent, value) {
   const item = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -406,7 +421,7 @@ function render(focusNode) {
       }
       if (expanded.has(node)) expanded.delete(node); else expanded.add(node);
       render(node);
-      fit();
+      fit(true);
     };
     group.onclick = () => { if (!dragged) activate(); };
     group.onkeydown = event => {
@@ -422,31 +437,42 @@ function draw() {
   paper.setAttribute('viewBox', [left, topY, paper.clientWidth / scale, paper.clientHeight / scale].join(' '));
   document.querySelector('#pct').textContent = Math.round(scale * 100) + '%';
 }
-function fit() {
+function saveViewport() {
+  hasViewport = true;
+  if (!window.parent || window.parent === window) return;
+  const paths = [...branchByPath].filter(([, node]) => expanded.has(node)).map(([path]) => path);
+  window.parent.postMessage({
+    type: 'worklite:architecture-viewport',
+    viewport: { scale, left, top: topY, expanded: paths },
+  }, '*');
+}
+function fit(remember = false) {
   if (!paper.clientWidth || !paper.clientHeight) return;
   scale = Math.min(paper.clientWidth / (extent.w + 48), paper.clientHeight / (extent.h + 48), 1.4);
   left = (extent.w - paper.clientWidth / scale) / 2;
   topY = (extent.h - paper.clientHeight / scale) / 2;
   draw();
+  if (remember) saveViewport();
 }
-function zoom(factor) {
+function zoom(factor, remember = true) {
   const next = Math.max(.03, Math.min(4, scale * factor));
   left += paper.clientWidth * (1 / scale - 1 / next) / 2;
   topY += paper.clientHeight * (1 / scale - 1 / next) / 2;
   scale = next;
   draw();
+  if (remember) saveViewport();
 }
 const pointers = new Map();
 let dragged = false, origin;
-paper.onpointerdown = event => {
+paper.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
   const point = [event.clientX, event.clientY];
   pointers.set(event.pointerId, point);
   dragged = pointers.size > 1;
   origin = point;
   event.target.setPointerCapture(event.pointerId);
-};
-paper.onpointermove = event => {
+});
+paper.addEventListener('pointermove', event => {
   const prev = pointers.get(event.pointerId);
   if (!prev) return;
   const other = [...pointers].find(([id]) => id !== event.pointerId)?.[1];
@@ -454,16 +480,19 @@ paper.onpointermove = event => {
   pointers.set(event.pointerId, next);
   if (other) {
     const distance = p => Math.hypot(p[0] - other[0], p[1] - other[1]);
-    if (distance(prev) && distance(next)) zoom(distance(next) / distance(prev));
+    if (distance(prev) && distance(next)) zoom(distance(next) / distance(prev), false);
   } else {
     dragged ||= Math.hypot(next[0] - origin[0], next[1] - origin[1]) > 4;
     left += (prev[0] - next[0]) / scale;
     topY += (prev[1] - next[1]) / scale;
     draw();
   }
-};
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
-  paper.addEventListener(type, event => pointers.delete(event.pointerId));
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  paper.addEventListener(type, event => {
+    if (pointers.delete(event.pointerId) && pointers.size === 0 && dragged) saveViewport();
+  });
+}
 paper.addEventListener('wheel', event => {
   event.preventDefault();
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? paper.clientHeight : 1);
@@ -474,13 +503,17 @@ fitButton.onclick = () => {
   expanded.clear();
   nodes.forEach(node => expanded.add(node));
   render();
-  fit();
+  fit(true);
 };
 document.querySelector('#plus').onclick = () => zoom(1.25);
 document.querySelector('#minus').onclick = () => zoom(.8);
-window.addEventListener('resize', fit);
+function resize() {
+  if (hasViewport) draw();
+  else fit();
+}
+window.addEventListener('resize', resize);
 render();
-fit();
+resize();
 </script>
 </body>
 </html>

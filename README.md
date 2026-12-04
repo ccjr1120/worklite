@@ -19,7 +19,7 @@ worklite restart
 
 ## Chat 和 coder
 
-架构图位于 Web 的「Agent 架构图」，对应 `apps/web/src/features/architecture/system.html`。Chat、coder 和 coder 的子 Agent 使用同一个 Agent Runtime。Web、终端和微信各自绑定对话，读取统一的说明、进度、问题、结果和产物消息。
+架构图位于 Web 的「Agent 架构图」，对应 `apps/web/src/features/architecture/system.html`。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、coder 和 coder 的子 Agent 使用同一个 Agent Runtime。Web、终端和微信各自绑定对话，读取统一的说明、进度、问题、结果和产物消息。
 
 先在「模型提供商」配置可用模型，再为 Chat 写入 `~/.worklite/agents/chat-agent/model.json`：
 
@@ -99,7 +99,7 @@ worklite logout
 
 如果默认安装路径已有一个 WorkLite 启动脚本，可以用 `WORKLITE_CLI_BIN_DIR="$HOME/.local/worklite-client/bin" pnpm cli:install` 把客户端装到独立目录。把该目录放到当前 shell 的 `PATH` 最前面即可使用客户端。
 
-CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。会话有效期为 12 小时，服务器重启后需要重新登录。
+CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。Web 和 CLI 登录会话有效期为 12 小时，重新部署或重启后仍可使用未到期的会话。会话摘要和到期时间保存在服务端 `~/.worklite/remote-web-sessions.json`，登出或修改管理员密码会让相应会话失效。
 
 在客户端运行 `pnpm cli:install-wlc` 安装 `wlc`。用 `wlc login https://10.100.10.107:23443` 登录一次，之后直接运行 `wlc`。每次进入 Chat 前，`wlc` 都会通过 HTTPS 检查服务端已发布的客户端。版本变化时，它会先验证并安装到 `~/.worklite/cli/client-releases/`，再进入 Chat。服务端运行 `pnpm --filter @worklite/cli build` 即可发布客户端更新。
 

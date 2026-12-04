@@ -91,15 +91,26 @@ basicConstraints=critical,CA:TRUE
     upstream.closeAllConnections();
     return new Promise((resolve) => upstream.close(resolve));
   });
-  const remote = createRemoteWeb(config, upstream.address().port, releasePath);
-  remote.listen(0, '127.0.0.1');
-  await once(remote, 'listening');
-  t.after(() => {
-    remote.closeAllConnections();
-    return new Promise((resolve) => remote.close(resolve));
-  });
-  const origin = `https://127.0.0.1:${remote.address().port}`;
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  const origin = `https://127.0.0.1:${port}`;
   Object.assign(config, { origin, host: new URL(origin).host });
+  let remote;
+  async function startRemote() {
+    remote = createRemoteWeb(config, upstream.address().port, releasePath);
+    remote.listen(port, '127.0.0.1');
+    await once(remote, 'listening');
+  }
+  async function stopRemote() {
+    if (!remote?.listening) return;
+    remote.closeAllConnections();
+    await new Promise((resolve) => remote.close(resolve));
+  }
+  t.after(stopRemote);
+  await startRemote();
   const web = (path, options) => browser(origin, config.certificate, path, options);
   const form = (fields, sender = origin) => ({
     method: 'POST', body: new URLSearchParams({ username: 'operator', ...fields }).toString(),
@@ -121,6 +132,11 @@ basicConstraints=critical,CA:TRUE
   const [cookie] = loggedIn.headers['set-cookie'];
   assert.match(cookie, /^__Host-worklite=[a-f0-9]{64}; Path=\/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict$/);
   const headers = { Cookie: cookie.split(';')[0] };
+  const saved = await readFile(config.sessionFile, 'utf8');
+  assert.equal((await stat(config.sessionFile)).mode & 0o777, 0o600);
+  assert.ok(!saved.includes(headers.Cookie.split('=')[1]));
+  await stopRemote();
+  await startRemote();
   assert.equal((await web('/architecture', { headers })).body, 'WorkLite preview');
   assert.equal((await web('/worklite/session', { headers })).status, 204);
   assert.equal((await web('/api/settings', { headers, method: 'PATCH' })).status, 403);
@@ -183,7 +199,20 @@ printf 'installed\\n' >> "$WORKLITE_INSTALL_LOG"
     assert.equal(await readFile(installLog, 'utf8'), 'installed\ninstalled\n');
   });
   assert.ok(calls.every((call) => call.authorization === undefined && call.cookie === undefined));
+  await stopRemote();
+  await startRemote();
+  assert.equal((await cli(env, ['status'])).code, 0);
   assert.equal((await cli(env, ['logout'])).code, 0);
+  await stopRemote();
+  await startRemote();
   assert.equal((await web('/api/health', { headers: { Authorization: `Bearer ${token}` } })).status, 401);
   await assert.rejects(stat(sessionPath), { code: 'ENOENT' });
+
+  const secondLogin = await web('/worklite/login', form({ password }));
+  const [secondCookie] = secondLogin.headers['set-cookie'];
+  await stopRemote();
+  await writeFile(join(directory, 'password'), 'rotated password');
+  Object.assign(config, { passwordHash: loadRemoteWebConfig(configPath).passwordHash });
+  await startRemote();
+  assert.equal((await web('/worklite/session', { headers: { Cookie: secondCookie.split(';')[0] } })).status, 401);
 });

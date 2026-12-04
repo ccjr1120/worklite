@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArchitectureConfiguration } from '@worklite/contracts';
 import { expect, it, vi } from 'vitest';
 import { ArchitectureCanvas } from './architecture-canvas';
-import { architectureDocument } from './diagram';
+import { architectureDocument, viewportKey, viewportMessage } from './diagram';
 
 it('renders configured tools and child Agents and treats config text as data', () => {
   const prompt = '</script><div id="injected">示例标记</div>';
@@ -31,7 +31,7 @@ it('renders configured tools and child Agents and treats config text as data', (
   const document = new DOMParser().parseFromString(architectureDocument(configuration), 'text/html');
   expect(document.getElementById('injected')).toBeNull();
   expect(JSON.parse(document.querySelector('#architecture-config')!.textContent!)).toEqual(configuration);
-  expect(document.querySelectorAll('script')).toHaveLength(2);
+  expect(document.querySelectorAll('script')).toHaveLength(3);
 
   const script = document.querySelector('script:not([type])')!.textContent!;
   runInNewContext(script, { document, window: { addEventListener() {} } });
@@ -89,7 +89,7 @@ it('creates instance nodes only for the agents in the server response', () => {
   expect(document.querySelector('[aria-label="coder 实例"]')).toBeNull();
 });
 
-it('refreshes an open architecture page from the target configuration', async () => {
+it('persists the iframe viewport and restores it on configuration refresh and remount', async () => {
   vi.useFakeTimers();
   const initial: ArchitectureConfiguration = {
     agents: [{ id: 'coder', name: 'coder', directory: '/agents/coder', prompts: [], skills: [], engine: 'claude', model: null, subAgents: [] }],
@@ -105,15 +105,68 @@ it('refreshes an open architecture page from the target configuration', async ()
   const queryClient = new QueryClient();
   const page = render(createElement(QueryClientProvider, { client: queryClient }, createElement(ArchitectureCanvas, { initialData: initial })));
   try {
-    const graph = page.getByTitle('Agent 运行架构图');
+    const graph = page.getByTitle('Agent 运行架构图') as HTMLIFrameElement;
     expect(graph.getAttribute('srcdoc')).not.toContain('reviewer');
+    const viewport = { scale: 1.5, left: 240, top: 100, expanded: ['["coder 实例"]'] };
+    window.dispatchEvent(new MessageEvent('message', { origin: 'null', data: { type: viewportMessage, viewport } }));
+    expect(localStorage.getItem(viewportKey)).toBeNull();
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'null', source: graph.contentWindow, data: { type: viewportMessage, viewport },
+    }));
+    expect(JSON.parse(localStorage.getItem(viewportKey)!)).toEqual(viewport);
     await act(async () => { await vi.advanceTimersByTimeAsync(5_010); });
     expect(fetchArchitecture).toHaveBeenCalledWith('/api/architecture', expect.objectContaining({ cache: 'no-store' }));
-    expect(graph.getAttribute('srcdoc')).toContain('reviewer');
+    const refreshed = new DOMParser().parseFromString(graph.srcdoc, 'text/html');
+    expect(graph.srcdoc).toContain('reviewer');
+    expect(JSON.parse(refreshed.querySelector('#architecture-viewport')!.textContent!)).toEqual(viewport);
+    page.unmount();
+    const reopened = render(createElement(QueryClientProvider, { client: queryClient }, createElement(ArchitectureCanvas, { initialData: updated })));
+    const reopenedGraph = reopened.getByTitle('Agent 运行架构图') as HTMLIFrameElement;
+    const reopenedDocument = new DOMParser().parseFromString(reopenedGraph.srcdoc, 'text/html');
+    expect(JSON.parse(reopenedDocument.querySelector('#architecture-viewport')!.textContent!)).toEqual(viewport);
+    reopened.unmount();
   } finally {
+    localStorage.removeItem(viewportKey);
     page.unmount();
     queryClient.clear();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
+});
+
+
+it('restores the zoom, pan and expanded branches and publishes viewport changes', () => {
+  const configuration: ArchitectureConfiguration = {
+    agents: [{ id: 'chat-agent', name: 'Chat', directory: '/chat', prompts: [], skills: [], models: [], tools: [], mcpServers: [] }],
+  };
+  const viewport = { scale: 1.25, left: 200, top: -40, expanded: ['["Chat 实例"]'] };
+  const document = new DOMParser().parseFromString(architectureDocument(configuration, viewport), 'text/html');
+  const canvas = document.querySelector('svg')!;
+  const postMessage = vi.fn();
+  const layout = { width: 800, height: 600 };
+  const listeners = new Map<string, () => void>();
+  Object.defineProperties(canvas, {
+    clientWidth: { get: () => layout.width },
+    clientHeight: { get: () => layout.height },
+    setPointerCapture: { value: vi.fn() },
+  });
+  runInNewContext(document.querySelector('script:not([type])')!.textContent!, {
+    document, window: { parent: { postMessage }, addEventListener: (name: string, listener: () => void) => listeners.set(name, listener) },
+  });
+
+  expect(canvas.getAttribute('viewBox')).toBe('200 -40 640 480');
+  expect(canvas.querySelector('[aria-label="Chat 实例"]')?.getAttribute('aria-expanded')).toBe('true');
+  layout.width = 1_000;
+  listeners.get('resize')?.();
+  expect(canvas.getAttribute('viewBox')).toBe('200 -40 800 480');
+  expect(postMessage).not.toHaveBeenCalled();
+
+  for (const [type, clientX, clientY] of [['pointerdown', 100, 100], ['pointermove', 150, 75], ['pointerup', 150, 75]] as const) {
+    canvas.dispatchEvent(Object.assign(new Event(type), { button: 0, pointerId: 1, clientX, clientY }));
+  }
+  expect(postMessage).toHaveBeenLastCalledWith({
+    type: viewportMessage, viewport: { ...viewport, left: 160, top: -20 },
+  }, '*');
+  document.querySelector('#plus')?.dispatchEvent(new MouseEvent('click'));
+  expect(postMessage.mock.lastCall?.[0].viewport.scale).toBe(1.5625);
 });

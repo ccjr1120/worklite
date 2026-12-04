@@ -1,17 +1,16 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { setMaxListeners } from 'node:events';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { openSync, closeSync, fstatSync, readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:https';
 import { isIP } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { clientReleaseRoute, clientReleaseVersion } from './cli/client-release.mjs';
+import { createRemoteSessions, sessionSeconds } from './remote-web-sessions.mjs';
 
 const loginPath = '/worklite/login';
 const sessionPath = '/worklite/session';
 const logoutPath = '/worklite/logout';
 const cookieName = '__Host-worklite';
-const sessionSeconds = 12 * 60 * 60;
 const loginWindow = 60_000;
 const maxLoginBody = 4096;
 const hash = (value) => createHash('sha256').update(value).digest();
@@ -48,6 +47,7 @@ export function loadRemoteWebConfig(path) {
     key: readFileSync(relativeToConfig(keyFile)),
     username,
     passwordHash: hash(password),
+    sessionFile: relativeToConfig('remote-web-sessions.json'),
   };
 }
 
@@ -158,18 +158,10 @@ function serveClientRelease(request, response, path) {
 }
 
 export function createRemoteWeb(config, webPort, clientReleasePath) {
-  const sessions = new Map();
+  const sessions = createRemoteSessions(config);
   let attempts = new Map();
   let resetAttemptsAt = 0;
   let totalAttempts = 0;
-
-  function revoke(token) {
-    const session = sessions.get(token);
-    if (!session) return;
-    sessions.delete(token);
-    clearTimeout(session.timer);
-    session.controller.abort();
-  }
 
   async function handle(request, response) {
     response.setHeader('Cache-Control', 'private, no-store');
@@ -227,19 +219,24 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
         return cli ? authError(response, 401, 'Incorrect WorkLite username or password.') : loginPage(response, next, 401, '账号或密码错误，请重试。');
       }
       attempts.delete(peer);
-      if (session) revoke(token);
-      if (sessions.size >= 64) revoke(sessions.keys().next().value);
-      const id = randomBytes(32).toString('hex');
-      const controller = new AbortController();
-      setMaxListeners(0, controller.signal);
-      sessions.set(id, { controller, timer: setTimeout(() => revoke(id), sessionSeconds * 1000).unref() });
+      let id;
+      try { id = sessions.issue(token); }
+      catch (error) {
+        console.error(`WorkLite session write failed: ${error.message}`);
+        return cli ? authError(response, 503, 'Could not save the WorkLite session.')
+          : loginPage(response, next, 503, '暂时无法保存登录状态，请重试。');
+      }
       if (cli) return send(response, 200, JSON.stringify({ token: id }), { 'Content-Type': 'application/json; charset=utf-8' });
       return redirect(response, next, { 'Set-Cookie': `${cookieName}=${id}; Path=/; Max-Age=${sessionSeconds}; HttpOnly; Secure; SameSite=Strict` });
     }
 
     if (url.pathname === logoutPath) {
       if (request.method !== 'POST') return authError(response, 405, 'Method not allowed.');
-      revoke(token);
+      try { sessions.revoke(token); }
+      catch (error) {
+        console.error(`WorkLite session revocation failed: ${error.message}`);
+        return authError(response, 503, 'Could not end the WorkLite session.');
+      }
       if (bearer) return send(response, 204);
       return redirect(response, loginPath, { 'Set-Cookie': `${cookieName}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
     }
@@ -265,6 +262,6 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       else authError(response, 400, 'Invalid WorkLite request.');
     });
   });
-  server.on('close', () => { for (const token of sessions.keys()) revoke(token); });
+  server.on('close', sessions.close);
   return server;
 }
