@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -9,12 +9,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRemoteWeb, loadRemoteWebConfig } from '../remote-web.mjs';
+import { clientReleaseRoute } from './client-release.mjs';
 
 const entry = fileURLToPath(new URL('../worklite.mjs', import.meta.url));
+const launcher = fileURLToPath(new URL('../wlc.mjs', import.meta.url));
 const password = 'a-test-only-worklite-password';
 
-async function cli(env, args, input = '') {
-  const child = spawn(process.execPath, [entry, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+async function cli(env, args, input = '', script = entry) {
+  const child = spawn(process.execPath, [script, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.end(input);
   let out = '', err = '';
   child.stdout.on('data', (chunk) => { out += chunk; });
@@ -42,6 +44,7 @@ test('remote Web and the installed CLI authenticate over HTTPS before reaching W
   t.after(() => rm(directory, { recursive: true, force: true }));
   const configPath = join(directory, 'remote-web.json');
   const certificatePath = join(directory, 'cert.pem');
+  const releasePath = join(directory, 'client-release.json');
   await writeFile(join(directory, 'openssl.cnf'), `[req]
 distinguished_name=subject
 x509_extensions=extensions
@@ -88,7 +91,7 @@ basicConstraints=critical,CA:TRUE
     upstream.closeAllConnections();
     return new Promise((resolve) => upstream.close(resolve));
   });
-  const remote = createRemoteWeb(config, upstream.address().port);
+  const remote = createRemoteWeb(config, upstream.address().port, releasePath);
   remote.listen(0, '127.0.0.1');
   await once(remote, 'listening');
   t.after(() => {
@@ -104,6 +107,7 @@ basicConstraints=critical,CA:TRUE
   });
 
   assert.equal((await web('/api/health')).status, 401);
+  assert.equal((await web(clientReleaseRoute, { method: 'HEAD' })).status, 401);
   assert.equal(calls.length, 0);
   const initialPage = await web('/architecture', { headers: { Accept: 'text/html' } });
   assert.equal(initialPage.headers.location, '/worklite/login?next=%2Farchitecture');
@@ -140,6 +144,44 @@ basicConstraints=critical,CA:TRUE
   assert.equal(chat.code, 0, chat.err);
   assert.match(chat.out, /Reply from remote/);
   assert.equal((await cli(env, ['status'])).code, 0);
+  await t.test('wlc installs only a changed client version before running it', async () => {
+    const bin = join(directory, 'bin');
+    await mkdir(bin);
+    await writeFile(join(bin, 'pnpm'), `#!/bin/sh
+set -eu
+mkdir -p apps/cli/node_modules/bun/bin
+touch apps/cli/node_modules/bun/bin/bun.exe
+printf 'installed\\n' >> "$WORKLITE_INSTALL_LOG"
+`, { mode: 0o700 });
+    const installLog = join(directory, 'installed');
+    const wlcEnv = { ...env, PATH: `${bin}:${env.PATH}`, WORKLITE_INSTALL_LOG: installLog, WORKLITE_SERVER: origin };
+    const makeRelease = (text) => JSON.stringify({
+      'package.json': '{}',
+      'pnpm-lock.yaml': '',
+      'pnpm-workspace.yaml': '',
+      'apps/cli/package.json': '{}',
+      'apps/cli/src/main.mjs': '',
+      'scripts/worklite-chat.mjs': '',
+      'scripts/worklite.mjs': `console.log(${JSON.stringify(text)})`,
+    });
+    await writeFile(releasePath, makeRelease('client v1'));
+    for (let i = 0; i < 2; i++) {
+      const reuse = await cli(wlcEnv, [], '', launcher);
+      assert.equal(reuse.code, 0, reuse.err);
+      assert.equal(reuse.out.trim(), 'client v1');
+    }
+    assert.equal(await readFile(installLog, 'utf8'), 'installed\n');
+    await writeFile(releasePath, makeRelease('client v2'));
+    const update = await cli(wlcEnv, [], '', launcher);
+    assert.equal(update.code, 0, update.err);
+    assert.equal(update.out.trim(), 'client v2');
+    assert.equal(await readFile(installLog, 'utf8'), 'installed\ninstalled\n');
+    await writeFile(releasePath, JSON.stringify({ ...JSON.parse(makeRelease('invalid')), '../escape': '' }));
+    const refused = await cli(wlcEnv, [], '', launcher);
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /invalid client release/);
+    assert.equal(await readFile(installLog, 'utf8'), 'installed\ninstalled\n');
+  });
   assert.ok(calls.every((call) => call.authorization === undefined && call.cookie === undefined));
   assert.equal((await cli(env, ['logout'])).code, 0);
   assert.equal((await web('/api/health', { headers: { Authorization: `Bearer ${token}` } })).status, 401);

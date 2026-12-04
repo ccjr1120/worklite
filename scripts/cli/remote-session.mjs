@@ -21,7 +21,7 @@ function sessionFile(env) {
   return join(env.WORKLITE_CLI_HOME || join(homedir(), '.worklite/cli'), 'remote-session.json');
 }
 
-function readSession(env) {
+export function readRemoteSession(env = process.env) {
   let data;
   try { data = JSON.parse(readFileSync(sessionFile(env), 'utf8')); }
   catch (error) {
@@ -34,7 +34,7 @@ function readSession(env) {
 
 export function connectClient({ apiUrl, requestTimeout, env = process.env } = {}) {
   const override = apiUrl || env.WORKLITE_API_URL || undefined;
-  const session = readSession(env);
+  const session = readRemoteSession(env);
   const baseUrl = apiBaseUrl(override ?? (session ? `${session.origin}/api` : undefined), env);
   return new ApiClient(baseUrl, {
     requestTimeout,
@@ -83,10 +83,10 @@ export async function loginRemote(address, { username = 'worklite', input = proc
 }
 
 export async function logoutRemote(env = process.env) {
-  const session = readSession(env);
+  const session = readRemoteSession(env);
   if (!session) return;
   const client = new ApiClient(session.origin, { token: session.token });
   await client.request('/worklite/logout', { method: 'POST' });
-  const current = readSession(env);
+  const current = readRemoteSession(env);
   if (current?.token === session.token) rmSync(sessionFile(env), { force: true });
 }

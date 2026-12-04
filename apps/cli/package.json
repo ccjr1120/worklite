@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "bun test src/*.test.mjs",
-    "build": "bun build --no-bundle --target=bun --outdir=dist --entry-naming=[name].mjs src/main.mjs src/terminal.mjs"
+    "build": "bun build --no-bundle --target=bun --outdir=dist --entry-naming=[name].mjs src/main.mjs src/terminal.mjs && node ../../scripts/cli/client-release.mjs"
   },
   "dependencies": {
     "@opentui/core": "0.9.9",

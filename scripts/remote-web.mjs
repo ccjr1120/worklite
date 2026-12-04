@@ -5,6 +5,7 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:https';
 import { isIP } from 'node:net';
 import { dirname, resolve } from 'node:path';
+import { clientReleaseRoute, clientReleaseVersion } from './cli/client-release.mjs';
 
 const loginPath = '/worklite/login';
 const sessionPath = '/worklite/session';
@@ -143,7 +144,20 @@ function proxy(request, response, webPort, signal) {
   request.pipe(upstream);
 }
 
-export function createRemoteWeb(config, webPort) {
+function serveClientRelease(request, response, path) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return authError(response, 405, 'Method not allowed.');
+  let content;
+  try { if (path) content = readFileSync(path); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!content) return authError(response, 503, 'This WorkLite server has no published client release.');
+  send(response, 200, request.method === 'HEAD' ? '' : content, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': content.length,
+    ETag: `"${clientReleaseVersion(content)}"`,
+  });
+}
+
+export function createRemoteWeb(config, webPort, clientReleasePath) {
   const sessions = new Map();
   let attempts = new Map();
   let resetAttemptsAt = 0;
@@ -239,6 +253,7 @@ export function createRemoteWeb(config, webPort) {
     if (url.pathname === sessionPath) {
       return request.method === 'GET' ? send(response, 204) : authError(response, 405, 'Method not allowed.');
     }
+    if (url.pathname === clientReleaseRoute) return serveClientRelease(request, response, clientReleasePath);
     proxy(request, response, webPort, session.controller.signal);
   }
 

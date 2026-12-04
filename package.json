@@ -15,6 +15,7 @@
     "tauri:build": "tauri build",
     "deploy:local": "node ./scripts/bump-deployment-version.mjs && node ./scripts/upgrade-runner.mjs deploy deployment && node ./scripts/install-command.mjs",
     "cli:install": "node ./scripts/refresh-cli.mjs .",
+    "cli:install-wlc": "node ./scripts/install-command.mjs wlc",
     "diagnose:responses": "node ./scripts/check-responses-stream.mjs",
     "typecheck": "turbo typecheck",
     "lint": "eslint . --max-warnings=0",

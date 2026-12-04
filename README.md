@@ -97,6 +97,8 @@ worklite logout
 
 CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。会话有效期为 12 小时，服务器重启后需要重新登录。
 
+在客户端运行 `pnpm cli:install-wlc` 安装 `wlc`。用 `wlc login https://10.100.10.107:23443` 登录一次，之后直接运行 `wlc`。每次进入 Chat 前，`wlc` 都会通过 HTTPS 检查服务端已发布的客户端。版本变化时，它会先验证并安装到 `~/.worklite/cli/client-releases/`，再进入 Chat。服务端运行 `pnpm --filter @worklite/cli build` 即可发布客户端更新。
+
 ## Gateway 会话回放
 
 Gateway 默认只保存请求元数据和用量。需要回放时，在部署进程的环境中设置以下变量并重启 Gateway。使用托管部署时，在运行部署命令的环境中设置这些变量。
