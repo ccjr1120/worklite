@@ -62,11 +62,12 @@ const replyFormats = [
   part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
+const taskReplyKinds = new Set(['progress', 'question', 'result']);
 const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
-  part('Web', '浏览器对话', '从会话详情和事件读取消息。', [
-    part('远程登录', 'HTTPS 使用 HttpOnly 会话 Cookie。', '服务端持久化会话令牌摘要与到期时间，部署重启后继续验证同一会话。'),
-    part('架构图视图', '沙箱画布通过 postMessage 通知 Web。', 'Web 在 localStorage 保存缩放、位置与展开状态，并在加载时传回画布。'),
+  part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
+    part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
+    part('架构图视图', '读取 GET /api/architecture 重新生成图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
     part('progress', '任务条目显示标题与状态，可展开查看进展。', ''),
     part('question', '显示问题和可选答案，接受选择或文字回复。', ''),
@@ -85,19 +86,20 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
     cliTaskList,
     part('CLI 会话用量', '消费消息渠道输出的 chat-usage 消息', '在底部显示本会话模型和 token 用量。'),
   ]),
-  part('微信', '私聊消息', '发往已绑定的接收方，按分片回执续传。', [
+  part('微信', '绑定一个用户和一个当前会话。', '按消息序号读取会话消息，按已确认的分片续传。', [
     part('note', '表格转逐行键值，链接显示标签和完整网址。', ''),
     part('progress', '合并任务更新，通知只取最近上报的一步。', ''),
-    part('question', '将问题与选项排成文本，由用户文字作答。', ''),
+    part('question', '将问题与选项排成文本，接受编号或文字。', ''),
     part('result', '正文按 3500 UTF-8 字节分片，附件单独发送。', ''),
     part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
   ]),
 ], '输出至');
-const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', replyFormats, '挂载');
+const replyDelivery = part('回复投递', '保存 Chat 的模型历史和本轮回复。', '回合结束后把正文和产物引用写入会话。', replyFormats, '挂载');
 const gatewayLoopDescription = 'agentLoop 经 Gateway 调用模型并回传工具结果。';
 
 function agentInstance(name, role, purpose, mounts) {
   const loop = part('Agent Loop', '执行本轮任务', mounts.loopDescription, [
+    ...mounts.loopMounts,
     hook('beforeToolCall', '检查待执行的工具调用', mounts.beforeTool),
     hook('afterToolCall', '记录工具结果', mounts.afterTool),
   ], '启动');
@@ -136,56 +138,63 @@ const queryTask = chatTools.find(tool => tool.name === 'read_background_progress
 
 function childAgent(agent, coderDirectory) {
   const directory = coderDirectory + '/subagents/' + agent.name;
+  const modelFile = agent.model ? directory + '/AGENT.md'
+    : (chatConfig?.directory ?? 'chat-agent') + '/model.json';
+  const models = agent.model ? [agent.model] : (chatConfig?.models ?? []);
   const instance = agentInstance(agent.name, agent.description || '子 Agent 实例', '由 coder 根据任务目标选择。', {
     loopDescription: gatewayLoopDescription,
+    loopMounts: [textMount('模型绑定', modelFile, models.join('\n'), agent.model ? '使用 AGENT.md 指定的模型。' : '沿用 Chat 的模型顺序。')],
     register: [
       textMount('子 Agent 定义', directory + '/AGENT.md', agent.instructions, '读取角色指令。'),
-      mount('模型绑定', agent.model ?? '使用 Chat 模型配置', ''),
       skillMount('从 coder 包分配的技能', agent.skills),
       part('Tools', '由子 Agent 定义分配', agent.tools.length ? '注册工具并校验调用。' : '未分配工具',
         agent.tools.map(name => part(name, '', '')), '挂载'),
     ],
     start: [mount('子任务上下文', '载入 coder 给出的目标、约束和工作目录。', '将本次调用关联到所属 coder 执行。')],
     beforeTool: [mount('调用校验', '核对工具是否已分配给当前子 Agent。', '按工具契约检查参数。')],
-    afterTool: [mount('工具结果', '保存本次调用的输出或错误。', '写回子任务上下文，供后续判断。')],
-    end: [mount('子任务回报', '把结论、产物引用或失败原因交回 coder。', '由 coder 核验并汇总到后台任务回报。')],
+    afterTool: [mount('工具结果', '把工具结果写入所属后台任务的活动记录。', 'agentLoop 将同一结果交回模型。')],
+    end: [mount('子任务回报', '将最终文本作为 run_sub_agent 的工具结果。', '执行失败时，工具结果携带错误。')],
   });
-  return { ...instance, collapsed: true };
+  return { ...instance, subAgent: true, collapsed: true };
 }
+
+const delegateSubAgent = part('run_sub_agent', '接收子 Agent 名称、目标、约束和工作目录。', '经回合内 MCP 工具服务调用，返回子任务结果。');
 
 function coderInstance(config) {
   const directory = config.directory;
   const subAgents = config.subAgents.map(agent => childAgent(agent, directory));
   return agentInstance(config.name + ' 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
     loopDescription: '通过绑定的执行引擎运行编码任务，处理工具调用。',
+    loopMounts: [],
     register: [
-      textMount('coder 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令。'),
+      textMount('coder 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', '由执行引擎提供本地编码工具', '在 coder 所属的子 Agent 中选择委派目标。', [
-        part('run_sub_agent', '传入子任务目标、约束和工作目录。', '接收子任务回报。'),
-      ], '挂载'),
+      part('Tools', '执行引擎提供原生工具，WorkLite 注册委派工具。', '在当前 coder 注册的子 Agent 中选择执行者。', [delegateSubAgent], '挂载'),
       part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '注册到 coder，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
-      mount('执行引擎绑定', engineNames[config.engine], config.model ?? '使用执行引擎默认模型'),
+      withDetails(mount('执行引擎绑定', engineNames[config.engine], config.model ?? '使用执行引擎默认模型'),
+        directory + '/engine.json\n续办使用任务已保存的引擎与会话标识。'),
     ],
     start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时关联原执行记录与引擎会话。')],
     beforeTool: [mount('调用校验', '按本次任务的工作目录核对文件与命令参数。', '使用当前编码引擎已开放的工具。')],
-    afterTool: [mount('变更与验证', '记录文件修改、命令结果和检查输出。', '将结果与对应的工具调用关联。')],
+    afterTool: [mount('变更与验证', '将工具名称、输入和结果写入任务活动记录。', '按工具调用标识关联。')],
     end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
   });
 }
 const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
 const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
+const taskEvents = part('任务事件', '后台任务发出状态、进度和问题。', 'Chat 将事件转换为进度、问题和结果消息。');
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '将任务状态提供给消息渠道。', [
   taskSnapshot,
+  taskEvents,
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
-    ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '')] : []),
+    ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '保存任务要求、续办要求和工具活动记录。')] : []),
     taskAgent,
   ]),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
     part('待执行', '任务对象已建立，等待开始执行。', '派发回执携带任务标识。'),
     part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消。'),
     part('已完成', '执行结束并产出任务结果。', '保存结论与产物引用。'),
-    part('失败', '执行因错误结束。', '保存错误原因和最后进展。'),
+    part('失败', '执行因错误结束。', '保存错误原因和最后进展，启动时将中断任务记为失败。'),
     part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
   ]),
 ]);
@@ -193,8 +202,9 @@ function chatInstance(config) {
   const directory = config.directory;
   return agentInstance(config.name + ' 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', {
     loopDescription: gatewayLoopDescription,
+    loopMounts: [textMount('模型绑定', directory + '/model.json', config.models.join('\n'), '每轮推理按配置顺序选择模型。')],
     register: [
-      textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入本轮提示词的基础指令。'),
+      textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例首次注册时载入包内指令。'),
       skillMount(directory + '/skills/', config.skills),
       part('Tools', directory + '/tools/', '按名称绑定参数说明与执行器。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
@@ -202,14 +212,13 @@ function chatInstance(config) {
         config.mcpServers.map(({ name, transport }) =>
           part(name, transport === 'http' ? 'HTTP' : 'stdio', '')
         ), '挂载'),
-      textMount('模型绑定', directory + '/model.json', config.models.join('\n'), '按配置顺序选择模型。'),
     ],
     start: [
       mount('动态提示词', '在内存中组装本轮系统提示词。', '固定指令附上当前技能清单、可用工具摘要和工作目录。'),
       mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
     beforeTool: [mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数')],
-    afterTool: [mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断')],
+    afterTool: [mount('工具消息', '截断超长工具输出，再交回模型。', '随本轮模型历史一起保存。')],
     end: [replyDelivery],
   });
 }
@@ -219,12 +228,12 @@ const agents = new Map(configuredAgents.map(config => [config.id,
 const coder = agents.get('coder');
 const roots = [...agents.values()].flatMap(node => node === coder ? [background, node] : [node]);
 if (chatConfig && !coder) roots.push(background);
-const remoteAccess = part('远程 HTTPS 入口', '区分 Gateway 模型 API 与 WorkLite 登录', '按请求路径选择认证方式，转发前移除客户端凭据。', [
+const remoteAccess = part('远程 HTTPS 入口', '由 remote-web.json 启用。', '按请求路径认证，转发前移除客户端凭据。', [
   part('Gateway API Key', '校验第三方客户端的 Bearer 或 x-api-key', '服务端持久化密钥摘要，撤销后拒绝新请求。', [
     part('Gateway 模型 API', '转发 /api/gateway/v1 下的模型列表和推理请求', 'Gateway 按供应商名和模型名选择模型，使用服务端配置的供应商凭据。', [], '授权调用'),
   ], '模型调用'),
   part('WorkLite 登录会话', '校验 Web Cookie 或 CLI Bearer', '会话摘要持久化，无服务端有效期。退出登录后撤销当前会话。', [
-    part('远程 Web / CLI', '访问 WorkLite 应用与 CLI 发布', 'Web Cookie 随请求续期，CLI 保存登录令牌。', [], '授权访问'),
+    part('远程 Web / CLI', '访问 WorkLite 应用与 /worklite/client-release。', 'Web Cookie 随请求续期，wlc 复用已保存的令牌。', [], '授权访问'),
     part('Gateway 密钥管理', '管理员生成、列出和撤销 Gateway API Key', '/api/gateway/api-keys。只有生成时返回完整密钥。', [], '授权管理'),
   ], '应用登录'),
 ]);
@@ -298,18 +307,27 @@ function render(focusNode) {
     const task = positions.find(p => p.node === taskAgent) ?? taskModule;
     edges.push([task, coderRoot, '调度执行']);
   }
+  const delegate = positions.find(position => position.node === delegateSubAgent);
+  if (delegate) {
+    for (const child of positions.filter(position => position.node.subAgent)) edges.push([delegate, child, '按名称委派']);
+  }
   const delivery = positions.find(position => position.node === replyDelivery);
   const verticalEdges = [], formatEdges = [];
-  function placeBelow(parent, node, x) {
+  function placeBelow(parent, node, x, connect = true) {
     const y = parent.y + height + 56;
     const child = { node, x, y, center: y + height / 2 };
     positions.push(child);
-    verticalEdges.push([parent, child]);
+    if (connect) verticalEdges.push([parent, child]);
     return child;
   }
   if (delivery && expanded.has(replyDelivery)) {
-    const formats = replyDelivery.children.map((format, i, siblings) =>
-      placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column));
+    const eventSource = positions.find(position => position.node === taskEvents) ?? taskModule;
+    const formats = replyDelivery.children.map((format, i, siblings) => {
+      const fromTask = taskReplyKinds.has(format.name);
+      const card = placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column, !fromTask);
+      if (fromTask && eventSource) edges.push([eventSource, card, 'Chat 转换']);
+      return card;
+    });
     const hubY = Math.max(...formats.map(item => item.y + height)) + 90;
     const hub = { node: channels, x: delivery.x, y: hubY, center: hubY + height / 2 };
     positions.push(hub);
@@ -355,10 +373,11 @@ function render(focusNode) {
   }
   component(18, 'Agent Runtime（共享）', [
     ['onAgentRegister', '在实例注册时绑定角色指令与可用能力。'],
-    ['onTurnStart', '载入本轮输入与历史，再启动 Agent Loop。'],
+    ['onTurnStart', '按实例装配本轮上下文，再启动 Agent Loop。'],
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
   ]);
   component(482, 'Agent Loop', [
+    ['agentLoop', 'Chat 和子 Agent 通过 Gateway 调用模型。'],
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);
@@ -366,8 +385,8 @@ function render(focusNode) {
     ['Codex App Server', '在项目目录执行编码任务，以 thread 标识续办。'],
     ['Claude CLI', '在项目目录执行编码任务，以 session 标识续办。'],
   ]);
-  svg('path', { class: 'edge', d: 'M398 56 H420 V30 H1136 V38' }, architecture);
-  svg('text', { class: 'relation', x: 862, y: 26 }, architecture, '按实例配置绑定');
+  svg('path', { class: 'edge', d: 'M862 84 H946' }, architecture);
+  svg('text', { class: 'relation', x: 904, y: 75 }, architecture, 'coder 调用');
   svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
   for (const agent of agents.values()) {

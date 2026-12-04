@@ -22,7 +22,7 @@ it('renders configured tools and child Agents and treats config text as data', (
       id: 'coder', name: 'coder',
       directory: '/agents/coder', prompts: ['本地 coder 指令'], skills: [], engine: 'claude', model: 'provider/coder',
       subAgents: [
-        { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', model: null, skills: [], tools: ['read'] },
+        { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', model: 'provider/review', skills: [], tools: ['read'] },
         { name: 'investigator', description: '调查实现', instructions: '本地调查指令', model: null, skills: [], tools: ['read'] },
       ],
     }],
@@ -77,6 +77,23 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.querySelector('[data-from="任务状态快照"][data-to="消息渠道"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="消息渠道"][data-to="CLI"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="任务状态快照"][data-to="CLI"]')).toBeNull();
+  for (const kind of ['progress', 'question', 'result']) {
+    expect(canvas.querySelector(`[data-from="任务事件"][data-to="${kind}"]`)).not.toBeNull();
+    expect(canvas.querySelector(`[data-from="回复投递"][data-to="${kind}"]`)).toBeNull();
+  }
+  for (const kind of ['note', 'artifact']) {
+    expect(canvas.querySelector(`[data-from="回复投递"][data-to="${kind}"]`)).not.toBeNull();
+  }
+  expect(canvas.querySelector('[data-from="run_sub_agent"][data-to="investigator"]')).not.toBeNull();
+  const bindings = Array.from(canvas.querySelectorAll('[aria-label="模型绑定"]'));
+  const explicit = bindings.find((node) => node.textContent?.includes('reviewer/AGENT.md'));
+  const inherited = bindings.find((node) => node.textContent?.includes('沿用 Chat 的模型顺序'));
+  expect(explicit).toBeDefined();
+  expect(inherited?.textContent).toContain('/agents/chat-agent/model.json');
+  explicit?.dispatchEvent(new MouseEvent('click'));
+  expect(document.querySelector('#detail-body')?.textContent).toBe('provider/review');
+  inherited?.dispatchEvent(new MouseEvent('click'));
+  expect(document.querySelector('#detail-body')?.textContent).toBe('provider/chat');
   expect(canvas.textContent).toContain('GET /api/message-channels/messages/bg-tasks');
   expect(canvas.querySelector('[data-from="Gateway API Key"][data-to="Gateway 模型 API"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="WorkLite 登录会话"][data-to="Gateway 密钥管理"]')).not.toBeNull();

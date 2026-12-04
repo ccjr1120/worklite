@@ -4,7 +4,7 @@ import { dirname, isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
-import { agentsRoot, readChatModels, readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
+import { agentsRoot, isChatPackageTool, readChatModels, readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type ChatTaskToolName, type SkillEntry } from '../agent-packages/agent-packages';
 import { BgTasksService, view, type BgTask, type BgTaskEvent, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
 import { GatewayService } from '../model-providers/gateway.service';
@@ -229,14 +229,17 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             name: 'Tools',
             run: async ({ assembly }) => {
               const plain: Record<string, ToolExecutor> = fileTools(chatWorkingDirectory);
-              const bound: Record<string, BoundExecutor> = {
+              const bound: Record<string, BoundExecutor> & Record<ChatTaskToolName, BoundExecutor> = {
                 run_bg_task: (input, _context, turn) => this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput),
                 read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
               };
               for (const definition of await readToolFiles(assembly.state.directory)) {
+                if (!isChatPackageTool(definition.name)) {
+                  this.logger.warn(`Chat tool ${definition.name} has no executor and was not registered.`);
+                  continue;
+                }
                 const execute = plain[definition.name];
                 if (bound[definition.name]) assembly.state.bound.set(definition.name, bound[definition.name]);
-                else if (!execute) { this.logger.warn(`Chat tool ${definition.name} has no executor and was not registered.`); continue; }
                 addTool(assembly, { ...definition, execute: execute ?? (async () => { throw new Error(`${definition.name} 未绑定到会话。`); }) });
               }
             },

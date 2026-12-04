@@ -5,8 +5,17 @@ import { parse as parseYaml } from 'yaml';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS } from './defaults';
+import { FILE_TOOL_NAMES } from './file-tools';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
+
+const chatTaskToolNames = ['run_bg_task', 'read_background_progress'] as const;
+const chatToolNames = new Set<string>([...FILE_TOOL_NAMES, ...chatTaskToolNames]);
+export type ChatTaskToolName = (typeof chatTaskToolNames)[number];
+
+export function isChatPackageTool(name: string): boolean {
+  return chatToolNames.has(name);
+}
 
 export function agentsRoot(): string {
   return process.env.WORKLITE_AGENTS_DIR?.trim() || join(homedir(), '.worklite', 'agents');

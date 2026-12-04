@@ -19,7 +19,7 @@ worklite restart
 
 ## Chat 和 coder
 
-架构图位于 Web 的「Agent 架构图」，对应 `apps/web/src/features/architecture/system.html`。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、coder 和 coder 的子 Agent 使用同一个 Agent Runtime。Web、终端和微信各自绑定对话，读取统一的说明、进度、问题、结果和产物消息。
+架构图位于 Web 的「Agent 架构图」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、coder 和 coder 的子 Agent 共用 Agent Runtime。Chat 和子 Agent 通过 `agentLoop` 调用 Gateway，coder 通过绑定的执行引擎运行。Web、终端和微信消费会话消息，终端另外读取消息渠道封装的后台任务列表。
 
 先在「模型提供商」配置可用模型，再为 Chat 写入 `~/.worklite/agents/chat-agent/model.json`：
 
