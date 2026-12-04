@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { addTool, registerAgent, type AgentDefinition, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues } from '@worklite/model-gateway';
 import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
-import { readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
-import { ENGINE_NAMES, type EngineActivity, type EngineName, type EngineToolUse } from '../engines/engine.types';
+import { readCoderEngineConfig, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
+import type { EngineActivity, EngineName, EngineToolUse } from '../engines/engine.types';
 import { EnginesService, type EngineTurnSettings } from '../engines/engines.service';
 import { SubAgentsService, type RegisteredSubAgent } from '../sub-agents/sub-agents.service';
 import { checkWorkingDirectory } from './tool-checks';
@@ -120,7 +119,7 @@ export class CoderService {
           {
             name: '执行引擎绑定',
             run: async ({ assembly }) => {
-              const config = await readEngineConfig(assembly.state.directory);
+              const config = await readCoderEngineConfig(assembly.state.directory);
               assembly.state.engine = config.engine;
               assembly.state.model = config.model;
             },
@@ -189,17 +188,6 @@ export class CoderService {
         }
       },
     });
-  }
-}
-
-async function readEngineConfig(directory: string): Promise<{ engine: EngineName; model: string | null }> {
-  try {
-    const value = JSON.parse(await readFile(join(directory, 'engine.json'), 'utf8')) as { engine?: unknown; model?: unknown };
-    if (!ENGINE_NAMES.includes(value.engine as EngineName)) throw new Error(`${join(directory, 'engine.json')} 的 engine 须为 ${ENGINE_NAMES.join(' 或 ')}。`);
-    return { engine: value.engine as EngineName, model: typeof value.model === 'string' && value.model.trim() ? value.model.trim() : null };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { engine: 'codex', model: null };
-    throw error;
   }
 }
 

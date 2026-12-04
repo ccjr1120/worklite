@@ -5,6 +5,7 @@ import { SettingsController } from './common/settings.controller';
 import { DatabaseModule } from './infrastructure/database.module';
 import { ModelProvidersModule } from './modules/model-providers/model-providers.module';
 import { CommandsModule } from './modules/commands/commands.module';
+import { ArchitectureModule } from './modules/architecture/architecture.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { ConnectionsModule } from './modules/connections/connections.module';
 import { UpgradesModule } from './modules/upgrades/upgrades.module';
@@ -19,6 +20,7 @@ import { ApiRequestLogsModule } from './modules/api-request-logs/api-request-log
     ApiRequestLogsModule,
     UpgradesModule,
     CommandsModule,
+    ArchitectureModule,
     ChatModule,
     ConnectionsModule,
     ModelProvidersModule,

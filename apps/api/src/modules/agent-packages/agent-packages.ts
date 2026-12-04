@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { normalizePublicModelList } from '@worklite/model-gateway';
+import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS } from './defaults';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
@@ -28,13 +29,16 @@ export async function seedAgentPackage(name: AgentPackageName): Promise<string> 
 }
 
 /** chat-agent/model.json contains a public model id or an ordered list of public model ids. */
-export async function readChatModels(): Promise<string[]> {
+export async function readChatModels({ required = true } = {}): Promise<string[]> {
   const file = join(agentPackageDirectory('chat-agent'), 'model.json');
   let value: { model?: unknown };
   try {
     value = JSON.parse(await readFile(file, 'utf8')) as { model?: unknown };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`尚未配置 Chat 模型：在 ${file} 中写入 {"model": "<provider>/<model>"}。`);
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (!required) return [];
+      throw new Error(`尚未配置 Chat 模型：在 ${file} 中写入 {"model": "<provider>/<model>"}。`);
+    }
     throw error;
   }
   const raw = value?.model;
@@ -46,11 +50,23 @@ export async function readChatModels(): Promise<string[]> {
   return models;
 }
 
+export async function readCoderEngineConfig(directory: string): Promise<{ engine: EngineName; model: string | null }> {
+  try {
+    const value = JSON.parse(await readFile(join(directory, 'engine.json'), 'utf8')) as { engine?: unknown; model?: unknown };
+    if (!ENGINE_NAMES.includes(value.engine as EngineName)) throw new Error(`${join(directory, 'engine.json')} 的 engine 须为 ${ENGINE_NAMES.join(' 或 ')}。`);
+    return { engine: value.engine as EngineName, model: typeof value.model === 'string' && value.model.trim() ? value.model.trim() : null };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { engine: 'codex', model: null };
+    throw error;
+  }
+}
+
 /** prompts/*.md in name order, each trimmed, as fixed instruction sections. */
-export async function readPrompts(directory: string): Promise<string[]> {
-  const files = (await list(join(directory, 'prompts'))).filter((name) => name.endsWith('.md')).sort();
-  const sections = await Promise.all(files.map(async (name) => (await readFile(join(directory, 'prompts', name), 'utf8')).trim()));
-  return sections.filter(Boolean);
+export async function readPrompts(directory: string, defaults?: AgentPackageName): Promise<string[]> {
+  const source = packageSource(directory, defaults);
+  const files = (await source.entries('prompts')).filter((name) => name.endsWith('.md'));
+  const sections = await Promise.all(files.map(async (name) => (await source.read(`prompts/${name}`))?.trim()));
+  return sections.filter((section): section is string => Boolean(section));
 }
 
 export type SkillEntry = { name: string; description: string; directory: string; file: string };
@@ -73,16 +89,19 @@ export async function scanSkills(directory: string): Promise<SkillEntry[]> {
 export type ToolFile = { name: string; description: string; inputSchema: Record<string, unknown> };
 
 /** tools/*.json: the parameter description of each tool, bound to its executor by name. */
-export async function readToolFiles(directory: string): Promise<ToolFile[]> {
-  const root = join(directory, 'tools');
-  const files = (await list(root)).filter((name) => name.endsWith('.json')).sort();
-  return Promise.all(files.map(async (name) => {
-    const value = JSON.parse(await readFile(join(root, name), 'utf8')) as Partial<ToolFile>;
-    if (typeof value.name !== 'string' || !value.name.trim() || typeof value.description !== 'string' || !isRecord(value.inputSchema)) {
-      throw new Error(`Tool definition ${join(root, name)} needs name, description and inputSchema.`);
+export async function readToolFiles(directory: string, defaults?: AgentPackageName): Promise<ToolFile[]> {
+  const source = packageSource(directory, defaults);
+  const files = (await source.entries('tools')).filter((name) => name.endsWith('.json'));
+  const tools = await Promise.all(files.map(async (name) => {
+    const content = await source.read(`tools/${name}`);
+    if (content === undefined) return undefined;
+    const value = JSON.parse(content) as Partial<ToolFile> | null;
+    if (typeof value?.name !== 'string' || !value.name.trim() || typeof value.description !== 'string' || !isRecord(value.inputSchema)) {
+      throw new Error(`Tool definition ${join(directory, 'tools', name)} needs name, description and inputSchema.`);
     }
     return { name: value.name.trim(), description: value.description, inputSchema: value.inputSchema };
   }));
+  return tools.filter((tool): tool is ToolFile => tool !== undefined);
 }
 
 export type McpServerConfig =
@@ -118,13 +137,16 @@ export type SubAgentDefinition = {
 };
 
 /** subagents/<name>/AGENT.md: frontmatter (description, model, skills, tools) and the role instructions. */
-export async function readSubAgents(directory: string): Promise<SubAgentDefinition[]> {
-  const root = join(directory, 'subagents');
+export async function readSubAgents(directory: string, defaults?: AgentPackageName): Promise<SubAgentDefinition[]> {
+  const source = packageSource(directory, defaults);
   const agents: SubAgentDefinition[] = [];
-  for (const name of (await list(root)).sort()) {
-    const file = join(root, name, 'AGENT.md');
-    if (!(await exists(file))) continue;
-    const { data, body } = splitFrontmatter(await readFile(file, 'utf8'));
+  for (const name of await source.entries('subagents')) {
+    const content = await source.read(`subagents/${name}/AGENT.md`).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
+      throw error;
+    });
+    if (content === undefined) continue;
+    const { data, body } = splitFrontmatter(content);
     agents.push({
       name,
       description: typeof data.description === 'string' ? data.description.trim() : '',
@@ -132,10 +154,32 @@ export async function readSubAgents(directory: string): Promise<SubAgentDefiniti
       model: typeof data.model === 'string' && data.model.trim() ? data.model.trim() : null,
       skills: stringList(data.skills),
       tools: stringList(data.tools),
-      directory: join(root, name),
+      directory: join(directory, 'subagents', name),
     });
   }
   return agents;
+}
+
+/** Read the same files a runtime loads, with optional bundled defaults for a read-only view. */
+function packageSource(directory: string, defaults?: AgentPackageName) {
+  const bundled = defaults ? AGENT_PACKAGE_DEFAULTS[defaults] : {};
+  return {
+    async entries(folder: string): Promise<string[]> {
+      const prefix = `${folder}/`;
+      const defaultEntries = Object.keys(bundled)
+        .filter((file) => file.startsWith(prefix))
+        .map((file) => file.slice(prefix.length).split('/')[0]);
+      return [...new Set([...await list(join(directory, folder)), ...defaultEntries])].sort();
+    },
+    async read(path: string): Promise<string | undefined> {
+      try {
+        return await readFile(join(directory, path), 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return bundled[path];
+        throw error;
+      }
+    },
+  };
 }
 
 function splitFrontmatter(content: string): { data: Record<string, unknown>; body: string } {

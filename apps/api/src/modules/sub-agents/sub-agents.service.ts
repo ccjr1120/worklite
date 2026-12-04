@@ -6,7 +6,7 @@ import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
 import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition, type ToolFile } from '../agent-packages/agent-packages';
 import { AGENT_PACKAGE_DEFAULTS } from '../agent-packages/defaults';
-import { fileTools } from '../agent-packages/file-tools';
+import { FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { GatewayService } from '../model-providers/gateway.service';
 
@@ -24,7 +24,6 @@ export type RegisteredSubAgent = {
 
 type SubAgentInput = SubAgentTask & { report(conclusion: string): void };
 type SubAgentState = { skills: SkillEntry[] };
-const FILE_TOOLS = ['read', 'edit', 'write', 'bash'] as const;
 
 @Injectable()
 export class SubAgentsService {
@@ -64,7 +63,7 @@ export class SubAgentsService {
           run: ({ assembly }) => {
             assembly.instructions.push(definition.instructions);
             assembly.state.skills = packageSkills.filter((skill) => definition.skills.includes(skill.name));
-            for (const name of FILE_TOOLS) {
+            for (const name of FILE_TOOL_NAMES) {
               if (!definition.tools.includes(name)) continue;
               const tool = JSON.parse(AGENT_PACKAGE_DEFAULTS['chat-agent'][`tools/${name}.json`]) as ToolFile;
               addTool(assembly, { ...tool, execute: async () => { throw new Error('子任务工具尚未绑定工作目录。'); } });

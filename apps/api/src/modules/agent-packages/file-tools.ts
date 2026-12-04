@@ -5,6 +5,8 @@ import type { ToolContext } from '@worklite/agent-runtime';
 
 export type ToolExecutor = (input: Record<string, unknown>, context: ToolContext) => Promise<unknown>;
 
+export const FILE_TOOL_NAMES = ['read', 'edit', 'write', 'bash'] as const;
+
 const MAX_OUTPUT = 60_000;
 
 function requirePath(input: Record<string, unknown>): string {
