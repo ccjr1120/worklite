@@ -1,0 +1,53 @@
+/** The channels a conversation can be bound to. */
+export type ConversationChannel = 'web' | 'cli' | 'wechat';
+
+export type BgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+/** Payload of each unified reply type; every channel adapter renders these and only these. */
+export type ConversationPayloads = {
+  /** The user's own input. */
+  input: { text: string };
+  /** 说明正文，可含 Markdown。 */
+  note: { text: string };
+  /** 任务条目清单，含标识、标题、状态，可附进展。 */
+  progress: { items: Array<{ id: string; title: string; status: BgTaskStatus; progress?: string }> };
+  /** 问题正文，可附选项和恢复操作信息。 */
+  question: { questionId: string; text: string; options?: string[]; taskId?: string };
+  /** 结果正文，可附完成情况、结论摘要和附件。 */
+  result: { taskId: string; title: string; status: 'completed' | 'failed' | 'cancelled'; text: string; attachments: string[] };
+  /** 产物标识或文件路径，可附说明。 */
+  artifact: { path: string; description?: string };
+};
+
+export type ConversationMessageKind = keyof ConversationPayloads;
+
+export type ConversationMessage = {
+  [K in ConversationMessageKind]: { id: string; conversationId: string; sequence: number; createdAt: string; kind: K; payload: ConversationPayloads[K] }
+}[ConversationMessageKind];
+
+export type ConversationSummary = {
+  id: string;
+  channel: ConversationChannel;
+  title: string;
+  /** True while a Chat turn is running. */
+  busy: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ConversationDetail = {
+  conversation: ConversationSummary;
+  messages: ConversationMessage[];
+  /** Questions still waiting for an answer. */
+  openQuestions: string[];
+};
+
+export type SendConversationMessageRequest = { text: string };
+/** Answers an open question; `questionId` comes from a question message. */
+export type AnswerConversationQuestionRequest = { questionId: string; text: string };
+
+/** Server-sent stream of a conversation, resumable by sequence. */
+export type ConversationStreamEvent =
+  | { type: 'message'; message: ConversationMessage }
+  | { type: 'delta'; text: string }
+  | { type: 'busy'; busy: boolean };

@@ -27,6 +27,8 @@ export type CoderObserver = {
   onSession(id: string): Promise<void>;
   onProgress(text: string): Promise<void>;
   onReport(report: CoderReport): Promise<void>;
+  /** Asks the user through the task's conversation; undefined when the question was cancelled. */
+  onQuestion(question: string, options?: string[]): Promise<string | undefined>;
 };
 
 type CoderState = { directory: string; engine: EngineName; model: string | null; skills: SkillEntry[]; subAgents: Map<string, SubAgentDefinition> };
@@ -34,6 +36,7 @@ type CoderInput = { task: CoderTask; engine: EngineName; observer: CoderObserver
 type SubTaskInput = {
   goal: string; constraints: string; workingDirectory: string; parentTaskId: string; engine: EngineName;
   onActivity: (activity: EngineActivity) => Promise<void>;
+  onQuestion: CoderObserver['onQuestion'];
   /** 工具结果: outputs and errors kept for this sub-task's own follow-up decisions. */
   results: string[];
   report: (conclusion: string) => void;
@@ -70,6 +73,7 @@ export class CoderService {
         skills: context.assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
         correlation: { surface: 'coder' },
         onActivity: (activity) => progressOf(activity) ? context.input.observer.onProgress(progressOf(activity)!) : undefined,
+        onQuestion: (question, options) => context.input.observer.onQuestion(question, options),
       })),
       hooks: {
         onAgentRegister: [
@@ -176,6 +180,7 @@ export class CoderService {
       workingDirectory: String(input.workingDirectory),
       parentTaskId: parent.input.task.id,
       engine: parent.input.engine,
+      onQuestion: parent.input.observer.onQuestion,
       onActivity: async (activity) => {
         const text = progressOf(activity);
         if (text) await parent.input.observer.onProgress(`${definition.name}：${text}`);
@@ -196,6 +201,7 @@ export class CoderService {
         skills: context.assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
         correlation: { surface: 'coder', teamRole: definition.name },
         onActivity: context.input.onActivity,
+        onQuestion: context.input.onQuestion,
       })),
       hooks: {
         onAgentRegister: [{

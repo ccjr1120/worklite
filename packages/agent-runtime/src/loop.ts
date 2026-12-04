@@ -71,7 +71,7 @@ async function runModelLoop(model: ModelAdapter, maxSteps: number, turn: LoopTur
 
 /** Runs one tool call through beforeToolCall, the tool, and afterToolCall. */
 export async function runToolCall(call: ToolCall, tool: Tool | undefined, turn: Pick<LoopTurn, 'hooks' | 'signal' | 'context'>): Promise<ToolMessage> {
-  let rejection: string | undefined = tool ? undefined : `Tool "${call.name}" is not available.`;
+  let rejection: string | undefined = call.rejection ?? (tool ? undefined : `Tool "${call.name}" is not available.`);
   const before: BeforeToolCallContext = {
     turn: turn.context, call, tool, signal: turn.signal,
     reject(reason) { rejection ??= reason; },

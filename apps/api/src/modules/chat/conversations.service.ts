@@ -1,0 +1,93 @@
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
+import type { LoopMessage } from '@worklite/agent-runtime';
+import type { ConversationChannel, ConversationMessage, ConversationMessageKind, ConversationPayloads, ConversationStreamEvent } from '@worklite/contracts';
+import { conversationMessages, conversationModelMessages, conversations, type Database } from '@worklite/db';
+import { DATABASE } from '../../infrastructure/database.module';
+
+export type Conversation = typeof conversations.$inferSelect;
+type Listener = (conversationId: string, event: ConversationStreamEvent) => void;
+
+/** Conversations, the ordered messages every channel shows, and Chat's model context. */
+@Injectable()
+export class ConversationsService {
+  private readonly logger = new Logger(ConversationsService.name);
+  private readonly listeners = new Set<Listener>();
+
+  constructor(@Inject(DATABASE) private readonly db: Database) {}
+
+  create(channel: ConversationChannel): Conversation {
+    return this.db.insert(conversations).values({ id: `conv_${randomUUID().replaceAll('-', '').slice(0, 20)}`, channel }).returning().get();
+  }
+
+  get(id: string): Conversation {
+    const conversation = this.db.select().from(conversations).where(eq(conversations.id, id)).get();
+    if (!conversation) throw new NotFoundException(`会话 ${id} 不存在。`);
+    return conversation;
+  }
+
+  list(channel?: ConversationChannel, limit = 50): Conversation[] {
+    return this.db.select().from(conversations).where(channel ? eq(conversations.channel, channel) : undefined)
+      .orderBy(desc(conversations.updatedAt)).limit(limit).all();
+  }
+
+  /** The most recent conversation of a channel, created when there is none. */
+  latest(channel: ConversationChannel): Conversation {
+    return this.list(channel, 1)[0] ?? this.create(channel);
+  }
+
+  remove(id: string): void {
+    this.db.delete(conversations).where(eq(conversations.id, id)).run();
+  }
+
+  messages(conversationId: string, afterSequence = 0): ConversationMessage[] {
+    return this.db.select().from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, afterSequence)))
+      .orderBy(asc(conversationMessages.sequence)).all()
+      .map((row) => ({ id: row.id, conversationId: row.conversationId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), kind: row.kind, payload: row.payload }) as ConversationMessage);
+  }
+
+  append<K extends ConversationMessageKind>(conversationId: string, kind: K, payload: ConversationPayloads[K]): ConversationMessage {
+    const message = this.db.transaction((tx) => {
+      const { next } = tx.select({ next: sql<number>`coalesce(max(${conversationMessages.sequence}), 0) + 1` })
+        .from(conversationMessages).where(eq(conversationMessages.conversationId, conversationId)).get()!;
+      const row = tx.insert(conversationMessages).values({
+        id: `msg_${randomUUID().replaceAll('-', '').slice(0, 20)}`, conversationId, sequence: next, kind, payload: payload as Record<string, unknown>,
+      }).returning().get();
+      const title = kind === 'input' ? (payload as ConversationPayloads['input']).text.trim().split('\n')[0].slice(0, 60) : '';
+      tx.update(conversations).set({ updatedAt: new Date(), ...(title ? { title: sql`case when ${conversations.title} = '' then ${title} else ${conversations.title} end` } : {}) })
+        .where(eq(conversations.id, conversationId)).run();
+      return row;
+    });
+    const view = { id: message.id, conversationId, sequence: message.sequence, createdAt: message.createdAt.toISOString(), kind, payload } as ConversationMessage;
+    this.publish(conversationId, { type: 'message', message: view });
+    return view;
+  }
+
+  modelMessages(conversationId: string): LoopMessage[] {
+    return this.db.select().from(conversationModelMessages).where(eq(conversationModelMessages.conversationId, conversationId))
+      .orderBy(asc(conversationModelMessages.sequence)).all().map((row) => row.message as LoopMessage);
+  }
+
+  appendModelMessages(conversationId: string, messages: readonly LoopMessage[]): void {
+    if (!messages.length) return;
+    this.db.transaction((tx) => {
+      const { next } = tx.select({ next: sql<number>`coalesce(max(${conversationModelMessages.sequence}), 0) + 1` })
+        .from(conversationModelMessages).where(eq(conversationModelMessages.conversationId, conversationId)).get()!;
+      tx.insert(conversationModelMessages).values(messages.map((message, index) => ({ conversationId, sequence: next + index, message: message as Record<string, unknown> }))).run();
+    });
+  }
+
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  publish(conversationId: string, event: ConversationStreamEvent): void {
+    for (const listener of this.listeners) {
+      try { listener(conversationId, event); }
+      catch (error) { this.logger.error(`Conversation listener failed: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+  }
+}

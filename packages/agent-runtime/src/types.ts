@@ -12,7 +12,8 @@ export type AssistantMessage = { role: 'assistant'; content: AssistantPart[] };
 export type ToolMessage = { role: 'tool'; toolCallId: string; toolName: string; content: string; isError: boolean };
 export type LoopMessage = UserMessage | AssistantMessage | ToolMessage;
 
-export type ToolCall = { id: string; name: string; input: unknown };
+/** `rejection` is set when the model adapter already found the call unusable (e.g. arguments off-schema). */
+export type ToolCall = { id: string; name: string; input: unknown; rejection?: string };
 export type ToolDefinition = { name: string; description: string; inputSchema: Record<string, unknown> };
 export type ToolContext = { signal: AbortSignal };
 export type Tool = ToolDefinition & {

@@ -11,3 +11,4 @@ export * from './model-provider.ts';
 export * from './artifact.ts';
 export * from './agent-team.ts';
 export * from './status-panel.ts';
+export * from './conversation.ts';

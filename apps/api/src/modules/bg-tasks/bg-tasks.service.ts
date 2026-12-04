@@ -10,7 +10,9 @@ import { CoderService } from '../coder/coder.service';
 
 export type BgTask = typeof bgTasks.$inferSelect;
 export type BgTaskStatus = StoredBgTaskStatus;
-export type BgTaskEvent = { type: 'status' | 'progress'; task: BgTask };
+export type BgTaskEvent =
+  | { type: 'status' | 'progress'; task: BgTask }
+  | { type: 'question'; task: BgTask; questionId: string; text: string; options?: string[] };
 
 export type DispatchInput = {
   agent: 'coder';
@@ -48,6 +50,7 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BgTasksService.name);
   private readonly running = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private readonly listeners = new Set<(event: BgTaskEvent) => void>();
+  private readonly questions = new Map<string, { conversationId: string; taskId: string; resolve: (answer: string | undefined) => void }>();
 
   constructor(@Inject(DATABASE) private readonly db: Database, private readonly coder: CoderService) {}
 
@@ -151,6 +154,7 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
         onSession: async (id) => { this.update(task.id, { engineSessionId: id }); },
         onProgress: async (text) => { this.emit('progress', this.update(task.id, { progress: text.slice(0, 500) })); },
         onReport: async (report) => { this.finish(task.id, { status: 'completed', result: report }); },
+        onQuestion: (text, options) => this.ask(task.id, text, options, signal),
       }, signal, task.engine ?? undefined);
     } catch (error) {
       if (signal.aborted) this.finish(task.id, { status: 'cancelled' });
@@ -159,6 +163,31 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
         this.finish(task.id, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
       }
     }
+  }
+
+  /** Answers a question a running task asked; returns false when it is no longer open. */
+  answer(conversationId: string, questionId: string, text: string): boolean {
+    const question = this.questions.get(questionId);
+    if (!question || question.conversationId !== conversationId) return false;
+    this.questions.delete(questionId);
+    question.resolve(text);
+    return true;
+  }
+
+  openQuestions(conversationId: string): string[] {
+    return [...this.questions].flatMap(([id, question]) => question.conversationId === conversationId ? [id] : []);
+  }
+
+  private ask(taskId: string, text: string, options: string[] | undefined, signal: AbortSignal): Promise<string | undefined> {
+    const task = this.get(taskId)!;
+    const questionId = `q_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+    return new Promise((resolve) => {
+      const settle = (answer: string | undefined) => { signal.removeEventListener('abort', cancel); resolve(answer); };
+      const cancel = () => { this.questions.delete(questionId); settle(undefined); };
+      signal.addEventListener('abort', cancel, { once: true });
+      this.questions.set(questionId, { conversationId: task.conversationId, taskId, resolve: settle });
+      this.listeners.forEach((listener) => listener({ type: 'question', task, questionId, text, ...(options?.length ? { options } : {}) }));
+    });
   }
 
   private finish(taskId: string, change: { status: 'completed' | 'failed' | 'cancelled'; result?: BgTask['result']; error?: string }): void {
@@ -171,7 +200,7 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
     return this.db.update(bgTasks).set({ ...change, updatedAt: new Date() }).where(eq(bgTasks.id, taskId)).returning().get();
   }
 
-  private emit(type: BgTaskEvent['type'], task: BgTask): void {
+  private emit(type: 'status' | 'progress', task: BgTask): void {
     for (const listener of this.listeners) {
       try { listener({ type, task }); }
       catch (error) { this.logger.error(`Background task listener failed: ${error instanceof Error ? error.message : String(error)}`); }

@@ -1,0 +1,256 @@
+import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { addTool, modelLoop, registerAgent, type AgentDefinition, type AgentInstance, type Tool, type ToolContext } from '@worklite/agent-runtime';
+import { normalizePublicModelList } from '@worklite/model-gateway';
+import { readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
+import { BgTasksService, view, type BgTask, type BgTaskEvent, type DispatchInput } from '../bg-tasks/bg-tasks.service';
+import { parseReport } from '../coder/coder.service';
+import { WorkspaceResourcesService } from '../teams/team-resources.service';
+import { connectMcpServers, type McpConnections } from './chat-mcp';
+import { gatewayModel } from './chat-model';
+import { fileTools, type ToolExecutor } from './chat-tools';
+import { ConversationsService } from './conversations.service';
+
+type ChatInput = { conversationId: string; text: string };
+type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
+type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
+
+const MAX_TOOL_MESSAGE = 40_000;
+const PROGRESS_INTERVAL_MS = 30_000;
+
+export function chatWorkingDirectory(): string {
+  return join(homedir(), '.worklite');
+}
+
+/** The Chat instance: assembled once by the shared Runtime, one serialized turn queue per conversation. */
+@Injectable()
+export class ChatService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ChatService.name);
+  private instance?: Promise<AgentInstance<ChatState, ChatInput>>;
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly busy = new Map<string, AbortController>();
+  private readonly lastProgress = new Map<string, number>();
+  private unsubscribe?: () => void;
+
+  constructor(
+    private readonly conversations: ConversationsService,
+    private readonly tasks: BgTasksService,
+    private readonly resources: WorkspaceResourcesService,
+  ) {}
+
+  onModuleInit(): void {
+    this.unsubscribe = this.tasks.subscribe((event) => this.onTaskEvent(event));
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.unsubscribe?.();
+    for (const controller of this.busy.values()) controller.abort(new Error('WorkLite is shutting down.'));
+    const instance = await this.instance?.catch(() => undefined);
+    await instance?.assembly.state.mcp?.close();
+  }
+
+  isBusy(conversationId: string): boolean {
+    return this.busy.has(conversationId);
+  }
+
+  /** Accepts user input; turns of one conversation run one after another. */
+  send(conversationId: string, text: string): void {
+    if (!text.trim()) throw new BadRequestException('消息不能为空。');
+    this.conversations.get(conversationId);
+    this.conversations.append(conversationId, 'input', { text });
+    const previous = this.queues.get(conversationId) ?? Promise.resolve();
+    const next = previous.then(() => this.turn(conversationId, text));
+    this.queues.set(conversationId, next);
+    void next.finally(() => { if (this.queues.get(conversationId) === next) this.queues.delete(conversationId); });
+  }
+
+  answer(conversationId: string, questionId: string, text: string): void {
+    if (!this.tasks.answer(conversationId, questionId, text)) throw new ConflictException('该问题已结束或不属于当前会话。');
+    this.conversations.append(conversationId, 'input', { text });
+  }
+
+  cancel(conversationId: string): void {
+    this.busy.get(conversationId)?.abort(new Error('已取消本轮回复。'));
+  }
+
+  private async turn(conversationId: string, text: string): Promise<void> {
+    const controller = new AbortController();
+    this.busy.set(conversationId, controller);
+    this.conversations.publish(conversationId, { type: 'busy', busy: true });
+    try {
+      const chat = await (this.instance ??= this.register());
+      await chat.turn({ conversationId, text }, {
+        signal: controller.signal,
+        onEvent: (event) => { if (event.type === 'text-delta') this.conversations.publish(conversationId, { type: 'delta', text: event.delta }); },
+      });
+    } catch (error) {
+      const reason = controller.signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${error instanceof Error ? error.message : String(error)}`;
+      if (!controller.signal.aborted) this.logger.warn(`Chat turn in ${conversationId} failed: ${error instanceof Error ? error.stack : String(error)}`);
+      this.conversations.append(conversationId, 'note', { text: reason });
+    } finally {
+      this.busy.delete(conversationId);
+      this.conversations.publish(conversationId, { type: 'busy', busy: false });
+    }
+  }
+
+  private register(): Promise<AgentInstance<ChatState, ChatInput>> {
+    return registerAgent(this.definition()).catch((error: unknown) => {
+      this.instance = undefined;
+      throw error;
+    });
+  }
+
+  private definition(): AgentDefinition<ChatState, ChatInput> {
+    let directory = '';
+    return {
+      name: 'chat',
+      state: () => ({ directory: '', skills: [], bound: new Map() }),
+      loop: modelLoop(gatewayModel(() => this.candidates(directory), { surface: 'chat' }), { maxSteps: 40 }),
+      hooks: {
+        onAgentRegister: [
+          {
+            name: 'Chat 系统提示词',
+            run: async ({ assembly }) => {
+              directory = assembly.state.directory = await seedAgentPackage('chat-agent');
+              assembly.instructions.push(...await readPrompts(directory));
+            },
+          },
+          {
+            name: 'Skills',
+            run: async ({ assembly }) => { assembly.state.skills = await scanSkills(assembly.state.directory); },
+          },
+          {
+            name: 'Tools',
+            run: async ({ assembly }) => {
+              const plain: Record<string, ToolExecutor> = fileTools(chatWorkingDirectory);
+              const bound: Record<string, BoundExecutor> = {
+                run_bg_task: (input, _context, turn) => this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput),
+                read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
+              };
+              for (const definition of await readToolFiles(assembly.state.directory)) {
+                const execute = plain[definition.name];
+                if (bound[definition.name]) assembly.state.bound.set(definition.name, bound[definition.name]);
+                else if (!execute) { this.logger.warn(`Chat tool ${definition.name} has no executor and was not registered.`); continue; }
+                addTool(assembly, { ...definition, execute: execute ?? (async () => { throw new Error(`${definition.name} 未绑定到会话。`); }) });
+              }
+            },
+          },
+          {
+            name: 'MCP 服务配置',
+            run: async ({ assembly }) => {
+              assembly.state.mcp = await connectMcpServers(await readMcpConfig(assembly.state.directory));
+              for (const tool of assembly.state.mcp.tools) addTool(assembly, tool);
+            },
+          },
+        ],
+        onTurnStart: [
+          {
+            name: '动态提示词',
+            run: (context) => {
+              const { skills } = context.assembly.state;
+              context.instructions = [
+                context.instructions,
+                skills.length
+                  ? `## 技能清单\n选用技能时，先用 read 读取它的说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
+                  : '',
+                `## 可用工具\n${context.tools.map((tool) => `- ${tool.name}：${tool.description.split('\n')[0]}`).join('\n')}`,
+                `## 工作目录\n${chatWorkingDirectory()}`,
+              ].filter(Boolean).join('\n\n');
+              const { bound } = context.assembly.state;
+              context.tools = context.tools.map((tool): Tool => {
+                const execute = bound.get(tool.name);
+                return execute ? { ...tool, execute: (input, toolContext) => execute(input, toolContext, context.input) } : tool;
+              });
+            },
+          },
+          {
+            name: '会话消息',
+            run: (context) => {
+              const user = { role: 'user' as const, content: context.input.text };
+              context.messages.push(...this.conversations.modelMessages(context.input.conversationId), user);
+              this.conversations.appendModelMessages(context.input.conversationId, [user]);
+            },
+          },
+        ],
+        beforeToolCall: [{
+          name: '调用校验',
+          run: (context) => {
+            const input = context.call.input;
+            if (!input || typeof input !== 'object' || Array.isArray(input)) { context.reject('工具参数须为对象。'); return; }
+            const values = input as Record<string, unknown>;
+            const required = Array.isArray(context.tool?.inputSchema.required) ? context.tool.inputSchema.required as string[] : [];
+            const missing = required.filter((key) => values[key] === undefined || values[key] === '');
+            if (missing.length) { context.reject(`缺少必填参数：${missing.join('、')}。`); return; }
+            if (['read', 'edit', 'write'].includes(context.call.name) && (typeof values.path !== 'string' || !isAbsolute(values.path))) context.reject('path 须为绝对路径。');
+            if (context.call.name === 'bash' && (typeof values.command !== 'string' || !values.command.trim())) context.reject('command 不能为空。');
+          },
+        }],
+        afterToolCall: [{
+          name: '工具消息',
+          run: (context) => {
+            if (context.message.content.length > MAX_TOOL_MESSAGE) {
+              context.message.content = `${context.message.content.slice(0, MAX_TOOL_MESSAGE)}\n…（已截断）`;
+            }
+          },
+        }],
+        onTurnEnd: [{
+          name: '回复投递',
+          run: ({ input, outcome }) => {
+            this.conversations.appendModelMessages(input.conversationId, outcome.messages);
+            const { summary, artifacts } = parseReport(outcome.reply);
+            if (summary) this.conversations.append(input.conversationId, 'note', { text: summary });
+            for (const path of artifacts) this.conversations.append(input.conversationId, 'artifact', { path });
+          },
+        }],
+      },
+    };
+  }
+
+  /** chat-agent/model.json: { "model": "<provider>/<model>" | ["<provider>/<model>", ...] } */
+  private async candidates(directory: string) {
+    const file = join(directory, 'model.json');
+    let value: { model?: unknown };
+    try {
+      value = JSON.parse(await readFile(file, 'utf8')) as { model?: unknown };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`尚未配置 Chat 模型：在 ${file} 中写入 {"model": "<provider>/<model>"}。`);
+      throw error;
+    }
+    const models = normalizePublicModelList(value.model as string | string[]);
+    if (!models.length) throw new Error(`${file} 中的 model 为空。`);
+    return this.resources.publicModelCandidates('', models);
+  }
+
+  // Task updates are delivered as typed replies and recorded in Chat's context for its next turn.
+  private onTaskEvent(event: BgTaskEvent): void {
+    const { task } = event;
+    if (event.type === 'question') {
+      this.conversations.append(task.conversationId, 'question', { questionId: event.questionId, text: event.text, ...(event.options ? { options: event.options } : {}), taskId: task.id });
+      return;
+    }
+    if (event.type === 'progress') {
+      const now = Date.now();
+      if (now - (this.lastProgress.get(task.id) ?? 0) < PROGRESS_INTERVAL_MS) return;
+      this.lastProgress.set(task.id, now);
+    }
+    if (task.status === 'pending' || task.status === 'running') {
+      this.conversations.append(task.conversationId, 'progress', { items: [{ id: task.id, title: task.title, status: task.status, ...(task.progress ? { progress: task.progress } : {}) }] });
+      return;
+    }
+    this.lastProgress.delete(task.id);
+    this.deliverResult(task);
+  }
+
+  private deliverResult(task: BgTask): void {
+    const status = task.status as 'completed' | 'failed' | 'cancelled';
+    const text = status === 'completed' ? task.result?.summary ?? '' : status === 'failed' ? `任务失败：${task.error ?? '未知原因'}` : '任务已取消。';
+    const attachments = task.result?.artifacts ?? [];
+    this.conversations.append(task.conversationId, 'result', { taskId: task.id, title: task.title, status, text, attachments });
+    this.conversations.appendModelMessages(task.conversationId, [{
+      role: 'user',
+      content: `[后台任务通知] ${JSON.stringify(view(task))}\n（此结果已直接展示给用户；用户追问时据此核对后回复。）`,
+    }]);
+  }
+}
