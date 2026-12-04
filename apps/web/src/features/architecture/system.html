@@ -80,20 +80,19 @@ const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，�
 ], '启动');
 
 const chatDirectory = '~/.worklite/agents/chat-agent/';
-const background = part('后台任务调度', '将专业任务交给负责的顶层 Agent', '以执行标识关联派发、进展、提问和结果。', [
-  part('inspect_agents', '按职责与能力选择执行 Agent。', ''),
-  part('run_bg_task', '创建任务，或按原执行标识继续任务。', ''),
-  part('read_background_progress', '读取进展、待答问题与结果。', ''),
-  part('answer_background_question', '将用户答案交回指定任务。', ''),
+const background = part('后台任务（BG Task）', '按任务类型选择执行方式', 'agent 执行委派任务，status 调度面板，noop 直接返回。', [
+  part('run_bg_task', '按类型派发任务，返回对应回执。', 'Agent 任务可按原执行标识续办。'),
+  part('read_background_progress', '按执行标识读取后台 Agent 任务的进展与结果。', ''),
 ]);
 const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
   hook('onAgentRegister', '实例装配', [
     mount('Chat 系统提示词', chatDirectory + 'prompts/', '注册时读取固定指令，作为回合提示词的基础。', [
       'You are Chat, the WorkLite conversation Agent.',
       '你是 Chat，WorkLite 的对话 Agent。',
-      '委派｜代码工作交给 coder，部署和发布交给对应 Agent。',
-      '派发｜传递用户原话、约束、相关附件和已确认的项目目录。',
-      '续办｜用户修正原任务时，沿用同一执行标识。',
+      '调度｜按任务目的选择 agent、status 或 noop。',
+      'agent｜委派给负责的 Agent，传递用户要求与约束。',
+      'status｜安排状态面板刷新；noop｜直接返回完成回执。',
+      '续办｜修改已有 Agent 任务时沿用原执行标识。',
       '核验｜派发回执表示已受理；核对结果后再报告完成。',
     ]),
     mount('Skills', chatDirectory + 'skills/', '扫描技能子目录，从 SKILL.md 提取名称与用途。', [
