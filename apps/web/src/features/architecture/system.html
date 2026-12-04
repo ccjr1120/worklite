@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat 实例 · 钩子装配图</title>
+<title>Chat 与 coder 实例 · 钩子装配图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #23483d; background: #fafbf5; font: 15px system-ui, "PingFang SC", sans-serif }
@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-<header><h1>Chat 实例 · 钩子装配图</h1></header>
+<header><h1>Chat 与 coder 实例 · 钩子装配图</h1></header>
 <nav aria-label="画布"><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
 <main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <script>
@@ -70,25 +70,35 @@ const channels = part('消息渠道', '接收统一消息类型与载荷', '按�
 ], '输出至');
 const replyDelivery = part('回复投递', '转交 Agent 的统一回复与产物引用', '将消息类型与载荷一并交给渠道', replyFormats, '挂载');
 
-const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，执行后记录结果', [
-  hook('beforeToolCall', '检查待执行的工具调用', [
-    mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数'),
-  ]),
-  hook('afterToolCall', '记录工具结果', [
-    mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断'),
-  ]),
-], '启动');
+function agentInstance(name, role, purpose, mounts) {
+  const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，执行后记录结果', [
+    hook('beforeToolCall', '检查待执行的工具调用', mounts.beforeTool),
+    hook('afterToolCall', '记录工具结果', mounts.afterTool),
+  ], '启动');
+  const runtime = part('Runtime 钩子装配', '使用共享 Agent Runtime', '绑定本实例的指令、上下文、工具和输出。', [
+    hook('onAgentRegister', '实例装配', mounts.register),
+    hook('onTurnStart', '回合开始', [...mounts.start, loop]),
+    hook('onTurnEnd', '回合结束', mounts.end),
+  ]);
+  return part(name, role, purpose, [runtime]);
+}
 
 const chatDirectory = '~/.worklite/agents/chat-agent/';
 const dispatchTask = part('run_bg_task', '派发 Agent 任务，或按任务标识续办。', '返回受理回执和任务标识。');
 const queryTask = part('read_background_progress', '按任务标识查询后台任务。', '返回任务状态、最近进展和执行结果。');
 
-const coder = part('coder', '负责代码工作的 Agent 实例', '承接代码调查、实现、界面修改与 Git 操作。', [
-  part('任务上下文', '接收 Chat 转交的需求、约束和项目目录。', '以后台任务标识关联发起会话。'),
-  part('执行会话', '在指定项目目录中使用配置的编码引擎。', '保存引擎会话标识，续办时关联原执行记录。'),
-  part('变更与验证', '按任务要求定位问题、修改文件或执行 Git 操作。', '运行相关检查，记录检查结果与失败原因。'),
-  part('任务回报', '执行中按任务标识上报进展。', '结束时交付调查结论或变更摘要、验证结果与产物引用。'),
-]);
+const coder = agentInstance('coder 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
+  register: [
+    mount('coder 角色指令', '根据任务要求调查或修改项目代码。', '核验变更，报告结果和失败原因。'),
+    mount('编码引擎', '绑定为 coder 配置的执行引擎。', '在任务指定的项目目录执行。'),
+  ],
+  start: [
+    mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时关联原执行记录与引擎会话。'),
+  ],
+  beforeTool: [mount('调用校验', '按本次任务的工作目录核对文件与命令参数。', '使用当前编码引擎已开放的工具。')],
+  afterTool: [mount('变更与验证', '记录文件修改、命令结果和检查输出。', '将结果与对应的工具调用关联。')],
+  end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
+});
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
     part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。', [coder]),
@@ -101,8 +111,8 @@ const background = part('后台任务（BG Task）', '独立管理任务对象�
     part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
   ]),
 ]);
-const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
-  hook('onAgentRegister', '实例装配', [
+const chat = agentInstance('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', {
+  register: [
     mount('Chat 系统提示词', chatDirectory + 'prompts/', '注册时读取固定指令，作为回合提示词的基础。', [
       'You are Chat, the WorkLite conversation Agent.',
       '你是 Chat，WorkLite 的对话 Agent。',
@@ -127,16 +137,15 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
       '按配置建立连接，向各服务查询可用工具。',
       '登记工具名、用途和参数，调用时路由到所属服务。',
     ]),
-  ]),
-  hook('onTurnStart', '回合开始', [
+  ],
+  start: [
     mount('动态提示词', '在内存中组装本轮系统提示词。', '固定指令附上当前技能清单、可用工具摘要和工作目录。'),
     mount('会话消息', '本轮用户输入与此前的对话、工具结果', '作为当前 Agent Loop 的初始上下文'),
-    loop,
-  ]),
-  hook('onTurnEnd', '回合结束', [replyDelivery]),
-]);
-
-const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [runtime]);
+  ],
+  beforeTool: [mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数')],
+  afterTool: [mount('工具消息', '记录文件内容、修改结果或命令输出', '携带调用标识与错误信息，供模型继续判断')],
+  end: [replyDelivery],
+});
 const moduleFill = '#225d4e';
 function expandableNodes(node) {
   return node.children.length ? [node, ...node.children.flatMap(expandableNodes)] : [];
@@ -241,7 +250,7 @@ function render(focusNode) {
       svg('text', { x: x + 22, y: y + 42, fill: '#50665e', 'font-size': 14 }, panel, purpose);
     });
   }
-  component(18, 'Agent Runtime', [
+  component(18, 'Agent Runtime（共享）', [
     ['onAgentRegister', '在实例注册时绑定角色指令与可用能力。'],
     ['onTurnStart', '载入本轮输入与历史，再启动 Agent Loop。'],
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
@@ -252,6 +261,13 @@ function render(focusNode) {
   ]);
   svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
+  const coderCard = positions.find(p => p.node === coder);
+  if (coderCard) {
+    const x = coderCard.x + width / 2;
+    const lane = architectureHeight + 24;
+    svg('path', { class: 'edge', d: 'M208 '+architectureHeight+' V'+lane+' H'+x+' V'+coderCard.y }, paper);
+    svg('text', { class: 'relation', x, y: lane + 20 }, paper, '实例化');
+  }
   svg('path', { class: 'edge', d: 'M208 ' + architectureHeight + ' V' + root.y }, paper);
   svg('text', { class: 'relation', x: 208, y: architectureHeight + 27 }, paper, '实例化');
   for (const [parent, child, label] of edges) {
@@ -274,7 +290,7 @@ function render(focusNode) {
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node === chat || node === runtime || node === loop || node === channels || node === background || node === coder;
+    const core = node === chat || node.name === 'Runtime 钩子装配' || node.name === 'Agent Loop' || node === channels || node === background || node === coder;
     const fill = core ? moduleFill : '#fffef9';
     svg('rect', { width, height: nodeHeight(node), rx: 8, fill, stroke: core ? moduleFill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
