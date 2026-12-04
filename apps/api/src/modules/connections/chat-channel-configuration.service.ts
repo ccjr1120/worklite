@@ -1,35 +1,38 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { ModuleRef } from '@nestjs/core';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { ChatChannelConfigurationView, UpdateChatChannelRequest } from '@worklite/contracts';
 import { chatChannels, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { decryptSecret } from './connection-secrets';
-import type { WechatService } from './wechat/wechat.service';
 
 const WECHAT_CHANNEL_ID = 'wechat' as const;
 
 @Injectable()
 export class ChatChannelConfigurationService {
-  constructor(@Inject(DATABASE) private readonly db: Database, private readonly modules: ModuleRef) {}
+  constructor(@Inject(DATABASE) private readonly db: Database) {}
 
-  async get(channelId: string): Promise<ChatChannelConfigurationView> {
+  async get(channelId: string): Promise<Omit<ChatChannelConfigurationView, 'wechat'> & { wechat?: Omit<NonNullable<ChatChannelConfigurationView['wechat']>, 'login'> }> {
     const row = await this.requireChannel(channelId);
     return {
       id: channelId as ChatChannelConfigurationView['id'], updatedAt: row.updatedAt.toISOString(),
       wechat: channelId === WECHAT_CHANNEL_ID ? {
         botId: row.wechatBotId, hasToken: Boolean(row.wechatBotToken), allowedUserId: row.wechatAllowedUserId,
         status: row.wechatStatus, lastError: row.wechatLastError,
-        login: this.modules.get<WechatService | undefined>('WECHAT_UPGRADE_TRANSPORT', { strict: false })?.loginView() ?? null,
       } : undefined,
     };
   }
 
-  async update(channelId: string, input: UpdateChatChannelRequest): Promise<ChatChannelConfigurationView> {
-    await this.requireChannel(channelId);
+  async update(channelId: string, input: UpdateChatChannelRequest) {
+    const row = await this.requireChannel(channelId);
     const config = input?.wechat;
-    if (!config?.allowedUserId?.trim()) throw new BadRequestException('The WeChat allowed user id is required.');
-    return this.updateWechat({ wechatAllowedUserId: config.allowedUserId.trim() });
+    if (typeof config?.allowedUserId !== 'string' || !config.allowedUserId.trim()) throw new BadRequestException('The WeChat allowed user id is required.');
+    const allowedUserId = config.allowedUserId.trim();
+    return this.updateWechat({
+      wechatAllowedUserId: allowedUserId,
+      ...(allowedUserId !== row.wechatAllowedUserId ? {
+        wechatContextToken: '', wechatConversationId: '', wechatDeliveredSequence: 0, wechatDeliveredFragment: 0,
+      } : {}),
+    });
   }
 
   async wechatSecret() {
@@ -37,9 +40,14 @@ export class ChatChannelConfigurationService {
     return { ...row, botToken: row.wechatBotToken ? decryptSecret(row.wechatBotToken) : null };
   }
 
-  async updateWechat(patch: Partial<typeof chatChannels.$inferInsert>): Promise<ChatChannelConfigurationView> {
+  async updateWechat(patch: Partial<typeof chatChannels.$inferInsert>) {
     await this.db.update(chatChannels).set({ ...patch, updatedAt: new Date() }).where(eq(chatChannels.id, WECHAT_CHANNEL_ID));
     return this.get(WECHAT_CHANNEL_ID);
+  }
+
+  saveDelivery(conversationId: string, sequence: number, fragment: number): void {
+    this.db.update(chatChannels).set({ wechatDeliveredSequence: sequence, wechatDeliveredFragment: fragment })
+      .where(and(eq(chatChannels.id, WECHAT_CHANNEL_ID), eq(chatChannels.wechatConversationId, conversationId))).run();
   }
 
   private async requireChannel(channelId: string) {

@@ -7,8 +7,6 @@ export type DatabaseMaintenanceSettings = {
   commandHistoryRetentionMs: number;
   commandStreamRetentionMs: number;
   commandStreamTailBytes: number;
-  eventStreamRetentionMs: number;
-  toolPackageRetentionMs: number;
   apiLogRetentionMs: number;
   gatewayLogRetentionMs: number;
   gatewayStatsRetentionMs: number;
@@ -23,7 +21,6 @@ export type DatabaseMaintenanceSettings = {
 };
 export type DatabaseMaintenanceReport = {
   removed: number;
-  changed: number;
   freePages: number;
   backlog: boolean;
   checkpoint: { busy: number; log: number; checkpointed: number };
@@ -43,11 +40,6 @@ const requireMaintenance = () =>
       settings: DatabaseMaintenanceSettings,
     ): Promise<DatabaseMaintenanceReport>;
     pruneCommand(
-      client: BetterSqlite3.Database,
-      settings: DatabaseMaintenanceSettings,
-      now: number,
-    ): { removed: number; backlog: boolean };
-    pruneEvents(
       client: BetterSqlite3.Database,
       settings: DatabaseMaintenanceSettings,
       now: number,
@@ -72,13 +64,6 @@ export function pruneCommandExecutionEvents(
   settings = databaseMaintenanceSettings(),
 ) {
   const result = requireMaintenance().pruneCommand(client, settings, Date.now());
-  return { rowsRemoved: result.removed, saturated: result.backlog };
-}
-export function pruneRunEventStreams(
-  client: BetterSqlite3.Database,
-  settings = databaseMaintenanceSettings(),
-) {
-  const result = requireMaintenance().pruneEvents(client, settings, Date.now());
   return { rowsRemoved: result.removed, saturated: result.backlog };
 }
 /** Administrative/testing API. Serving processes call this in a worker, never their event loop. */

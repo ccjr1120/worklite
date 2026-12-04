@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnApplicationBootstrap } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -12,6 +12,7 @@ export type BgTask = typeof bgTasks.$inferSelect;
 export type BgTaskStatus = StoredBgTaskStatus;
 export type BgTaskEvent =
   | { type: 'status' | 'progress'; task: BgTask }
+  | { type: 'questions'; task: BgTask }
   | { type: 'question'; task: BgTask; questionId: string; text: string; options?: string[] };
 
 export type DispatchInput = {
@@ -46,18 +47,21 @@ export function bgTasksRoot(): string {
  * Chat dispatches and reads them through tools; one execution may span many Chat turns.
  */
 @Injectable()
-export class BgTasksService implements OnModuleInit, OnModuleDestroy {
+export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(BgTasksService.name);
+  private readonly continuing = new Set<string>();
   private readonly running = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private readonly listeners = new Set<(event: BgTaskEvent) => void>();
   private readonly questions = new Map<string, { conversationId: string; taskId: string; resolve: (answer: string | undefined) => void }>();
 
   constructor(@Inject(DATABASE) private readonly db: Database, private readonly coder: CoderService) {}
 
-  onModuleInit(): void {
+  onApplicationBootstrap(): void {
+    if (process.env.WORKLITE_PREFLIGHT === '1') return;
     // An execution cannot survive a restart; its task ends as failed and keeps its last progress.
-    this.db.update(bgTasks).set({ status: 'failed', error: 'WorkLite 重启，执行中断。', updatedAt: new Date() })
-      .where(inArray(bgTasks.status, ACTIVE)).run();
+    const interrupted = this.db.update(bgTasks).set({ status: 'failed', error: 'WorkLite 重启，执行中断。', updatedAt: new Date() })
+      .where(inArray(bgTasks.status, ACTIVE)).returning().all();
+    for (const task of interrupted) this.emit('status', task);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -81,29 +85,34 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
     const id = `bgt_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const directory = join(bgTasksRoot(), id);
     await mkdir(directory, { recursive: true });
-    const task = this.db.insert(bgTasks).values({
-      id, conversationId, agent: 'coder', directory, workingDirectory,
-      title: input.title?.trim() || firstLine(requirement),
-      requirement, constraints: input.constraints?.trim() ?? '',
-    }).returning().get();
-    await writeRequirement(task, 1);
+    const fields = { id, conversationId, agent: 'coder' as const, directory, workingDirectory,
+      title: input.title?.trim() || firstLine(requirement), requirement, constraints: input.constraints?.trim() ?? '' };
+    await writeRequirement(fields, 1);
+    const task = this.db.insert(bgTasks).values(fields).returning().get();
     this.start(task);
     return { accepted: true, taskId: id, status: 'pending', continued: false };
   }
 
   private async continueTask(conversationId: string, taskId: string, requirement: string, input: DispatchInput): Promise<DispatchReceipt> {
     const task = this.owned(conversationId, taskId);
-    if (ACTIVE.includes(task.status)) throw new ConflictException(`任务 ${taskId} 仍在执行，等它结束或取消后再续办。`);
-    const workingDirectory = input.workingDirectory ? await requireDirectory(input.workingDirectory) : task.workingDirectory;
-    const updated = this.db.update(bgTasks).set({
-      requirement, workingDirectory,
-      ...(input.constraints !== undefined ? { constraints: input.constraints.trim() } : {}),
-      ...(input.title?.trim() ? { title: input.title.trim() } : {}),
-      status: 'pending', progress: '', result: null, error: null, updatedAt: new Date(),
-    }).where(eq(bgTasks.id, taskId)).returning().get();
-    await writeRequirement(updated, Date.now());
-    this.start(updated);
-    return { accepted: true, taskId, status: 'pending', continued: true };
+    if (ACTIVE.includes(task.status) || this.running.has(taskId) || this.continuing.has(taskId)) {
+      throw new ConflictException(`任务 ${taskId} 仍在执行，等它结束或取消后再续办。`);
+    }
+    this.continuing.add(taskId);
+    try {
+      const workingDirectory = input.workingDirectory ? await requireDirectory(input.workingDirectory) : task.workingDirectory;
+      const fields = {
+        requirement, workingDirectory,
+        ...(input.constraints !== undefined ? { constraints: input.constraints.trim() } : {}),
+        ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+      };
+      await writeRequirement({ ...task, ...fields }, randomUUID());
+      const updated = this.update(taskId, { ...fields, status: 'pending', progress: '', result: null, error: null });
+      this.start(updated);
+      return { accepted: true, taskId, status: 'pending', continued: true };
+    } finally {
+      this.continuing.delete(taskId);
+    }
   }
 
   read(conversationId: string, taskId: string): TaskProgressView {
@@ -116,6 +125,10 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
 
   list(conversationId: string): BgTask[] {
     return this.db.select().from(bgTasks).where(eq(bgTasks.conversationId, conversationId)).all();
+  }
+
+  hasActive(conversationId: string): boolean {
+    return this.list(conversationId).some((task) => ACTIVE.includes(task.status) || this.running.has(task.id) || this.continuing.has(task.id));
   }
 
   cancel(conversationId: string, taskId: string): TaskProgressView {
@@ -134,16 +147,18 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
 
   private start(task: BgTask): void {
     const controller = new AbortController();
-    const done = this.execute(task, controller.signal).finally(() => this.running.delete(task.id));
+    this.emit('status', task);
+    const done = Promise.resolve().then(() => this.execute(task, controller.signal)).finally(() => this.running.delete(task.id));
     this.running.set(task.id, { controller, done });
   }
 
   // 待执行 → 执行中 → 已完成 / 失败 / 已取消
   private async execute(task: BgTask, signal: AbortSignal): Promise<void> {
-    this.emit('status', this.update(task.id, { status: 'running' }));
     try {
+      signal.throwIfAborted();
+      this.emit('status', this.update(task.id, { status: 'running' }));
       await this.coder.run({
-        id: task.id, directory: task.directory, title: task.title, requirement: task.requirement,
+        id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
         constraints: task.constraints, workingDirectory: task.workingDirectory, engineSessionId: task.engineSessionId,
       }, {
         onEngine: async (engine) => {
@@ -171,6 +186,7 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
     if (!question || question.conversationId !== conversationId) return false;
     this.questions.delete(questionId);
     question.resolve(text);
+    this.emit('questions', this.owned(conversationId, question.taskId));
     return true;
   }
 
@@ -179,11 +195,16 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
   }
 
   private ask(taskId: string, text: string, options: string[] | undefined, signal: AbortSignal): Promise<string | undefined> {
+    if (signal.aborted) return Promise.resolve(undefined);
     const task = this.get(taskId)!;
     const questionId = `q_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
     return new Promise((resolve) => {
       const settle = (answer: string | undefined) => { signal.removeEventListener('abort', cancel); resolve(answer); };
-      const cancel = () => { this.questions.delete(questionId); settle(undefined); };
+      const cancel = () => {
+        this.questions.delete(questionId);
+        settle(undefined);
+        this.emit('questions', task);
+      };
       signal.addEventListener('abort', cancel, { once: true });
       this.questions.set(questionId, { conversationId: task.conversationId, taskId, resolve: settle });
       this.listeners.forEach((listener) => listener({ type: 'question', task, questionId, text, ...(options?.length ? { options } : {}) }));
@@ -200,7 +221,7 @@ export class BgTasksService implements OnModuleInit, OnModuleDestroy {
     return this.db.update(bgTasks).set({ ...change, updatedAt: new Date() }).where(eq(bgTasks.id, taskId)).returning().get();
   }
 
-  private emit(type: 'status' | 'progress', task: BgTask): void {
+  private emit(type: 'status' | 'progress' | 'questions', task: BgTask): void {
     for (const listener of this.listeners) {
       try { listener({ type, task }); }
       catch (error) { this.logger.error(`Background task listener failed: ${error instanceof Error ? error.message : String(error)}`); }
@@ -220,7 +241,7 @@ async function requireDirectory(path: string | undefined): Promise<string> {
   return directory;
 }
 
-async function writeRequirement(task: BgTask, revision: number): Promise<void> {
+async function writeRequirement(task: Pick<BgTask, 'directory' | 'title' | 'requirement' | 'constraints' | 'workingDirectory'>, revision: 1 | string): Promise<void> {
   const content = [`# ${task.title}`, '', task.requirement, task.constraints ? `\n## 约束\n\n${task.constraints}` : '', `\n工作目录：${task.workingDirectory}`, ''].join('\n');
   await writeFile(join(task.directory, revision === 1 ? 'task.md' : `task-${revision}.md`), content);
 }

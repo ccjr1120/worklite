@@ -1,16 +1,14 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { addTool, modelLoop, registerAgent, type AgentDefinition, type AgentInstance, type Tool, type ToolContext } from '@worklite/agent-runtime';
-import { normalizePublicModelList } from '@worklite/model-gateway';
-import { readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
-import { BgTasksService, view, type BgTask, type BgTaskEvent, type DispatchInput } from '../bg-tasks/bg-tasks.service';
+import { dirname, isAbsolute } from 'node:path';
+import { addTool, modelLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
+import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
+import { agentsRoot, readChatModels, readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
+import { BgTasksService, view, type BgTask, type BgTaskEvent, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
-import { WorkspaceResourcesService } from '../teams/team-resources.service';
+import { GatewayService } from '../model-providers/gateway.service';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
-import { gatewayModel } from './chat-model';
-import { fileTools, type ToolExecutor } from './chat-tools';
+import { gatewayModel } from '../model-providers/gateway-model';
+import { fileTools, type ToolExecutor } from '../agent-packages/file-tools';
 import { ConversationsService } from './conversations.service';
 
 type ChatInput = { conversationId: string; text: string };
@@ -21,7 +19,16 @@ const MAX_TOOL_MESSAGE = 40_000;
 const PROGRESS_INTERVAL_MS = 30_000;
 
 export function chatWorkingDirectory(): string {
-  return join(homedir(), '.worklite');
+  return dirname(agentsRoot());
+}
+
+function dispatchReply(messages: readonly LoopMessage[]): string | undefined {
+  const receipts = messages.flatMap((message) => {
+    if (message.role !== 'tool' || message.toolName !== 'run_bg_task' || message.isError) return [];
+    const receipt = JSON.parse(message.content) as DispatchReceipt;
+    return receipt.accepted ? [receipt.taskId] : [];
+  });
+  return receipts.length ? `后台任务已受理：${receipts.join('、')}。` : undefined;
 }
 
 /** The Chat instance: assembled once by the shared Runtime, one serialized turn queue per conversation. */
@@ -33,11 +40,12 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   private readonly busy = new Map<string, AbortController>();
   private readonly lastProgress = new Map<string, number>();
   private unsubscribe?: () => void;
+  private stopping = false;
 
   constructor(
     private readonly conversations: ConversationsService,
     private readonly tasks: BgTasksService,
-    private readonly resources: WorkspaceResourcesService,
+    private readonly gateway: GatewayService,
   ) {}
 
   onModuleInit(): void {
@@ -45,25 +53,37 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.unsubscribe?.();
+    this.stopping = true;
     for (const controller of this.busy.values()) controller.abort(new Error('WorkLite is shutting down.'));
     const instance = await this.instance?.catch(() => undefined);
     await instance?.assembly.state.mcp?.close();
+    await Promise.allSettled(this.queues.values());
+    this.unsubscribe?.();
   }
 
   isBusy(conversationId: string): boolean {
-    return this.busy.has(conversationId);
+    return this.queues.has(conversationId);
   }
 
   /** Accepts user input; turns of one conversation run one after another. */
   send(conversationId: string, text: string): void {
+    if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
     this.conversations.get(conversationId);
     this.conversations.append(conversationId, 'input', { text });
     const previous = this.queues.get(conversationId) ?? Promise.resolve();
-    const next = previous.then(() => this.turn(conversationId, text));
+    const start = () => this.turn(conversationId, text);
+    const next = previous.then(start, start);
     this.queues.set(conversationId, next);
-    void next.finally(() => { if (this.queues.get(conversationId) === next) this.queues.delete(conversationId); });
+    const settle = () => {
+      if (this.queues.get(conversationId) !== next) return;
+      this.queues.delete(conversationId);
+      this.conversations.publish(conversationId, { type: 'busy', busy: false });
+    };
+    void next.then(settle, (error: unknown) => {
+      this.logger.error(error);
+      settle();
+    });
   }
 
   answer(conversationId: string, questionId: string, text: string): void {
@@ -76,6 +96,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async turn(conversationId: string, text: string): Promise<void> {
+    if (this.stopping) {
+      this.conversations.append(conversationId, 'note', { text: 'WorkLite 已关闭，本轮回复未开始。' });
+      return;
+    }
     const controller = new AbortController();
     this.busy.set(conversationId, controller);
     this.conversations.publish(conversationId, { type: 'busy', busy: true });
@@ -86,12 +110,12 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         onEvent: (event) => { if (event.type === 'text-delta') this.conversations.publish(conversationId, { type: 'delta', text: event.delta }); },
       });
     } catch (error) {
-      const reason = controller.signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${error instanceof Error ? error.message : String(error)}`;
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      const reason = controller.signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${cause instanceof Error ? cause.message : String(cause)}`;
       if (!controller.signal.aborted) this.logger.warn(`Chat turn in ${conversationId} failed: ${error instanceof Error ? error.stack : String(error)}`);
       this.conversations.append(conversationId, 'note', { text: reason });
     } finally {
       this.busy.delete(conversationId);
-      this.conversations.publish(conversationId, { type: 'busy', busy: false });
     }
   }
 
@@ -103,18 +127,21 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   }
 
   private definition(): AgentDefinition<ChatState, ChatInput> {
-    let directory = '';
     return {
       name: 'chat',
       state: () => ({ directory: '', skills: [], bound: new Map() }),
-      loop: modelLoop(gatewayModel(() => this.candidates(directory), { surface: 'chat' }), { maxSteps: 40 }),
+      loop: (turn, { input }) => {
+        let candidates: Promise<ModelCandidate[]> | undefined;
+        const model = gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId });
+        return modelLoop(model, { maxSteps: 40, replyWhenEmpty: dispatchReply })(turn, turn.context);
+      },
       hooks: {
         onAgentRegister: [
           {
             name: 'Chat 系统提示词',
             run: async ({ assembly }) => {
-              directory = assembly.state.directory = await seedAgentPackage('chat-agent');
-              assembly.instructions.push(...await readPrompts(directory));
+              assembly.state.directory = await seedAgentPackage('chat-agent');
+              assembly.instructions.push(...await readPrompts(assembly.state.directory));
             },
           },
           {
@@ -170,7 +197,6 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             run: (context) => {
               const user = { role: 'user' as const, content: context.input.text };
               context.messages.push(...this.conversations.modelMessages(context.input.conversationId), user);
-              this.conversations.appendModelMessages(context.input.conversationId, [user]);
             },
           },
         ],
@@ -180,9 +206,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             const input = context.call.input;
             if (!input || typeof input !== 'object' || Array.isArray(input)) { context.reject('工具参数须为对象。'); return; }
             const values = input as Record<string, unknown>;
-            const required = Array.isArray(context.tool?.inputSchema.required) ? context.tool.inputSchema.required as string[] : [];
-            const missing = required.filter((key) => values[key] === undefined || values[key] === '');
-            if (missing.length) { context.reject(`缺少必填参数：${missing.join('、')}。`); return; }
+            const issue = context.tool && toolInputIssues(values, context.tool.inputSchema)[0];
+            if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
             if (['read', 'edit', 'write'].includes(context.call.name) && (typeof values.path !== 'string' || !isAbsolute(values.path))) context.reject('path 须为绝对路径。');
             if (context.call.name === 'bash' && (typeof values.command !== 'string' || !values.command.trim())) context.reject('command 不能为空。');
           },
@@ -198,7 +223,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         onTurnEnd: [{
           name: '回复投递',
           run: ({ input, outcome }) => {
-            this.conversations.appendModelMessages(input.conversationId, outcome.messages);
+            this.conversations.appendModelMessages(input.conversationId, [{ role: 'user', content: input.text }, ...outcome.messages]);
             const { summary, artifacts } = parseReport(outcome.reply);
             if (summary) this.conversations.append(input.conversationId, 'note', { text: summary });
             for (const path of artifacts) this.conversations.append(input.conversationId, 'artifact', { path });
@@ -208,26 +233,16 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /** chat-agent/model.json: { "model": "<provider>/<model>" | ["<provider>/<model>", ...] } */
-  private async candidates(directory: string) {
-    const file = join(directory, 'model.json');
-    let value: { model?: unknown };
-    try {
-      value = JSON.parse(await readFile(file, 'utf8')) as { model?: unknown };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`尚未配置 Chat 模型：在 ${file} 中写入 {"model": "<provider>/<model>"}。`);
-      throw error;
-    }
-    const models = normalizePublicModelList(value.model as string | string[]);
-    if (!models.length) throw new Error(`${file} 中的 model 为空。`);
-    return this.resources.publicModelCandidates('', models);
-  }
-
   // Task updates are delivered as typed replies and recorded in Chat's context for its next turn.
   private onTaskEvent(event: BgTaskEvent): void {
     const { task } = event;
+    if (event.type === 'questions') {
+      this.publishQuestions(task.conversationId);
+      return;
+    }
     if (event.type === 'question') {
       this.conversations.append(task.conversationId, 'question', { questionId: event.questionId, text: event.text, ...(event.options ? { options: event.options } : {}), taskId: task.id });
+      this.publishQuestions(task.conversationId);
       return;
     }
     if (event.type === 'progress') {
@@ -241,6 +256,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     }
     this.lastProgress.delete(task.id);
     this.deliverResult(task);
+  }
+
+  private publishQuestions(conversationId: string): void {
+    this.conversations.publish(conversationId, { type: 'questions', openQuestions: this.tasks.openQuestions(conversationId) });
   }
 
   private deliverResult(task: BgTask): void {

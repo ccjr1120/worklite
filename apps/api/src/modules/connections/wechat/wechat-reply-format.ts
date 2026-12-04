@@ -1,5 +1,6 @@
 import { Lexer, type Token, type Tokens } from 'marked';
-import { splitWechatReplyImages, type WechatReplyPart } from '../../artifacts/wechat-reply-images';
+
+type WechatReplyPart = { kind: 'text'; text: string };
 
 // WorkLite's conservative UTF-8 budget, NOT an iLink server contract. The upstream
 // adapter advertises 4000 characters but its protocol does not define a hard limit.
@@ -14,10 +15,7 @@ function append(parts: WechatReplyPart[], next: WechatReplyPart): void {
 }
 
 function decorate(parts: WechatReplyPart[], before: string, after = ''): WechatReplyPart[] {
-  // Inline media is sent as separate native messages, so never leave open markup
-  // on either side of an image.
-  if (parts.some((part) => part.kind !== 'text')) return parts;
-  return [{ kind: 'text', text: before + parts.map((part) => part.kind === 'text' ? part.text : '').join('') + after }];
+  return [{ kind: 'text', text: before + parts.map((part) => part.text).join('') + after }];
 }
 
 function codeFence(text: string, language = ''): { open: string; close: string } {
@@ -100,13 +98,9 @@ function render(tokens: Token[] = [], plain = false): WechatReplyPart[] {
       }
       case 'link': case 'image': {
         const link = token as Tokens.Link | Tokens.Image;
-        const native = splitWechatReplyImages(link.href);
-        if (native.length === 1 && native[0].kind !== 'text') add(native);
-        else {
-          const label = link.type === 'image' ? safeText(link.text) : render(link.tokens, true).map((part) => part.kind === 'text' ? part.text : '').join('');
-          // Keep the destination visible; clickability/preview is client-specific.
-          text(label && label !== link.href ? `${label}（${safeText(link.href)}）` : safeText(link.href));
-        }
+        const label = link.type === 'image' ? safeText(link.text) : render(link.tokens, true).map((part) => part.text).join('');
+        // Keep the destination visible; clickability/preview is client-specific.
+        text(label && label !== link.href ? `${label}（${safeText(link.href)}）` : safeText(link.href));
         break;
       }
       case 'html': text(safeText(token.text)); break;
@@ -115,10 +109,7 @@ function render(tokens: Token[] = [], plain = false): WechatReplyPart[] {
           add(render(token.tokens, plain));
           if (token.type === 'text' && token.raw.endsWith('\n')) text('\n');
         } else {
-          const value = safeText('text' in token ? token.text : token.raw);
-          const references = splitWechatReplyImages(value);
-          if (references.some((part) => part.kind !== 'text')) add(references);
-          else text(value);
+          text(safeText('text' in token ? token.text : token.raw));
         }
     }
   }
@@ -194,7 +185,7 @@ function chunkFormattedText(text: string): string[] {
       // or let the client's HTML parser swallow code containing angle brackets.
       chunks.push(...literalChunks(token.raw.trimEnd()));
     } else {
-      const plain = render([token], true).map((part) => part.kind === 'text' ? part.text : '').join('').trim();
+      const plain = render([token], true).map((part) => part.text).join('').trim();
       chunks.push(...splitWechatText(plain).filter((part) => part.trim()));
     }
   }
@@ -202,8 +193,7 @@ function chunkFormattedText(text: string): string[] {
   return chunks;
 }
 
-export function formatWechatReply(markdown: string): WechatReplyPart[] {
-  return render(Lexer.lex(markdown)).flatMap((part): WechatReplyPart[] => part.kind === 'text'
-    ? chunkFormattedText(part.text).map((text) => ({ kind: 'text', text }))
-    : [part]);
+/** Markdown as WeChat text messages, each within the UTF-8 budget. */
+export function formatWechatReply(markdown: string): string[] {
+  return render(Lexer.lex(markdown)).flatMap((part) => chunkFormattedText(part.text));
 }

@@ -1,17 +1,11 @@
-import { modelRequestParameters, type ModelParameters } from '@worklite/contracts';
-import { agentFiles } from '../agents/agent-file-store';
 import { createRequire } from 'node:module';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { BadRequestException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { BadRequestException, NotFoundException, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import type { CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayRequestLogTimeline, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayModelList, GatewayStats, GatewayStatsQuery, GatewayStatus, GatewayView, SystemOneTestInput, SystemOneWorkflowOutput, SystemOneWorkflowRequest, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
-import { gatewayAttributionHeaders, type GatewayCorrelation } from '@worklite/model-gateway';
-import { agents, workspaces, type Database } from '@worklite/db';
-import { DATABASE } from '../../infrastructure/database.module';
+import type { CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayRequestLogTimeline, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayModelList, GatewayStats, GatewayStatsQuery, GatewayStatus, GatewayView, SystemOneTestInput, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import { type ModelCandidate } from '@worklite/model-gateway';
 
 const GATEWAY_PORT = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
 
@@ -130,8 +124,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   private gatewayError: string | null = null;
   private gatewayUpdatedAt = new Date().toISOString();
 
-  constructor(@Inject(DATABASE) private readonly db: Database) {}
-
   async onModuleInit(): Promise<void> {
     await this.start();
   }
@@ -143,6 +135,26 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
 
   async providers(): Promise<ModelProviderView[]> {
     return this.gatewayJson<ModelProviderView[]>('/worklite/providers');
+  }
+
+  async publicModelCandidates(ids: readonly string[]): Promise<ModelCandidate[]> {
+    const providers = await this.providers();
+    return ids.map((id) => {
+      const separator = id.indexOf('/');
+      const name = id.slice(0, separator);
+      const model = id.slice(separator + 1);
+      if (separator <= 0 || !model) throw new BadRequestException('A public provider/model id is required.');
+      const provider = providers.find((candidate) => candidate.name === name);
+      if (!provider) throw new NotFoundException(`Model provider ${name} was not found.`);
+      if (!provider.models.includes(model)) throw new BadRequestException(`Model ${model} is not configured for ${name}.`);
+      const base = { id: 'worklite-gateway', apiKey: 'worklite-gateway', gatewayProviderName: name };
+      switch (protocolOperation(provider.protocol)) {
+        case 'messages': return { model, provider: { ...base, adapter: 'anthropic', operation: 'messages' } };
+        case 'responses': return { model, provider: { ...base, adapter: 'openai', operation: 'responses' } };
+        case 'chat/completions': return { model, provider: { ...base, adapter: 'openai', operation: 'chat/completions' } };
+        default: throw new BadRequestException(`Model provider ${name} does not support Agent execution.`);
+      }
+    });
   }
 
   async stats(query: GatewayStatsQuery = {}, options?: { startGateway?: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<GatewayStats> {
@@ -198,17 +210,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateProvider(providerId: string, input: UpdateModelProviderRequest): Promise<ModelProviderView> {
-    const provider = await this.gatewayJson<ModelProviderView>(`/worklite/providers/${encodeURIComponent(providerId)}`, { method: 'PATCH', body: JSON.stringify(input), headers: { 'content-type': 'application/json' } });
-    if (input.models !== undefined) {
-      const fallbackModel = provider.models[0] ?? '';
-      for (const workspace of this.db.select().from(workspaces).all()) agentFiles(this.db)?.updateModels(workspace.id, providerId, fallbackModel, provider.models);
-      const boundAgents = await this.db.select({ id: agents.id, model: agents.model }).from(agents).where(eq(agents.providerId, providerId));
-      for (const agent of boundAgents) {
-        if (agent.model && provider.models.includes(agent.model)) continue;
-        await this.db.update(agents).set({ model: fallbackModel, updatedAt: new Date() }).where(eq(agents.id, agent.id));
-      }
-    }
-    return provider;
+    return this.gatewayJson<ModelProviderView>(`/worklite/providers/${encodeURIComponent(providerId)}`, { method: 'PATCH', body: JSON.stringify(input), headers: { 'content-type': 'application/json' } });
   }
 
   async discoverProviderModels(providerId: string): Promise<DiscoverModelProviderResult> {
@@ -226,8 +228,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
 
   async deleteProvider(providerId: string) {
     await this.gatewayJson(`/worklite/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
-    for (const workspace of this.db.select().from(workspaces).all()) agentFiles(this.db)?.updateModels(workspace.id, providerId, '');
-    await this.db.update(agents).set({ providerId: null, model: '', updatedAt: new Date() }).where(eq(agents.providerId, providerId));
   }
 
   async testProvider(providerId: string, input: TestModelProviderRequest): Promise<ModelProviderTestResult> {
@@ -349,83 +349,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
       if (body === undefined) upstream.end();
       else upstream.end(body);
     });
-  }
-
-  async generateImage(input: {
-    prompt: string;
-    model: string;
-    n?: number;
-    background?: string;
-    quality?: string;
-    size?: string;
-    correlation: GatewayCorrelation;
-    signal?: AbortSignal;
-  }): Promise<{ type: 'workflow_image'; model: string; mediaType: 'image/png'; data: Array<{ b64Json: string }> }> {
-    await this.ensureGatewayForDiscovery();
-    const prompt = input.prompt.trim();
-    const model = input.model.trim();
-    const separator = model.indexOf('/');
-    const providerName = separator > 0 ? model.slice(0, separator) : '';
-    const modelId = separator > 0 ? model.slice(separator + 1) : '';
-    if (!prompt) throw new BadRequestException('Image node requires a prompt.');
-    if (!providerName || !modelId) throw new BadRequestException('Image node requires a Provider/model id.');
-    const provider = (await this.providers()).find((candidate) => candidate.name === providerName);
-    if (!provider) throw new BadRequestException('Model provider not found.');
-    if (!provider.protocol.startsWith('openai/') || !provider.models.includes(modelId)) throw new BadRequestException('The Provider does not support this image model.');
-
-    const payload = await this.gatewayJson<{ data?: unknown }>(
-      '/worklite/proxy/images/generations',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-worklite-provider-id': provider.id,
-          'x-worklite-log-id': `glog_${randomUUID()}`,
-          ...gatewayAttributionHeaders(input.correlation),
-        },
-        body: JSON.stringify({ prompt, model: modelId, n: input.n, background: input.background, quality: input.quality, size: input.size }),
-        signal: input.signal,
-      },
-    );
-    const rows = Array.isArray(payload.data) ? payload.data : [];
-    const images = rows.flatMap((row): Array<{ b64Json: string }> => {
-      if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
-      const value = (row as Record<string, unknown>).b64_json;
-      return typeof value === 'string' && value.trim() ? [{ b64Json: value.trim() }] : [];
-    });
-    if (images.length === 0) throw new ServiceUnavailableException('The image provider returned no generated PNG data.');
-    return { type: 'workflow_image', model, mediaType: 'image/png', data: images };
-  }
-
-  async executeSystemOne(input: SystemOneWorkflowRequest & {
-    modelParameters?: ModelParameters;
-    correlation: GatewayCorrelation;
-    signal?: AbortSignal;
-  }): Promise<SystemOneWorkflowOutput> {
-    await this.ensureGatewayForDiscovery();
-    const model = input.model.trim();
-    const separator = model.indexOf('/');
-    const providerName = separator > 0 ? model.slice(0, separator).trim() : '';
-    const modelId = separator > 0 ? model.slice(separator + 1).trim() : '';
-    if (!providerName || !modelId) throw new BadRequestException('TypeSafe System One requires a public <providerName>/<modelId> model id.');
-    const provider = (await this.providers()).find((candidate) => candidate.name === providerName);
-    if (!provider) throw new BadRequestException('Model provider not found.');
-    if (provider.protocol !== 'typesafe/systemone' || !provider.models.includes(modelId)) throw new BadRequestException('The selected TypeSafe model is not configured for this Provider.');
-    const payload = await this.gatewayJson<SystemOneWorkflowOutput>('/worklite/proxy/systemone', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-worklite-provider-id': provider.id,
-        'x-worklite-log-id': `glog_${randomUUID()}`,
-        ...gatewayAttributionHeaders(input.correlation),
-      },
-      body: JSON.stringify({ model: modelId, state: input.state, questions: input.questions, ...modelRequestParameters('typesafe/systemone', input.modelParameters) }),
-      signal: input.signal,
-    });
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new BadRequestException('TypeSafe provider returned an invalid System One response.');
-    const answers = payload.answers;
-    if (!answers || typeof answers !== 'object' || Array.isArray(answers)) throw new BadRequestException('TypeSafe provider returned an invalid System One response.');
-    return payload;
   }
 
   async proxyUnified(request: Request, response: Response, operation: Exclude<GatewayProxyOperation, 'models'>): Promise<void> {

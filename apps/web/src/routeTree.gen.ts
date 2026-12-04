@@ -11,24 +11,13 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ArchitectureRouteImport } from './routes/architecture'
-import { Route as ArtifactsRouteImport } from './routes/artifacts'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as ModelProvidersRouteImport } from './routes/model-providers'
 import { Route as SettingsRouteRouteImport } from './routes/settings/route'
-import { Route as AgentsIndexRouteImport } from './routes/agents/index'
-import { Route as AgentsAgentIdRouteImport } from './routes/agents/$agentId'
-import { Route as ArtifactsIndexRouteImport } from './routes/artifacts/index'
-import { Route as ArtifactsArtifactIdRouteImport } from './routes/artifacts/$artifactId'
-import { Route as McpServersIndexRouteImport } from './routes/mcp-servers/index'
-import { Route as McpServersServerIdRouteImport } from './routes/mcp-servers/$serverId'
 import { Route as ModelProvidersClaudeCodeRouteImport } from './routes/model-providers_.claude-code'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings/appearance'
-import { Route as SettingsAuditLogRouteImport } from './routes/settings/audit-log'
-import { Route as SettingsUsageRouteImport } from './routes/settings/usage'
-import { Route as SkillsIndexRouteImport } from './routes/skills/index'
-import { Route as SkillsSkillIdRouteImport } from './routes/skills/$skillId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -38,11 +27,6 @@ const IndexRoute = IndexRouteImport.update({
 const ArchitectureRoute = ArchitectureRouteImport.update({
   id: '/architecture',
   path: '/architecture',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ArtifactsRoute = ArtifactsRouteImport.update({
-  id: '/artifacts',
-  path: '/artifacts',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChatRoute = ChatRouteImport.update({
@@ -65,36 +49,6 @@ const SettingsRouteRoute = SettingsRouteRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AgentsIndexRoute = AgentsIndexRouteImport.update({
-  id: '/agents/',
-  path: '/agents/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AgentsAgentIdRoute = AgentsAgentIdRouteImport.update({
-  id: '/agents/$agentId',
-  path: '/agents/$agentId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ArtifactsIndexRoute = ArtifactsIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => ArtifactsRoute,
-} as any)
-const ArtifactsArtifactIdRoute = ArtifactsArtifactIdRouteImport.update({
-  id: '/$artifactId',
-  path: '/$artifactId',
-  getParentRoute: () => ArtifactsRoute,
-} as any)
-const McpServersIndexRoute = McpServersIndexRouteImport.update({
-  id: '/mcp-servers/',
-  path: '/mcp-servers/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const McpServersServerIdRoute = McpServersServerIdRouteImport.update({
-  id: '/mcp-servers/$serverId',
-  path: '/mcp-servers/$serverId',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ModelProvidersClaudeCodeRoute =
   ModelProvidersClaudeCodeRouteImport.update({
     id: '/model-providers_/claude-code',
@@ -111,48 +65,17 @@ const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
   path: '/appearance',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
-const SettingsAuditLogRoute = SettingsAuditLogRouteImport.update({
-  id: '/audit-log',
-  path: '/audit-log',
-  getParentRoute: () => SettingsRouteRoute,
-} as any)
-const SettingsUsageRoute = SettingsUsageRouteImport.update({
-  id: '/usage',
-  path: '/usage',
-  getParentRoute: () => SettingsRouteRoute,
-} as any)
-const SkillsIndexRoute = SkillsIndexRouteImport.update({
-  id: '/skills/',
-  path: '/skills/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SkillsSkillIdRoute = SkillsSkillIdRouteImport.update({
-  id: '/skills/$skillId',
-  path: '/skills/$skillId',
-  getParentRoute: () => rootRouteImport,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/settings': typeof SettingsRouteRouteWithChildren
   '/architecture': typeof ArchitectureRoute
-  '/artifacts': typeof ArtifactsRouteWithChildren
   '/chat': typeof ChatRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
-  '/agents/$agentId': typeof AgentsAgentIdRoute
-  '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
-  '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
-  '/settings/audit-log': typeof SettingsAuditLogRoute
-  '/settings/usage': typeof SettingsUsageRoute
-  '/skills/$skillId': typeof SkillsSkillIdRoute
-  '/agents/': typeof AgentsIndexRoute
-  '/artifacts/': typeof ArtifactsIndexRoute
-  '/mcp-servers/': typeof McpServersIndexRoute
   '/settings/': typeof SettingsIndexRoute
-  '/skills/': typeof SkillsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -160,42 +83,21 @@ export interface FileRoutesByTo {
   '/chat': typeof ChatRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
-  '/agents/$agentId': typeof AgentsAgentIdRoute
-  '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
-  '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
-  '/settings/audit-log': typeof SettingsAuditLogRoute
-  '/settings/usage': typeof SettingsUsageRoute
-  '/skills/$skillId': typeof SkillsSkillIdRoute
-  '/agents': typeof AgentsIndexRoute
-  '/artifacts': typeof ArtifactsIndexRoute
-  '/mcp-servers': typeof McpServersIndexRoute
   '/settings': typeof SettingsIndexRoute
-  '/skills': typeof SkillsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/settings': typeof SettingsRouteRouteWithChildren
   '/architecture': typeof ArchitectureRoute
-  '/artifacts': typeof ArtifactsRouteWithChildren
   '/chat': typeof ChatRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
-  '/agents/$agentId': typeof AgentsAgentIdRoute
-  '/artifacts/$artifactId': typeof ArtifactsArtifactIdRoute
-  '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/model-providers_/claude-code': typeof ModelProvidersClaudeCodeRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
-  '/settings/audit-log': typeof SettingsAuditLogRoute
-  '/settings/usage': typeof SettingsUsageRoute
-  '/skills/$skillId': typeof SkillsSkillIdRoute
-  '/agents/': typeof AgentsIndexRoute
-  '/artifacts/': typeof ArtifactsIndexRoute
-  '/mcp-servers/': typeof McpServersIndexRoute
   '/settings/': typeof SettingsIndexRoute
-  '/skills/': typeof SkillsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -203,23 +105,12 @@ export interface FileRouteTypes {
     | '/'
     | '/settings'
     | '/architecture'
-    | '/artifacts'
     | '/chat'
     | '/logs'
     | '/model-providers'
-    | '/agents/$agentId'
-    | '/artifacts/$artifactId'
-    | '/mcp-servers/$serverId'
     | '/model-providers/claude-code'
     | '/settings/appearance'
-    | '/settings/audit-log'
-    | '/settings/usage'
-    | '/skills/$skillId'
-    | '/agents/'
-    | '/artifacts/'
-    | '/mcp-servers/'
     | '/settings/'
-    | '/skills/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -227,58 +118,30 @@ export interface FileRouteTypes {
     | '/chat'
     | '/logs'
     | '/model-providers'
-    | '/agents/$agentId'
-    | '/artifacts/$artifactId'
-    | '/mcp-servers/$serverId'
     | '/model-providers/claude-code'
     | '/settings/appearance'
-    | '/settings/audit-log'
-    | '/settings/usage'
-    | '/skills/$skillId'
-    | '/agents'
-    | '/artifacts'
-    | '/mcp-servers'
     | '/settings'
-    | '/skills'
   id:
     | '__root__'
     | '/'
     | '/settings'
     | '/architecture'
-    | '/artifacts'
     | '/chat'
     | '/logs'
     | '/model-providers'
-    | '/agents/$agentId'
-    | '/artifacts/$artifactId'
-    | '/mcp-servers/$serverId'
     | '/model-providers_/claude-code'
     | '/settings/appearance'
-    | '/settings/audit-log'
-    | '/settings/usage'
-    | '/skills/$skillId'
-    | '/agents/'
-    | '/artifacts/'
-    | '/mcp-servers/'
     | '/settings/'
-    | '/skills/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
   ArchitectureRoute: typeof ArchitectureRoute
-  ArtifactsRoute: typeof ArtifactsRouteWithChildren
   ChatRoute: typeof ChatRoute
   LogsRoute: typeof LogsRoute
   ModelProvidersRoute: typeof ModelProvidersRoute
-  AgentsAgentIdRoute: typeof AgentsAgentIdRoute
-  McpServersServerIdRoute: typeof McpServersServerIdRoute
   ModelProvidersClaudeCodeRoute: typeof ModelProvidersClaudeCodeRoute
-  SkillsSkillIdRoute: typeof SkillsSkillIdRoute
-  AgentsIndexRoute: typeof AgentsIndexRoute
-  McpServersIndexRoute: typeof McpServersIndexRoute
-  SkillsIndexRoute: typeof SkillsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -295,13 +158,6 @@ declare module '@tanstack/react-router' {
       path: '/architecture'
       fullPath: '/architecture'
       preLoaderRoute: typeof ArchitectureRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/artifacts': {
-      id: '/artifacts'
-      path: '/artifacts'
-      fullPath: '/artifacts'
-      preLoaderRoute: typeof ArtifactsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/chat': {
@@ -332,48 +188,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/agents/': {
-      id: '/agents/'
-      path: '/agents'
-      fullPath: '/agents/'
-      preLoaderRoute: typeof AgentsIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/agents/$agentId': {
-      id: '/agents/$agentId'
-      path: '/agents/$agentId'
-      fullPath: '/agents/$agentId'
-      preLoaderRoute: typeof AgentsAgentIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/artifacts/': {
-      id: '/artifacts/'
-      path: '/'
-      fullPath: '/artifacts/'
-      preLoaderRoute: typeof ArtifactsIndexRouteImport
-      parentRoute: typeof ArtifactsRoute
-    }
-    '/artifacts/$artifactId': {
-      id: '/artifacts/$artifactId'
-      path: '/$artifactId'
-      fullPath: '/artifacts/$artifactId'
-      preLoaderRoute: typeof ArtifactsArtifactIdRouteImport
-      parentRoute: typeof ArtifactsRoute
-    }
-    '/mcp-servers/': {
-      id: '/mcp-servers/'
-      path: '/mcp-servers'
-      fullPath: '/mcp-servers/'
-      preLoaderRoute: typeof McpServersIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/mcp-servers/$serverId': {
-      id: '/mcp-servers/$serverId'
-      path: '/mcp-servers/$serverId'
-      fullPath: '/mcp-servers/$serverId'
-      preLoaderRoute: typeof McpServersServerIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/model-providers_/claude-code': {
       id: '/model-providers_/claude-code'
       path: '/model-providers/claude-code'
@@ -395,48 +209,16 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAppearanceRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
-    '/settings/audit-log': {
-      id: '/settings/audit-log'
-      path: '/audit-log'
-      fullPath: '/settings/audit-log'
-      preLoaderRoute: typeof SettingsAuditLogRouteImport
-      parentRoute: typeof SettingsRouteRoute
-    }
-    '/settings/usage': {
-      id: '/settings/usage'
-      path: '/usage'
-      fullPath: '/settings/usage'
-      preLoaderRoute: typeof SettingsUsageRouteImport
-      parentRoute: typeof SettingsRouteRoute
-    }
-    '/skills/': {
-      id: '/skills/'
-      path: '/skills'
-      fullPath: '/skills/'
-      preLoaderRoute: typeof SkillsIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/skills/$skillId': {
-      id: '/skills/$skillId'
-      path: '/skills/$skillId'
-      fullPath: '/skills/$skillId'
-      preLoaderRoute: typeof SkillsSkillIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
 
 interface SettingsRouteRouteChildren {
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute
-  SettingsAuditLogRoute: typeof SettingsAuditLogRoute
-  SettingsUsageRoute: typeof SettingsUsageRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
 }
 
 const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsAppearanceRoute: SettingsAppearanceRoute,
-  SettingsAuditLogRoute: SettingsAuditLogRoute,
-  SettingsUsageRoute: SettingsUsageRoute,
   SettingsIndexRoute: SettingsIndexRoute,
 }
 
@@ -444,35 +226,14 @@ const SettingsRouteRouteWithChildren = SettingsRouteRoute._addFileChildren(
   SettingsRouteRouteChildren,
 )
 
-interface ArtifactsRouteChildren {
-  ArtifactsArtifactIdRoute: typeof ArtifactsArtifactIdRoute
-  ArtifactsIndexRoute: typeof ArtifactsIndexRoute
-}
-
-const ArtifactsRouteChildren: ArtifactsRouteChildren = {
-  ArtifactsArtifactIdRoute: ArtifactsArtifactIdRoute,
-  ArtifactsIndexRoute: ArtifactsIndexRoute,
-}
-
-const ArtifactsRouteWithChildren = ArtifactsRoute._addFileChildren(
-  ArtifactsRouteChildren,
-)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
   ArchitectureRoute: ArchitectureRoute,
-  ArtifactsRoute: ArtifactsRouteWithChildren,
   ChatRoute: ChatRoute,
   LogsRoute: LogsRoute,
   ModelProvidersRoute: ModelProvidersRoute,
-  AgentsAgentIdRoute: AgentsAgentIdRoute,
-  McpServersServerIdRoute: McpServersServerIdRoute,
   ModelProvidersClaudeCodeRoute: ModelProvidersClaudeCodeRoute,
-  SkillsSkillIdRoute: SkillsSkillIdRoute,
-  AgentsIndexRoute: AgentsIndexRoute,
-  McpServersIndexRoute: McpServersIndexRoute,
-  SkillsIndexRoute: SkillsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

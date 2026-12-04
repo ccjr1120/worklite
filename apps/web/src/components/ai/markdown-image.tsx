@@ -5,8 +5,8 @@ import { DialogTrigger } from '@radix-ui/react-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { focusRing } from '@/components/ui/interaction';
 
-// Chat attachments are served by the API and expire with request logs.
-const ATTACHMENT_PATH = /\/api\/chat\/attachments\/att_[A-Za-z0-9-]+$/;
+// Conversation files are served by message and attachment index.
+const ATTACHMENT_PATH = /\/api\/conversations\/[^/]+\/messages\/[^/]+\/files\/\d+$/;
 
 type MarkdownImageProps = ComponentProps<'img'> & { node?: unknown };
 

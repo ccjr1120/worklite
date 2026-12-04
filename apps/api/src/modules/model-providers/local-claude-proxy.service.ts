@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { applyEdits, findNodeAtLocation, getNodeValue, modify, parseTree, type Node, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
-import { localGatewayBaseUrl } from '../agents/project-executor.types';
+import { localGatewayBaseUrl } from '../engines/engine.types';
 import { GatewayService } from './gateway.service';
 
 const GATEWAY_TOKEN = 'worklite-claude-code';

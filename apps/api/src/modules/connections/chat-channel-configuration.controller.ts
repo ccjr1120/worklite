@@ -1,6 +1,5 @@
-import { chatChannelManager } from './chat-channel-manager';
 import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
-import type { ChatChannelView, UpdateChatChannelRequest } from '@worklite/contracts';
+import type { ChatChannelConfigurationView, UpdateChatChannelRequest } from '@worklite/contracts';
 import { ChatChannelConfigurationService } from './chat-channel-configuration.service';
 import { WechatService } from './wechat/wechat.service';
 
@@ -8,15 +7,10 @@ import { WechatService } from './wechat/wechat.service';
 export class ChatChannelConfigurationController {
   constructor(private readonly configuration: ChatChannelConfigurationService, private readonly wechat: WechatService) {}
 
-  @Get()
-  list(): ChatChannelView[] {
-    return chatChannelManager.list();
-  }
-
   @Get(':channelId')
   get(@Param('channelId') channelId: string) {
     this.requireWechat(channelId);
-    return this.configuration.get(channelId);
+    return this.view();
   }
 
   @Patch(':channelId')
@@ -24,7 +18,7 @@ export class ChatChannelConfigurationController {
     this.requireWechat(channelId);
     await this.configuration.update(channelId, body);
     await this.wechat.connect();
-    return this.configuration.get(channelId);
+    return this.view();
   }
 
   @Post(':channelId/login')
@@ -37,13 +31,19 @@ export class ChatChannelConfigurationController {
   async cancelLogin(@Param('channelId') channelId: string) {
     this.requireWechat(channelId);
     await this.wechat.cancelLogin();
-    return this.configuration.get(channelId);
+    return this.view();
   }
 
   @Post(':channelId/disconnect')
-  disconnect(@Param('channelId') channelId: string) {
+  async disconnect(@Param('channelId') channelId: string) {
     this.requireWechat(channelId);
-    return this.wechat.disconnect();
+    await this.wechat.disconnect();
+    return this.view();
+  }
+
+  private async view(): Promise<ChatChannelConfigurationView> {
+    const view = await this.configuration.get('wechat');
+    return { ...view, wechat: { ...view.wechat!, login: this.wechat.loginView() } };
   }
 
   private requireWechat(channelId: string) {

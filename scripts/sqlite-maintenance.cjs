@@ -16,8 +16,6 @@ function settings(env = process.env) {
     commandHistoryRetentionMs: bound(env, 'COMMAND_HISTORY_RETENTION_DAYS', 30, true) * DAY,
     commandStreamRetentionMs: bound(env, 'COMMAND_STREAM_RETENTION_DAYS', 3, true) * DAY,
     commandStreamTailBytes: bound(env, 'COMMAND_STREAM_TAIL_KILOBYTES', 16) * 1024,
-    eventStreamRetentionMs: bound(env, 'RUN_EVENT_RETENTION_DAYS', 7, true) * DAY,
-    toolPackageRetentionMs: bound(env, 'TOOL_PACKAGE_RETENTION_DAYS', 7, true) * DAY,
     apiLogRetentionMs: bound(env, 'API_REQUEST_LOG_RETENTION_DAYS', 1, true) * DAY,
     gatewayLogRetentionMs: bound(env, 'GATEWAY_REQUEST_LOG_RETENTION_HOURS', 12, true) * 3600000,
     gatewayStatsRetentionMs: bound(env, 'GATEWAY_STATS_RETENTION_DAYS', 90, true) * DAY,
@@ -119,46 +117,6 @@ function pruneCommandHistory(db, s, now) {
   }
   return { removed, backlog };
 }
-function pruneEvents(db, s, now) {
-  if (!s.eventStreamRetentionMs) return { removed: 0, backlog: false };
-  let removed = 0,
-    backlog = false;
-  // Age events themselves: an active conversation must not retain every old turn forever.
-  // Keep the last sequence as a reconnect watermark, plus the latest complete snapshot.
-  const tables = [
-    [
-      'agent_execution_events',
-      'execution_id',
-      "AND sequence <> (SELECT max(e.sequence) FROM agent_execution_events e WHERE e.execution_id=agent_execution_events.execution_id) AND NOT (kind='snapshot')",
-    ],
-    [
-      'workflow_run_events',
-      'run_id',
-      "AND EXISTS (SELECT 1 FROM workflow_runs p WHERE p.id=workflow_run_events.run_id AND p.status IN ('succeeded','failed','cancelled','timed_out'))",
-    ],
-    [
-      'coder_run_events',
-      'run_id',
-      "AND EXISTS (SELECT 1 FROM coder_runs p WHERE p.id=coder_run_events.run_id AND p.status IN ('succeeded','failed','cancelled'))",
-    ],
-    [
-      'agent_runtime_events',
-      'run_id',
-      "AND EXISTS (SELECT 1 FROM agent_runtime_runs p WHERE p.id=agent_runtime_events.run_id AND p.status IN ('completed','failed','cancelled','interrupted'))",
-    ],
-  ];
-  for (const [table, , extra] of tables) {
-    if (!tableExists(db, table)) continue;
-    const count = db
-      .prepare(
-        `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE created_at < ? ${extra} LIMIT ?)`,
-      )
-      .run(now - s.eventStreamRetentionMs, s.rowsPerBatch).changes;
-    removed += count;
-    backlog ||= count >= s.rowsPerBatch;
-  }
-  return { removed, backlog };
-}
 function pruneAge(db, table, column, window, batch, now) {
   if (!window || !tableExists(db, table)) return 0;
   return db
@@ -169,20 +127,10 @@ function pruneAge(db, table, column, window, batch, now) {
 }
 async function pass(db, s = settings(), options = {}) {
   const now = options.now ?? Date.now();
-  let removed = 0,
-    backlog = false,
-    changed = 0;
+  let removed = 0;
+  let backlog = false;
   db.pragma('busy_timeout=100');
   db.pragma('foreign_keys=ON');
-  if (options.kind !== 'gateway' && !cursorState(db).indexes) {
-    for (const [table, column] of [
-      ['agent_tool_calls', 'command_execution_id'],
-      ['coder_operations', 'command_id'],
-    ])
-      if (tableExists(db, table))
-        db.exec(`CREATE INDEX IF NOT EXISTS ${table}_command_retention_idx ON ${table}(${column})`);
-    cursorState(db).indexes = true;
-  }
   db.pragma(`journal_size_limit=${Math.floor(s.walSizeLimitBytes)}`);
   if (options.kind !== 'gateway') {
     const history = pruneCommandHistory(db, s, now);
@@ -192,20 +140,6 @@ async function pass(db, s = settings(), options = {}) {
     const command = pruneCommand(db, s, now);
     removed += command.removed;
     backlog ||= command.backlog;
-    await pause();
-    const packages = s.toolPackageRetentionMs
-      ? db
-          .prepare(
-            "UPDATE agent_tool_calls SET package_files='[]' WHERE id IN (SELECT c.id FROM agent_tool_calls c JOIN agent_executions e ON e.id=c.execution_id WHERE c.created_at < ? AND c.status='completed' AND c.result_appended=1 AND e.status='completed' AND c.package_files <> '[]' LIMIT ?)",
-          )
-          .run(now - s.toolPackageRetentionMs, Math.min(s.rowsPerBatch, 50)).changes
-      : 0;
-    changed += packages;
-    backlog ||= packages >= Math.min(s.rowsPerBatch, 50);
-    await pause();
-    const events = pruneEvents(db, s, now);
-    removed += events.removed;
-    backlog ||= events.backlog;
     await pause();
     const logs = pruneAge(
       db,
@@ -246,13 +180,12 @@ async function pass(db, s = settings(), options = {}) {
   const freePages = db.pragma('freelist_count', { simple: true });
   return {
     removed,
-    changed,
     freePages,
     backlog: backlog || (incremental && freePages > 0),
     checkpoint,
   };
 }
-module.exports = { settings, pass, pruneCommand, pruneEvents };
+module.exports = { settings, pass, pruneCommand };
 if (require.main === module && parentPort) {
   const db = new Database(workerData.path);
   let running = false;

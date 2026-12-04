@@ -659,6 +659,13 @@
       "when": 1795800000013,
       "tag": "0097_agent_architecture",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1795800000014,
+      "tag": "0098_remove_retired_agent_architecture",
+      "breakpoints": true
     }
   ]
 }

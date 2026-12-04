@@ -1,15 +1,11 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import {
-  Blocks,
-  FileText,
   KeyRound,
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
   ScrollText,
-  Server,
   Settings,
-  Bot,
   Network,
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -28,17 +24,7 @@ const navigationGroups = [
     labelKey: 'nav.workspace',
     items: [
       { id: 'chat', labelKey: 'nav.chat', to: '/chat', icon: MessageSquareText },
-      { id: 'agents', labelKey: 'nav.agents', to: '/agents', icon: Bot },
       { id: 'architecture', labelKey: 'nav.architecture', to: '/architecture', icon: Network },
-    ],
-  },
-  {
-    id: 'resources',
-    labelKey: 'nav.resourceManagement',
-    items: [
-      { id: 'skills', labelKey: 'nav.skills', to: '/skills', icon: Blocks },
-      { id: 'mcpServers', labelKey: 'nav.mcpServers', to: '/mcp-servers', icon: Server },
-      { id: 'artifacts', labelKey: 'nav.artifacts', to: '/artifacts', icon: FileText },
     ],
   },
   {

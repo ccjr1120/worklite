@@ -81,21 +81,18 @@ describe('Sidebar', () => {
     expect(reloadPage).toHaveBeenCalledTimes(1);
   });
 
-  it('shows skills and MCP servers without a plugins destination', () => {
+  it('links to Chat, its architecture, providers and logs', () => {
     renderSidebar(false);
-
-    expect(screen.queryByRole('link', { name: '插件' })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '技能' })).toHaveAttribute('href', '/skills');
-    expect(screen.getByRole('link', { name: 'MCP 服务器' })).toHaveAttribute('href', '/mcp-servers');
-    expect(screen.queryByRole('link', { name: '全部资源' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute('href', '/chat');
+    expect(screen.getByRole('link', { name: 'Agent 架构图' })).toHaveAttribute('href', '/architecture');
+    expect(screen.getByRole('link', { name: '模型提供商' })).toHaveAttribute('href', '/model-providers');
+    expect(screen.getByRole('link', { name: '日志' })).toHaveAttribute('href', '/logs');
   });
 
-  it('marks the matching resource destination active on a detail page', () => {
-    routerState.pathname = '/mcp-servers/mcp_1';
+  it('marks settings active on the appearance page', () => {
+    routerState.pathname = '/settings/appearance';
     renderSidebar(false);
-
-    expect(screen.getByRole('link', { name: 'MCP 服务器' })).toHaveAttribute('aria-current', 'page');
-    expect(screen.queryByRole('link', { name: '插件' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '设置' })).toHaveAttribute('aria-current', 'page');
   });
 
   it('toggles the sidebar from the labeled control', () => {
@@ -114,7 +111,6 @@ describe('Sidebar', () => {
 
     expect(screen.getByRole('button', { name: '展开侧边栏' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('工作区')).not.toBeInTheDocument();
-    expect(screen.queryByText('资源管理')).not.toBeInTheDocument();
     expect(screen.queryByText('配置')).not.toBeInTheDocument();
   });
 
@@ -122,9 +118,9 @@ describe('Sidebar', () => {
     const onNavigate = vi.fn();
     renderSidebar(true, vi.fn(), onNavigate);
 
-    const skills = screen.getByRole('link', { name: '技能' });
-    expect(skills).toHaveAttribute('href', '/skills');
-    fireEvent.click(skills);
+    const providers = screen.getByRole('link', { name: '模型提供商' });
+    expect(providers).toHaveAttribute('href', '/model-providers');
+    fireEvent.click(providers);
 
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });

@@ -1,10 +1,30 @@
-import { isAbsolute, relative, resolve } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { EngineToolUse } from '../engines/engine.types';
 
 export function insideDirectory(root: string, path: string): boolean {
-  const target = resolve(root, path);
-  const offset = relative(resolve(root), target);
-  return offset === '' || (!offset.startsWith('..') && !isAbsolute(offset));
+  try {
+    const target = resolve(root, path);
+    const canonicalRoot = realpathSync(root);
+    let parent = target;
+    // A write can create the path. Resolve its nearest existing ancestor first.
+    for (;;) {
+      try {
+        return contains(canonicalRoot, resolve(realpathSync(parent), relative(parent, target)));
+      } catch (error) {
+        const ancestor = dirname(parent);
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === parent || lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+        parent = ancestor;
+      }
+    }
+  } catch {
+    return false;
+  }
+}
+
+function contains(root: string, target: string): boolean {
+  const offset = relative(root, target);
+  return offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
 }
 
 /** A native engine tool use is checked against the task's working directory. */
@@ -14,16 +34,4 @@ export function checkWorkingDirectory(use: EngineToolUse, workingDirectory: stri
   if (outside) return `文件 ${outside} 不在任务工作目录 ${workingDirectory} 内。`;
   if (use.tool === 'permissions') return '任务只能在工作目录内运行，不授予额外权限。';
   return undefined;
-}
-
-/** Engine-native tool names grouped into the categories a sub-Agent can be assigned. */
-const CATEGORIES: Record<string, string> = {
-  Read: 'read', Grep: 'read', Glob: 'read', LS: 'read', NotebookRead: 'read', WebFetch: 'read', WebSearch: 'read', TodoWrite: 'read',
-  Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', fileChange: 'edit',
-  Write: 'write',
-  Bash: 'bash', BashOutput: 'bash', KillShell: 'bash', commandExecution: 'bash',
-};
-
-export function toolCategory(tool: string): string | undefined {
-  return CATEGORIES[tool];
 }

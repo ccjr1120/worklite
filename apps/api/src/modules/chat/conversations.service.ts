@@ -18,7 +18,8 @@ export class ConversationsService {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
 
   create(channel: ConversationChannel): Conversation {
-    return this.db.insert(conversations).values({ id: `conv_${randomUUID().replaceAll('-', '').slice(0, 20)}`, channel }).returning().get();
+    const now = new Date();
+    return this.db.insert(conversations).values({ createdAt: now, updatedAt: now, id: `conv_${randomUUID().replaceAll('-', '').slice(0, 20)}`, channel }).returning().get();
   }
 
   get(id: string): Conversation {
@@ -27,14 +28,9 @@ export class ConversationsService {
     return conversation;
   }
 
-  list(channel?: ConversationChannel, limit = 50): Conversation[] {
+  list(channel?: ConversationChannel): Conversation[] {
     return this.db.select().from(conversations).where(channel ? eq(conversations.channel, channel) : undefined)
-      .orderBy(desc(conversations.updatedAt)).limit(limit).all();
-  }
-
-  /** The most recent conversation of a channel, created when there is none. */
-  latest(channel: ConversationChannel): Conversation {
-    return this.list(channel, 1)[0] ?? this.create(channel);
+      .orderBy(desc(conversations.updatedAt), desc(conversations.id)).all();
   }
 
   remove(id: string): void {
@@ -46,6 +42,13 @@ export class ConversationsService {
       .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, afterSequence)))
       .orderBy(asc(conversationMessages.sequence)).all()
       .map((row) => ({ id: row.id, conversationId: row.conversationId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), kind: row.kind, payload: row.payload }) as ConversationMessage);
+  }
+
+  message(conversationId: string, messageId: string): ConversationMessage {
+    const row = this.db.select().from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId))).get();
+    if (!row) throw new NotFoundException('消息不存在。');
+    return { ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage;
   }
 
   append<K extends ConversationMessageKind>(conversationId: string, kind: K, payload: ConversationPayloads[K]): ConversationMessage {

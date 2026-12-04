@@ -1,5 +1,3 @@
-import { runtimeWritesFrozen } from './runtime-upgrade-state';
-import { initializeAgentFiles } from '../modules/agents/agent-file-store';
 import {
   Global,
   Inject,
@@ -52,12 +50,11 @@ export class DatabaseMaintenanceService implements OnModuleInit, OnModuleDestroy
     this.running = true;
     let backlog = false;
     try {
-      if (runtimeWritesFrozen()) return;
       const report = await this.worker.run();
       backlog = report.backlog;
-      if (report.removed || report.changed)
+      if (report.removed)
         this.logger.log(
-          `Database maintenance removed ${report.removed} expired rows, compacted ${report.changed} payloads; ${report.freePages} free pages remain.`,
+          `Database maintenance removed ${report.removed} expired rows. ${report.freePages} free pages remain.`,
         );
     } catch (error) {
       backlog = /locked|busy/i.test(String(error));
@@ -84,7 +81,6 @@ export class DatabaseMaintenanceService implements OnModuleInit, OnModuleDestroy
           config.get<string>('SQLITE_PATH') ?? '../../.data/deployment/worklite.db',
         );
         await initializeDatabase(db);
-        if (process.env.WORKLITE_PREFLIGHT !== '1') initializeAgentFiles(db);
         return db;
       },
     },

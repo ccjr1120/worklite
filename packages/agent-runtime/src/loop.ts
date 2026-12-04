@@ -15,7 +15,10 @@ export class AgentLoopError extends Error {
   }
 }
 
-export type ModelLoopOptions = { maxSteps?: number };
+export type ModelLoopOptions = {
+  maxSteps?: number;
+  replyWhenEmpty?: (messages: readonly LoopMessage[]) => string | undefined;
+};
 
 /**
  * The native Agent Loop: ask the model, check every requested call with beforeToolCall, run the
@@ -23,10 +26,10 @@ export type ModelLoopOptions = { maxSteps?: number };
  */
 export function modelLoop(model: ModelAdapter, options: ModelLoopOptions = {}): LoopDriver {
   const maxSteps = options.maxSteps ?? 24;
-  return (turn) => runModelLoop(model, maxSteps, turn);
+  return (turn) => runModelLoop(model, maxSteps, options.replyWhenEmpty, turn);
 }
 
-async function runModelLoop(model: ModelAdapter, maxSteps: number, turn: LoopTurn): Promise<LoopOutcome> {
+async function runModelLoop(model: ModelAdapter, maxSteps: number, replyWhenEmpty: ModelLoopOptions['replyWhenEmpty'], turn: LoopTurn): Promise<LoopOutcome> {
   const { signal } = turn;
   const tools = new Map(turn.tools.map((tool) => [tool.name, tool]));
   const definitions = turn.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
@@ -52,12 +55,19 @@ async function runModelLoop(model: ModelAdapter, maxSteps: number, turn: LoopTur
       throw new AgentLoopError('model_failure', 'The model step failed.', { cause: error });
     }
     signal.throwIfAborted();
-    append(result.message);
     if (!result.toolCalls.length || toolsDisabled) {
-      const reply = textOf(result.message.content);
-      if (!reply.trim()) throw new AgentLoopError('empty_reply', 'The model ended the turn without a reply.');
+      const content = result.message.content.filter((part) => part.type !== 'tool-call');
+      const text = textOf(content);
+      if (text.trim()) {
+        append({ ...result.message, content });
+        return { reply: text, messages: produced };
+      }
+      const reply = replyWhenEmpty?.(produced);
+      if (!reply) throw new AgentLoopError('empty_reply', 'The model ended the turn without a reply.');
+      append({ role: 'assistant', content: [{ type: 'text', text: reply }] });
       return { reply, messages: produced };
     }
+    append(result.message);
     for (const call of result.toolCalls) {
       signal.throwIfAborted();
       turn.onEvent?.({ type: 'tool-call', call });

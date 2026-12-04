@@ -1,14 +1,12 @@
 #!/usr/bin/env node
-// Runs only after an operator installation command or a server-bound Chat redeploy request.
+// Runs only after an operator installation or deployment command.
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, readlinkSync, symlinkSync, chmodSync, rmSync, openSync, closeSync, writeSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, chmodSync, rmSync, openSync, closeSync, statSync } from 'node:fs';
 import { refreshCli } from './refresh-cli.mjs';
-import { gatewayFingerprint } from './gateway-fingerprint.mjs';
-import { verifyRuntimeOwnership } from './runtime-ownership.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const sleep = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
@@ -26,8 +24,7 @@ function gatewayRoot(gateway, runtime) {
 
 // Each prepared release is a full working copy of the project plus the node_modules its
 // build installs, so an unpruned releases/ directory grows by roughly a gigabyte per
-// deployment. Upgrade job records and deployment logs accumulate the same way.
-const TERMINAL_PHASES = ['succeeded', 'failed'];
+// deployment. Deployment logs accumulate the same way.
 function retentionBound(name, fallback) {
   const raw = process.env[name]?.trim();
   if (!raw) return fallback;
@@ -39,23 +36,9 @@ function readIfPresent(path) {
 }
 
 /**
- * A job still holds its release when it is the active one, when it is authorized and has not
- * settled, or while it is young enough to still be confirmed. A proposal the user never
- * confirmed would otherwise pin its release directory forever.
+ * Keep the running release and the checkout executing the deployment.
  */
-function jobHoldsRelease(job, recordCutoff) {
-  if (TERMINAL_PHASES.includes(job.phase)) return false;
-  if (job.confirmedAt) return true;
-  const proposedAt = Date.parse(job.updatedAt ?? '');
-  return !Number.isFinite(proposedAt) || proposedAt >= recordCutoff;
-}
-
-/**
- * Every release directory that must survive pruning: the running deployment, the release a
- * pending or in-flight upgrade would start or fall back to, and the checkout this runner is
- * itself executing from.
- */
-function protectedReleaseDirectories(state, extraIds = [], recordCutoff = 0) {
+function protectedReleaseDirectories(state, extraIds = []) {
   const protectedPaths = new Set();
   const add = (value) => { if (typeof value === 'string' && value.trim()) protectedPaths.add(resolve(value)); };
   add(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
@@ -65,16 +48,6 @@ function protectedReleaseDirectories(state, extraIds = [], recordCutoff = 0) {
   add(current?.releaseDirectory);
   add(current?.gateway?.releaseDirectory);
   add(current?.gateway?.supervisorDirectory);
-  const active = readIfPresent(join(state, 'active.json'));
-  if (active?.jobId) add(join(state, 'releases', active.jobId));
-  const upgradesDirectory = join(state, 'upgrades');
-  if (!existsSync(upgradesDirectory)) return protectedPaths;
-  for (const entry of readdirSync(upgradesDirectory)) {
-    if (!entry.endsWith('.json')) continue;
-    const job = readIfPresent(join(upgradesDirectory, entry));
-    if (!job) continue;
-    if (jobHoldsRelease(job, recordCutoff)) { add(job.releaseDirectory); add(job.previous?.releaseDirectory); }
-  }
   return protectedPaths;
 }
 
@@ -82,7 +55,7 @@ function pruneReleases(state, extraIds = []) {
   const releasesDirectory = join(state, 'releases');
   if (!existsSync(releasesDirectory)) return;
   const keep = retentionBound('WORKLITE_RELEASE_RETENTION', 3);
-  const protectedPaths = protectedReleaseDirectories(state, extraIds, recordCutoff());
+  const protectedPaths = protectedReleaseDirectories(state, extraIds);
   const candidates = [];
   for (const entry of readdirSync(releasesDirectory)) {
     const path = join(releasesDirectory, entry);
@@ -98,27 +71,11 @@ function pruneReleases(state, extraIds = []) {
 }
 
 function recordCutoff() {
-  return Date.now() - retentionBound('WORKLITE_UPGRADE_RECORD_RETENTION_DAYS', 30) * 86_400_000;
+  return Date.now() - retentionBound('WORKLITE_DEPLOYMENT_LOG_RETENTION_DAYS', 30) * 86_400_000;
 }
 
-function pruneUpgradeRecords(state) {
+function pruneDeploymentLogs(state) {
   const cutoff = recordCutoff();
-  const activeJobId = readIfPresent(join(state, 'active.json'))?.jobId ?? null;
-  const upgradesDirectory = join(state, 'upgrades');
-  if (existsSync(upgradesDirectory)) for (const entry of readdirSync(upgradesDirectory)) {
-    if (!entry.endsWith('.json')) continue;
-    const id = entry.slice(0, -'.json'.length);
-    if (id === activeJobId) continue;
-    const job = readIfPresent(join(upgradesDirectory, entry));
-    // Settled jobs and proposals the user never confirmed both expire; an authorized job
-    // that has not settled is live state and is kept whatever its age.
-    if (!job || jobHoldsRelease(job, cutoff)) continue;
-    const settledAt = Date.parse(job.updatedAt ?? '');
-    if (!Number.isFinite(settledAt) || settledAt >= cutoff) continue;
-    for (const path of [join(upgradesDirectory, entry), join(upgradesDirectory, `${id}.log`)]) {
-      try { rmSync(path, { force: true }); } catch { /* retried on the next deployment */ }
-    }
-  }
   const deploymentsDirectory = join(state, 'deployments');
   if (existsSync(deploymentsDirectory)) for (const entry of readdirSync(deploymentsDirectory)) {
     if (!entry.endsWith('.log')) continue;
@@ -127,74 +84,14 @@ function pruneUpgradeRecords(state) {
   }
 }
 
-/** Runtime state retention. Never writes to stdout: prepare's stdout is the release record the API parses. */
+/** Runtime state retention. */
 function pruneRuntimeState(state, extraIds = []) {
   try { pruneReleases(state, extraIds); } catch { /* retention failure must not fail a deployment */ }
-  try { pruneUpgradeRecords(state); } catch { /* retention failure must not fail a deployment */ }
+  try { pruneDeploymentLogs(state); } catch { /* retention failure must not fail a deployment */ }
 }
 
-function prepare(projectRoot, state, id) {
-  projectRoot = resolve(projectRoot);
-  const root = join(state, 'releases', id);
-  mkdirSync(root, { recursive: true });
-  const paths = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: projectRoot, encoding: 'utf8' }).split('\0').filter(Boolean);
-  const manifest = [];
-  for (const path of [...new Set(paths)].sort()) {
-    if (path === '.data' || path.startsWith('.data/') || path.split('/').includes('node_modules') || !existsSync(join(projectRoot, path))) continue;
-    const source = join(projectRoot, path); const destination = join(root, path); const info = lstatSync(source);
-    if (!info.isFile() && !info.isSymbolicLink()) continue;
-    if (info.isSymbolicLink()) {
-      const target = relative(projectRoot, resolve(dirname(source), readlinkSync(source)));
-      if (target.startsWith('../') || target === '..' || !paths.includes(target)) throw new Error('Release links must refer to another captured project file.');
-    }
-    mkdirSync(dirname(destination), { recursive: true });
-    if (info.isSymbolicLink()) symlinkSync(readlinkSync(source), destination);
-    else { cpSync(source, destination); chmodSync(destination, info.mode); }
-    manifest.push({ path, mode: info.mode, symlink: info.isSymbolicLink(), hash: createHash('sha256').update(info.isSymbolicLink() ? readlinkSync(destination) : readFileSync(destination)).digest('hex') });
-  }
-  const releaseHash = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
-  const gatewayHash = gatewayFingerprint(manifest, process.env);
-  write(join(root, 'release-manifest.json'), { releaseHash, gatewayHash, files: manifest });
-  pruneRuntimeState(state, [id]);
-  return { releaseHash, gatewayHash, releaseDirectory: root };
-}
 
-function assertRelease(release, verifyGatewayConfiguration = false) {
-  const manifest = read(join(release.releaseDirectory, 'release-manifest.json'));
-  if (manifest.releaseHash !== release.releaseHash || createHash('sha256').update(JSON.stringify(manifest.files)).digest('hex') !== release.releaseHash) throw new Error('Release manifest changed.');
-  if (release.gatewayHash && manifest.gatewayHash !== release.gatewayHash) throw new Error('Gateway release manifest changed.');
-  if (verifyGatewayConfiguration && gatewayFingerprint(manifest.files, process.env) !== release.gatewayHash) throw new Error('Gateway configuration changed after the release was confirmed.');
-  for (const file of manifest.files) {
-    const path = join(release.releaseDirectory, file.path);
-    const hash = createHash('sha256').update(file.symlink ? readlinkSync(path) : readFileSync(path)).digest('hex');
-    if (hash !== file.hash || lstatSync(path).mode !== file.mode) throw new Error('Release source changed after confirmation.');
-  }
-}
 
-function releaseGatewayHash(release) {
-  // The immutable release manifest is authoritative; runtime summary fields can lag behind it.
-  if (release.releaseDirectory) {
-    const manifestPath = join(release.releaseDirectory, 'release-manifest.json');
-    if (existsSync(manifestPath)) {
-      const manifest = read(manifestPath);
-      return manifest.gatewayHash ?? gatewayFingerprint(manifest.files, process.env);
-    }
-  }
-  return release.gatewayHash ?? null;
-}
-
-function runtimeGatewayHash(runtime) {
-  const gateway = runtime?.gateway;
-  if (!gateway) return releaseGatewayHash(runtime);
-
-  // Compare against the release actually serving Gateway traffic, not the API/Web release.
-  const gatewayReleaseDirectory = gateway.releaseDirectory ?? gateway.supervisorDirectory ?? gateway.projectRoot;
-  if (gatewayReleaseDirectory) {
-    const hash = releaseGatewayHash({ releaseDirectory: gatewayReleaseDirectory });
-    if (hash) return hash;
-  }
-  return gateway.gatewayHash ?? releaseGatewayHash(runtime);
-}
 
 async function withRouteTreeRestored(root, operation) {
   const routeTreePath = join(root, 'apps/web/src/routeTree.gen.ts');
@@ -262,10 +159,6 @@ function isWithin(parent, child) {
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
 }
 
-function canKeepGateway(gateway) {
-  if (!gateway?.pid || !alive(gateway.pid)) return false;
-  return listeners(gateway.port).every((pid) => processGroup(pid) === gateway.pid);
-}
 
 function groupAlive(pgid) {
   try { process.kill(-pgid, 0); return true; }
@@ -331,9 +224,9 @@ function assertCurrentOwnership(runtime) {
 
 function profileEnvironment(runtime, data, ports, preflight) {
   const environment = { ...process.env, API_HOST: '127.0.0.1', WEB_PORT: String(ports[0]), API_PORT: String(ports[1]), WORKLITE_GATEWAY_PORT: String(ports[2]),
-    SQLITE_PATH: join(data, 'worklite.db'), WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'), AGENT_TEAM_CHECKPOINT_PATH: join(data, 'agent-teams/checkpoints.sqlite'),
-    WORKLITE_RELEASE_ROOT: runtimeRoot(runtime), WORKLITE_PROJECT_ROOT: runtime.projectRoot ?? runtimeRoot(runtime), WORKLITE_VERSION: runtime.version ?? '',
-    WORKLITE_RUNTIME_STATE_DIR: preflight ? '' : runtime.stateDirectory, WORKLITE_PREFLIGHT: preflight ? '1' : '0', WORKLITE_MANAGED_GATEWAY: '1' };
+    SQLITE_PATH: join(data, 'worklite.db'), WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
+    WORKLITE_RELEASE_ROOT: runtimeRoot(runtime), WORKLITE_VERSION: runtime.version ?? '',
+    WORKLITE_PREFLIGHT: preflight ? '1' : '0', WORKLITE_MANAGED_GATEWAY: '1' };
   if (runtime.releaseHash) environment.WORKLITE_RELEASE_HASH = runtime.releaseHash;
   else delete environment.WORKLITE_RELEASE_HASH;
   if (!runtime.version) delete environment.WORKLITE_VERSION;
@@ -353,7 +246,6 @@ function launchGateway(runtime, data, port, preflight, log, supervisorDirectory 
     WORKLITE_GATEWAY_PORT: String(port),
     WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
     WORKLITE_RELEASE_ROOT: root,
-    WORKLITE_PROJECT_ROOT: runtime.projectRoot ?? root,
     WORKLITE_VERSION: runtime.version ?? '',
     WORKLITE_DATA_DIRECTORY: data,
     WORKLITE_PREFLIGHT: preflight ? '1' : '0',
@@ -420,16 +312,6 @@ async function ready(pid, ports, hash, gateway) {
   throw new Error('Runtime readiness timed out.');
 }
 
-async function stop(pid, releaseDirectory) {
-  if (!alive(pid)) return;
-  const processCommand = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-  if (!processCommand.includes(join(releaseDirectory, 'scripts/managed-runtime.mjs'))) throw new Error('The recorded PID is not the owned managed runtime; refusing to stop it.');
-  process.kill(pid, 'SIGTERM');
-  const deadline = Date.now() + 20_000;
-  while (alive(pid) && Date.now() < deadline) await sleep(100);
-  // Only the process group created by this runner is eligible for termination.
-  try { process.kill(-pid, 'SIGKILL'); } catch { /* All owned processes already exited. */ }
-}
 
 async function stopGateway(gateway) {
   if (!gateway) return;
@@ -469,7 +351,7 @@ async function stopGateway(gateway) {
   await portsFree([gateway.port]);
 }
 
-async function stopImmediately(runtime) {
+async function stopRuntime(runtime) {
   if (!alive(runtime.pid)) return;
   const root = runtimeRoot(runtime);
   const processCommand = execFileSync('ps', ['-p', String(runtime.pid), '-o', 'command='], { encoding: 'utf8' });
@@ -482,35 +364,18 @@ async function stopImmediately(runtime) {
       if (processGroup(pid) !== runtime.pid) throw new Error(`Port ${port} has a listener outside the managed runtime process group; it was left untouched.`);
     }
   }
-  process.kill(-runtime.pid, 'SIGKILL');
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline && runtimePorts.some((port) => listeners(port).length > 0)) await sleep(50);
+  process.kill(runtime.pid, 'SIGTERM');
+  const deadline = Date.now() + 16_000;
+  while (Date.now() < deadline && groupAlive(runtime.pid)) await sleep(100);
+  if (groupAlive(runtime.pid)) {
+    try { process.kill(-runtime.pid, 'SIGKILL'); }
+    catch (error) { if (error?.code !== 'ESRCH') throw error; }
+  }
+  const stopped = Date.now() + 5_000;
+  while (Date.now() < stopped && runtimePorts.some((port) => listeners(port).length > 0)) await sleep(50);
   await portsFree(runtimePorts);
 }
 
-async function preflight(runtime, release, log, id) {
-  const data = join(runtime.stateDirectory, 'preflight', id);
-  const preflightPorts = runtime.preflightPorts ?? [23490, 23491, 23492];
-  await portsFree(preflightPorts);
-  rmSync(data, { recursive: true, force: true });
-  mkdirSync(data, { recursive: true });
-  const candidate = { ...runtime, ...release };
-  let pid;
-  let gateway;
-  try {
-    await withRouteTreeRestored(candidate.releaseDirectory, async () => {
-      try {
-        gateway = launchGateway(candidate, data, preflightPorts[2], true, log);
-        await gatewayReady(gateway);
-        pid = launch(candidate, data, preflightPorts, true, log);
-        await ready(pid, preflightPorts, candidate.releaseHash, gateway);
-      } finally {
-        if (pid) await stop(pid, candidate.releaseDirectory);
-        if (gateway) await stopGateway(gateway);
-      }
-    });
-  } finally { rmSync(data, { recursive: true, force: true }); }
-}
 
 async function install(profile) {
   if (profile !== 'deployment') throw new Error('Select deployment explicitly.');
@@ -518,7 +383,7 @@ async function install(profile) {
   const dataDirectory = join(projectRoot, '.data', 'deployment');
   const stateDirectory = join(dataDirectory, 'runtime');
   const currentPath = join(stateDirectory, 'current.json');
-  if (existsSync(currentPath)) throw new Error('A managed baseline already exists; use a confirmed upgrade request.');
+  if (existsSync(currentPath)) throw new Error('A managed baseline already exists; run pnpm deploy:local.');
   const runtime = { projectRoot, dataDirectory, stateDirectory, version: read(join(projectRoot, 'apps/web/package.json')).version, ports: [23390, 23391, 23392], gatewayHash: null };
   const logDirectory = join(stateDirectory, 'deployments');
   mkdirSync(logDirectory, { recursive: true });
@@ -537,7 +402,7 @@ async function install(profile) {
       await ready(runtime.pid, runtime.ports, runtime.version, runtime.gateway);
       write(currentPath, runtime);
     } catch (error) {
-      if (runtime.pid) await stopImmediately(runtime);
+      if (runtime.pid) await stopRuntime(runtime);
       await stopGateway(runtime.gateway);
       throw error;
     }
@@ -576,14 +441,6 @@ async function stopOrphanGroups(runtime, groups) {
   }
 }
 
-function assertNoActiveUpgrade(state) {
-  const activePath = join(state, 'active.json');
-  if (!existsSync(activePath)) return;
-  const { jobId } = read(activePath);
-  const active = read(join(state, 'upgrades', `${jobId}.json`));
-  if (!TERMINAL_PHASES.includes(active.phase)) throw new Error('Another managed deployment is active.');
-}
-
 function describeError(error) {
   const details = [];
   const seen = new Set();
@@ -597,10 +454,6 @@ function describeError(error) {
   return details.join(' <- ') || String(error);
 }
 
-async function fetchForUpgrade(url, options, action) {
-  try { return await fetch(url, options); }
-  catch (error) { throw new Error(`${action} request to ${url} failed: ${describeError(error)}`, { cause: error }); }
-}
 
 async function deploy(profile) {
   if (profile !== 'deployment') throw new Error('Select deployment explicitly.');
@@ -611,7 +464,6 @@ async function deploy(profile) {
   const expectedPorts = [23390, 23391, 23392];
   const current = readCurrentRuntime(currentPath, projectRoot, dataDirectory, stateDirectory, expectedPorts);
   if (!current) return install(profile);
-  assertNoActiveUpgrade(stateDirectory);
 
   const runtime = { projectRoot, dataDirectory, stateDirectory, version: read(join(projectRoot, 'apps/web/package.json')).version, ports: expectedPorts, gatewayHash: null };
   const logDirectory = join(stateDirectory, 'deployments');
@@ -628,7 +480,7 @@ async function deploy(profile) {
     process.stderr.write('[WorkLite] Restarting managed services...\n');
     assertCurrentOwnership(current);
     if (current.gateway) await stopGateway(current.gateway);
-    if (alive(current.pid)) await stopImmediately(current);
+    if (alive(current.pid)) await stopRuntime(current);
     else await stopOrphanGroups(current, verifiedOrphanGroups(current));
     await portsFree(expectedPorts);
 
@@ -646,7 +498,7 @@ async function deploy(profile) {
     const cleanupErrors = [];
     if (!committed && runtime.pid) {
       try {
-        if (alive(runtime.pid)) await stopImmediately(runtime);
+        if (alive(runtime.pid)) await stopRuntime(runtime);
         else await stopOrphanGroups(runtime, verifiedOrphanGroups(runtime));
       } catch (cleanupError) { cleanupErrors.push(describeError(cleanupError)); }
     }
@@ -687,7 +539,6 @@ async function startDeployment(restart = false) {
   const ports = [23390, 23391, 23392];
   const current = readCurrentRuntime(currentPath, projectRoot, dataDirectory, stateDirectory, ports);
   if (!current) throw new Error('No deployment found. Run pnpm deploy:local in the project first.');
-  assertNoActiveUpgrade(stateDirectory);
 
   const occupied = ports.map((port) => listeners(port));
   if (occupied.some((owners) => owners.length)) {
@@ -697,7 +548,7 @@ async function startDeployment(restart = false) {
       return;
     }
     if (current.gateway) await stopGateway(current.gateway);
-    if (alive(current.pid)) await stopImmediately(current);
+    if (alive(current.pid)) await stopRuntime(current);
     else await stopOrphanGroups(current, verifiedOrphanGroups(current));
   }
   // After a reboot the saved PIDs may have been reused by unrelated processes.
@@ -720,7 +571,7 @@ async function startDeployment(restart = false) {
     const cleanupErrors = [];
     if (runtime.pid) {
       try {
-        if (alive(runtime.pid)) await stopImmediately(runtime);
+        if (alive(runtime.pid)) await stopRuntime(runtime);
         else await stopOrphanGroups(runtime, verifiedOrphanGroups(runtime));
       } catch (cleanupError) { cleanupErrors.push(describeError(cleanupError)); }
     }
@@ -733,158 +584,8 @@ async function startDeployment(restart = false) {
   process.stdout.write(`WorkLite started (version ${runtime.version}) at\nhttp://127.0.0.1:${ports[0]}/\n`);
 }
 
-async function run(state, id) {
-  const jobPath = join(state, 'upgrades', `${id}.json`);
-  let job = read(jobPath);
-  if (!job.confirmedAt || job.releaseHash === undefined) throw new Error('A user-authorized deployment is required.');
-  const lockPath = join(state, 'upgrade-runner.lock');
-  if (existsSync(lockPath)) { const lock = read(lockPath); if (alive(lock.pid)) return; rmSync(lockPath); }
-  writeFileSync(lockPath, JSON.stringify({ pid: process.pid }), { flag: 'wx', mode: 0o600 });
-  const log = openSync(join(state, 'upgrades', `${id}.log`), 'a', 0o600);
-  const currentPath = join(state, 'current.json');
-  const current = read(currentPath);
-  const previous = job.previous ?? current;
-  const phase = (value, extra = {}) => { job = { ...read(jobPath), ...extra, phase: value, runnerPid: process.pid, updatedAt: new Date().toISOString() }; write(jobPath, job); };
-  let stage = 'upgrade initialization';
-  const candidateGatewayHash = releaseGatewayHash(job);
-  const previousGatewayHash = runtimeGatewayHash(previous);
-  const gatewayHasChanged = candidateGatewayHash !== previousGatewayHash;
-  let previousGatewayStopped = false;
-  let candidateGateway;
-  let keptGateway = null;
-  async function verifyTargetOwnership() {
-    await verifyRuntimeOwnership(previous, {
-      onRetry: (error, attempt) => writeSync(log, `${new Date().toISOString()} Target runtime probe ${attempt}/3 failed; retrying: ${describeError(error)}\n`),
-    });
-  }
-  async function call(action) {
-    const url = `http://127.0.0.1:${previous.ports[1]}/api/upgrades/${id}/${action}`;
-    const response = await fetchForUpgrade(url, { method: 'POST', headers: { 'x-worklite-upgrade-token': job.token }, signal: AbortSignal.timeout(30_000) }, `Upgrade ${action}`);
-    if (!response.ok) throw new Error(`Upgrade ${action} returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}.`);
-    return response.json();
-  }
-  async function stopFailedCandidate() {
-    const running = read(currentPath);
-    let details = [];
-    if (running?.pid && running.releaseDirectory && resolve(running.releaseDirectory) === resolve(job.releaseDirectory)) {
-      try { await stopImmediately(running); }
-      catch (error) { details.push(describeError(error)); }
-    }
-    if (candidateGateway) {
-      try { await stopGateway(candidateGateway); candidateGateway = null; }
-      catch (error) { details.push(describeError(error)); }
-    }
-    return details.length ? details.join('; ') : null;
-  }
-  async function restorePreviousGateway() {
-    if (!gatewayHasChanged || !previousGatewayStopped) return null;
-    try {
-      const supervisorDirectory = gatewayRoot(previous.gateway, previous);
-      const restored = launchGateway({ ...previous, gatewayHash: previousGatewayHash }, previous.dataDirectory, previous.ports[2], false, log, supervisorDirectory);
-      await gatewayReady(restored);
-      const active = read(currentPath);
-      if (active) { active.gateway = restored; active.gatewayHash = previousGatewayHash; write(currentPath, active); }
-      writeSync(log, `Restored previous Gateway ${previousGatewayHash} on port ${previous.ports[2]}.\n`);
-      return null;
-    } catch (error) {
-      return describeError(error);
-    }
-  }
-  async function failCutover(detail) {
-    const stopError = await stopFailedCandidate();
-    const stopNotice = stopError ? ' 候选服务停止失败：' + stopError + '。' : '';
-    const recoveryError = await restorePreviousGateway();
-    const recoveryNotice = recoveryError ? ` 旧 Gateway 恢复失败：${recoveryError}。` : previousGatewayStopped ? ' 已恢复旧 Gateway。' : '';
-    phase('failed', { error: '升级在「' + stage + '」阶段失败：' + detail + '。未自动恢复旧 API/Web 或数据库；数据库可能已被部分迁移。' + recoveryNotice + stopNotice + '请检查当前部署和升级日志，并手动修复或重新部署。' });
-  }
-  try {
-    if (['frozen', 'switching'].includes(job.phase)) {
-      stage = 'interrupted cutover review';
-      await failCutover('升级执行器中断于「' + job.phase + '」阶段');
-      return;
-    }
-    phase('preflighting', { previous });
-    stage = 'release integrity check';
-    assertRelease(job, true);
-    stage = 'target runtime availability check';
-    if (!job.targetUnavailable) await verifyTargetOwnership();
-    if (!job.candidatePreflighted) {
-      stage = 'candidate build';
-      await build(job.releaseDirectory, log);
-      stage = 'isolated candidate preflight';
-      await preflight(previous, job, log, id);
-    }
-    // No target process may be stopped before the isolated candidate is ready.
-    stage = 'final target ownership check';
-    if (!job.targetUnavailable) await verifyTargetOwnership();
-    phase('draining');
-    stage = 'interrupting active work';
-    if (!job.targetUnavailable) {
-      const handoff = await call('handoff');
-      if (!handoff.interrupted) throw new Error('The active runtime did not confirm that its work was interrupted; it was left running.');
-      stage = 'freezing runtime writes'; await call('freeze'); job = read(jobPath);
-    } else {
-      keptGateway = !gatewayHasChanged && canKeepGateway(previous.gateway) ? previous.gateway : null;
-      await stopOrphanGroups(previous, verifiedOrphanGroups(previous));
-      await portsFree(previous.ports.slice(0, 2));
-      if (!keptGateway) {
-        await stopGateway(previous.gateway);
-        previousGatewayStopped = gatewayHasChanged;
-      }
-    }
-    phase('frozen', { interruptionPolicy: 'cancel_active_work_without_resume' });
-    stage = 'stopping previous release';
-    if (!job.targetUnavailable) {
-      keptGateway = !gatewayHasChanged && canKeepGateway(previous.gateway) ? previous.gateway : null;
-      if (!keptGateway) {
-        await stopGateway(previous.gateway);
-        previousGatewayStopped = gatewayHasChanged;
-      }
-      await stopImmediately(previous);
-      await portsFree(previous.ports.slice(0, 2));
-    }
-    if (!keptGateway) await portsFree([previous.ports[2]]);
-    phase('switching');
-    stage = 'starting candidate release';
-    const candidate = { ...previous, version: read(join(job.releaseDirectory, 'apps/web/package.json')).version, releaseHash: job.releaseHash, gatewayHash: candidateGatewayHash, releaseDirectory: job.releaseDirectory };
-    if (keptGateway) {
-      candidate.gateway = keptGateway;
-    } else {
-      candidateGateway = launchGateway(candidate, candidate.dataDirectory, candidate.ports[2], false, log);
-      candidate.gateway = candidateGateway;
-      await gatewayReady(candidateGateway);
-    }
-    candidate.pid = launch(candidate, candidate.dataDirectory, candidate.ports, false, log);
-    write(currentPath, candidate);
-    await ready(candidate.pid, candidate.ports, candidate.releaseHash, candidate.gateway);
-    phase('succeeded', { interruptionPolicy: 'cancel_active_work_without_resume' });
-    stage = 'reconnecting channels';
-    try { await call('complete'); }
-    catch (error) { writeSync(log, `Upgrade ${id} channel reconnect notice: ${describeError(error)}\n`); }
-  } catch (error) {
-    job = read(jobPath);
-    const detail = describeError(error);
-    const diagnostic = `Upgrade ${id} failed during "${stage}": ${detail}`;
-    writeSync(log, `${diagnostic}\n`);
-    process.stderr.write(`${diagnostic}\n`);
-    if (['frozen', 'switching'].includes(job.phase)) {
-      await failCutover(detail);
-    } else {
-      phase('failed', { error: '升级在「' + stage + '」阶段失败：' + detail + '。切换尚未开始，现有运行版本未被替换；已经中断的任务不会自动恢复。详情见本机升级日志。' });
-    }
-  } finally {
-    // Whichever branch the upgrade ended in, current.json now names the release that is
-    // running, so retention keeps it and the newest fallbacks and reclaims the rest.
-    pruneRuntimeState(state);
-    closeSync(log);
-    rmSync(lockPath, { force: true });
-  }
-}
-
-if (command === 'prepare') process.stdout.write(JSON.stringify(prepare(...args)));
-else if (command === 'install') await install(args[0]);
+if (command === 'install') await install(args[0]);
 else if (command === 'deploy') await deploy(args[0]);
 else if (command === 'start') await startDeployment(false);
 else if (command === 'restart') await startDeployment(true);
-else if (command === 'run') await run(...args);
-else throw new Error('Usage: upgrade-runner.mjs deploy <deployment> | install <deployment> | run <state-directory> <job-id>');
+else throw new Error('Usage: upgrade-runner.mjs deploy <deployment> | install <deployment>');

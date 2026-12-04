@@ -27,7 +27,6 @@ async function main() {
   } else if (options.command === 'sessions') {
     const page = await listSessions(client, options);
     console.log(options.json ? JSON.stringify(page) : formatSessions(page));
-    if (!options.json && page.nextCursor) console.log(`Next page: worklite sessions --cursor ${page.nextCursor}`);
   }
   return 0;
 }

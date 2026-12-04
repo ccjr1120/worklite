@@ -66,7 +66,7 @@ export class CodexEngine implements Engine {
         ...(request.model ? { model: request.model } : {}),
         ...(gatewayModel ? { modelProvider: GATEWAY_PROVIDER } : {}),
         cwd: request.workingDirectory,
-        approvalPolicy: 'untrusted',
+        approvalPolicy: 'on-request',
         sandbox: 'workspace-write',
         developerInstructions: request.instructions,
       });
@@ -323,7 +323,7 @@ function tokenUsage(total: Record<string, unknown>): EngineActivity['usage'] {
 /** MCP servers, Gateway provider and sandbox network access as per-process `-c` overrides. */
 export function codexConfig(request: EngineRequest, gatewayModel: boolean): { config: Record<string, unknown>; env: Record<string, string> } {
   const config: Record<string, unknown> = {
-    approval_policy: 'untrusted',
+    approval_policy: 'on-request',
     sandbox_mode: 'workspace-write',
     'sandbox_workspace_write.network_access': true,
   };

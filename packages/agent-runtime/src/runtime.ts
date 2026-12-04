@@ -1,4 +1,4 @@
-import { runMounts } from './loop.ts';
+import { runMounts } from './loop';
 import type {
   AfterToolCallContext, BeforeToolCallContext, LoopDriver, LoopEvent, LoopMessage, LoopOutcome, Mount, Tool,
 } from './types.ts';

@@ -3,8 +3,7 @@
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/*.{mjs,cjs}",
-        "docs/qcoder-local-project-search/search-local-projects.mjs"
+        "scripts/*.{mjs,cjs}"
       ]
     },
     "apps/api": {
@@ -52,7 +51,6 @@
     "apps/cli": {
       "entry": [
         "src/main.mjs",
-        "src/preview.mjs",
         "src/*.test.mjs"
       ],
       "project": [

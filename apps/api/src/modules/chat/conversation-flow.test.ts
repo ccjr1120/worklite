@@ -1,0 +1,122 @@
+/* @vitest-environment node */
+
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createDb, initializeDatabase } from '@worklite/db';
+import type { ModelAdapter, ModelStep } from '@worklite/agent-runtime';
+import { expect, it, vi } from 'vitest';
+import { BgTasksService } from '../bg-tasks/bg-tasks.service';
+import { CoderService } from '../coder/coder.service';
+import { EnginesService } from '../engines/engines.service';
+import { GatewayService } from '../model-providers/gateway.service';
+import { ChatService } from './chat.service';
+import { ConversationsController } from './conversations.controller';
+import { ConversationsService } from './conversations.service';
+
+const { step } = vi.hoisted(() => ({ step: vi.fn<ModelAdapter['step']>() }));
+vi.mock('../model-providers/gateway-model', () => ({ gatewayModel: () => ({ step }) }));
+
+function reply(text: string): ModelStep {
+  return { message: { role: 'assistant', content: [{ type: 'text', text }] }, toolCalls: [] };
+}
+
+function toolCall(name: string, input: Record<string, unknown>): ModelStep {
+  const id = crypto.randomUUID();
+  return {
+    message: { role: 'assistant', content: [{ type: 'tool-call', toolCallId: id, toolName: name, input }] },
+    toolCalls: [{ id, name, input }],
+  };
+}
+
+it('dispatches, delegates, answers and continues through the same conversation and engine session', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-flow-'));
+  const db = createDb(':memory:');
+  const previous = process.env.WORKLITE_AGENTS_DIR;
+  process.env.WORKLITE_AGENTS_DIR = join(directory, 'agents');
+  try {
+    await initializeDatabase(db);
+    const file = join(directory, 'report.txt');
+    await writeFile(file, 'fixture report');
+    const engines = new EnginesService({} as never, {} as never);
+    const gateway = new GatewayService();
+    const tasks = new BgTasksService(db, new CoderService(engines, gateway));
+    const conversations = new ConversationsService(db);
+    const chat = new ChatService(conversations, tasks, gateway);
+    chat.onModuleInit();
+    const api = new ConversationsController(conversations, chat, tasks);
+    const { id } = api.create({ channel: 'cli' });
+    const resumeIds: Array<string | undefined> = [];
+    vi.spyOn(engines, 'run').mockImplementation(async (request) => {
+      resumeIds.push(request.resumeId);
+      await request.onSession('coder-thread');
+      if (request.resumeId) return 'Continued in the same thread.';
+      const server = request.mcpServers[0];
+      const client = new Client({ name: 'test-engine', version: '1.0.0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), {
+        requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } },
+      }));
+      try {
+        const { content } = await client.callTool({
+          name: 'run_sub_agent',
+          arguments: { agent: 'investigator', goal: 'Read the fixture report', workingDirectory: directory },
+        }) as { content: Array<{ text: string }> };
+        expect(content[0].text).toBe('Sub-agent read the fixture.');
+      } finally {
+        await client.close();
+      }
+      const answer = await request.onQuestion?.('Include the report?', ['Yes', 'No']);
+      return `${answer}\n产物：${file}`;
+    });
+    step.mockImplementation(async (request) => {
+      const last = request.messages.at(-1)!;
+      if (!request.tools.some((tool) => tool.name === 'run_bg_task')) {
+        expect(request.tools.map((tool) => tool.name)).toEqual(['read']);
+        if (last.role === 'tool') {
+          expect(last.isError).toBe(false);
+          expect(last.content).toContain('fixture report');
+          return reply('Sub-agent read the fixture.');
+        }
+        return toolCall('read', { path: file });
+      }
+      if (last.role === 'tool') return reply('');
+      const task = tasks.list(id)[0];
+      return toolCall('run_bg_task', { agent: 'coder', requirement: 'Read the fixture', workingDirectory: directory, ...(task && { taskId: task.id }) });
+    });
+
+    try {
+      api.send(id, { text: 'Dispatch a coder task' });
+      await vi.waitFor(() => expect(api.detail(id).openQuestions).toHaveLength(1));
+      const [questionId] = api.detail(id).openQuestions;
+      api.answer(id, { questionId, text: 'Yes' });
+      await vi.waitFor(() => {
+        expect(api.detail(id).messages.find((message) => message.kind === 'result')?.payload).toMatchObject({
+          text: 'Yes', status: 'completed', attachments: [file],
+        });
+        expect(api.detail(id).conversation.busy).toBe(false);
+      });
+      expect(api.detail(id).openQuestions).toEqual([]);
+      expect(api.detail(id).messages.find((message) => message.kind === 'note')?.payload).toMatchObject({
+        text: expect.stringContaining('后台任务已受理'),
+      });
+      const [task] = tasks.list(id);
+      expect(await readFile(join(task.directory, 'activity.jsonl'), 'utf8')).toContain('fixture report');
+      api.send(id, { text: 'Continue' });
+      await vi.waitFor(() => expect(api.detail(id).messages.filter((message) => message.kind === 'result')).toHaveLength(2));
+      expect(tasks.list(id)).toHaveLength(1);
+      expect(resumeIds).toEqual([undefined, 'coder-thread']);
+      const messages = api.detail(id).messages;
+      expect(conversations.messages(id, messages.at(-2)!.sequence)).toEqual(messages.slice(-1));
+    } finally {
+      await tasks.onModuleDestroy();
+      await chat.onModuleDestroy();
+    }
+  } finally {
+    db.$client.close();
+    if (previous === undefined) delete process.env.WORKLITE_AGENTS_DIR;
+    else process.env.WORKLITE_AGENTS_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

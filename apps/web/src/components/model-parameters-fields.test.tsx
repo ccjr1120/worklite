@@ -23,12 +23,9 @@ describe('model use-site parameters', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('shows protocol JSON for System One and only supported controls for execution engines', () => {
-    const view = render(<ModelParametersFields value={{}} protocol="typesafe/systemone" onChange={vi.fn()} />);
+  it('shows protocol JSON for System One', () => {
+    render(<ModelParametersFields value={{}} protocol="typesafe/systemone" onChange={vi.fn()} />);
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.getByRole('textbox')).toBeInTheDocument();
-    view.rerender(<ModelParametersFields value={{}} runtime="codex" onChange={vi.fn()} />);
-    expect(screen.getAllByRole('combobox')).toHaveLength(2);
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 });

@@ -120,7 +120,7 @@ const coder = agentInstance('coder 实例', '负责代码工作的 Agent', '承�
 });
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
-    part('任务目录', 'chan-agent/bg-tasks/xxx', 'xxx 表示该后台任务的目录名。'),
+    part('任务目录', '~/.worklite/agents/chat-agent/bg-tasks/xxx', 'xxx 表示该后台任务的目录名。'),
     part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。', [coder]),
   ]),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [

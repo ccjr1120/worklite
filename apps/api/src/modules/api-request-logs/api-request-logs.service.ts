@@ -4,7 +4,6 @@ import type { NextFunction, Request, Response } from 'express';
 import type { ApiRequestLogItem, ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ApiRequestLogStatusClass, ApiRequestRouteStat } from '@worklite/contracts';
 import { databaseMaintenanceSettings, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
-import { runtimeWritesFrozen } from '../../infrastructure/runtime-upgrade-state';
 
 export type ApiRequestLogEntry = {
   method: string;
@@ -192,7 +191,6 @@ export class ApiRequestLogsService implements OnModuleInit, OnModuleDestroy {
     this.buffer = [];
     try {
       // While the runtime hands the database to another version this process must not write.
-      if (runtimeWritesFrozen()) return;
       const client = this.db.$client;
       const insert = client.prepare('INSERT INTO api_request_logs (id, method, route, path, status, duration_ms, response_bytes, streaming, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
       client.transaction((entries: ApiRequestLogEntry[]) => {

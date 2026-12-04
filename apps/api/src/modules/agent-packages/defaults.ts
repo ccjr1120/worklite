@@ -14,9 +14,11 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '- 委派｜传递用户要求、约束和工作目录。',
       '- 续办｜修改已有 Agent 任务时沿用原执行标识。',
       '- 核验｜派发回执表示已受理；核对结果后再报告完成。',
+      '- 交付｜需要发送文件时，在回复末尾逐行填写「产物：<绝对路径>」，正文中说明用途。',
+      '- 代码工作｜将代码调查、修改及 Git 操作交给 coder，并提供绝对工作目录。',
       '',
     ].join('\n'),
-    'tools/read.json': tool('read', '按路径读取文件，了解已有内容。', {
+    'tools/read.json': tool('read', '按路径读取文件内容或列出目录。', {
       path: { type: 'string', description: '文件的绝对路径。' },
       offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
       limit: { type: 'integer', minimum: 1, description: '最多读取的行数。' },
@@ -59,7 +61,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
     'subagents/investigator/AGENT.md': [
       '---',
       'description: 只读调查代码，回报定位依据。',
-      'tools: [read, bash]',
+      'tools: [read]',
       '---',
       '',
       '你是 investigator，coder 的只读调查子 Agent。',

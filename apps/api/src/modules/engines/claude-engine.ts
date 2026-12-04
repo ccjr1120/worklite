@@ -1,10 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { mkdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { query, type CanUseTool, type McpServerConfig, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { gatewayAttributionHeaders } from '@worklite/model-gateway';
-import { McpClientService } from '../mcp-servers/mcp-client.service';
+import { agentsRoot } from '../agent-packages/agent-packages';
+import { McpClientService } from './mcp-client.service';
 import {
   EngineError, isGatewayPublicModel, localGatewayBaseUrl, settleInterruption,
   type Engine, type EngineActivity, type EngineRequest, type PreparedSkills,
@@ -80,7 +80,7 @@ export class ClaudeEngine implements Engine {
 
 // WorkLite's own Claude configuration directory, apart from the operator's ~/.claude.
 function claudeConfigDirectory(): string {
-  return join(homedir(), '.worklite', 'claude');
+  return join(dirname(agentsRoot()), 'claude');
 }
 
 function settingsEnv(request: EngineRequest): Record<string, string> {

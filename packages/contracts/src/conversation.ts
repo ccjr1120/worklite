@@ -50,4 +50,5 @@ export type AnswerConversationQuestionRequest = { questionId: string; text: stri
 export type ConversationStreamEvent =
   | { type: 'message'; message: ConversationMessage }
   | { type: 'delta'; text: string }
-  | { type: 'busy'; busy: boolean };
+  | { type: 'busy'; busy: boolean }
+  | { type: 'questions'; openQuestions: string[] };

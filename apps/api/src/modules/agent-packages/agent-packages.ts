@@ -2,6 +2,7 @@ import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { normalizePublicModelList } from '@worklite/model-gateway';
 import { AGENT_PACKAGE_DEFAULTS } from './defaults';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
@@ -24,6 +25,25 @@ export async function seedAgentPackage(name: AgentPackageName): Promise<string> 
     await writeFile(target, content);
   }
   return directory;
+}
+
+/** chat-agent/model.json contains a public model id or an ordered list of public model ids. */
+export async function readChatModels(): Promise<string[]> {
+  const file = join(agentPackageDirectory('chat-agent'), 'model.json');
+  let value: { model?: unknown };
+  try {
+    value = JSON.parse(await readFile(file, 'utf8')) as { model?: unknown };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`尚未配置 Chat 模型：在 ${file} 中写入 {"model": "<provider>/<model>"}。`);
+    throw error;
+  }
+  const raw = value?.model;
+  if (typeof raw !== 'string' && !(Array.isArray(raw) && raw.every((model) => typeof model === 'string'))) {
+    throw new Error(`${file} 中的 model 须为字符串或字符串数组。`);
+  }
+  const models = normalizePublicModelList(raw);
+  if (!models.length) throw new Error(`${file} 中的 model 为空。`);
+  return models;
 }
 
 /** prompts/*.md in name order, each trimmed, as fixed instruction sections. */

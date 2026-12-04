@@ -5,9 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CliError } from './options.mjs';
 
-export const CHAT_AGENT_ID = 'agt_system_helper_chat';
-export const executionPath = (id) => `/agents/${CHAT_AGENT_ID}/executions/${encodeURIComponent(id)}`;
-export const conversationPath = (id) => `/chat/conversations/${encodeURIComponent(id)}`;
+export const conversationPath = (id) => `/conversations/${encodeURIComponent(id)}`;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 export function deploymentPath(projectRoot = root) {
@@ -77,13 +75,12 @@ export class ApiClient {
     try {
       const response = await this.fetch(`${this.baseUrl}${path}`, {
         ...init,
-        headers: { Accept: 'application/json', 'X-Chat-Channel': 'cli', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
+        headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
         signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
       });
       if (!response.ok) {
         let message = `Request failed (HTTP ${response.status}).`;
         try { const body = await response.json(); if (body.message) message = Array.isArray(body.message) ? body.message.join('; ') : String(body.message); } catch { /* Preserve HTTP status for non-JSON errors. */ }
-        if (/belongs to another Chat instance/.test(message)) message = 'This session belongs to another channel and cannot receive CLI messages. Run /new to start a CLI session.';
         throw new CliError(message, 1, response.status);
       }
       return response;
@@ -91,29 +88,20 @@ export class ApiClient {
   }
   async request(path, init = {}) {
     const response = await this.response(path, init);
-    try { return response.status === 204 ? undefined : await response.json(); }
+    try { const text = await response.text(); return text ? JSON.parse(text) : undefined; }
     catch (error) { if (init.signal?.aborted) throw init.signal.reason; if (error.name === 'TimeoutError' || error.name === 'AbortError') throw readableError(error); throw new CliError(`Invalid response from server: ${error.message}`); }
-  }
-  async dispatch(body, signal) {
-    // The server's submissionId makes retrying an ambiguous network failure idempotent.
-    for (let attempt = 0; ; attempt++) {
-      try { return await this.request('/chat/dispatch', { method: 'POST', body: JSON.stringify(body), signal }); }
-      catch (error) {
-        if (attempt || error.status || signal?.aborted) throw error;
-        await delay(300, undefined, { signal });
-      }
-    }
   }
 }
 
 /** SSE framing handles CRLF, chunked UTF-8, comments and multiline data. */
-export async function* sseFrames(body) {
+export async function* sseFrames(body, onActivity = () => {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '', event = '', data = [];
   try {
     while (true) {
       const { value, done } = await reader.read();
+      if (value) onActivity();
       buffer += decoder.decode(value, { stream: !done });
       let end;
       while ((end = buffer.indexOf('\n')) >= 0) {
@@ -137,53 +125,49 @@ export async function* sseFrames(body) {
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
 
-export function isRetryableConnectionError(error) {
-  return !error.status || error.status >= 500 || error.status === 429;
-}
 
-export async function* executionEvents(client, id, { afterSequence = 0, signal, onReconnect = () => {}, onExhausted, retryDelays = [500, 1000, 2000, 4000, 8000], idleTimeout = 45000, follow = false } = {}) {
-  let cursor = afterSequence, failures = 0;
-  while (!signal?.aborted) {
+export async function* conversationEvents(client, id, { after = 0, signal, onRetry = () => {} } = {}) {
+  let cursor = after;
+  for (let failures = 0; !signal?.aborted;) {
     const connection = new AbortController();
-    let watchdog;
-    const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => connection.abort(new CliError('Event stream idle timeout.')), idleTimeout); };
+    const streamSignal = signal ? AbortSignal.any([signal, connection.signal]) : connection.signal;
+    let timer = setTimeout(() => connection.abort(), 15_000);
+    const resetTimeout = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => connection.abort(), 40_000);
+    };
     try {
-      watchdog = setTimeout(() => connection.abort(new CliError('Timed out connecting to event stream.')), 15000);
-      const response = await client.response(`${executionPath(id)}/events?afterSequence=${cursor}${follow ? '&follow=1' : ''}`, {
-        signal: AbortSignal.any([connection.signal, ...(signal ? [signal] : [])]), timeout: 86400000,
+      const response = await client.response(`${conversationPath(id)}/events?after=${cursor}`, {
+        signal: streamSignal,
+        timeout: 86_400_000,
         headers: { Accept: 'text/event-stream' },
       });
-      if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new CliError('Server did not return a valid Chat event stream.');
-      arm();
-      for await (const frame of sseFrames(response.body)) {
-        arm();
-        if (frame.event === 'ping') { failures = 0; continue; }
-        let event;
-        try { event = JSON.parse(frame.data); } catch { throw new CliError('Invalid Chat event format.'); }
-        if (event.executionId !== id || !Number.isSafeInteger(event.sequence) || event.sequence < 0 || typeof event.data?.kind !== 'string') throw new CliError('Invalid Chat event payload.');
-        if (event.sequence > 0 && event.sequence <= cursor) continue;
-        yield event;
-        // The consumer applies an event before the cursor advances.
-        if (event.sequence > 0) cursor = event.sequence;
-        failures = 0;
+      if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        throw new CliError('WorkLite did not return a conversation event stream.');
       }
-      // EOF can be a normal settled execution or a broken transport. The caller reconciles REST state.
-      return;
+      resetTimeout();
+      for await (const { data } of sseFrames(response.body, resetTimeout)) {
+        const event = JSON.parse(data);
+        if (event.type === 'message') {
+          if (event.message.conversationId !== id || !Number.isSafeInteger(event.message.sequence)) {
+            throw new CliError('Invalid conversation message.');
+          }
+          if (event.message.sequence <= cursor) continue;
+          cursor = event.message.sequence;
+        }
+        failures = 0;
+        yield event;
+      }
+      throw new CliError('Conversation stream disconnected.');
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (!isRetryableConnectionError(error)) throw error;
-      clearTimeout(watchdog);
+      if ((error.status && error.status < 500 && error.status !== 429) || failures >= 5) throw error;
+      const wait = 500 * 2 ** failures++;
+      onRetry();
+      await delay(wait, undefined, { signal });
+    } finally {
+      clearTimeout(timer);
       connection.abort();
-      if (failures >= retryDelays.length) {
-        if (!onExhausted) throw new CliError('Chat connection lost. Run /retry to reconnect, or use --resume.');
-        const restartCursor = await onExhausted();
-        if (restartCursor === undefined) return;
-        cursor = restartCursor;
-      } else {
-        const wait = retryDelays[failures++];
-        onReconnect(failures, wait);
-        await delay(wait, undefined, { signal });
-      }
-    } finally { clearTimeout(watchdog); connection.abort(); }
+    }
   }
 }

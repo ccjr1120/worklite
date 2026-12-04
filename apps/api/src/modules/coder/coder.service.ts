@@ -1,14 +1,20 @@
 import { Injectable } from '@nestjs/common';
 import { appendFile, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { addTool, registerAgent, type AgentDefinition, type ToolMessage, type TurnStartContext } from '@worklite/agent-runtime';
-import { readPrompts, readSubAgents, scanSkills, seedAgentPackage, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
+import { isAbsolute, join } from 'node:path';
+import { addTool, modelLoop, registerAgent, type AgentDefinition, type AgentInstance, type ToolMessage, type TurnStartContext } from '@worklite/agent-runtime';
+import { readChatModels, readPrompts, readSubAgents, scanSkills, seedAgentPackage, type SkillEntry, type SubAgentDefinition, type ToolFile } from '../agent-packages/agent-packages';
+import { toolInputIssues } from '@worklite/model-gateway';
+import { AGENT_PACKAGE_DEFAULTS } from '../agent-packages/defaults';
+import { fileTools } from '../agent-packages/file-tools';
+import { GatewayService } from '../model-providers/gateway.service';
+import { gatewayModel } from '../model-providers/gateway-model';
 import { ENGINE_NAMES, type EngineActivity, type EngineName, type EngineToolUse } from '../engines/engine.types';
 import { EnginesService, type EngineTurnSettings } from '../engines/engines.service';
-import { checkWorkingDirectory, insideDirectory, toolCategory } from './tool-checks';
+import { checkWorkingDirectory, insideDirectory } from './tool-checks';
 
 export type CoderTask = {
   id: string;
+  conversationId: string;
   /** The task directory, where the activity log is kept. */
   directory: string;
   title: string;
@@ -31,23 +37,23 @@ export type CoderObserver = {
   onQuestion(question: string, options?: string[]): Promise<string | undefined>;
 };
 
-type CoderState = { directory: string; engine: EngineName; model: string | null; skills: SkillEntry[]; subAgents: Map<string, SubAgentDefinition> };
+type CoderState = { directory: string; engine: EngineName; model: string | null; skills: SkillEntry[]; subAgents: Map<string, { description: string; instance: AgentInstance<SubAgentState, SubTaskInput> }> };
 type CoderInput = { task: CoderTask; engine: EngineName; observer: CoderObserver };
 type SubTaskInput = {
-  goal: string; constraints: string; workingDirectory: string; parentTaskId: string; engine: EngineName;
-  onActivity: (activity: EngineActivity) => Promise<void>;
-  onQuestion: CoderObserver['onQuestion'];
-  /** 工具结果: outputs and errors kept for this sub-task's own follow-up decisions. */
-  results: string[];
+  goal: string;
+  constraints: string;
+  workingDirectory: string;
+  task: CoderTask;
   report: (conclusion: string) => void;
 };
-type SubAgentState = { definition: SubAgentDefinition; skills: SkillEntry[] };
+type SubAgentState = { skills: SkillEntry[] };
+const FILE_TOOLS = ['read', 'edit', 'write', 'bash'] as const;
 
 const ARTIFACT_LINE = /^产物[:：]\s*(\S.*)$/;
 
 @Injectable()
 export class CoderService {
-  constructor(private readonly engines: EnginesService) {}
+  constructor(private readonly engines: EnginesService, private readonly gateway: GatewayService) {}
 
   /** Assembles a coder instance from its package and runs one execution of the task. */
   async run(task: CoderTask, observer: CoderObserver, signal: AbortSignal, engine?: EngineName): Promise<CoderReport> {
@@ -71,7 +77,7 @@ export class CoderService {
         resumeId: context.input.task.engineSessionId ?? undefined,
         onSession: (id) => context.input.observer.onSession(id),
         skills: context.assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
-        correlation: { surface: 'coder' },
+        correlation: { surface: 'coder', conversationId: context.input.task.conversationId },
         onActivity: (activity) => progressOf(activity) ? context.input.observer.onProgress(progressOf(activity)!) : undefined,
         onQuestion: (question, options) => context.input.observer.onQuestion(question, options),
       })),
@@ -88,13 +94,16 @@ export class CoderService {
           {
             name: '子 Agent 装配',
             run: async ({ assembly }) => {
-              for (const definition of await readSubAgents(assembly.state.directory)) assembly.state.subAgents.set(definition.name, definition);
+              for (const definition of await readSubAgents(assembly.state.directory)) {
+                const instance = await registerAgent(this.subAgentDefinition(definition, assembly.state.skills));
+                assembly.state.subAgents.set(definition.name, { description: definition.description, instance });
+              }
             },
           },
           {
             name: 'Tools',
             run: ({ assembly }) => {
-              const names = [...assembly.state.subAgents.values()].map((agent) => `${agent.name}：${agent.description}`);
+              const names = [...assembly.state.subAgents].map(([name, agent]) => `${name}：${agent.description}`);
               addTool(assembly, {
                 name: 'run_sub_agent',
                 description: `从 coder 所属的子 Agent 中选择执行者，传入子任务目标、约束和工作目录，返回子任务结果。可选子 Agent：\n${names.join('\n') || '（无）'}`,
@@ -146,8 +155,10 @@ export class CoderService {
           run: (context) => {
             const { workingDirectory } = context.turn.input.task;
             if (context.call.name === 'run_sub_agent') {
+              const issue = context.tool && toolInputIssues(context.call.input, context.tool.inputSchema)[0];
+              if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
               const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
-              if (typeof directory !== 'string' || !insideDirectory(workingDirectory, directory)) context.reject(`子任务工作目录须在 ${workingDirectory} 内。`);
+              if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) context.reject(`子任务工作目录须为 ${workingDirectory} 内的绝对路径。`);
               return;
             }
             if (context.tool) return;
@@ -168,72 +179,80 @@ export class CoderService {
   }
 
   private async runSubAgent(parent: TurnStartContext<CoderState, CoderInput>, input: Record<string, unknown>, signal: AbortSignal): Promise<string> {
-    const definition = parent.assembly.state.subAgents.get(String(input.agent));
-    if (!definition) throw new Error(`子 Agent ${String(input.agent)} 不存在。`);
-    const child = await registerAgent(this.subAgentDefinition(definition, parent.assembly.state.skills));
+    const child = parent.assembly.state.subAgents.get(String(input.agent));
+    if (!child) throw new Error(`子 Agent ${String(input.agent)} 不存在。`);
     let conclusion = '';
-    await child.turn({
-      results: [],
+    await child.instance.turn({
       report: (value) => { conclusion = value; },
       goal: String(input.goal ?? ''),
       constraints: String(input.constraints ?? ''),
       workingDirectory: String(input.workingDirectory),
-      parentTaskId: parent.input.task.id,
-      engine: parent.input.engine,
-      onQuestion: parent.input.observer.onQuestion,
-      onActivity: async (activity) => {
-        const text = progressOf(activity);
-        if (text) await parent.input.observer.onProgress(`${definition.name}：${text}`);
+      task: parent.input.task,
+    }, {
+      signal,
+      onEvent: (event) => {
+        if (event.type === 'tool-call') {
+          void parent.input.observer.onProgress(`${String(input.agent)}：${event.call.name}`).catch(() => undefined);
+        }
       },
-    }, { signal });
+    });
     return conclusion;
   }
 
   private subAgentDefinition(definition: SubAgentDefinition, packageSkills: SkillEntry[]): AgentDefinition<SubAgentState, SubTaskInput> {
     return {
       name: definition.name,
-      state: () => ({ definition, skills: [] }),
-      loop: this.engines.loop((context: TurnStartContext<SubAgentState, SubTaskInput>): EngineTurnSettings => ({
-        engine: context.input.engine,
-        model: definition.model,
-        workingDirectory: context.input.workingDirectory,
-        onSession: () => undefined,
-        skills: context.assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
-        correlation: { surface: 'coder', teamRole: definition.name },
-        onActivity: context.input.onActivity,
-        onQuestion: context.input.onQuestion,
-      })),
+      state: () => ({ skills: [] }),
+      loop: (turn, { input }) => {
+        const models = definition.model;
+        const model = gatewayModel(async () => this.gateway.publicModelCandidates(models ? [models] : await readChatModels()), {
+          surface: 'coder', conversationId: input.task.conversationId,
+        });
+        return modelLoop(model)(turn, turn.context);
+      },
       hooks: {
         onAgentRegister: [{
           name: '子 Agent 定义',
           run: ({ assembly }) => {
             assembly.instructions.push(definition.instructions);
             assembly.state.skills = packageSkills.filter((skill) => definition.skills.includes(skill.name));
+            for (const name of FILE_TOOLS) {
+              if (!definition.tools.includes(name)) continue;
+              const tool = JSON.parse(AGENT_PACKAGE_DEFAULTS['chat-agent'][`tools/${name}.json`]) as ToolFile;
+              addTool(assembly, { ...tool, execute: async () => { throw new Error('子任务工具尚未绑定工作目录。'); } });
+            }
           },
         }],
         onTurnStart: [{
           name: '子任务上下文',
           run: (context) => {
-            context.instructions += `\n\n工作目录：${context.input.workingDirectory}\n所属 coder 任务：${context.input.parentTaskId}`;
-            context.messages.push({ role: 'user', content: [`目标：${context.input.goal}`, context.input.constraints ? `约束：${context.input.constraints}` : ''].filter(Boolean).join('\n') });
+            const { workingDirectory, task, goal, constraints } = context.input;
+            context.instructions += `\n\n工作目录：${workingDirectory}\n所属 coder 任务：${task.id}`;
+            for (const skill of context.assembly.state.skills) {
+              context.instructions += `\n技能 ${skill.name}：${skill.description}（${skill.file}）`;
+            }
+            context.messages.push({ role: 'user', content: [`目标：${goal}`, constraints ? `约束：${constraints}` : ''].filter(Boolean).join('\n') });
+            const executors = fileTools(() => workingDirectory);
+            context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
           },
         }],
         beforeToolCall: [{
           name: '调用校验',
-          run: (context) => {
-            const use = context.call.input as EngineToolUse;
-            const category = toolCategory(use.tool);
-            if (category !== 'read' && (!category || !definition.tools.includes(category))) {
-              context.reject(`工具 ${use.tool} 未分配给子 Agent ${definition.name}。`);
-              return;
+          run: ({ call, tool, turn, reject }) => {
+            const { workingDirectory } = turn.input;
+            const value = call.input as Record<string, unknown>;
+            const issue = tool && toolInputIssues(value, tool.inputSchema)[0];
+            if (issue) { reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
+            const path = call.name === 'bash' ? value.cwd ?? workingDirectory : value.path;
+            const skillFile = call.name === 'read' && turn.assembly.state.skills.some((skill) => skill.file === path);
+            if (typeof path !== 'string' || !isAbsolute(path) || (!skillFile && !insideDirectory(workingDirectory, path))) {
+              reject(`工具路径须位于 ${workingDirectory}。`);
             }
-            const rejection = checkWorkingDirectory(use, context.turn.input.workingDirectory);
-            if (rejection) context.reject(rejection);
           },
         }],
         afterToolCall: [{
           name: '工具结果',
-          run: (context) => { context.turn.input.results.push(`${context.call.name}${context.message.isError ? '（失败）' : ''}：${clip(context.message.content)}`); },
+          run: ({ turn, call, message }) => recordActivity(turn.input.task, call, message),
         }],
         onTurnEnd: [{
           name: '子任务回报',
@@ -275,13 +294,14 @@ function taskMessage(task: CoderTask): string {
 }
 
 export function parseReport(reply: string): CoderReport {
-  const artifacts: string[] = [];
+  const artifacts = new Set<string>();
   const lines = reply.split('\n').filter((line) => {
-    const match = line.trim().match(ARTIFACT_LINE);
-    if (match) artifacts.push(match[1].trim());
-    return !match;
+    const path = line.trim().match(ARTIFACT_LINE)?.[1].trim().replace(/^`(.*)`$/, '$1');
+    if (!path || !isAbsolute(path)) return true;
+    artifacts.add(path);
+    return false;
   });
-  return { summary: lines.join('\n').trim(), artifacts };
+  return { summary: lines.join('\n').trim(), artifacts: [...artifacts] };
 }
 
 function progressOf(activity: EngineActivity): string | undefined {

@@ -10,7 +10,7 @@ Usage: worklite [options]
 
 Commands:
   chat       Open Chat (starts a new session by default)
-  sessions   List sessions (--search <query>, --cursor <cursor>)
+  sessions   List sessions (--search <query>)
   status     Check service connection
   start      Start the deployed release
   restart    Restart the deployed release
@@ -43,7 +43,7 @@ const flags = new Map([
   ['-p', 'print'], ['--print', 'print'], ['--json', 'json'], ['--plain', 'plain'],
   ['--no-color', 'noColor'], ['--no-input', 'noInput'], ['-h', 'help'], ['--help', 'help'],
 ]);
-const values = new Map([['-r', 'resume'], ['--resume', 'resume'], ['--api-url', 'apiUrl'], ['--timeout', 'timeout'], ['--search', 'search'], ['--cursor', 'cursor']]);
+const values = new Map([['-r', 'resume'], ['--resume', 'resume'], ['--api-url', 'apiUrl'], ['--timeout', 'timeout'], ['--search', 'search']]);
 
 export function parseArgs(argv) {
   const options = { command: 'chat', prompt: '', timeout: 300 };
@@ -73,7 +73,7 @@ export function parseArgs(argv) {
   if ([options.new, options.continue, options.resume].filter(Boolean).length > 1) throw new CliError('--new, --continue, and --resume cannot be used together.', 2);
   const allowed = options.command === 'chat'
     ? new Set(['new', 'continue', 'resume', 'print', 'json', 'plain', 'noColor', 'noInput', 'timeout', 'apiUrl'])
-    : new Set(options.command === 'sessions' ? ['json', 'apiUrl', 'search', 'cursor', 'timeout', 'noColor'] : options.command === 'status' ? ['json', 'apiUrl', 'timeout', 'noColor'] : []);
+    : new Set(options.command === 'sessions' ? ['json', 'apiUrl', 'search', 'timeout', 'noColor'] : options.command === 'status' ? ['json', 'apiUrl', 'timeout', 'noColor'] : []);
   for (const key of Object.keys(options)) {
     if (!['command', 'prompt'].includes(key) && !(key === 'timeout' && options.timeout === 300) && !allowed.has(key)) throw new CliError(`${options.command} does not support option ${key}.`, 2);
   }

@@ -1,86 +1,9 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { api } from './client';
-import type { ApiRequestLogQuery, ArtifactListQuery, GatewayRequestLogQuery, GatewayStatsQuery, UpdateChatMemoryRequest } from '@worklite/contracts';
-
-export const chatConversationsQueryKey = ['chat-conversations'] as const;
-
-export function useChatChannelsQuery() {
-  return useQuery({ queryKey: ['chat-channels'], queryFn: api.chatChannels });
-}
-
-const chatMemoriesQueryKey = ['chat-memories'] as const;
-
-export function useChatMemoriesQuery(enabled: boolean) {
-  return useQuery({ queryKey: chatMemoriesQueryKey, queryFn: api.chatMemories, enabled });
-}
-
-export function useDeleteChatMemoryMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (memoryId: string) => api.deleteChatMemory(memoryId),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: chatMemoriesQueryKey }),
-  });
-}
-
-export function useUpdateChatMemoryMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ memoryId, input }: { memoryId: string; input: UpdateChatMemoryRequest }) => api.updateChatMemory(memoryId, input),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: chatMemoriesQueryKey }),
-  });
-}
-
-const workflowsQueryKey = () => ['workflows'] as const;
-export const mcpServersQueryKey = () => ['mcp-servers'] as const;
-export const artifactsQueryKey = () => ['artifacts'] as const;
-export const coderRunStatusCountsQueryKey = () => ['coder-run-status-counts'] as const;
-export const agentTeamGroupQueryKey = (groupId: string) => ['agent-team-group', groupId] as const;
-export const agentTeamRunQueryKey = (runId: string) => ['agent-team-run', runId] as const;
-
-export function useWorkflowsQuery(workspace?: string, options?: { refetchInterval?: number | false }) {
-  return useQuery({ queryKey: workflowsQueryKey(), queryFn: () => api.workflows(workspace), refetchInterval: options?.refetchInterval });
-}
-
-export function useAgentQuery(workspace: string | undefined, agentId: string) {
-  return useQuery({ queryKey: ['agent', agentId] as const, queryFn: () => api.agent(workspace, agentId), enabled: Boolean(agentId && agentId !== 'new') });
-}
+import type { ApiRequestLogQuery, GatewayRequestLogQuery, GatewayStatsQuery } from '@worklite/contracts';
 
 export function useChatChannelConfigurationQuery(channelId: string) {
   return useQuery({ queryKey: ['chat-channel-configuration', channelId] as const, queryFn: () => api.chatChannelConfiguration(channelId), refetchInterval: 2_000 });
-}
-
-export function useRunQuery(workspace: string | undefined, runId: string, enabled = true) {
-  return useQuery({ queryKey: ['run', runId] as const, queryFn: () => api.run(workspace, runId), enabled: Boolean(runId) && enabled, refetchInterval: 3_000 });
-}
-
-export const skillsQueryKey = (_workspace?: string) => ['skills'] as const;
-
-export function useSkillsQuery(workspace?: string) {
-  return useQuery({ queryKey: skillsQueryKey(workspace), queryFn: () => api.skills(workspace), staleTime: 0 });
-}
-
-export function useSkillQuery(workspace: string | undefined, skillId: string) {
-  return useQuery({ queryKey: ['skill', skillId] as const, queryFn: () => api.skill(workspace, skillId), enabled: Boolean(skillId) });
-}
-
-export function useAgentTeamRunQuery(workspace: string | undefined, runId: string) {
-  return useQuery({
-    queryKey: agentTeamRunQueryKey(runId),
-    queryFn: () => api.agentTeamRun(runId),
-    enabled: Boolean(workspace && runId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status === 'succeeded' || status === 'failed' || status === 'cancelled' ? false : 3_000;
-    },
-  });
-}
-
-export function useMcpServersQuery(workspace?: string) {
-  return useQuery({ queryKey: mcpServersQueryKey(), queryFn: () => api.mcpServers(workspace) });
-}
-
-export function useMcpServerQuery(workspace: string | undefined, serverId: string) {
-  return useQuery({ queryKey: ['mcp-server', serverId] as const, queryFn: () => api.mcpServer(workspace, serverId), enabled: Boolean(serverId && serverId !== 'new') });
 }
 
 export function useModelProvidersQuery(workspace?: string) {
@@ -137,28 +60,6 @@ export function useGatewayRequestLogQuery(requestLogId?: string) {
   });
 }
 
-export function useArtifactListQuery(workspace: string | undefined, query: ArtifactListQuery) {
-  return useQuery({
-    queryKey: ['artifacts', query] as const,
-    queryFn: () => api.artifacts(workspace, query),
-    placeholderData: keepPreviousData,
-  });
-}
-
-export function useArtifactQuery(workspace: string | undefined, artifactId: string) {
-  return useQuery({ queryKey: ['artifact', artifactId] as const, queryFn: () => api.artifact(workspace, artifactId), enabled: Boolean(artifactId) });
-}
-
-export function useUsageQuery(workspace?: string) {
-  return useQuery({ queryKey: ['usage'] as const, queryFn: () => api.usage(workspace) });
-}
-
-export function useAuditLogsQuery(workspace?: string) {
-  return useQuery({ queryKey: ['audit-logs'] as const, queryFn: () => api.auditLogs(workspace) });
-}
-
 export function useWorkspaceSettingsQuery() {
   return useQuery({ queryKey: ['settings'] as const, queryFn: api.settings });
 }
-
-export function useAgentsQuery() { return useQuery({ queryKey: ['agents'], queryFn: api.agents }); }

@@ -11,8 +11,6 @@ function SettingsLayout() {
   const { t } = useTranslation('settings');
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const items = [
-    { id: 'usage', label: t('nav.usage'), to: '/settings/usage' },
-    { id: 'audit-log', label: t('nav.auditLog'), to: '/settings/audit-log' },
     { id: 'appearance', label: t('nav.appearance'), to: '/settings/appearance' },
   ] as const;
 

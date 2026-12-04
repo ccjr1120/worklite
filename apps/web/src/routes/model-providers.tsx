@@ -15,7 +15,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/status-badge';
-import { CHAT_AGENT_ID } from '@worklite/contracts';
 import { WorkspaceChrome } from '@/components/workspace/workspace-chrome';
 import { useModelProvidersQuery, useGatewayQuery } from '@/api/queries';
 import { ApiError, api } from '@/api/client';
@@ -136,7 +135,6 @@ function ModelProvidersPage() {
       toast.success(t('providers.deleted'));
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['model-providers'] }),
-        queryClient.invalidateQueries({ queryKey: ['agent', CHAT_AGENT_ID] }),
       ]).catch(() => undefined);
     } catch (error: unknown) {
       setDeleteError(error instanceof Error ? error.message : t('providers.deleteFailed'));
