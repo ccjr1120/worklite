@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>最小 Agent · 目标钩子装配图</title>
+<title>Chat 实例 · 钩子装配图</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #23483d; background: #fafbf5; font: 15px system-ui, "PingFang SC", sans-serif }
@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-<header><h1>最小 Agent · 目标钩子装配图</h1></header>
+<header><h1>Chat 实例 · 钩子装配图</h1></header>
 <nav aria-label="画布"><button id="fit">查看全图</button><button id="minus" aria-label="缩小">−</button><output id="pct"></output><button id="plus" aria-label="放大">＋</button></nav>
 <main><svg role="group" aria-label="钩子函数与挂载项"></svg></main>
 <script>
@@ -57,9 +57,9 @@ const loop = part('Agent Loop', '一次只推进当前回合', '模型选择工�
   ]),
 ], '启动');
 
-const runtime = part('Agent Runtime', '单个 Agent 实例', '持有系统指令、模型、工具和会话消息', [
+const runtime = part('Agent Runtime', 'WorkLite 对话 Agent · Chat 实例', '持有系统指令、模型、工具和会话消息', [
   hook('onAgentRegister', '实例装配', [
-    mount('系统提示词', '在当前工作目录完成用户交给你的任务。', '先读相关内容，按需修改，再验证并报告结果。'),
+    mount('Chat 系统提示词', 'You are Chat, the WorkLite conversation Agent.', '你是 Chat，WorkLite 的对话 Agent。'),
     mount('工具', 'Pi coding agent 默认工具集', '四个工具共用当前工作目录', [
       'read｜按路径读取文件，了解已有内容。',
       'bash｜运行 shell 命令，取得输出和退出状态。',
