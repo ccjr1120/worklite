@@ -41,7 +41,7 @@ export class ConversationsController implements OnModuleDestroy {
   detail(@Param('id') id: string): ConversationDetail {
     return {
       conversation: this.summary(this.conversations.get(id)), messages: this.messages.messages(id),
-      queuedMessages: this.chat.queuedMessages(id), openQuestions: this.messages.questions(id).openQuestions,
+      queuedMessages: this.messages.queue(id).queuedMessages, openQuestions: this.messages.questions(id).openQuestions,
     };
   }
 
@@ -130,9 +130,9 @@ export class ConversationsController implements OnModuleDestroy {
     const unsubscribe = this.messages.subscribe((conversationId, event) => { if (conversationId === id) send(event); });
     for (const message of this.messages.messages(id, cursor)) send({ type: 'message', message });
     send({ type: 'busy', busy: this.chat.isBusy(id) });
-    send({ type: 'queue', queuedMessages: this.chat.queuedMessages(id) });
-    const call = this.chat.activeTool(id);
-    if (call) send({ type: 'tool', call });
+    send(this.messages.queue(id));
+    const activeTool = this.messages.activeTool(id);
+    if (activeTool) send(activeTool);
     send(this.messages.questions(id));
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
     response.on('close', () => {

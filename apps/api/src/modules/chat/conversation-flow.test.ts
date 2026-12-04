@@ -48,10 +48,10 @@ it('dispatches, delegates, answers and continues through the same conversation a
     const gateway = new GatewayService();
     const tasks = new BgTasksService(db, new CoderService(engines, new SubAgentsService(gateway)));
     const conversations = new ConversationsService(db);
-    const messages = new MessageChannelsService(conversations, tasks, gateway);
-    const taskList = new MessageChannelsController(messages);
     const chat = new ChatService(conversations, tasks, gateway);
     chat.onModuleInit();
+    const messages = new MessageChannelsService(conversations, tasks, gateway, chat);
+    const taskList = new MessageChannelsController(messages);
     const api = new ConversationsController(conversations, chat, tasks, messages);
     const { id } = api.create({ channel: 'cli' });
     const resumeIds: Array<string | undefined> = [];
@@ -160,7 +160,8 @@ it('lists tasks across channels with the latest seven terminal results', async (
 
     const stats = { summary: { totalTokens: 200 } } as GatewayStats;
     const gateway = { stats: vi.fn().mockResolvedValue(stats) } as unknown as GatewayService;
-    const service = new MessageChannelsService(conversations, new BgTasksService(db, {} as CoderService), gateway);
+    const tasks = new BgTasksService(db, {} as CoderService);
+    const service = new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway));
     const api = new MessageChannelsController(service);
     const { type, payload: overview } = api.backgroundTasks();
     expect(type).toBe('bg-task-list');
@@ -187,7 +188,7 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
   const gateway = new GatewayService();
   const tasks = new BgTasksService(db, {} as CoderService);
   const chat = new ChatService(conversations, tasks, gateway);
-  const messages = new MessageChannelsService(conversations, tasks, gateway);
+  const messages = new MessageChannelsService(conversations, tasks, gateway, chat);
   const api = new ConversationsController(conversations, chat, tasks, messages);
   try {
     await initializeDatabase(db);
@@ -197,7 +198,7 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
     messages.subscribe((target, event) => {
       if (target !== id) return;
       events.push(event);
-      if (event.type === 'tool') activeCalls.push(chat.activeTool(id));
+      if (event.type === 'tool') activeCalls.push(messages.activeTool(id)?.call);
     });
     const running: string[] = [];
     step.mockImplementation(async ({ messages, signal }) => {
