@@ -80,18 +80,29 @@ const loop = part('Agent Loop', '本轮工具调用', '执行前校验调用，�
 ], '启动');
 
 const chatDirectory = '~/.worklite/agents/chat-agent/';
-const background = part('后台任务（BG Task）', '按任务类型选择执行方式', 'agent 执行委派任务，status 调度面板，noop 直接返回。', [
-  part('run_bg_task', '按类型派发任务，返回对应回执。', 'Agent 任务可按原执行标识续办。'),
-  part('read_background_progress', '按执行标识读取后台 Agent 任务的进展与结果。', ''),
+const dispatchTask = part('run_bg_task', '派发 Agent 任务，或按任务标识续办。', '返回受理回执和任务标识。');
+const queryTask = part('read_background_progress', '按任务标识查询后台任务。', '返回任务状态、最近进展和执行结果。');
+
+const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
+  part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
+    part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。'),
+  ]),
+  part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
+    part('已受理', '任务对象已建立，等待执行。', '派发回执携带任务标识。'),
+    part('执行中', 'Agent 开展工作并更新进展。', '需要补充输入时进入等待状态。'),
+    part('等待输入', '任务保留待答问题和已有进展。', '收到所需输入后恢复执行。'),
+    part('已完成', '执行结束并产出任务结果。', '保存结论与产物引用。'),
+    part('失败', '执行因错误结束。', '保存错误原因和最后进展。'),
+    part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
+  ]),
 ]);
 const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例注册、回合上下文与回复投递', [
   hook('onAgentRegister', '实例装配', [
     mount('Chat 系统提示词', chatDirectory + 'prompts/', '注册时读取固定指令，作为回合提示词的基础。', [
       'You are Chat, the WorkLite conversation Agent.',
       '你是 Chat，WorkLite 的对话 Agent。',
-      '调度｜按任务目的选择 agent、status 或 noop。',
-      'agent｜委派给负责的 Agent，传递用户要求与约束。',
-      'status｜安排状态面板刷新；noop｜直接返回完成回执。',
+      '调度｜通过后台任务模块派发 Agent 任务。',
+      '委派｜传递用户要求、约束和工作目录。',
       '续办｜修改已有 Agent 任务时沿用原执行标识。',
       '核验｜派发回执表示已受理；核对结果后再报告完成。',
     ]),
@@ -104,7 +115,8 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
       part('bash', '运行 shell 命令，取得输出和退出状态。', ''),
       part('edit', '匹配原文，对文件做局部替换。', ''),
       part('write', '写入完整文件，可新建或覆盖。', ''),
-      background,
+      dispatchTask,
+      queryTask,
     ], '挂载'),
     mount('MCP 服务配置', chatDirectory + 'mcps.json', '读取已配置的服务及其连接参数。', [
       '按配置建立连接，向各服务查询可用工具。',
@@ -124,7 +136,7 @@ const moduleFill = '#225d4e';
 function expandableNodes(node) {
   return node.children.length ? [node, ...node.children.flatMap(expandableNodes)] : [];
 }
-const branches = [...expandableNodes(chat), ...expandableNodes(channels)];
+const branches = [...expandableNodes(chat), ...expandableNodes(channels), ...expandableNodes(background)];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
 const width = 416, height = 84, column = 496;
@@ -156,6 +168,22 @@ function render(focusNode) {
     return here;
   }
   const root = place(chat, 0);
+  const callers = positions.filter(p => p.node === dispatchTask || p.node === queryTask);
+  const moduleColumn = 1 + Math.max(...positions.map(p => p.x / column));
+  const moduleStart = positions.length;
+  bottom = architectureHeight + 56;
+  const taskModule = place(background, moduleColumn);
+  if (callers.length) {
+    const target = callers.reduce((sum, p) => sum + p.center, 0) / callers.length;
+    const offset = Math.max(0, target - taskModule.center);
+    for (const p of positions.slice(moduleStart)) {
+      p.y += offset;
+      p.center += offset;
+    }
+    for (const caller of callers) {
+      edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : '查询进展']);
+    }
+  }
   const delivery = positions.find(position => position.node === replyDelivery);
   const verticalEdges = [], formatEdges = [];
   function placeBelow(parent, node, x) {
@@ -221,12 +249,12 @@ function render(focusNode) {
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
   svg('path', { class: 'edge', d: 'M208 ' + architectureHeight + ' V' + root.y }, paper);
   svg('text', { class: 'relation', x: 208, y: architectureHeight + 27 }, paper, '实例化');
-  for (const [parent, child] of edges) {
+  for (const [parent, child, label] of edges) {
     const x = parent.x + width, y = parent.center;
     const end = child.center, mid = (x + child.x) / 2;
     svg('path', { class: 'edge', d: 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+end+' '+child.x+' '+end }, paper);
-    const relation = child.node.relation;
-    if (relation !== '包含') svg('text', { class: 'relation', x: child.x - 30, y: end - 8 }, paper, relation);
+    const relation = label ?? child.node.relation;
+    if (relation !== '包含') svg('text', { class: 'relation', x: label ? x + 43 : child.x - 30, y: label ? y - 9 : end - 8 }, paper, relation);
   }
   for (const [parent, child, inlet] of verticalEdges) {
     const x = parent.x + width / 2, y = parent.y + nodeHeight(parent.node);
@@ -241,7 +269,7 @@ function render(focusNode) {
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node === chat || node === runtime || node === loop || node === channels;
+    const core = node === chat || node === runtime || node === loop || node === channels || node === background;
     const fill = core ? moduleFill : '#fffef9';
     svg('rect', { width, height: nodeHeight(node), rx: 8, fill, stroke: core ? moduleFill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
