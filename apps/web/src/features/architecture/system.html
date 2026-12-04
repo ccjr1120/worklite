@@ -72,7 +72,7 @@ const runtime = part('Agent Runtime', 'Chat 实例的运行时', '管理实例�
 ]);
 
 const chat = part('Chat 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', [runtime]);
-const moduleFill = '#225d4e', hookFill = '#ede3fa';
+const moduleFill = '#225d4e';
 const branches = [chat, runtime, ...runtime.children, loop, ...loop.children, replyDelivery, channels];
 const expanded = new Set(branches);
 const paper = document.querySelector('svg');
@@ -117,7 +117,7 @@ function render(focusNode) {
     svg('text', { x: x + 14, y: 65, fill: 'white', 'font-size': 18, 'font-weight': 680 }, panel, name);
     hooks.forEach(([hookName, purpose], index) => {
       const y = 80 + 61 * index;
-      svg('rect', { x: x + 12, y, width: 356, height: 53, rx: 5, fill: hookFill }, panel);
+      svg('rect', { x: x + 12, y, width: 356, height: 53, rx: 5, fill: '#f3f7f3' }, panel);
       svg('text', { x: x + 22, y: y + 21, fill: '#224b40', 'font-weight': 650 }, panel, hookName);
       svg('text', { x: x + 22, y: y + 42, fill: '#50665e', 'font-size': 14 }, panel, purpose);
     });
@@ -145,7 +145,7 @@ function render(focusNode) {
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
     const core = node === chat || node === runtime || node === loop || node === channels;
-    const fill = core ? moduleFill : node.relation === '绑定' ? hookFill : '#fffef9';
+    const fill = core ? moduleFill : '#fffef9';
     svg('rect', { width, height: nodeHeight(node), rx: 8, fill, stroke: core ? moduleFill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
     line(node.name, 25, 18, 680, core ? 'white' : '#224b40');
