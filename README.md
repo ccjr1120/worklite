@@ -67,7 +67,7 @@ worklite chat --json "你好"
 
 默认使用 OpenTUI 渲染 Markdown 和问题选项。`--plain` 使用线性终端，`--api-url` 或 `WORKLITE_API_URL` 可指定服务地址。单次模式等待回复和已派发任务完成，遇到待答问题时退出码为 3。`--continue` 按 API 地址恢复最近使用的终端会话。会话入口和输入历史默认保存在 `~/.worklite/cli/`，可用 `WORKLITE_CLI_HOME` 指定其他目录。
 
-OpenTUI 左侧通过 `GET /api/bg-tasks` 读取所有渠道的后台任务。Running Tasks 显示待执行和执行中的任务。Completed Tasks 显示最近七条已结束的任务，包括完成、失败和取消。
+消息渠道将后台任务状态封装为 `bg-task-list` 消息，通过 `GET /api/message-channels/messages/bg-tasks` 提供给 OpenTUI。Running Tasks 显示各渠道的待执行和执行中任务。Completed Tasks 显示最近七条已结束的任务，包括完成、失败和取消。
 
 ## 通过 HTTPS 登录远端 WorkLite
 

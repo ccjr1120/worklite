@@ -74,9 +74,9 @@ test('the interactive footer loads only the open conversation and refreshes afte
     if (url.pathname === `/api/conversations/${id}`) {
       return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false, createdAt }, messages: [], queuedMessages: [], openQuestions: [] }));
     }
-    if (url.pathname === '/api/gateway/stats') {
-      queries.push(Object.fromEntries(url.searchParams));
-      return response.end(JSON.stringify({ summary: { totalTokens: queries.length === 1 ? 200 : 500 }, breakdown: [] }));
+    if (url.pathname === `/api/message-channels/messages/chat-usage/${id}`) {
+      queries.push(url.pathname);
+      return response.end(JSON.stringify({ type: 'chat-usage', payload: { summary: { totalTokens: queries.length === 1 ? 200 : 500 }, breakdown: [] } }));
     }
     if (url.pathname === `/api/conversations/${id}/events`) {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -110,23 +110,23 @@ test('the interactive footer loads only the open conversation and refreshes afte
   const after = once(events, 'usage');
   send.write('data: {"type":"busy","busy":true}\n\ndata: {"type":"busy","busy":false}\n\n');
   assert.deepEqual(await after, [500]);
-  const scope = { surface: 'chat', conversationId: id, from: createdAt };
-  assert.deepEqual(queries, [scope, scope]);
+  const path = `/api/message-channels/messages/chat-usage/${id}`;
+  assert.deepEqual(queries, [path, path]);
   terminal.close();
   assert.equal(await chat, 0);
 });
 
-test('the task panel reads the server before Chat creates a conversation', { timeout: 6000 }, async (t) => {
+test('the task panel reads channel messages before Chat creates a conversation', { timeout: 6000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-cli-task-list-'));
   const requests = [];
   const job = { id: 'remote-web-job', title: 'Review report', status: 'running', progress: 'Checking figures' };
   const server = createServer((request, response) => {
     requests.push(request.url);
-    if (request.url !== '/api/bg-tasks') return response.writeHead(404).end();
+    if (request.url !== '/api/message-channels/messages/bg-tasks') return response.writeHead(404).end();
     const list = requests.length === 1
       ? { running: [job], completed: [] }
       : { running: [], completed: [{ id: job.id, title: job.title, status: 'completed' }] };
-    response.end(JSON.stringify(list));
+    response.end(JSON.stringify({ type: 'bg-task-list', payload: list }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -149,7 +149,7 @@ test('the task panel reads the server before Chat creates a conversation', { tim
   assert.equal(await run({ apiUrl: `http://127.0.0.1:${server.address().port}/api` }, {
     input: { isTTY: true }, env: { WORKLITE_CLI_HOME: directory }, terminalFactory: () => terminal,
   }), 0);
-  assert.deepEqual(requests, ['/api/bg-tasks', '/api/bg-tasks']);
+  assert.deepEqual(requests, ['/api/message-channels/messages/bg-tasks', '/api/message-channels/messages/bg-tasks']);
   assert.deepEqual(views, [
     { running: [job], completed: [] },
     { running: [], completed: [{ id: job.id, title: job.title, status: 'completed' }] },

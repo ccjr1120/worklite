@@ -111,9 +111,9 @@ async function batch(client, store, detail, prompt, { options, output, signal })
 
 async function pollBackgroundTasks(client, terminal, signal) {
   while (!signal.aborted) {
-    const snapshot = await client.request('/bg-tasks', { signal, timeout: 5000 }).catch(() => null);
+    const message = await client.request('/message-channels/messages/bg-tasks', { signal, timeout: 5000 }).catch(() => null);
     if (signal.aborted) break;
-    terminal.setBackgroundTasks(snapshot);
+    terminal.setBackgroundTasks(message?.type === 'bg-task-list' ? message.payload : null);
     await delay(2000, undefined, { signal }).catch(() => {});
   }
 }
@@ -184,10 +184,8 @@ async function interactive(client, store, history, detail, prompt, { input, outp
       usageRequest?.abort();
       usageRequest = new AbortController();
       const usageSignal = AbortSignal.any([streamSignal, usageRequest.signal]);
-      const query = new URLSearchParams({ surface: 'chat', conversationId });
-      if (conversation.createdAt) query.set('from', conversation.createdAt);
-      void client.request(`/gateway/stats?${query}`, { signal: usageSignal }).then((stats) => {
-        if (!usageSignal.aborted) terminal.setChatUsage(stats);
+      void client.request(`/message-channels/messages/chat-usage/${encodeURIComponent(conversationId)}`, { signal: usageSignal }).then((message) => {
+        if (!usageSignal.aborted && message?.type === 'chat-usage') terminal.setChatUsage(message.payload);
       }).catch(() => { /* Usage is supplementary to the conversation stream. */ });
     }
     refreshUsage();
