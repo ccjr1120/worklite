@@ -83,14 +83,19 @@ const chatDirectory = '~/.worklite/agents/chat-agent/';
 const dispatchTask = part('run_bg_task', '派发 Agent 任务，或按任务标识续办。', '返回受理回执和任务标识。');
 const queryTask = part('read_background_progress', '按任务标识查询后台任务。', '返回任务状态、最近进展和执行结果。');
 
+const coder = part('coder', '负责代码工作的 Agent 实例', '承接代码调查、实现、界面修改与 Git 操作。', [
+  part('任务上下文', '接收 Chat 转交的需求、约束和项目目录。', '以后台任务标识关联发起会话。'),
+  part('执行会话', '在指定项目目录中使用配置的编码引擎。', '保存引擎会话标识，续办时关联原执行记录。'),
+  part('变更与验证', '按任务要求定位问题、修改文件或执行 Git 操作。', '运行相关检查，记录检查结果与失败原因。'),
+  part('任务回报', '执行中按任务标识上报进展。', '结束时交付调查结论或变更摘要、验证结果与产物引用。'),
+]);
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', 'Chat 通过调度工具派发任务、读取进展。', [
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
-    part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。'),
+    part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。', [coder]),
   ]),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
     part('已受理', '任务对象已建立，等待执行。', '派发回执携带任务标识。'),
-    part('执行中', 'Agent 开展工作并更新进展。', '需要补充输入时进入等待状态。'),
-    part('等待输入', '任务保留待答问题和已有进展。', '收到所需输入后恢复执行。'),
+    part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消。'),
     part('已完成', '执行结束并产出任务结果。', '保存结论与产物引用。'),
     part('失败', '执行因错误结束。', '保存错误原因和最后进展。'),
     part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
@@ -269,7 +274,7 @@ function render(focusNode) {
   }
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node === chat || node === runtime || node === loop || node === channels || node === background;
+    const core = node === chat || node === runtime || node === loop || node === channels || node === background || node === coder;
     const fill = core ? moduleFill : '#fffef9';
     svg('rect', { width, height: nodeHeight(node), rx: 8, fill, stroke: core ? moduleFill : '#90aa9d' }, group);
     const line = (value, offset, size, weight, color) => svg('text', { x: 13, y: offset, 'font-size': size, 'font-weight': weight, fill: color }, group, value);
