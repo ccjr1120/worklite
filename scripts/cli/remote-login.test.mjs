@@ -53,7 +53,8 @@ basicConstraints=critical,CA:TRUE
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
     '-config', join(directory, 'openssl.cnf'), '-keyout', join(directory, 'key.pem'), '-out', certificatePath], { stdio: 'ignore' });
   await writeFile(configPath, JSON.stringify({
-    origin: 'https://127.0.0.1', listenHost: '127.0.0.1', passwordFile: 'password', certificateFile: 'cert.pem', keyFile: 'key.pem',
+    origin: 'https://127.0.0.1', listenHost: '127.0.0.1', username: 'operator',
+    passwordFile: 'password', certificateFile: 'cert.pem', keyFile: 'key.pem',
   }));
   await writeFile(join(directory, 'password'), `${password}\n`, { mode: 0o600 });
   const config = loadRemoteWebConfig(configPath);
@@ -98,7 +99,7 @@ basicConstraints=critical,CA:TRUE
   Object.assign(config, { origin, host: new URL(origin).host });
   const web = (path, options) => browser(origin, config.certificate, path, options);
   const form = (fields, sender = origin) => ({
-    method: 'POST', body: new URLSearchParams(fields).toString(),
+    method: 'POST', body: new URLSearchParams({ username: 'operator', ...fields }).toString(),
     headers: { Origin: sender, 'Content-Type': 'application/x-www-form-urlencoded' },
   });
 
@@ -109,6 +110,7 @@ basicConstraints=critical,CA:TRUE
   assert.match((await web(initialPage.headers.location)).body, /登录 WorkLite/);
   assert.equal((await web('/worklite/login', form({ password }, 'https://other.example'))).status, 403);
   assert.equal((await web('/worklite/login', form({ password: 'incorrect' }))).status, 401);
+  assert.equal((await web('/worklite/login', form({ username: 'worklite', password }))).status, 401);
 
   const loggedIn = await web('/worklite/login', form({ password, next: '/architecture' }));
   assert.equal(loggedIn.headers.location, '/architecture');
@@ -129,7 +131,7 @@ basicConstraints=critical,CA:TRUE
   assert.equal((await web('/api/health', { headers })).status, 401);
 
   const env = { ...process.env, WORKLITE_CLI_HOME: directory, WORKLITE_API_URL: '', NODE_EXTRA_CA_CERTS: certificatePath };
-  const login = await cli(env, ['login', origin], `${password}\n`);
+  const login = await cli(env, ['login', origin, '--username', 'operator'], `${password}\n`);
   assert.equal(login.code, 0, login.err);
   const sessionPath = join(directory, 'remote-session.json');
   assert.equal((await stat(sessionPath)).mode & 0o777, 0o600);

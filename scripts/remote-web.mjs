@@ -19,10 +19,13 @@ export function loadRemoteWebConfig(path) {
   let source;
   try { source = readFileSync(path, 'utf8'); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  const { origin, listenHost, certificateFile, keyFile, passwordFile } = JSON.parse(source);
+  const { origin, listenHost, certificateFile, keyFile, username, passwordFile } = JSON.parse(source);
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.href !== `${url.origin}/` || !isIP(listenHost)) {
     throw new Error('remote-web.json requires an HTTPS origin and an explicit listenHost IP address.');
+  }
+  if (typeof username !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(username)) {
+    throw new Error('remote-web.json requires a username with 1–64 letters, numbers, dots, underscores or hyphens.');
   }
   const relativeToConfig = (file) => resolve(dirname(path), file);
   const passwordFd = openSync(relativeToConfig(passwordFile), 'r');
@@ -34,7 +37,7 @@ export function loadRemoteWebConfig(path) {
     }
     password = readFileSync(passwordFd, 'utf8').replace(/\r?\n$/, '');
   } finally { closeSync(passwordFd); }
-  if (password.length < 16) throw new Error('The remote WorkLite password must contain at least 16 characters.');
+  if (!password) throw new Error('The remote WorkLite password file is empty.');
   return {
     origin: url.origin,
     host: url.host,
@@ -42,6 +45,7 @@ export function loadRemoteWebConfig(path) {
     port: Number(url.port || 443),
     certificate: readFileSync(relativeToConfig(certificateFile)),
     key: readFileSync(relativeToConfig(keyFile)),
+    username,
     passwordHash: hash(password),
   };
 }
@@ -82,8 +86,10 @@ p{margin:0}
 <main><h1>登录 WorkLite</h1>
 <form method="post" action="${loginPath}">
 <input type="hidden" name="next" value="${escapeHtml(next)}">
+<label for="username">账号</label>
+<input type="text" id="username" name="username" autocomplete="username" required autofocus>
 <label for="password">管理员密码</label>
-<input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+<input type="password" id="password" name="password" autocomplete="current-password" required>
 ${message ? `<p role="alert">${message}</p>` : ''}
 <button type="submit">登录</button>
 </form></main></html>`, {
@@ -192,17 +198,19 @@ export function createRemoteWeb(config, webPort) {
       if (!cli && type !== 'application/x-www-form-urlencoded') return authError(response, 415, 'Unsupported login format.');
       const body = await loginBody(request);
       if (body === null) return authError(response, 413, 'Login request is too large.', { Connection: 'close' });
-      let password, next = '/';
+      let username, password, next = '/';
       if (cli) {
-        try { password = JSON.parse(body)?.password; }
+        try { ({ username, password } = JSON.parse(body) ?? {}); }
         catch { return authError(response, 400, 'Invalid login request.'); }
       } else {
         const form = new URLSearchParams(body);
+        username = form.get('username');
         password = form.get('password');
         next = returnPath(form.get('next'), config.origin);
       }
-      if (typeof password !== 'string' || !timingSafeEqual(hash(password), config.passwordHash)) {
-        return cli ? authError(response, 401, 'Incorrect WorkLite password.') : loginPage(response, next, 401, '密码错误，请重试。');
+      const validPassword = typeof password === 'string' && timingSafeEqual(hash(password), config.passwordHash);
+      if (username !== config.username || !validPassword) {
+        return cli ? authError(response, 401, 'Incorrect WorkLite username or password.') : loginPage(response, next, 401, '账号或密码错误，请重试。');
       }
       attempts.delete(peer);
       if (session) revoke(token);

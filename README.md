@@ -75,6 +75,7 @@ worklite chat --json "你好"
   "listenHost": "10.100.10.107",
   "certificateFile": "remote-fullchain.pem",
   "keyFile": "remote-key.pem",
+  "username": "worklite",
   "passwordFile": "remote-web.password"
 }
 ```
@@ -94,7 +95,7 @@ worklite logout
 
 如果默认安装路径已有一个 WorkLite 启动脚本，可以用 `WORKLITE_CLI_BIN_DIR="$HOME/.local/worklite-client/bin" pnpm cli:install` 把客户端装到独立目录。把该目录放到当前 shell 的 `PATH` 最前面即可使用客户端。
 
-CLI 登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。会话有效期为 12 小时，服务器重启后需要重新登录。
+CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。会话有效期为 12 小时，服务器重启后需要重新登录。
 
 ## Gateway 会话回放
 

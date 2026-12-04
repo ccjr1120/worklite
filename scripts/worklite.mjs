@@ -14,7 +14,7 @@ async function main() {
   if (options.help) { console.log(HELP); return 0; }
   if (options.command === 'chat') return launchChat(options, run);
   if (options.command === 'login') {
-    const origin = await loginRemote(options.prompt);
+    const origin = await loginRemote(options.prompt, { username: options.username });
     console.log(`Signed in to ${origin}`);
     return 0;
   }

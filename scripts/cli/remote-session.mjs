@@ -60,7 +60,7 @@ async function readPassword(input, output) {
   }
 }
 
-export async function loginRemote(address, { input = process.stdin, output = process.stderr, env = process.env } = {}) {
+export async function loginRemote(address, { username = 'worklite', input = process.stdin, output = process.stderr, env = process.env } = {}) {
   const origin = httpsOrigin(address);
   const password = await readPassword(input, output);
   if (!password) throw new CliError('A password is required.');
@@ -69,7 +69,7 @@ export async function loginRemote(address, { input = process.stdin, output = pro
     method: 'POST',
     headers: { Origin: origin },
     redirect: 'error',
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ username, password }),
   }) ?? {};
   if (!isToken(token)) throw new CliError('The server did not return a valid WorkLite login.');
   const path = sessionFile(env);
