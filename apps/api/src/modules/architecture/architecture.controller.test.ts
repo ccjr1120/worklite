@@ -35,7 +35,7 @@ it('shows bundled definitions in an empty directory without writing files', asyn
     name: 'mode', type: 'string', required: true, description: expect.stringContaining('call_back'),
   });
   expect(chat.tools.find(({ name }) => name === 'read_worklite_guide')?.parameters).toContainEqual({
-    name: 'topic', type: 'string', required: true, description: expect.stringContaining('remote_access'),
+    name: 'topic', type: 'string', required: false, description: expect.stringContaining('remote_access'),
   });
   expect(chat.models).toEqual([]);
   expect(coder.subAgents).toEqual([]);

@@ -41,7 +41,7 @@ worklite restart
 
 通过 `WORKLITE_AGENTS_DIR` 可指定另一个 Agent 包根目录。MCP 配置形如 `{"servers":{"docs":{"url":"https://example.com/mcp"}}}`。stdio 服务使用 `command`、`args` 和 `env`，HTTP 服务可配置 `headers`。
 
-WorkLite 使用指南覆盖 Agent 与子 Agent、后台任务、Web／CLI／微信会话、模型与 Gateway、远程接入及请求记录。Web 侧栏的「文档」分组包含「使用指南」与「技术架构」。指南页通过 `GET /api/guide` 读取内置章节，Chat 用 `read_worklite_guide` 按问题选择同一份内容。查询当前实例时，工具可读取 Coder 与子 Agent 配置、模型与 Gateway 状态或当前会话渠道。已有后台任务的状态按任务 ID 查询。普通文件读取每轮最多两次，每次最多 100 行、4 KiB。项目工作由 Coder 派给子 Agent 执行。
+Web 侧栏的「文档」分组包含「使用指南」与「技术架构」。指南基线在 [docs/guide](docs/guide) 中维护，Web 和 Chat 读取同一套章节。Chat 查不到 WorkLite 产品问题时会派 Coder 只读调查，核验后的补充保存在主机的 WorkLite 数据目录。当前实例状态实时查询，已有后台任务的状态按任务 ID 查询。
 
 coder 是独立的 Agent 实例，沿用 Chat 的 Gateway 模型顺序。coder 通过 run_sub_agent 按职责选择已配置的子 Agent，并汇总回报。
 

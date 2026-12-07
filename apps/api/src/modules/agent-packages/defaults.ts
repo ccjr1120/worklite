@@ -2,6 +2,7 @@ import type { AgentPackageName, ToolFile } from './agent-packages';
 import { CHAT_READ_LIMITS } from './chat-read';
 import { writeTool } from './chat-write';
 import { findTool, grepTool } from './file-search';
+import { guideTopicSchema } from './guide-library';
 
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
   `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }, null, 2)}\n`;
@@ -21,6 +22,7 @@ export const backgroundDispatchTool = {
       constraints: { type: 'string', description: '用户给出的约束。' },
       workingDirectory: { type: 'string', description: '任务工作目录的绝对路径。' },
       taskId: { type: 'string', description: '续办已有任务时传入原任务标识。' },
+      guideTopic: { ...guideTopicSchema, description: '仅用于查过指南后仍缺答案的 WorkLite 产品问题。指定要补写的章节。' + guideTopicSchema.description },
     },
     required: ['agent', 'mode', 'requirement'],
     additionalProperties: false,

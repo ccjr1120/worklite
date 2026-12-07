@@ -1,12 +1,14 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnApplicationBootstrap } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
 import type { BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
-import { agentPackageDirectory } from '../agent-packages/agent-packages';
+import { workliteReleaseRoot } from '../../infrastructure/release-root';
+import { agentPackageDirectory, guideDataDirectory } from '../agent-packages/agent-packages';
+import { completeGuideInvestigation, guideLink, guideTaskRequirement, type GuideInvestigation } from '../agent-packages/guide-library';
 import { CoderService, type CoderTask } from '../coder/coder.service';
 
 export type BgTask = typeof bgTasks.$inferSelect;
@@ -58,6 +60,7 @@ const ACTIVE: BgTaskStatus[] = ['pending', 'running'];
 const TERMINAL: BgTaskStatus[] = ['completed', 'failed', 'cancelled'];
 const RECENT_TASK_LIMIT = 7;
 const SEARCH_TASK_LIMIT = 20;
+type RunOptions = { previousRun?: CoderTask['previousRun']; investigation?: GuideInvestigation };
 
 export function bgTasksRoot(): string {
   return join(agentPackageDirectory('chat-agent'), 'bg-tasks');
@@ -95,22 +98,25 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     return () => this.completionListeners.delete(listener);
   }
 
-  async dispatch(conversationId: string, input: DispatchInput): Promise<DispatchReceipt> {
+  async dispatch(conversationId: string, input: DispatchInput, investigation?: GuideInvestigation): Promise<DispatchReceipt> {
     if (input.agent !== 'coder') throw new BadRequestException('Agent 任务当前只支持 coder。');
     if (input.mode !== 'call_back' && input.mode !== 'silent') throw new BadRequestException('派发模式须为 call_back 或 silent。');
     const requirement = input.requirement?.trim();
     if (!requirement) throw new BadRequestException('任务要求不能为空。');
     if (input.taskId) return this.continueTask(conversationId, input.taskId, requirement, input);
 
-    const workingDirectory = await requireDirectory(input.workingDirectory);
+    const workingDirectory = await requireDirectory(investigation ? workliteReleaseRoot() : input.workingDirectory);
     const id = `bgt_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const directory = join(bgTasksRoot(), id);
     await mkdir(directory, { recursive: true });
-    const fields = { id, conversationId, agent: 'coder' as const, mode: input.mode, directory, workingDirectory,
-      title: input.title?.trim() || firstLine(requirement), requirement, constraints: input.constraints?.trim() ?? '' };
+    const fields = { id, conversationId, agent: 'coder' as const, mode: investigation ? 'call_back' as const : input.mode,
+      directory, workingDirectory, title: input.title?.trim() || firstLine(requirement),
+      requirement: investigation ? guideTaskRequirement(investigation) : requirement,
+      constraints: investigation ? '只读调查 WorkLite，自行核验后回报。' : input.constraints?.trim() ?? '' };
     await writeRequirement(fields, 1);
+    if (investigation) await writeFile(join(directory, 'guide-investigation.json'), JSON.stringify(investigation), { flag: 'wx', mode: 0o600 });
     const task = this.db.insert(bgTasks).values(fields).returning().get();
-    this.start(task);
+    this.start(task, { investigation });
     return { accepted: true, taskId: id, status: 'pending', continued: false };
   }
 
@@ -121,18 +127,21 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     }
     this.continuing.add(taskId);
     try {
-      const workingDirectory = input.workingDirectory ? await requireDirectory(input.workingDirectory) : task.workingDirectory;
+      const investigation = await readGuideInvestigation(task.directory);
+      const workingDirectory = investigation ? await requireDirectory(workliteReleaseRoot())
+        : input.workingDirectory ? await requireDirectory(input.workingDirectory) : task.workingDirectory;
       const fields = {
-        requirement, workingDirectory, mode: input.mode,
-        ...(input.constraints !== undefined ? { constraints: input.constraints.trim() } : {}),
+        requirement: investigation ? guideTaskRequirement({ ...investigation, question: investigation.question + '\n续办要求：' + requirement }) : requirement,
+        workingDirectory, mode: investigation ? 'call_back' as const : input.mode,
+        ...(!investigation && input.constraints !== undefined ? { constraints: input.constraints.trim() } : {}),
         ...(input.title?.trim() ? { title: input.title.trim() } : {}),
       };
       await writeRequirement({ ...task, ...fields }, randomUUID());
       const updated = this.update(taskId, { ...fields, status: 'pending', progress: '', result: null, error: null });
-      this.start(updated, {
+      this.start(updated, { investigation, previousRun: {
         requirement: task.requirement, status: task.status,
         summary: task.result?.summary, error: task.error ?? undefined,
-      });
+      } });
       return { accepted: true, taskId, status: 'pending', continued: true };
     } finally {
       this.continuing.delete(taskId);
@@ -203,24 +212,36 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     return task;
   }
 
-  private start(task: BgTask, previousRun?: CoderTask['previousRun']): void {
+  private start(task: BgTask, options: RunOptions): void {
     const controller = new AbortController();
     const startedAt = performance.now();
-    const done = Promise.resolve().then(() => this.execute(task, controller.signal, previousRun)).finally(() => this.running.delete(task.id));
+    const done = Promise.resolve().then(() => this.execute(task, controller.signal, options)).finally(() => this.running.delete(task.id));
     this.running.set(task.id, { controller, done, startedAt });
   }
 
   // 待执行 → 执行中 → 已完成 / 失败 / 已取消
-  private async execute(task: BgTask, signal: AbortSignal, previousRun?: CoderTask['previousRun']): Promise<void> {
+  private async execute(task: BgTask, signal: AbortSignal, { previousRun, investigation }: RunOptions): Promise<void> {
     try {
       signal.throwIfAborted();
       this.update(task.id, { status: 'running' });
       await this.coder.run({
         id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
-        constraints: task.constraints, workingDirectory: task.workingDirectory, previousRun,
+        constraints: task.constraints, workingDirectory: task.workingDirectory, previousRun, readOnly: Boolean(investigation),
       }, {
         onProgress: async (text) => { this.update(task.id, { progress: text.slice(0, 500) }); },
-        onReport: async (report) => { this.finish(task.id, { status: 'completed', result: report }); },
+        onReport: async (report) => {
+          signal.throwIfAborted();
+          if (investigation) {
+            const outcome = await completeGuideInvestigation(guideDataDirectory(), task.workingDirectory, investigation, report.summary, signal);
+            report = {
+              summary: outcome.summary + '\n\n' + (outcome.saved
+                ? '已补充到[使用指南](' + guideLink(investigation.topic) + ')。'
+                : '本次结果缺少可写入指南的核验依据。'),
+              artifacts: [],
+            };
+          }
+          this.finish(task.id, { status: 'completed', result: report });
+        },
         onQuestion: async (text) => { throw new Error(`后台任务需要确认：${text}`); },
       }, signal);
     } catch (error) {
@@ -250,6 +271,13 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
       try { listener({ ...task, status }); }
       catch (error) { this.logger.error(`Background task listener failed: ${error instanceof Error ? error.message : String(error)}`); }
     }
+  }
+}
+
+async function readGuideInvestigation(directory: string): Promise<GuideInvestigation | undefined> {
+  try { return JSON.parse(await readFile(join(directory, 'guide-investigation.json'), 'utf8')) as GuideInvestigation; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 

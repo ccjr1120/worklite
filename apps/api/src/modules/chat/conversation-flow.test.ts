@@ -11,6 +11,7 @@ import type { ConversationStreamEvent, ConversationToolCall, GatewayStats } from
 import { expect, it, vi } from 'vitest';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { chatGuideEntry } from '../agent-packages/chat-guide';
+import { GuideController } from '../agent-packages/guide.controller';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { CoderService } from '../coder/coder.service';
 import { ConversationsController } from '../connections/conversations.controller';
@@ -58,7 +59,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     [currentQuestion, { topic: 'agents', includeCurrent: true, guide: '根据任务目标和角色说明选择' }],
     [clarifyQuestion, { topic: 'agents', includeCurrent: true, guide: '根据任务目标和角色说明选择' }],
     [connectionQuestion, { topic: 'remote_access', includeCurrent: false, guide: 'wlc status' }],
-    [modelQuestion, { topic: 'models', includeCurrent: true, guide: '/api/gateway/v1' }],
+    [modelQuestion, { topic: 'models', includeCurrent: true, guide: '提供商与模型选择' }],
   ]);
   try {
     await initializeDatabase(db);
@@ -89,7 +90,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
       if (last.role === 'user' && guideQuestion) {
-        expect(instructions).toContain('只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。');
+        expect(instructions).toContain('指南覆盖不足的 WorkLite 产品问题，用 run_bg_task 派 Coder 调查');
         expect(instructions).toContain(guide.file);
         return toolCall('read_worklite_guide', { topic: guideQuestion.topic, includeCurrent: guideQuestion.includeCurrent });
       }
@@ -171,6 +172,80 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     expect(tasks.list(id)).toEqual([]);
   } finally {
     await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('dispatches a guide gap, validates Coder evidence, and answers from the saved material next time', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-guide-'));
+  const agents = join(directory, 'agents');
+  const question = '星图临界刻度怎样验证？';
+  const unverified = '秋叶回转徽记何时启用？';
+  const section = 'records';
+  const title = '星图临界刻度';
+  const answer = '检查请求的终态后读取核验刻度。';
+  vi.stubEnv('WORKLITE_AGENTS_DIR', agents);
+  const db = createDb(':memory:');
+  const conversations = new ConversationsService(db);
+  const run = vi.fn<CoderService['run']>(async (task, observer) => {
+    expect(task.workingDirectory).toBe(process.cwd());
+    expect(task.readOnly).toBe(true);
+    expect(task.requirement).toContain('worklite-guide');
+    const source = task.requirement.includes(question) ? 'README.md' : 'docs/imaginary-source.md';
+    const note = { title, markdown: answer, sources: [{ path: source, line: 1 }] };
+    const fence = '\x60\x60\x60';
+    const report = { summary: answer + '\n\n' + fence + 'worklite-guide\n' + JSON.stringify(note) + '\n' + fence, artifacts: [] };
+    await observer.onReport(report);
+    return report;
+  });
+  const tasks = new BgTasksService(db, { run } as unknown as CoderService);
+  const chat = new ChatService(conversations, tasks, new GatewayService());
+  chat.onModuleInit();
+
+  try {
+    await initializeDatabase(db);
+    const { id } = conversations.create('cli');
+    const results = () => conversations.messages(id).filter(({ kind }) => kind === 'result');
+    step.mockImplementation(async ({ messages }) => {
+      const user = messages.filter(({ role, content }) => role === 'user' && (content === question || content === unverified)).at(-1);
+      const last = messages.at(-1)!;
+      if (last.role === 'user') return toolCall('read_worklite_guide', { query: user?.content, topic: section });
+      if (last.role !== 'tool' || last.toolName !== 'read_worklite_guide') throw new Error('Expected guide lookup');
+      const { matches } = JSON.parse(last.content);
+      if (matches.some((match: { title: string }) => match.title === title)) {
+        expect(matches[0]).toMatchObject({ title, markdown: answer, link: '/guide?section=records' });
+        return reply(answer);
+      }
+      return toolCall('run_bg_task', { guideTopic: section, agent: 'coder', mode: 'call_back', requirement: user?.content });
+    });
+
+    chat.send(id, question);
+    await vi.waitFor(() => expect(results()).toHaveLength(1));
+    expect(results()[0]?.payload).toMatchObject({ text: answer + '\n\n已补充到[使用指南](/guide?section=records)。' });
+    expect(conversations.messages(id).some(({ kind, payload }) =>
+      kind === 'note' && 'text' in payload && payload.text.includes('后台任务已受理'))).toBe(true);
+
+    const guide = new GuideController();
+    const pages = await guide.sections();
+    expect(pages).toHaveLength(16);
+    expect(new Set(pages.map(({ group }) => group)).size).toBe(6);
+    expect(pages.find(({ id: key }) => key === section)?.markdown).toContain('## ' + title + '\n\n' + answer);
+
+    chat.send(id, question);
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: answer });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(tasks.list(id)).toHaveLength(1);
+
+    chat.send(id, unverified);
+    await vi.waitFor(() => expect(results()).toHaveLength(2));
+    expect(results()[1]?.payload).toMatchObject({ text: answer + '\n\n本次结果缺少可写入指南的核验依据。' });
+    expect(await guide.sections()).toEqual(pages);
+  } finally {
+    await chat.onModuleDestroy();
+    await tasks.onModuleDestroy();
     db.$client.close();
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });

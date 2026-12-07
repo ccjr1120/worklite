@@ -19,6 +19,7 @@ export type CoderTask = {
   constraints: string;
   workingDirectory: string;
   previousRun?: { requirement: string; status: string; summary?: string; error?: string };
+  readOnly?: boolean;
 };
 
 export type CoderReport = { summary: string; artifacts: string[] };

@@ -43,6 +43,7 @@ export type EngineRequest = {
   instructions: string;
   input: string;
   workingDirectory: string;
+  readOnly?: boolean;
   /** The engine's own thread (Codex) or session (Claude) id to continue. */
   resumeId?: string;
   onSession: (id: string) => void | Promise<void>;

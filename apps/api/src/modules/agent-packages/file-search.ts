@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { workliteReleaseRoot } from '../../infrastructure/release-root';
 import type { ToolFile } from './agent-packages';
 
 const SEARCH_EXCLUDES = ['.git', 'Library', 'node_modules', 'vendor', 'dist', 'build', 'target', '.cache', 'coverage'];
@@ -122,10 +123,7 @@ function parseGrepMatch(record: string): GrepMatch | undefined {
 }
 
 function searchBinary(tool: 'fd' | 'rg'): string {
-  const cwd = process.cwd();
-  const fromApi = basename(cwd) === 'api' && basename(dirname(cwd)) === 'apps';
-  const root = process.env.WORKLITE_RELEASE_ROOT || (fromApi ? resolve(cwd, '../..') : cwd);
-  return join(root, '.data', 'search-tools', process.platform === 'win32' ? `${tool}.exe` : tool);
+  return join(workliteReleaseRoot(), '.data', 'search-tools', process.platform === 'win32' ? `${tool}.exe` : tool);
 }
 
 function search<T>(

@@ -19,6 +19,10 @@ export function agentsRoot(): string {
   return process.env.WORKLITE_AGENTS_DIR?.trim() || join(homedir(), '.worklite', 'agents');
 }
 
+export function guideDataDirectory(): string {
+  return join(dirname(agentsRoot()), 'guide');
+}
+
 export function agentPackageDirectory(name: AgentPackageName): string {
   return join(agentsRoot(), name);
 }

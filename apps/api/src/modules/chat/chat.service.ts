@@ -5,10 +5,11 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInst
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import {
-  agentPackageDirectory, agentsRoot, readChatModels, readChatSkills, readChatTools, readSubAgents,
+  agentPackageDirectory, agentsRoot, guideDataDirectory, readChatModels, readChatSkills, readChatTools, readSubAgents,
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
 } from '../agent-packages/agent-packages';
-import { installChatGuide, workliteGuide, type WorkliteGuideTopic } from '../agent-packages/chat-guide';
+import { guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
+import { lookupGuide, type WorkliteGuideTopic } from '../agent-packages/guide-library';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { reserveWrite, writeChatFile } from '../agent-packages/chat-write';
 import { findFiles, grepFiles } from '../agent-packages/file-search';
@@ -27,7 +28,7 @@ type TurnQueue = {
   finished?: Promise<void>;
 };
 
-type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean; fileReads: number; fileWrites: number };
+type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean; fileReads: number; fileWrites: number; guideConsulted: boolean };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
@@ -173,7 +174,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     };
     try {
       const chat = await (this.instance ??= this.register());
-      await chat.turn({ conversationId, text, startedAt, taskAccepted: false, fileReads: 0, fileWrites: 0 }, {
+      await chat.turn({ conversationId, text, startedAt, taskAccepted: false, fileReads: 0, fileWrites: 0, guideConsulted: false }, {
         signal,
         onEvent: (event) => {
           if (event.type === 'text-delta') {
@@ -241,16 +242,27 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                   turn.fileReads++;
                   return readChatFile(input, signal);
                 },
-                  read_worklite_guide: async ({ topic, includeCurrent }, _context, turn) => {
-                    const chapter = topic as WorkliteGuideTopic;
-                    const guide = workliteGuide[chapter].text;
-                    if (includeCurrent !== true) return { guide };
-                    const current = await this.guideConfiguration(chapter, turn.conversationId)
-                      .catch(() => ({ error: '当前配置暂不可读。' }));
-                    return { guide, current };
-                  },
+                read_worklite_guide: async ({ topic, query, includeCurrent }, _context, turn) => {
+                  const chapter = topic as WorkliteGuideTopic | undefined;
+                  const search = typeof query === 'string' ? query.trim() || undefined : undefined;
+                  const guide = await lookupGuide(guideDataDirectory(), chapter, search);
+                  if (chapter || search) turn.guideConsulted = true;
+                  if (includeCurrent !== true) return guide;
+                  if (chapter !== 'agents' && chapter !== 'models' && chapter !== 'channels') {
+                    return { ...guide, current: { error: '请指定 agents、models 或 channels 查询实时信息。' } };
+                  }
+                  const current = await this.guideConfiguration(chapter, turn.conversationId)
+                    .catch(() => ({ error: '当前配置暂不可读。' }));
+                  return { ...guide, current };
+                },
                 run_bg_task: async (input, _context, turn) => {
-                  const receipt = await this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput);
+                  const request = input as unknown as DispatchInput;
+                  const topic = input.guideTopic as WorkliteGuideTopic | undefined;
+                  if (topic && (!turn.guideConsulted || request.taskId)) {
+                    throw new BadRequestException('新建指南调查前先搜索使用指南；续办时传原任务 ID。');
+                  }
+                  const investigation = topic ? { topic, question: request.requirement.trim() } : undefined;
+                  const receipt = await this.tasks.dispatch(turn.conversationId, request, investigation);
                   turn.taskAccepted = true;
                   return receipt;
                 },
@@ -285,7 +297,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               context.instructions = [
                 context.instructions,
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。用户追问任务时，有任务 ID 用 read_background_progress；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间检索后再查询进度。',
-                '回答 WorkLite 平台问题时，用 read_worklite_guide 读取对应主题并据此直接回复。问当前实例的 Coder 运行方式、子 Agent、模型配置或会话渠道时，使用相应主题和 includeCurrent: true。只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。回答这类问题只需指南和只读查询结果，不要用 read 自行查目录、Agent 定义或配置文件。若实时信息不可读，说明缺少哪些信息。',
+                guideInstructions,
                 `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。用户要求调查项目源码、跨文件追踪、修改代码或进行 Git 操作时，交给 Coder。`,
                 '用户明确要求修改 WorkLite 配置时可用 write。每轮只写一次，目标须是 Agent 配置目录内的单个文本文件。覆盖前自动备份并返回 diff。按名称搜索用 find，按内容搜索用 grep。',
                 '用户只给项目名时，先用 find 按目录名找项目，必要时用 * 通配。找到唯一明确的匹配后，把绝对路径交给 Coder。存在多个候选时请用户选一个，搜索无结果时再询问目录。',

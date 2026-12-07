@@ -6,6 +6,7 @@ import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
 import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
 import { FILE_TOOL_DEFINITIONS, FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
+import { findFiles, findTool, grepFiles, grepTool } from '../agent-packages/file-search';
 import type { EngineToolUse } from '../engines/engine.types';
 import { EnginesService } from '../engines/engines.service';
 import { checkWorkingDirectory } from '../engines/tool-checks';
@@ -16,7 +17,7 @@ type SubAgentTask = {
   goal: string;
   constraints: string;
   workingDirectory: string;
-  parentTask: { id: string; conversationId: string; directory: string };
+  parentTask: { id: string; conversationId: string; directory: string; readOnly?: boolean };
   onProgress(tool: string): Promise<void>;
   onQuestion(question: string, options?: string[]): Promise<string | undefined>;
 };
@@ -55,6 +56,7 @@ export class SubAgentsService {
       engine,
       model,
       workingDirectory: input.workingDirectory,
+      readOnly: input.parentTask.readOnly,
       onSession: () => {}, // A child starts its own session for each delegation.
       skills: assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
       correlation: { surface: 'coder', conversationId: input.parentTask.conversationId },
@@ -100,7 +102,15 @@ export class SubAgentsService {
             }
             context.messages.push({ role: 'user', content: [`目标：${goal}`, constraints ? `约束：${constraints}` : ''].filter(Boolean).join('\n') });
             const executors = fileTools(() => workingDirectory);
-            context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
+            if (parentTask.readOnly) {
+              context.tools = [
+                { ...FILE_TOOL_DEFINITIONS.read, execute: executors.read },
+                { ...findTool, execute: (input, { signal }) => findFiles(input, signal, workingDirectory) },
+                { ...grepTool, execute: (input, { signal }) => grepFiles(input, signal, workingDirectory) },
+              ];
+            } else {
+              context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
+            }
           },
         }],
         beforeToolCall: [{
@@ -115,6 +125,7 @@ export class SubAgentsService {
             const value = call.input as Record<string, unknown>;
             const issue = toolInputIssues(value, tool.inputSchema)[0];
             if (issue) { reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
+            if (turn.input.parentTask.readOnly && (call.name === 'find' || call.name === 'grep')) return;
             const path = call.name === 'bash' ? value.cwd ?? workingDirectory : value.path;
             const skillFile = call.name === 'read' && turn.assembly.state.skills.some((skill) => skill.file === path);
             if (typeof path !== 'string' || !isAbsolute(path) || (!skillFile && !insideDirectory(workingDirectory, path))) {
