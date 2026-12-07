@@ -1,4 +1,4 @@
-import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayApiKey, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, GeneratedGatewayApiKey, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkspaceSettingsView } from '@worklite/contracts';
+import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayApiKey, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, GeneratedGatewayApiKey, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkLiteGuideSection, WorkspaceSettingsView } from '@worklite/contracts';
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly requestLogId?: string, public readonly testInput?: SystemOneTestInput, public readonly code?: string) {
@@ -95,6 +95,7 @@ const conversationUrl = (id: string) => `/api/conversations/${encodeURIComponent
 
 export const api = {
   architecture: (signal: AbortSignal) => apiRequest<ArchitectureConfiguration>('/api/architecture', { signal, cache: 'no-store' }),
+  guide: (signal: AbortSignal) => apiRequest<WorkLiteGuideSection[]>('/api/guide', { signal, cache: 'no-store' }),
   conversations: () => apiGet<ConversationSummary[]>('/api/conversations?channel=web'),
   createConversation: () => apiPost<ConversationSummary>('/api/conversations', { channel: 'web' }),
   conversation: (id: string, signal: AbortSignal) => apiRequest<ConversationDetail>(conversationUrl(id), { signal }),

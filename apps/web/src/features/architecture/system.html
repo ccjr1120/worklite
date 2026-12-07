@@ -64,7 +64,6 @@ const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
-    part('架构图视图', '读取 GET /api/architecture 重新生成图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
     part('result', '显示结论与正文，并呈现随结果交付的附件。', ''),
     part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
@@ -229,6 +228,10 @@ const agents = new Map(configuredAgents.map(config => [config.id,
 const coder = agents.get('coder');
 const roots = [...agents.values()].flatMap(node => node === coder ? [background, node] : [node]);
 if (chatConfig && !coder) roots.push(background);
+const documentation = part('Web 文档', '侧栏的文档分组包含使用指南与技术架构。', '', [
+  part('使用指南', 'GET /api/guide 返回章节目录和 Markdown 正文。', '与 Chat 的 read_worklite_guide 读取同一份内置章节。Web 按目录选择章节并渲染正文。'),
+  part('技术架构', 'GET /api/architecture 返回配置，Web 重新生成架构图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
+]);
 const remoteAccess = part('远程 HTTPS 入口', '由 remote-web.json 启用。', '按请求路径认证，转发前移除客户端凭据。', [
   part('TLS 终止', '由 WorkLite 或托管的 Caddy 接收 HTTPS。', 'Caddy 使用内部 CA 签发证书，经回环 HTTP 将请求交给 WorkLite 的认证入口。', [], 'HTTPS'),
   part('Gateway API Key', '校验第三方客户端的 Bearer 或 x-api-key', '服务端持久化密钥摘要，撤销后拒绝新请求。', [
@@ -239,7 +242,7 @@ const remoteAccess = part('远程 HTTPS 入口', '由 remote-web.json 启用。'
     part('Gateway 密钥管理', '管理员生成、列出和撤销 Gateway API Key', '/api/gateway/api-keys。只有生成时返回完整密钥。', [], '授权管理'),
   ], '应用登录'),
 ]);
-roots.push(remoteAccess);
+roots.push(documentation, remoteAccess);
 const moduleFill = '#225d4e';
 const branchByPath = new Map();
 function indexBranches(node, parent) {

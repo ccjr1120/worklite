@@ -72,9 +72,11 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     await writeFile(join(chatDirectory, 'model.json'), JSON.stringify({ model: ['provider/chat', 'provider/fallback'] }));
     const coderDirectory = join(agentsDirectory, 'coder');
     const reviewerDirectory = join(coderDirectory, 'subagents', 'reviewer');
-    await mkdir(reviewerDirectory, { recursive: true });
+    const scoutDirectory = join(coderDirectory, 'subagents', 'scout');
+    await Promise.all([reviewerDirectory, scoutDirectory].map((directory) => mkdir(directory, { recursive: true })));
     await writeFile(join(coderDirectory, 'engine.json'), JSON.stringify({ engine: 'claude', model: 'provider/coder' }));
     await writeFile(join(reviewerDirectory, 'AGENT.md'), '---\ndescription: 审查变更\nengine: codex\n---\n内部角色指令');
+    await writeFile(join(scoutDirectory, 'AGENT.md'), '---\ndescription: 调查实现\n---\n内部角色指令');
     const lines = join(directory, 'lines.txt');
     const large = join(directory, 'large.txt');
     await writeFile(lines, Array.from({ length: 150 }, (_, index) => `line-${index + 1}`).join('\n'));
@@ -112,11 +114,11 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
           expect(result.current).toEqual({
             coder: { engine: 'claude', model: 'provider/coder' },
             subAgents: [
-              { name: 'investigator', description: expect.any(String), engine: 'native', model: null },
               { name: 'reviewer', description: '审查变更', engine: 'codex', model: null },
+              { name: 'scout', description: '调查实现', engine: 'native', model: null },
             ],
           });
-          return reply('Coder 使用 Claude；子 Agent 包括 investigator 和 reviewer。');
+          return reply('Coder 使用 Claude；子 Agent 包括 reviewer 和 scout。');
         }
         if (userMessage?.content === modelQuestion) {
           expect(result.current).toMatchObject({
@@ -151,8 +153,8 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const replies = [
       [question, answer],
-      [currentQuestion, 'Coder 使用 Claude；子 Agent 包括 investigator 和 reviewer。'],
-      [clarifyQuestion, 'Coder 使用 Claude；子 Agent 包括 investigator 和 reviewer。'],
+      [currentQuestion, 'Coder 使用 Claude；子 Agent 包括 reviewer 和 scout。'],
+      [clarifyQuestion, 'Coder 使用 Claude；子 Agent 包括 reviewer 和 scout。'],
       [connectionQuestion, '先用 wlc status 确认连接。'],
       [modelQuestion, 'Chat 优先使用 provider/chat，Coder 配置为 provider/coder。'],
     ];

@@ -1,13 +1,14 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import {
+  BookOpen,
   KeyRound,
   LogOut,
   MessageSquareText,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   ScrollText,
   Settings,
-  Network,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { APP_VERSION_LABEL } from '@/app-version';
@@ -24,7 +25,14 @@ const navigationGroups = [
     label: '工作区',
     items: [
       { id: 'chat', label: 'Chat', to: '/chat', icon: MessageSquareText },
-      { id: 'architecture', label: 'Agent 架构图', to: '/architecture', icon: Network },
+    ],
+  },
+  {
+    id: 'documentation',
+    label: '文档',
+    items: [
+      { id: 'guide', label: '使用指南', to: '/guide', icon: BookOpen },
+      { id: 'architecture', label: '技术架构', to: '/architecture', icon: Network },
     ],
   },
   {

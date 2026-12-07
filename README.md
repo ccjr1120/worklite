@@ -19,7 +19,7 @@ worklite restart
 
 ## Chat 和 coder
 
-架构图位于 Web 的「Agent 架构图」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、coder 和 coder 的子 Agent 共用 Agent Runtime。Chat 和子 Agent 通过 `agentLoop` 调用 Gateway，coder 通过绑定的执行引擎运行。Web、终端和微信消费会话消息，终端另外读取消息渠道封装的后台任务列表。
+架构图位于 Web 的「文档」→「技术架构」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、coder 和 coder 的子 Agent 共用 Agent Runtime。Chat 和子 Agent 通过 `agentLoop` 调用 Gateway，coder 通过绑定的执行引擎运行。Web、终端和微信消费会话消息，终端另外读取消息渠道封装的后台任务列表。
 
 先在「模型提供商」配置可用模型，再为 Chat 写入 `~/.worklite/agents/chat-agent/model.json`：
 
@@ -42,7 +42,7 @@ worklite restart
 
 通过 `WORKLITE_AGENTS_DIR` 可指定另一个 Agent 包根目录。MCP 配置形如 `{"servers":{"docs":{"url":"https://example.com/mcp"}}}`。stdio 服务使用 `command`、`args` 和 `env`，HTTP 服务可配置 `headers`。
 
-Chat 的内置 WorkLite 使用指南覆盖 Agent 与子 Agent、后台任务、Web／CLI／微信会话、模型与 Gateway、远程接入及请求记录。Chat 用 `read_worklite_guide` 按问题选择章节。查询当前实例时，工具可读取 Coder 与子 Agent 配置、模型与 Gateway 状态或当前会话渠道。已有后台任务的状态按任务 ID 查询。普通文件读取每轮最多两次，每次最多 100 行、4 KiB。源码调查和代码修改由 Coder 执行。
+WorkLite 使用指南覆盖 Agent 与子 Agent、后台任务、Web／CLI／微信会话、模型与 Gateway、远程接入及请求记录。Web 侧栏的「文档」分组包含「使用指南」与「技术架构」。指南页通过 `GET /api/guide` 读取内置章节，Chat 用 `read_worklite_guide` 按问题选择同一份内容。查询当前实例时，工具可读取 Coder 与子 Agent 配置、模型与 Gateway 状态或当前会话渠道。已有后台任务的状态按任务 ID 查询。普通文件读取每轮最多两次，每次最多 100 行、4 KiB。源码调查和代码修改由 Coder 执行。
 
 coder 默认使用本机 Codex App Server。其 Gateway 模型须支持 Responses 协议。Claude Code 使用 Claude Agent SDK，可使用 Anthropic Messages 协议的 Gateway 模型。省略 `model` 时，执行引擎选择其默认模型。
 
