@@ -34,11 +34,7 @@ export type GatewayTimeRange = {
  */
 export const GATEWAY_SURFACES = [
   'chat',
-  'chat_investigation',
-  'agent',
-  'workflow',
   'coder',
-  'coder_project_task',
   'provider_test',
   'external',
   'unattributed',
@@ -46,10 +42,7 @@ export const GATEWAY_SURFACES = [
 
 export type GatewaySurface = (typeof GATEWAY_SURFACES)[number];
 
-// team_run groups by Coder Run; node_run by node (one Coder role task attempt or one
-// Workflow node run) and keeps the parent Run id on every row. Under node_run a Run's traffic
-// recorded before node attribution existed is one row with a null nodeRunId.
-export const GATEWAY_STATS_GROUP_BYS = ['surface', 'conversation', 'executor', 'coder', 'workflow', 'team_run', 'node_run', 'agent_run'] as const;
+export const GATEWAY_STATS_GROUP_BYS = ['surface', 'conversation', 'executor'] as const;
 
 export type GatewayStatsGroupBy = (typeof GATEWAY_STATS_GROUP_BYS)[number];
 
@@ -57,18 +50,8 @@ export type GatewayStatsGroupBy = (typeof GATEWAY_STATS_GROUP_BYS)[number];
 export type GatewayAttributionFilters = {
   surface?: GatewaySurface;
   conversationId?: string;
-  /** One recorded Agent invocation id, or a comma-separated list (includes no descendants implicitly). */
-  agentRunId?: string;
-  /** Owning execution id; includes all its Agent invocations and executors. */
-  agentExecutionId?: string;
+  /** Coding engine of a coder task: claude or codex. */
   executor?: string;
-  coderId?: string;
-  /** One Coder Run id, or a comma-separated list of ids. */
-  teamRunId?: string;
-  workflowId?: string;
-  workflowRunId?: string;
-  /** One node run id (Coder task attempt id or Workflow node run id), or a comma-separated list. */
-  nodeRunId?: string;
 };
 
 export type GatewayAttributionGroup = {
@@ -78,14 +61,7 @@ export type GatewayAttributionGroup = {
   lastRequestAt: string;
   surface: GatewaySurface | null;
   conversationId: string | null;
-  agentRunId?: string | null;
-  agentExecutionId?: string | null;
   executor: string | null;
-  coderId: string | null;
-  teamRunId: string | null;
-  workflowId: string | null;
-  workflowRunId: string | null;
-  nodeRunId: string | null;
   requests: number;
   successful: number;
   failed: number;
@@ -172,17 +148,7 @@ export type GatewayRequestLogListItem = {
   streaming: boolean;
   surface: GatewaySurface;
   conversationId: string | null;
-  agentRunId?: string | null;
-  agentExecutionId?: string | null;
   executor: string | null;
-  workflowId: string | null;
-  workflowRunId: string | null;
-  nodeRunId: string | null;
-  coderId: string | null;
-  teamRunId: string | null;
-  teamRole: string | null;
-  teamTaskAttemptId: string | null;
-  teamOperationKey: string | null;
   promptTokens: number | null;
   completionTokens: number | null;
   cacheReadTokens: number | null;
@@ -199,20 +165,6 @@ export type GatewayRequestLogResponseCapture =
 export type GatewayRequestLogDetail = GatewayRequestLogListItem & {
   request: unknown;
   response: GatewayRequestLogResponseCapture;
-};
-
-/**
- * Per-request start times and token totals of selected Runs or nodes inside the request-log
- * retention window, without bodies. Read by the Run node tree to spread a node's tokens over
- * its steps.
- */
-export type GatewayRequestLogTimeline = {
-  items: Array<{ nodeRunId: string | null; teamRunId: string | null; startedAt: string; occurredAt: string; totalTokens: number | null }>;
-  truncated: boolean;
-  retentionHours: number;
-  from: string;
-  to: string;
-  retainedFrom: string;
 };
 
 export type GatewayRequestLogQuery = GatewayTimeRange & GatewayAttributionFilters & {

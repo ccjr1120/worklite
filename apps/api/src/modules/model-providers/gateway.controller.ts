@@ -28,14 +28,7 @@ function attributionFilters(query: RawQuery): GatewayAttributionFilters {
   return {
     surface: surface as GatewaySurface | undefined,
     conversationId: queryText(query.conversationId),
-    agentRunId: queryText(query.agentRunId),
-    agentExecutionId: queryText(query.agentExecutionId),
     executor: queryText(query.executor),
-    coderId: queryText(query.coderId),
-    teamRunId: queryText(query.teamRunId),
-    workflowId: queryText(query.workflowId),
-    workflowRunId: queryText(query.workflowRunId),
-    nodeRunId: queryText(query.nodeRunId),
   };
 }
 

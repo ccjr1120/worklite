@@ -215,12 +215,10 @@ test('interactive input is submitted in order and Escape recalls the latest queu
   assert.deepEqual(drafts, [queued.text]);
   await terminal.onLine('/bad-command');
   assert.match(printed.at(-1), /Unknown command/);
-  await terminal.onLine('/cancel');
   assert.deepEqual(requests, [
     ['/messages', { text: 'first' }],
     ['/messages', { text: queued.text }],
     ['/interrupt', { queuedMessageId: queued.id }],
-    ['/cancel', { clearQueue: true }],
   ]);
 
   const start = once(events, 'tool');
@@ -231,6 +229,6 @@ test('interactive input is submitted in order and Escape recalls the latest queu
   send({ type: 'message', message: { id: 'tool-result', conversationId: id, sequence: 1, kind: 'tool', payload: { ...call, status: 'completed' } } });
   await finish;
   assert.deepEqual(toolView, [{ ...call, status: 'running' }, { ...call, status: 'completed' }]);
-  await terminal.onLine('/exit');
+  await terminal.onLine('exit');
   assert.equal(await chat, 0);
 });

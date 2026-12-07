@@ -10,17 +10,8 @@
 export type GatewaySurface =
   // Chat's own model loop.
   | 'chat'
-  // The Chat-owned read-only investigation loop.
-  | 'chat_investigation'
-  // A Chat-owned project task running in Claude Code or Codex.
-  // A non-Chat Agent execution.
-  | 'agent'
-  // A Workflow node: Agent, System One and image nodes.
-  | 'workflow'
-  // A Coder role's model loop.
+  // Coder and its native sub-agents running a background task.
   | 'coder'
-  // A Coder developer role running in Claude Code or Codex.
-  | 'coder_project_task'
   // A Provider connection test issued from WorkLite.
   | 'provider_test'
   // A client outside WorkLite calling the Gateway's public endpoints directly.
@@ -30,23 +21,10 @@ export type GatewaySurface =
 
 export type GatewayCorrelation = {
   surface: GatewaySurface;
-  /** Chat conversation (Agent execution) id, for chat. */
+  /** Chat conversation the request belongs to. */
   conversationId?: string;
-  /** Recorded Agent invocation (air_..., or aex_... for a direct execution). */
-  agentRunId?: string;
-  /** Owning Agent execution; shared by its invocation tree. */
-  agentExecutionId?: string;
-  /** Project executor that issued the request, for the two *_project_task surfaces. */
+  /** Coding engine that issued the request on a coder task. */
   executor?: 'claude' | 'codex';
-  workflowId?: string;
-  workflowRunId?: string;
-  nodeRunId?: string;
-  coderId?: string;
-  teamRunId?: string;
-  /** Coder role id, for coder and coder_project_task. */
-  teamRole?: string;
-  teamTaskAttemptId?: string;
-  teamOperationKey?: string;
 };
 
 /** Renders a correlation as the request headers the Gateway records it from. */
@@ -54,17 +32,7 @@ export function gatewayAttributionHeaders(correlation: GatewayCorrelation | unde
   if (!correlation) return {};
   const optional: Array<[string, string | undefined]> = [
     ['x-worklite-conversation-id', correlation.conversationId],
-    ['x-worklite-agent-run-id', correlation.agentRunId],
-    ['x-worklite-agent-execution-id', correlation.agentExecutionId],
     ['x-worklite-executor', correlation.executor],
-    ['x-worklite-workflow-id', correlation.workflowId],
-    ['x-worklite-workflow-run-id', correlation.workflowRunId],
-    ['x-worklite-node-run-id', correlation.nodeRunId],
-    ['x-worklite-team-id', correlation.coderId],
-    ['x-worklite-team-run-id', correlation.teamRunId],
-    ['x-worklite-team-role', correlation.teamRole],
-    ['x-worklite-team-task-attempt-id', correlation.teamTaskAttemptId],
-    ['x-worklite-team-operation-key', correlation.teamOperationKey],
   ];
   return {
     'x-worklite-surface': correlation.surface,

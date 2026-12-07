@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { BadRequestException, NotFoundException, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import type { CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayRequestLogTimeline, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayModelList, GatewayStats, GatewayStatsQuery, GatewayStatus, GatewayView, SystemOneTestInput, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import type { CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, ModelProviderProtocol, ModelProviderTestResult, ModelProviderView, GatewayModelList, GatewayStats, GatewayStatsQuery, GatewayStatus, GatewayView, SystemOneTestInput, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 import { type ModelCandidate } from '@worklite/model-gateway';
 
 const GATEWAY_PORT = Number(process.env.WORKLITE_GATEWAY_PORT ?? 23392);
@@ -15,14 +15,7 @@ function appendAttributionFilters(search: URLSearchParams, filters: GatewayAttri
   const entries: Array<[string, string | undefined]> = [
     ['surface', filters.surface],
     ['conversationId', filters.conversationId],
-    ['agentRunId', filters.agentRunId],
-    ['agentExecutionId', filters.agentExecutionId],
     ['executor', filters.executor],
-    ['coderId', filters.coderId],
-    ['teamRunId', filters.teamRunId],
-    ['workflowId', filters.workflowId],
-    ['workflowRunId', filters.workflowRunId],
-    ['nodeRunId', filters.nodeRunId],
   ];
   for (const [name, value] of entries) {
     const trimmed = value?.trim();
@@ -183,16 +176,6 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     if (query.cursor?.trim()) search.set('cursor', query.cursor.trim());
     const suffix = search.size > 0 ? `?${search.toString()}` : '';
     return this.gatewayJson<GatewayRequestLogList>(`/worklite/request-logs${suffix}`, options?.signal ? { signal: options.signal } : undefined);
-  }
-
-  // Compact request start times and tokens for the given Runs or nodes; at least one id filter is required.
-  async requestLogTimeline(query: { from?: string; to?: string; teamRunId?: string; nodeRunId?: string }): Promise<GatewayRequestLogTimeline> {
-    await this.ensureGatewayForDiscovery();
-    const search = new URLSearchParams();
-    if (query.from?.trim()) search.set('from', query.from.trim());
-    if (query.to?.trim()) search.set('to', query.to.trim());
-    appendAttributionFilters(search, { teamRunId: query.teamRunId, nodeRunId: query.nodeRunId });
-    return this.gatewayJson<GatewayRequestLogTimeline>(`/worklite/request-logs/timeline?${search.toString()}`);
   }
 
   async requestLog(requestLogId: string): Promise<GatewayRequestLogDetail> {

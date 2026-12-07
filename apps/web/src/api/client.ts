@@ -47,14 +47,7 @@ function appendGatewayAttribution(search: URLSearchParams, filters: GatewayAttri
   const entries: Array<[string, string | undefined]> = [
     ['surface', filters.surface],
     ['conversationId', filters.conversationId],
-    ['agentRunId', filters.agentRunId],
-    ['agentExecutionId', filters.agentExecutionId],
     ['executor', filters.executor],
-    ['coderId', filters.coderId],
-    ['teamRunId', filters.teamRunId],
-    ['workflowId', filters.workflowId],
-    ['workflowRunId', filters.workflowRunId],
-    ['nodeRunId', filters.nodeRunId],
   ];
   for (const [name, value] of entries) {
     const trimmed = value?.trim();

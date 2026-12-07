@@ -8,6 +8,7 @@ const palette = {
   text: '#dce3ed', muted: '#8996a8', accent: '#82c8bb', border: '#4c817b',
   selection: '#253b40', error: '#ed9393', code: '#a7c7ef',
 };
+const minSplitHeight = 16;
 const tokenCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const graphemes = new Intl.Segmenter();
 const cellWidth = (value) => globalThis.Bun.stringWidth(value);
@@ -63,12 +64,14 @@ export async function createOpenTuiTerminal(settings) {
   catch (error) { renderer.destroy(); await renderer.closed; throw error; }
 }
 
-export class OpenTuiTerminal {
+class ChatPane {
   constructor(renderer, { noColor = false, inputHistory = [] } = {}) {
     this.renderer = renderer;
     this.history = inputHistory;
     this.historyIndex = -1;
     this.toolGroups = new Set();
+    this.chatWidth = renderer.width;
+    this.paneHeight = renderer.height;
     this.colors = noColor || 'NO_COLOR' in process.env
       ? { ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text }
       : palette;
@@ -82,18 +85,10 @@ export class OpenTuiTerminal {
       'markup.raw': { fg: RGBA.fromHex(c.code) },
     }, renderer.nativeScene);
 
-    this.layout = new BoxRenderable(renderer, { flexDirection: 'row', width: '100%', height: '100%' });
-    this.sidebar = new BoxRenderable(renderer, {
-      height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
-      border: ['right'], borderColor: c.border, overflow: 'hidden',
-    });
-    this.runningTaskList = this.createTaskList('Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
-    this.completedTaskList = this.createTaskList('Completed Tasks', { flexShrink: 0 });
-    this.layout.add(this.sidebar);
-
     const chat = new BoxRenderable(renderer, {
-      height: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, paddingX: 1,
+      width: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, minHeight: 0, paddingX: 1,
     });
+    this.chat = chat;
     this.scroll = new ScrollBoxRenderable(renderer, {
       flexGrow: 1, flexBasis: 0, minHeight: 0, width: '100%', stickyScroll: true, stickyStart: 'bottom',
       contentOptions: { flexDirection: 'column', gap: 1 }, scrollbarOptions: { visible: false },
@@ -102,9 +97,10 @@ export class OpenTuiTerminal {
     this.stream = this.messageRow('', 'note', true);
     this.stream.box.visible = false;
     this.status = new TextRenderable(renderer, { content: 'Thinking…', fg: c.muted, height: 1, visible: false });
-    this.scroll.add(new TextRenderable(renderer, {
+    this.title = new TextRenderable(renderer, {
       content: 'WorkLite', fg: c.accent, attributes: TextAttributes.BOLD, height: 1, flexShrink: 0, selectable: false,
-    }));
+    });
+    this.scroll.add(this.title);
     this.scroll.add(this.transcript);
     this.scroll.add(this.stream.box);
     this.scroll.add(this.status);
@@ -122,14 +118,15 @@ export class OpenTuiTerminal {
     this.queue = { box: queue, scroll: queueScroll, text: queueText, entries: [] };
 
     this.menu = new SelectRenderable(renderer, {
-      width: '100%', height: 1, visible: false, showDescription: false, showSelectionIndicator: false,
-      showScrollIndicator: false, wrapSelection: true,
+      width: '100%', height: 1, visible: false, showDescription: false,
+      showScrollIndicator: false, showSelectionIndicator: false, wrapSelection: true,
       backgroundColor: 'transparent', selectedBackgroundColor: c.selection, textColor: c.text, selectedTextColor: c.accent,
     });
     const composer = new BoxRenderable(renderer, {
       width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'],
       borderColor: c.border, paddingX: 1,
     });
+    this.composer = composer;
     composer.add(new TextRenderable(renderer, { content: '› ', fg: c.accent, width: 2, height: 1, flexShrink: 0, selectable: false }));
     this.editor = new TextareaRenderable(renderer, {
       height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, placeholder: 'Ask anything', wrapMode: 'word',
@@ -150,32 +147,26 @@ export class OpenTuiTerminal {
     chat.add(this.menu);
     chat.add(composer);
     chat.add(this.info);
-    this.layout.add(chat);
     this.scroll.focusable = false;
     this.menu.focusable = false;
-    renderer.root.add(this.layout);
-    this.keyListener = (key) => this.keypress(key);
-    this.resizeListener = () => {
-      this.layoutTaskPanel();
-      for (const group of this.toolGroups) this.renderToolGroup(group);
-      this.resizeEditor();
-      this.renderQueue();
-      this.renderMenu();
-      this.updateFooter();
-    };
-    this.resizeListener();
   }
 
-  get whenClosed() { return this.renderer.closed; }
+  relayout() {
+    for (const group of this.toolGroups) this.renderToolGroup(group);
+    this.resizeEditor();
+    this.renderQueue();
+    this.renderMenu();
+    this.updateFooter();
+  }
 
-  start() {
-    this.renderer.keyInput.on('keypress', this.keyListener);
-    this.renderer.on('resize', this.resizeListener);
-    this.editor.focus();
+  setFocused(focused) {
+    this.composer.borderColor = focused ? this.colors.accent : this.colors.border;
+    if (focused) this.editor.focus();
+    else this.editor.blur();
   }
 
   resizeEditor() {
-    const maximum = Math.max(1, Math.min(5, Math.floor(this.renderer.height / 3)));
+    const maximum = Math.max(1, Math.min(5, Math.floor(this.paneHeight / 3)));
     const width = Math.max(1, this.chatWidth - 6);
     const lines = this.editor.editorView.measureForDimensions(width, maximum)?.lineCount ?? this.editor.lineCount;
     this.editor.height = Math.max(1, Math.min(maximum, lines));
@@ -190,65 +181,8 @@ export class OpenTuiTerminal {
     this.updateFooter();
   }
 
-  createTaskList(title, scrollOptions) {
-    const r = this.renderer;
-    this.sidebar.add(new TextRenderable(r, {
-      content: title, fg: this.colors.accent, height: 1, flexShrink: 0, attributes: TextAttributes.BOLD, selectable: false,
-    }));
-    const scroll = new ScrollBoxRenderable(r, {
-      width: '100%', scrollX: false, scrollbarOptions: { visible: false }, ...scrollOptions,
-    });
-    const text = new TextRenderable(r, { width: '100%', fg: this.colors.text, wrapMode: 'none', flexShrink: 0 });
-    scroll.add(text);
-    scroll.focusable = false;
-    this.sidebar.add(scroll);
-    return { scroll, text };
-  }
-
-  layoutTaskPanel() {
-    const { width, height } = this.renderer;
-    const visible = width >= 72 && height >= 10;
-    const sidebarWidth = visible ? Math.floor(width * 0.3) : 0;
-    this.sidebar.width = sidebarWidth;
-    this.sidebar.visible = visible;
-    this.chatWidth = width - sidebarWidth;
-    this.renderTaskLists();
-  }
-
-  setBackgroundTasks(snapshot) {
-    this.backgroundTasks = snapshot;
-    this.renderTaskLists();
-  }
-
-  renderTaskLists() {
-    const view = this.backgroundTasks;
-    if (!this.sidebar.visible) return;
-    const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
-    const lines = (tasks, empty) => tasks?.length
-      ? tasks.flatMap((task) => {
-        const detail = taskLabels[task.status] || (Number.isFinite(task.elapsedMs) ? durationText(task.elapsedMs) : '');
-        const label = detail ? ` · ${detail}` : '';
-        const title = fit(singleLine(task.title), width - 2 - cellWidth(label));
-        const progress = singleLine(task.progress);
-        return [`${taskMarkers[task.status]} ${title}${label}`, ...(progress ? [`  ${fit(progress, width - 2)}`] : [])];
-      })
-      : [fit(empty, width)];
-    const running = lines(view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
-    const completed = lines(view?.completed, view ? 'No completed tasks' : '—');
-    // Keep room for the first active task and its progress on short terminals.
-    const available = this.renderer.height - 7 - Math.min(2, running.length);
-    this.completedTaskList.scroll.height = Math.max(1, Math.min(3, available, completed.length));
-    const text = running.join('\n');
-    const history = completed.join('\n');
-    if (text !== this.runningTaskList.text.plainText) this.runningTaskList.text.content = text;
-    if (history !== this.completedTaskList.text.plainText) this.completedTaskList.text.content = history;
-  }
-
   keypress(key) {
     const stop = () => { key.preventDefault(); key.stopPropagation(); };
-    if (key.ctrl && key.name === 'c') { stop(); this.onInterrupt(); return; }
-    if (key.ctrl && key.name === 'd' && !this.editor.plainText) { stop(); this.close(); return; }
-    if (key.name === 'f1') { stop(); void this.onLine('/help'); return; }
     this.updateMenu();
     if (key.name === 'escape') {
       stop();
@@ -405,7 +339,7 @@ export class OpenTuiTerminal {
   renderQueue() {
     const { entries, box, scroll, text } = this.queue;
     box.visible = entries.length > 0;
-    scroll.height = Math.max(1, Math.min(entries.length, 4, Math.floor(this.renderer.height / 5)));
+    scroll.height = Math.max(1, Math.min(entries.length, 4, Math.floor(this.paneHeight / 5)));
     text.content = entries.map((entry) => `› ${fit(singleLine(entry.text), this.chatWidth - 4)}`).join('\n');
   }
 
@@ -437,7 +371,7 @@ export class OpenTuiTerminal {
   }
 
   renderMenu() {
-    this.menu.height = Math.max(1, Math.min(this.menu.options.length, 6, Math.floor(this.renderer.height / 4)));
+    this.menu.height = Math.max(1, Math.min(this.menu.options.length, 6, Math.floor(this.paneHeight / 4)));
     this.menu.visible = this.menu.options.length > 0;
   }
 
@@ -460,6 +394,151 @@ export class OpenTuiTerminal {
     this.activeTool = undefined;
     this.setDelta('');
     this.setChatUsage(undefined);
+  }
+}
+
+export class OpenTuiTerminal extends ChatPane {
+  constructor(renderer, settings = {}) {
+    super(renderer, settings);
+    this.settings = settings;
+    this.activePane = this;
+    this.lowerPane = undefined;
+    const c = this.colors;
+    this.layout = new BoxRenderable(renderer, { flexDirection: 'row', width: '100%', height: '100%' });
+    this.sidebar = new BoxRenderable(renderer, {
+      height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
+      border: ['right'], borderColor: c.border, overflow: 'hidden',
+    });
+    this.runningTaskList = this.createTaskList('Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
+    this.completedTaskList = this.createTaskList('Completed Tasks', { flexShrink: 0 });
+    this.chatColumn = new BoxRenderable(renderer, {
+      height: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0,
+    });
+    this.chatColumn.add(this.chat);
+    this.focusOnClick(this);
+    this.layout.add(this.sidebar);
+    this.layout.add(this.chatColumn);
+    renderer.root.add(this.layout);
+    this.keyListener = (key) => this.keypress(key);
+    this.resizeListener = () => this.applyLayout();
+    this.applyLayout();
+  }
+
+  get whenClosed() { return this.renderer.closed; }
+
+  start() {
+    this.renderer.keyInput.on('keypress', this.keyListener);
+    this.renderer.on('resize', this.resizeListener);
+    this.editor.focus();
+  }
+
+  get panes() { return this.lowerPane ? [this, this.lowerPane] : [this]; }
+
+  focusOnClick(pane) {
+    const focus = (event) => { if (event.button === 0) this.focusPane(pane); };
+    pane.chat.onMouseDown = focus;
+    pane.editor.onMouseDown = focus;
+  }
+
+  focusPane(pane) {
+    this.activePane = pane;
+    for (const item of this.panes) item.setFocused(item === pane);
+  }
+
+  split() {
+    if (!this.lowerPane) {
+      if (this.renderer.height < minSplitHeight) throw new Error(`Terminal needs at least ${minSplitHeight} rows to split.`);
+      this.lowerPane = new ChatPane(this.renderer, this.settings);
+      this.lowerPane.title.visible = false;
+      this.chatColumn.add(this.lowerPane.chat);
+      this.focusOnClick(this.lowerPane);
+      this.applyLayout();
+    }
+    this.focusPane(this.lowerPane);
+    return this.lowerPane;
+  }
+
+  unsplit() {
+    const pane = this.lowerPane;
+    if (!pane) return;
+    this.lowerPane = undefined;
+    this.chatColumn.remove(pane.chat);
+    pane.chat.destroyRecursively();
+    this.focusPane(this);
+    this.applyLayout();
+  }
+
+  applyLayout() {
+    this.layoutTaskPanel();
+    const height = Math.floor(this.renderer.height / this.panes.length);
+    for (const pane of this.panes) {
+      pane.chatWidth = this.chatWidth;
+      pane.paneHeight = height;
+      pane.relayout();
+    }
+  }
+
+  createTaskList(title, scrollOptions) {
+    const r = this.renderer;
+    this.sidebar.add(new TextRenderable(r, {
+      content: title, fg: this.colors.accent, height: 1, flexShrink: 0, attributes: TextAttributes.BOLD, selectable: false,
+    }));
+    const scroll = new ScrollBoxRenderable(r, {
+      width: '100%', scrollX: false, scrollbarOptions: { visible: false }, ...scrollOptions,
+    });
+    const text = new TextRenderable(r, { width: '100%', fg: this.colors.text, wrapMode: 'none', flexShrink: 0 });
+    scroll.add(text);
+    scroll.focusable = false;
+    this.sidebar.add(scroll);
+    return { scroll, text };
+  }
+
+  layoutTaskPanel() {
+    const { width, height } = this.renderer;
+    const visible = width >= 72 && height >= 10;
+    const sidebarWidth = visible ? Math.floor(width * 0.3) : 0;
+    this.sidebar.width = sidebarWidth;
+    this.sidebar.visible = visible;
+    this.chatWidth = width - sidebarWidth;
+    this.renderTaskLists();
+  }
+
+  setBackgroundTasks(snapshot) {
+    this.backgroundTasks = snapshot;
+    this.renderTaskLists();
+  }
+
+  renderTaskLists() {
+    const view = this.backgroundTasks;
+    if (!this.sidebar.visible) return;
+    const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
+    const lines = (tasks, empty) => tasks?.length
+      ? tasks.flatMap((task) => {
+        const detail = taskLabels[task.status] || (Number.isFinite(task.elapsedMs) ? durationText(task.elapsedMs) : '');
+        const label = detail ? ` · ${detail}` : '';
+        const title = fit(singleLine(task.title), width - 2 - cellWidth(label));
+        const progress = singleLine(task.progress);
+        return [`${taskMarkers[task.status]} ${title}${label}`, ...(progress ? [`  ${fit(progress, width - 2)}`] : [])];
+      })
+      : [fit(empty, width)];
+    const running = lines(view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
+    const completed = lines(view?.completed, view ? 'No completed tasks' : '—');
+    // Keep room for the first active task and its progress on short terminals.
+    const available = this.renderer.height - 7 - Math.min(2, running.length);
+    this.completedTaskList.scroll.height = Math.max(1, Math.min(3, available, completed.length));
+    const text = running.join('\n');
+    const history = completed.join('\n');
+    if (text !== this.runningTaskList.text.plainText) this.runningTaskList.text.content = text;
+    if (history !== this.completedTaskList.text.plainText) this.completedTaskList.text.content = history;
+  }
+
+  keypress(key) {
+    const stop = () => { key.preventDefault(); key.stopPropagation(); };
+    const pane = this.activePane;
+    if (key.ctrl && key.name === 'c') { stop(); pane.onInterrupt(); return; }
+    if (key.ctrl && key.name === 'd' && !pane.editor.plainText) { stop(); this.close(); return; }
+    if (key.name === 'f2' && this.lowerPane) { stop(); this.focusPane(pane === this ? this.lowerPane : this); return; }
+    ChatPane.prototype.keypress.call(pane, key);
   }
 
   close() {

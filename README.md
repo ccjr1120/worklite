@@ -76,9 +76,9 @@ worklite chat -p "你好"
 worklite chat --json "你好"
 ```
 
-输入 `/` 打开 OpenTUI 命令菜单，用方向键选择，Tab 补全，Enter 执行。`/help` 查看命令和快捷键，`/sessions [关键词]` 查找终端会话，`/resume <会话 ID>` 恢复会话，`/history` 重载当前对话，`/status` 查看会话状态。
+输入 `/` 打开 OpenTUI 命令菜单，用方向键选择，Tab 补全，Enter 执行。命令只有 `/new`、`/clear`（两者都开始新会话）、`/resume <会话 ID>`、`/split`、`/unsplit`、`/reload` 和 `/exit`，输入框直接输入 `exit` 也会退出。`/split` 在下方打开第二个独立会话面板，点击或按 F2 切换焦点，`/unsplit` 收起。
 
-生成回复时可以继续发送消息，服务端按提交顺序执行。队列在重连后可见，保存在当前服务进程内。Esc 先关闭菜单。输入框为空时，Esc 撤回最后一条排队消息供编辑，队列为空时停止本轮。`/cancel` 停止当前回复并清空队列，`/cancel <任务 ID>` 取消后台任务。交互式 CLI 显示 Chat 工具的名称和状态，已结束的调用可随会话重放。
+生成回复时可以继续发送消息，服务端按提交顺序执行。队列在重连后可见，保存在当前服务进程内。Esc 先关闭菜单。输入框为空时，Esc 撤回最后一条排队消息供编辑，队列为空时停止本轮。交互式 CLI 显示 Chat 工具的名称和状态，已结束的调用可随会话重放。
 
 默认使用 OpenTUI 渲染 Markdown。`--plain` 使用线性终端，`--api-url` 或 `WORKLITE_API_URL` 可指定服务地址。单次模式随当前 Chat 回合结束而退出，派发任务时输出受理回执。`--continue` 按 API 地址恢复最近使用的终端会话。会话入口和输入历史默认保存在 `~/.worklite/cli/`，可用 `WORKLITE_CLI_HOME` 指定其他目录。
 

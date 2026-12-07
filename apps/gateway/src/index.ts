@@ -1,6 +1,6 @@
 import { modelRequestParameters, type ModelParameters } from '@worklite/contracts';
 import { type Context, Hono } from 'hono';
-import { addProviderModels, createProvider, deleteProvider, getProvider, listProviders, providerView, requestLog, requestLogReplay, requestLogs, requestLogTimeline, requestStats, updateProvider } from './worklite/provider-registry.ts';
+import { addProviderModels, createProvider, deleteProvider, getProvider, listProviders, providerView, requestLog, requestLogReplay, requestLogs, requestStats, updateProvider } from './worklite/provider-registry.ts';
 import { SYSTEM_ONE_TEST_INPUT, parseSystemOneTestOutput } from './worklite/systemone-test.ts';
 import { canReadRequestLogBodies } from './worklite/request-log-capture.ts';
 import { resolveUnifiedModel, UnifiedProxyError, type UnifiedProxyOperation } from './worklite/unified-proxy.ts';
@@ -67,14 +67,7 @@ app.get('/worklite/providers', async (c) => c.json(await listProviders()));
 const attributionQuery = (c: Context) => ({
   surface: c.req.query('surface'),
   conversationId: c.req.query('conversationId'),
-  agentRunId: c.req.query('agentRunId'),
-  agentExecutionId: c.req.query('agentExecutionId'),
   executor: c.req.query('executor'),
-  coderId: c.req.query('coderId'),
-  teamRunId: c.req.query('teamRunId'),
-  workflowId: c.req.query('workflowId'),
-  workflowRunId: c.req.query('workflowRunId'),
-  nodeRunId: c.req.query('nodeRunId'),
 });
 app.get('/worklite/stats', (c) => {
   try {
@@ -96,13 +89,6 @@ app.get('/worklite/request-logs', (c) => {
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
       cursor: c.req.query('cursor'),
     }));
-  } catch (error) {
-    return c.json({ message: error instanceof RangeError ? error.message : 'Request logs are unavailable.' }, 400);
-  }
-});
-app.get('/worklite/request-logs/timeline', (c) => {
-  try {
-    return c.json(requestLogTimeline({ from: c.req.query('from'), to: c.req.query('to'), teamRunId: c.req.query('teamRunId'), nodeRunId: c.req.query('nodeRunId') }));
   } catch (error) {
     return c.json({ message: error instanceof RangeError ? error.message : 'Request logs are unavailable.' }, 400);
   }

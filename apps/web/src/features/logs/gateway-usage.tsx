@@ -12,11 +12,7 @@ import type { RequestLogFilters } from './request-logs';
 
 const SURFACE_LABELS: Record<GatewaySurface, string> = {
   chat: 'Chat 主对话',
-  chat_investigation: 'Chat 调查',
-  agent: '独立 Agent',
-  workflow: 'Workflow 节点',
   coder: 'Coder 角色',
-  coder_project_task: 'Coder 角色（执行引擎）',
   provider_test: '供应商连接测试',
   external: '外部直连',
   unattributed: '未归因',
@@ -26,20 +22,12 @@ const GROUP_BY_LABELS: Record<string, string> = {
   surface: '按功能',
   conversation: '按对话',
   executor: '按执行引擎',
-  coder: '按 Coder',
-  workflow: '按 Workflow',
-  team_run: '按执行记录',
-  node_run: '按节点',
 };
 
 const DETAIL_COLUMN_LABELS: Record<string, string> = {
   surface: '说明',
   conversation: '对话 ID',
   executor: '执行引擎',
-  coder: '运行 ID',
-  workflow: '运行 ID',
-  team_run: '说明',
-  node_run: '节点 ID',
 };
 
 /**
@@ -50,10 +38,6 @@ const DETAIL_COLUMN_LABELS: Record<string, string> = {
 function groupLabel(group: GatewayAttributionGroup, groupBy: GatewayStatsGroupBy, surfaceLabel: (surface: GatewaySurface | null) => string): { title: string; detail: string | null } {
   if (groupBy === 'conversation') return { title: surfaceLabel(group.surface), detail: group.conversationId };
   if (groupBy === 'executor') return { title: surfaceLabel(group.surface), detail: group.executor };
-  if (groupBy === 'coder') return { title: group.coderId ?? '', detail: group.teamRunId };
-  if (groupBy === 'workflow') return { title: group.workflowId ?? '', detail: group.workflowRunId };
-  if (groupBy === 'team_run') return { title: group.teamRunId ?? '', detail: null };
-  if (groupBy === 'node_run') return { title: group.teamRunId ?? group.workflowRunId ?? '', detail: group.nodeRunId };
   return { title: surfaceLabel(group.surface), detail: null };
 }
 
@@ -61,10 +45,6 @@ function groupLabel(group: GatewayAttributionGroup, groupBy: GatewayStatsGroupBy
 function groupRequestFilters(group: GatewayAttributionGroup, groupBy: GatewayStatsGroupBy): RequestLogFilters {
   if (groupBy === 'conversation') return { surface: group.surface ?? undefined, conversationId: group.conversationId ?? undefined };
   if (groupBy === 'executor') return { surface: group.surface ?? undefined, executor: group.executor ?? undefined };
-  if (groupBy === 'coder') return { coderId: group.coderId ?? undefined, teamRunId: group.teamRunId ?? undefined };
-  if (groupBy === 'workflow') return { workflowId: group.workflowId ?? undefined, workflowRunId: group.workflowRunId ?? undefined };
-  if (groupBy === 'team_run') return { teamRunId: group.teamRunId ?? undefined };
-  if (groupBy === 'node_run') return { teamRunId: group.teamRunId ?? undefined, workflowRunId: group.workflowRunId ?? undefined, nodeRunId: group.nodeRunId ?? undefined };
   return { surface: group.surface ?? undefined };
 }
 
@@ -167,11 +147,11 @@ function GatewayUsage({ from, to, groupBy, onGroupByChange, onViewRequests }: {
       <Select value={groupBy} onValueChange={(value) => onGroupByChange(value as GatewayStatsGroupBy)}>
         <SelectTrigger className="w-[220px]" aria-label="分组维度"><SelectValue /></SelectTrigger>
         <SelectContent>
-          {GATEWAY_STATS_GROUP_BYS.filter((option) => !['coder', 'workflow', 'team_run', 'node_run', 'agent_run'].includes(option)).map((option) => <SelectItem key={option} value={option}>{GROUP_BY_LABELS[option]}</SelectItem>)}
+          {GATEWAY_STATS_GROUP_BYS.map((option) => <SelectItem key={option} value={option}>{GROUP_BY_LABELS[option]}</SelectItem>)}
         </SelectContent>
       </Select>
       {groups.length === 0 ? (
-        <EmptyState title="该时间范围内没有可归因的用量" description="切换分组维度或扩大时间范围；按对话、执行引擎、Coder、Workflow 分组只统计带有对应标识的请求。" />
+        <EmptyState title="该时间范围内没有可归因的用量" description="切换分组维度或扩大时间范围；按对话和执行引擎分组只统计带有对应标识的请求。" />
       ) : (
         <div className="overflow-hidden rounded-lg border border-border bg-surface">
           <div className="hidden grid-cols-[1.1fr_1.5fr_0.7fr_0.9fr_0.8fr] gap-3 border-b border-border bg-background px-4 py-2 text-xs font-medium text-muted-foreground md:grid">

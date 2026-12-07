@@ -13,11 +13,7 @@ import { api } from '@/api/client';
 
 const SURFACE_LABELS: Record<GatewaySurface, string> = {
   chat: 'Chat 主对话',
-  chat_investigation: 'Chat 调查',
-  agent: '独立 Agent',
-  workflow: 'Workflow 节点',
   coder: 'Coder 角色',
-  coder_project_task: 'Coder 角色（执行引擎）',
   provider_test: '供应商连接测试',
   external: '外部直连',
   unattributed: '未归因',
@@ -30,11 +26,6 @@ const FILTER_LABELS: Record<string, string> = {
   surface: '功能',
   conversationId: '对话',
   executor: '执行引擎',
-  coderId: 'Coder',
-  teamRunId: '执行记录',
-  workflowId: 'Workflow',
-  workflowRunId: 'Workflow 运行',
-  nodeRunId: '节点',
 };
 
 type RequestLogFilters = {
@@ -44,16 +35,11 @@ type RequestLogFilters = {
   surface?: GatewaySurface;
   conversationId?: string;
   executor?: string;
-  coderId?: string;
-  teamRunId?: string;
-  workflowId?: string;
-  workflowRunId?: string;
-  nodeRunId?: string;
 };
 
 // The attribution part of a filter, as chips: these are set by following a usage row
 // rather than typed, so they are shown and cleared rather than offered as pickers.
-const ATTRIBUTION_FILTER_KEYS = ['surface', 'conversationId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'] as const;
+const ATTRIBUTION_FILTER_KEYS = ['surface', 'conversationId', 'executor'] as const;
 
 function capturedBodyText(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -144,9 +130,6 @@ function RequestLogRow({ item, expanded, onToggle, onOpenProvider }: { item: Gat
             <span className="font-mono">{SURFACE_LABELS[item.surface]}</span>
             {item.executor ? <span className="font-mono">{item.executor}</span> : null}
             {item.conversationId ? <span className="font-mono">{`对话 ${item.conversationId}`}</span> : null}
-            {item.workflowRunId ? <span className="font-mono">{`运行 ${item.workflowRunId}`}</span> : null}
-            {item.teamRunId ? <span className="font-mono">{`执行记录 ${item.teamRunId}`}</span> : null}
-            {item.nodeRunId ? <span className="font-mono">{`节点 ${item.nodeRunId}`}</span> : null}
             {tokenMetrics.length ? <span className="tabular-nums" title={tokenMetricsExact.join(' · ')}>{tokenMetrics.join(' · ')}</span> : null}
             {onOpenProvider ? <Button type="button" variant="ghost" size="compact" className="ml-auto" onClick={() => onOpenProvider(item.provider)}><KeyRound className="size-4" aria-hidden="true" />打开提供商详情</Button> : null}
           </div>
@@ -193,7 +176,7 @@ function GatewayRequestLogs({ from, to, providers, filters, onFiltersChange, foc
   useEffect(() => {
     setPages([]);
     setExpandedId(null);
-  }, [from, to, filters.provider, filters.model, filters.statusClass, filters.surface, filters.conversationId, filters.executor, filters.coderId, filters.teamRunId, filters.workflowId, filters.workflowRunId, filters.nodeRunId]);
+  }, [from, to, filters.provider, filters.model, filters.statusClass, filters.surface, filters.conversationId, filters.executor]);
 
   useEffect(() => {
     setExpandedId(focusedRequestId ?? null);
