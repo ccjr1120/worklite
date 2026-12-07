@@ -68,7 +68,6 @@ export class OpenTuiTerminal {
     this.renderer = renderer;
     this.history = inputHistory;
     this.historyIndex = -1;
-    this.rows = new Map();
     this.toolGroups = new Set();
     this.colors = noColor || 'NO_COLOR' in process.env
       ? { ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text }
@@ -103,14 +102,12 @@ export class OpenTuiTerminal {
     this.stream = this.messageRow('', 'note', true);
     this.stream.box.visible = false;
     this.status = new TextRenderable(renderer, { content: 'Thinking…', fg: c.muted, height: 1, visible: false });
-    this.tasks = new BoxRenderable(renderer, { width: '100%', flexDirection: 'column', flexShrink: 0, visible: false });
     this.scroll.add(new TextRenderable(renderer, {
       content: 'WorkLite', fg: c.accent, attributes: TextAttributes.BOLD, height: 1, flexShrink: 0, selectable: false,
     }));
     this.scroll.add(this.transcript);
     this.scroll.add(this.stream.box);
     this.scroll.add(this.status);
-    this.scroll.add(this.tasks);
 
     const queue = new BoxRenderable(renderer, { flexDirection: 'column', flexShrink: 0, visible: false });
     queue.add(new TextRenderable(renderer, { content: 'Queue', fg: c.muted, height: 1, flexShrink: 0 }));
@@ -225,7 +222,6 @@ export class OpenTuiTerminal {
 
   renderTaskLists() {
     const view = this.backgroundTasks;
-    this.tasks.visible = this.rows.size > 0 && (!this.sidebar.visible || !view);
     if (!this.sidebar.visible) return;
     const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
     const lines = (tasks, empty) => tasks?.length
@@ -257,15 +253,14 @@ export class OpenTuiTerminal {
     if (key.name === 'escape') {
       stop();
       if (this.menu.visible) {
-        if (this.menuMode === 'command') this.dismissedCommand = this.editor.plainText;
-        else this.dismissedQuestion = this.question;
+        this.dismissedCommand = this.editor.plainText;
         this.updateMenu();
       } else {
         void this.onEscape(Boolean(this.editor.plainText));
       }
       return;
     }
-    if (key.name === 'tab' && this.menu.visible && this.menuMode === 'command') {
+    if (key.name === 'tab' && this.menu.visible) {
       stop();
       const choice = this.menu.getSelectedOption();
       if (choice) {
@@ -291,7 +286,7 @@ export class OpenTuiTerminal {
         return;
       }
       const choice = this.menu.visible ? this.menu.getSelectedOption() : undefined;
-      const line = choice && (this.menuMode === 'command' || !draft.trim()) ? choice.value : draft;
+      const line = choice?.value ?? draft;
       if (!line.trim()) return;
       this.editor.setText('');
       this.historyIndex = -1;
@@ -359,23 +354,6 @@ export class OpenTuiTerminal {
       content: `Took ${durationText(replyDurationMs)}`, fg: this.colors.muted, height: 1, flexShrink: 0,
     }));
     this.appendTranscript(row.box);
-  }
-
-  progress(id, text) {
-    let row = this.rows.get(id);
-    if (!text) {
-      if (row) { this.tasks.remove(row); row.destroyRecursively(); }
-      this.rows.delete(id);
-      this.tasks.visible = this.rows.size > 0 && (!this.sidebar.visible || !this.backgroundTasks);
-      return;
-    }
-    if (!row) {
-      row = new TextRenderable(this.renderer, { content: '', fg: this.colors.muted, width: '100%', height: 1, wrapMode: 'none' });
-      this.rows.set(id, row);
-      this.tasks.add(row);
-      this.tasks.visible = !this.sidebar.visible || !this.backgroundTasks;
-    }
-    row.content = terminalText(text);
   }
 
   tool(call) {
@@ -447,30 +425,14 @@ export class OpenTuiTerminal {
     this.status.visible = Boolean(this.busy && !this.stream.box.visible && !this.activeTool);
   }
 
-  setQuestion(question) {
-    if (this.question !== question) this.dismissedQuestion = undefined;
-    this.question = question;
-    this.editor.placeholder = question ? 'Answer' : 'Ask anything';
-    this.updateMenu();
-  }
-
   updateMenu() {
     const draft = this.editor.plainText;
     const prefix = /^\/\S*$/.test(draft) && draft !== this.dismissedCommand ? draft : undefined;
-    const { question } = this;
-    const showQuestion = !draft && question?.options?.length && this.dismissedQuestion !== question;
-    const menuKey = prefix ?? (showQuestion ? question : undefined);
-    if (menuKey === this.menuKey) return;
-    this.menuKey = menuKey;
-    this.menuMode = prefix ? 'command' : showQuestion ? 'question' : undefined;
-    const options = prefix
-      ? commandOptions(prefix).map(([name, [description, args]]) => ({
-        name: [name, args].filter(Boolean).join(' '), description, value: name,
-      }))
-      : showQuestion
-        ? question.options.map((name, index) => ({ name: terminalText(name), description: '', value: String(index + 1) }))
-        : [];
-    this.menu.options = options;
+    if (prefix === this.menuKey) return;
+    this.menuKey = prefix;
+    this.menu.options = prefix ? commandOptions(prefix).map(([name, [description, args]]) => ({
+      name: [name, args].filter(Boolean).join(' '), description, value: name,
+    })) : [];
     this.renderMenu();
   }
 
@@ -496,9 +458,7 @@ export class OpenTuiTerminal {
     this.toolGroups.clear();
     this.toolGroup = undefined;
     this.activeTool = undefined;
-    for (const id of this.rows.keys()) this.progress(id, '');
     this.setDelta('');
-    this.setQuestion(undefined);
     this.setChatUsage(undefined);
   }
 

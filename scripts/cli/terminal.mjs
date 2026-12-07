@@ -7,7 +7,6 @@ export const COMMANDS = {
   '/resume': ['Resume a CLI conversation', 'ID'],
   '/history': ['Reload the current transcript'],
   '/status': ['Show conversation status'],
-  '/answer': ['Answer the current question', 'TEXT'],
   '/cancel': ['Stop the reply and clear its queue, or cancel a background task', '[TASK]'],
   '/reload': ['Reload the CLI'],
   '/help': ['Show available commands and shortcuts'],
@@ -91,7 +90,6 @@ export class ChatTerminal {
   message(text, _kind, replyDurationMs) {
     this.print(Number.isFinite(replyDurationMs) ? `${text}\nTook ${durationText(replyDurationMs)}` : text);
   }
-  progress(_id, text) { if (text) this.output.write(terminalText(text) + '\n'); }
   tool(call) { if (call.status !== 'running') this.pendingTools.set(call.id, call); }
   setQueue(entries) {
     if (!entries.length) return;
@@ -109,9 +107,6 @@ export class ChatTerminal {
   }
   setBusy(busy) { if (!busy) this.flushTools(); }
   setDelta() {}
-  setQuestion(question) {
-    if (question?.options?.length) this.print(question.options.map((option, index) => `  ${index + 1}. ${option}`).join('\n'));
-  }
   reset() { this.flushTools(); }
   close() { this.closed = true; this.rl.close(); }
 }

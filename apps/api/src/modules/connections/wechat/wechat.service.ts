@@ -48,22 +48,12 @@ export function isWechatNewConversationCommand(text: string): boolean {
   return NEW_CONVERSATION_COMMANDS.has(text.trim());
 }
 
-const STATUS_LABELS: Record<string, string> = { pending: '待执行', running: '执行中', completed: '已完成', failed: '失败', cancelled: '已取消' };
+const STATUS_LABELS = { completed: '已完成', failed: '失败' };
 
 /** WeChat text for one unified reply; media is sent separately as native messages. */
 export function wechatText(message: ConversationMessage): string[] {
   switch (message.kind) {
     case 'note': return formatWechatReply(message.payload.text);
-    // Progress updates are merged per task: only the latest reported step is shown.
-    case 'progress': return formatWechatReply(message.payload.items.map((item) => {
-      const latest = item.progress?.trim().split('\n')[0];
-      return `【${STATUS_LABELS[item.status]}】${item.title}${latest ? `\n最近一步：${latest}` : ''}`;
-    }).join('\n'));
-    case 'question': return formatWechatReply([
-      `【需要你回答】${message.payload.text}`,
-      ...(message.payload.options ?? []).map((option, index) => `${index + 1}. ${option}`),
-      '直接回复文字作答。',
-    ].join('\n'));
     case 'result': return formatWechatReply(`【${STATUS_LABELS[message.payload.status]}】${message.payload.title}\n\n${message.payload.text}`);
     case 'artifact': return message.payload.description ? formatWechatReply(message.payload.description) : [];
     case 'tool': return [];
@@ -321,15 +311,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     const text = [message.text, ...await this.saveInboundImages(message)].filter(Boolean).join('\n\n');
     if (!text.trim()) return;
     if (!this.conversationId) await this.bind(this.conversations.create('wechat').id);
-    // An open question is answered by the next text, oldest question first.
-    const [questionId] = this.messages.questions(this.conversationId).openQuestions;
-    if (questionId) {
-      const question = this.messages.messages(this.conversationId).find((item) => item.kind === 'question' && item.payload.questionId === questionId);
-      const number = /^\d+$/.test(text.trim()) ? Number(text.trim()) : 0;
-      const option = question?.kind === 'question' && number > 0 ? question.payload.options?.[number - 1] : undefined;
-      this.chat.answer(this.conversationId, questionId, option ?? text);
-    }
-    else this.chat.send(this.conversationId, text);
+    this.chat.send(this.conversationId, text);
     this.remember(message.messageId);
     this.scheduleDelivery();
   }
@@ -389,20 +371,9 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     let delay = 400;
     try {
       const messages = this.messages.messages(conversationId, this.deliveredSequence);
-      const lastProgress = new Map<string, number>();
-      for (const message of messages) {
-        if (message.kind === 'progress') for (const item of message.payload.items) lastProgress.set(item.id, message.sequence);
-        if (message.kind === 'result') lastProgress.set(message.payload.taskId, message.sequence);
-      }
       for (const message of messages) {
         if (!current()) break;
-        const resume = this.deliveredFragment;
-        // Keep the fragment list stable once any part has been acknowledged.
-        if (resume === 0 && message.kind === 'progress' && message.payload.items.length === 1 &&
-            lastProgress.get(message.payload.items[0].id) !== message.sequence) {
-          this.checkpoint(message.sequence, 0);
-          continue;
-        }
+        const resume = message.sequence === this.deliveredSequence + 1 ? this.deliveredFragment : 0;
         const texts = wechatText(message);
         const files = mediaPaths(message);
         for (let i = resume; i < texts.length + files.length; i++) {
@@ -411,7 +382,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
           if (i < texts.length) await sendTextMessage(this.fetchImpl, { ...target, text: texts[i], clientId });
           else await this.sendMedia(files[i - texts.length], clientId, target);
           if (!current()) return;
-          this.checkpoint(this.deliveredSequence, i + 1);
+          this.checkpoint(message.sequence - 1, i + 1);
         }
         if (current()) this.checkpoint(message.sequence, 0);
       }

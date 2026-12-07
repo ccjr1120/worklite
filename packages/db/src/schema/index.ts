@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' }).notNull().default(sql`(unixepoch() * 1000)`);
 
@@ -70,7 +70,7 @@ export const apiRequestLogs = sqliteTable('api_request_logs', {
 ]);
 
 export type StoredChannel = 'web' | 'cli' | 'wechat';
-export type StoredMessageKind = 'input' | 'note' | 'progress' | 'question' | 'result' | 'artifact' | 'tool';
+export type StoredMessageKind = 'input' | 'note' | 'result' | 'artifact' | 'tool';
 export type StoredBgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export const conversations = sqliteTable('conversations', {
@@ -108,6 +108,7 @@ export const bgTasks = sqliteTable('bg_tasks', {
   workingDirectory: text('working_directory').notNull(),
   directory: text('directory').notNull(),
   status: text('status').$type<StoredBgTaskStatus>().notNull().default('pending'),
+  mode: text('mode', { enum: ['call_back', 'silent'] }).notNull().default('silent'),
   progress: text('progress').notNull().default(''),
   result: text('result', { mode: 'json' }).$type<{ summary: string; artifacts: string[] }>(),
   error: text('error'),
@@ -115,4 +116,7 @@ export const bgTasks = sqliteTable('bg_tasks', {
   engineSessionId: text('engine_session_id'),
   createdAt: timestamp('created_at'),
   updatedAt: timestamp('updated_at'),
-}, (table) => [index('bg_tasks_conversation_idx').on(table.conversationId)]);
+}, (table) => [
+  index('bg_tasks_conversation_idx').on(table.conversationId),
+  check('bg_tasks_mode_check', sql`${table.mode} in ('call_back', 'silent')`),
+]);

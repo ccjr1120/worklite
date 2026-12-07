@@ -2,24 +2,19 @@ import { test, expect } from 'bun:test';
 import { createTestRenderer } from '@opentui/core/testing';
 import { OpenTuiTerminal } from './terminal.mjs';
 
-test('renders typed messages, the latest progress and question choices', async () => {
+test('renders and resets the conversation transcript', async () => {
   const setup = await createTestRenderer({ width: 110, height: 28 });
   const terminal = new OpenTuiTerminal(setup.renderer);
   try {
     terminal.start();
     terminal.message('> Read the repo', 'input');
     terminal.message('Read **README.md**.');
-    terminal.progress('task', 'Inspect project · running · Listing files');
-    terminal.progress('task', 'Inspect project · running · Reading README');
-    terminal.setQuestion({ options: ['Continue', 'Stop'] });
     await setup.flush();
     expect(setup.captureCharFrame()).toContain('› Read the repo');
     expect(setup.captureCharFrame()).toContain('• Read README.md.');
-    expect(terminal.rows.size).toBe(1);
-    expect(terminal.rows.get('task').plainText).toContain('Reading README');
-    expect(terminal.menu.options.map(({ name }) => name)).toEqual(['Continue', 'Stop']);
     terminal.reset();
-    expect(terminal.rows.size).toBe(0);
+    await setup.flush();
+    expect(setup.captureCharFrame()).not.toContain('Read README.md.');
     expect(terminal.menu.visible).toBe(false);
   } finally {
     terminal.close();
@@ -67,7 +62,6 @@ test('shows the global running and completed lists on the left across chat reset
     const running = { id: 'web-task', title: 'Web job', status: 'running', progress: 'Checking files', elapsedMs: 12_500 };
     const done = { id: 'cli-task', title: 'CLI job', status: 'failed' };
     terminal.setBackgroundTasks({ running: [running], completed: [done] });
-    terminal.progress('web-task', 'Duplicate inline progress');
     await setup.flush();
     const frame = setup.captureCharFrame().split('\n');
     expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
@@ -75,7 +69,6 @@ test('shows the global running and completed lists on the left across chat reset
     expect(frame.join('\n')).toContain('● Web job · 12.5 s');
     expect(frame.join('\n')).toContain('Checking files');
     expect(frame.join('\n')).toContain('CLI job · Failed');
-    expect(frame.join('\n')).not.toContain('Duplicate inline progress');
 
     terminal.reset();
     const completed = [{ id: running.id, title: running.title, status: 'completed' }, done, ...Array.from({ length: 5 }, (_, index) => ({
@@ -206,11 +199,6 @@ test('uses slash completion and closes menus before passing Escape to the conver
     expect(terminal.editor.plainText).toBe('/he');
     expect(escapes).toEqual([]);
     terminal.editor.setText('');
-    terminal.setQuestion({ questionId: 'question', options: ['Yes', 'No'] });
-    mockInput.pressEscape();
-    await flush();
-    expect(terminal.menu.visible).toBe(false);
-    expect(escapes).toEqual([]);
     mockInput.pressEscape();
     await flush();
     expect(escapes).toEqual([false]);

@@ -38,7 +38,7 @@ Examples:
   worklite chat --resume <ID> --json "Continue"
 
 Type /help for interactive commands. Enter sends; Ctrl+J or backslash+Enter inserts a newline.
-Exit codes: 0 ok, 1 error, 2 invalid arguments, 3 waiting for input, 124 timeout, 130 interrupted.`;
+Exit codes: 0 ok, 1 error, 2 invalid arguments, 124 timeout, 130 interrupted.`;
 
 const flags = new Map([
   ['-n', 'new'], ['--new', 'new'], ['-c', 'continue'], ['--continue', 'continue'],

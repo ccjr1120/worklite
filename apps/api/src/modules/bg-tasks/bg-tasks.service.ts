@@ -11,13 +11,11 @@ import { CoderService } from '../coder/coder.service';
 
 export type BgTask = typeof bgTasks.$inferSelect;
 export type BgTaskStatus = StoredBgTaskStatus;
-export type BgTaskEvent =
-  | { type: 'status' | 'progress'; task: BgTask }
-  | { type: 'questions'; task: BgTask }
-  | { type: 'question'; task: BgTask; questionId: string; text: string; options?: string[] };
+export type BgTaskCompletion = BgTask & { status: 'completed' | 'failed' };
 
 export type DispatchInput = {
   agent: 'coder';
+  mode: BgTask['mode'];
   title?: string;
   requirement: string;
   constraints?: string;
@@ -54,8 +52,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(BgTasksService.name);
   private readonly continuing = new Set<string>();
   private readonly running = new Map<string, { controller: AbortController; done: Promise<void>; startedAt: number }>();
-  private readonly listeners = new Set<(event: BgTaskEvent) => void>();
-  private readonly questions = new Map<string, { conversationId: string; taskId: string; resolve: (answer: string | undefined) => void }>();
+  private readonly completionListeners = new Set<(task: BgTaskCompletion) => void>();
 
   constructor(@Inject(DATABASE) private readonly db: Database, private readonly coder: CoderService) {}
 
@@ -64,7 +61,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     // An execution cannot survive a restart; its task ends as failed and keeps its last progress.
     const interrupted = this.db.update(bgTasks).set({ status: 'failed', error: 'WorkLite 重启，执行中断。', updatedAt: new Date() })
       .where(inArray(bgTasks.status, ACTIVE)).returning().all();
-    for (const task of interrupted) this.emit('status', task);
+    for (const task of interrupted) this.notifyCompletion(task);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -73,13 +70,14 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     await Promise.all(active.map((run) => run.done));
   }
 
-  subscribe(listener: (event: BgTaskEvent) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+  subscribeCompletion(listener: (task: BgTaskCompletion) => void): () => void {
+    this.completionListeners.add(listener);
+    return () => this.completionListeners.delete(listener);
   }
 
   async dispatch(conversationId: string, input: DispatchInput): Promise<DispatchReceipt> {
     if (input.agent !== 'coder') throw new BadRequestException('Agent 任务当前只支持 coder。');
+    if (input.mode !== 'call_back' && input.mode !== 'silent') throw new BadRequestException('派发模式须为 call_back 或 silent。');
     const requirement = input.requirement?.trim();
     if (!requirement) throw new BadRequestException('任务要求不能为空。');
     if (input.taskId) return this.continueTask(conversationId, input.taskId, requirement, input);
@@ -88,7 +86,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     const id = `bgt_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const directory = join(bgTasksRoot(), id);
     await mkdir(directory, { recursive: true });
-    const fields = { id, conversationId, agent: 'coder' as const, directory, workingDirectory,
+    const fields = { id, conversationId, agent: 'coder' as const, mode: input.mode, directory, workingDirectory,
       title: input.title?.trim() || firstLine(requirement), requirement, constraints: input.constraints?.trim() ?? '' };
     await writeRequirement(fields, 1);
     const task = this.db.insert(bgTasks).values(fields).returning().get();
@@ -105,7 +103,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       const workingDirectory = input.workingDirectory ? await requireDirectory(input.workingDirectory) : task.workingDirectory;
       const fields = {
-        requirement, workingDirectory,
+        requirement, workingDirectory, mode: input.mode,
         ...(input.constraints !== undefined ? { constraints: input.constraints.trim() } : {}),
         ...(input.title?.trim() ? { title: input.title.trim() } : {}),
       };
@@ -164,7 +162,6 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
 
   private start(task: BgTask): void {
     const controller = new AbortController();
-    this.emit('status', task);
     const startedAt = performance.now();
     const done = Promise.resolve().then(() => this.execute(task, controller.signal)).finally(() => this.running.delete(task.id));
     this.running.set(task.id, { controller, done, startedAt });
@@ -174,7 +171,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   private async execute(task: BgTask, signal: AbortSignal): Promise<void> {
     try {
       signal.throwIfAborted();
-      this.emit('status', this.update(task.id, { status: 'running' }));
+      this.update(task.id, { status: 'running' });
       await this.coder.run({
         id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
         constraints: task.constraints, workingDirectory: task.workingDirectory, engineSessionId: task.engineSessionId,
@@ -185,9 +182,9 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
           this.update(task.id, { engine });
         },
         onSession: async (id) => { this.update(task.id, { engineSessionId: id }); },
-        onProgress: async (text) => { this.emit('progress', this.update(task.id, { progress: text.slice(0, 500) })); },
+        onProgress: async (text) => { this.update(task.id, { progress: text.slice(0, 500) }); },
         onReport: async (report) => { this.finish(task.id, { status: 'completed', result: report }); },
-        onQuestion: (text, options) => this.ask(task.id, text, options, signal),
+        onQuestion: async (text) => { throw new Error(`后台任务需要确认：${text}`); },
       }, signal, task.engine ?? undefined);
     } catch (error) {
       if (signal.aborted) this.finish(task.id, { status: 'cancelled' });
@@ -198,50 +195,22 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
-  /** Answers a question a running task asked; returns false when it is no longer open. */
-  answer(conversationId: string, questionId: string, text: string): boolean {
-    const question = this.questions.get(questionId);
-    if (!question || question.conversationId !== conversationId) return false;
-    this.questions.delete(questionId);
-    question.resolve(text);
-    this.emit('questions', this.owned(conversationId, question.taskId));
-    return true;
-  }
-
-  openQuestions(conversationId: string): string[] {
-    return [...this.questions].flatMap(([id, question]) => question.conversationId === conversationId ? [id] : []);
-  }
-
-  private ask(taskId: string, text: string, options: string[] | undefined, signal: AbortSignal): Promise<string | undefined> {
-    if (signal.aborted) return Promise.resolve(undefined);
-    const task = this.get(taskId)!;
-    const questionId = `q_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
-    return new Promise((resolve) => {
-      const settle = (answer: string | undefined) => { signal.removeEventListener('abort', cancel); resolve(answer); };
-      const cancel = () => {
-        this.questions.delete(questionId);
-        settle(undefined);
-        this.emit('questions', task);
-      };
-      signal.addEventListener('abort', cancel, { once: true });
-      this.questions.set(questionId, { conversationId: task.conversationId, taskId, resolve: settle });
-      this.listeners.forEach((listener) => listener({ type: 'question', task, questionId, text, ...(options?.length ? { options } : {}) }));
-    });
-  }
-
   private finish(taskId: string, change: { status: 'completed' | 'failed' | 'cancelled'; result?: BgTask['result']; error?: string }): void {
-    const current = this.get(taskId);
-    if (!current || !ACTIVE.includes(current.status)) return;
-    this.emit('status', this.update(taskId, { status: change.status, result: change.result ?? null, error: change.error ?? null }));
+    const task = this.db.update(bgTasks).set({
+      status: change.status, result: change.result ?? null, error: change.error ?? null, updatedAt: new Date(),
+    }).where(and(eq(bgTasks.id, taskId), inArray(bgTasks.status, ACTIVE))).returning().get();
+    if (task) this.notifyCompletion(task);
   }
 
   private update(taskId: string, change: Partial<typeof bgTasks.$inferInsert>): BgTask {
     return this.db.update(bgTasks).set({ ...change, updatedAt: new Date() }).where(eq(bgTasks.id, taskId)).returning().get();
   }
 
-  private emit(type: 'status' | 'progress' | 'questions', task: BgTask): void {
-    for (const listener of this.listeners) {
-      try { listener({ type, task }); }
+  private notifyCompletion(task: BgTask): void {
+    const { status } = task;
+    if (task.mode !== 'call_back' || (status !== 'completed' && status !== 'failed')) return;
+    for (const listener of this.completionListeners) {
+      try { listener({ ...task, status }); }
       catch (error) { this.logger.error(`Background task listener failed: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }

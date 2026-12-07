@@ -14,7 +14,7 @@ import { WechatConfiguration } from './wechat-configuration';
 
 const route = getRouteApi('/chat');
 const conversationsKey = ['conversations', 'web'] as const;
-const taskStatus = { pending: '待执行', running: '执行中', completed: '已完成', failed: '失败', cancelled: '已取消' };
+const taskStatus = { completed: '已完成', failed: '失败' };
 
 export function ChatWorkspace() {
   const { view, conversation } = route.useSearch();
@@ -64,7 +64,6 @@ function Conversation({ id }: { id?: string }) {
   const queryClient = useQueryClient();
   const navigate = route.useNavigate();
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
-  const [questions, setQuestions] = useState<string[]>([]);
   const [delta, setDelta] = useState('');
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(!id);
@@ -84,7 +83,6 @@ function Conversation({ id }: { id?: string }) {
     void api.conversation(id, abort.signal).then((detail) => {
       if (abort.signal.aborted) return;
       setMessages(detail.messages);
-      setQuestions(detail.openQuestions);
       setBusy(detail.conversation.busy);
       setReady(true);
       let sequence = detail.messages.at(-1)?.sequence ?? 0;
@@ -96,7 +94,6 @@ function Conversation({ id }: { id?: string }) {
         switch (update.type) {
           case 'busy': setBusy(update.busy); setDelta(''); break;
           case 'delta': setDelta((text) => text + update.text); break;
-          case 'questions': setQuestions(update.openQuestions); break;
           case 'message': {
             const message = update.message;
             if (message.sequence <= sequence) break;
@@ -134,15 +131,15 @@ function Conversation({ id }: { id?: string }) {
     catch (cause) { setError(errorText(cause)); }
   }
 
-  async function send(text: string, questionId = questions[0], clearDraft = true) {
-    if (!text.trim() || sending || (busy && !questionId)) return;
+  async function send(text: string) {
+    if (!text.trim() || sending || busy) return;
     setSending(true);
     await act(async () => {
       const target = id ?? (await api.createConversation()).id;
-      if (questionId) await api.answerQuestion(target, questionId, text);
-      else await api.sendMessage(target, text);
+      await api.sendMessage(target, text);
       recordInputHistory(text);
-      if (clearDraft) { recall.current = null; changeDraft(''); }
+      recall.current = null;
+      changeDraft('');
       follow.current = true;
       if (!id) {
         void queryClient.invalidateQueries({ queryKey: conversationsKey });
@@ -157,20 +154,11 @@ function Conversation({ id }: { id?: string }) {
     void send(draft);
   }
 
-  const latestTaskEvent = new Map<string, string>();
-  for (const message of messages) {
-    if (message.kind === 'progress') for (const item of message.payload.items) latestTaskEvent.set(item.id, message.id);
-    if (message.kind === 'result') latestTaskEvent.set(message.payload.taskId, message.id);
-  }
-
   return <section className="flex h-full min-h-0 flex-col" aria-label="对话">
     <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-4"
       onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
       <div className="mx-auto flex max-w-3xl flex-col gap-5 py-5" role="log" aria-label="消息">
-        {messages.map((message) => <Message key={message.id} message={message}
-          latestTaskEvent={latestTaskEvent} questions={questions}
-          answer={(questionId, text) => { void send(text, questionId, false); }}
-          cancel={(taskId) => { if (id) void act(() => api.cancelTask(id, taskId)); }} />)}
+        {messages.map((message) => <Message key={message.id} message={message} />)}
         {delta ? <StreamingMarkdown content={delta} streaming /> : null}
         {!ready && !connectionError ? <p role="status" className="text-sm text-muted-foreground">正在加载对话…</p> : null}
       </div>
@@ -180,8 +168,8 @@ function Conversation({ id }: { id?: string }) {
         {!ready ? <Button type="button" variant="ghost" onClick={() => setLoadingAttempt((attempt) => attempt + 1)}>重试</Button> : null}
       </p> : null}
       <div className="flex items-end gap-2">
-        <Textarea aria-label={questions.length ? '回答问题' : '消息'} rows={3} value={draft}
-          placeholder={questions.length ? '回答后台任务的问题' : '输入消息'}
+        <Textarea aria-label="消息" rows={3} value={draft}
+          placeholder="输入消息"
           onChange={(event) => { recall.current = null; changeDraft(event.target.value); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
@@ -195,42 +183,17 @@ function Conversation({ id }: { id?: string }) {
             void send(draft);
           }} />
         {busy && id ? <Button type="button" variant="secondary" onClick={() => void act(() => api.cancelTurn(id))}>停止</Button> : null}
-        <Button type="submit" disabled={!ready || sending || !draft.trim() || (busy && questions.length === 0)}>发送</Button>
+        <Button type="submit" disabled={!ready || sending || !draft.trim() || busy}>发送</Button>
       </div>
     </form>
   </section>;
 }
 
-function Message({ message, latestTaskEvent, questions, answer, cancel }: {
-  message: ConversationMessage;
-  latestTaskEvent: Map<string, string>;
-  questions: string[];
-  answer: (id: string, text: string) => void;
-  cancel: (taskId: string) => void;
-}) {
+function Message({ message }: { message: ConversationMessage }) {
   switch (message.kind) {
     case 'tool': return null;
     case 'input': return <p className="max-w-[85%] self-end rounded-lg bg-brand-subtle px-3 py-2 text-sm whitespace-pre-wrap break-words">{message.payload.text}</p>;
     case 'note': return <StreamingMarkdown content={message.payload.text} />;
-    case 'question': {
-      const { questionId, text, options } = message.payload;
-      return <article className="space-y-2 rounded-lg border border-border p-3">
-        <StreamingMarkdown content={text} />
-        {options?.length ? <div className="flex flex-wrap gap-2">
-          {options.map((option, index) => <Button key={index} type="button" variant="secondary" size="compact"
-            disabled={!questions.includes(questionId)} onClick={() => answer(questionId, option)}>{option}</Button>)}
-        </div> : null}
-      </article>;
-    }
-    case 'progress': return message.payload.items.filter((item) => latestTaskEvent.get(item.id) === message.id).map((item) =>
-      <article key={item.id} className="rounded-lg border border-border p-3 text-sm">
-        <div className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 break-words font-medium">{item.title}</span>
-          <span className="text-muted-foreground">{taskStatus[item.status]}</span>
-          {(item.status === 'running' || item.status === 'pending') && <Button type="button" variant="ghost" size="compact" onClick={() => cancel(item.id)}>取消</Button>}
-        </div>
-        {item.progress ? <details className="mt-2"><summary>查看进展</summary><StreamingMarkdown content={item.progress} /></details> : null}
-      </article>);
     case 'result': return <article className="space-y-2 rounded-lg border border-border p-3">
       <p className="flex flex-wrap gap-2 text-sm"><strong>{message.payload.title}</strong><span className="text-muted-foreground">{taskStatus[message.payload.status]}</span></p>
       {message.payload.text ? <StreamingMarkdown content={message.payload.text} /> : null}

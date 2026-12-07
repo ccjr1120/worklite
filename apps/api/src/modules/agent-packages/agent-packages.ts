@@ -5,7 +5,7 @@ import { parse as parseYaml } from 'yaml';
 import type { SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
-import { AGENT_PACKAGE_DEFAULTS } from './defaults';
+import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
 import { FILE_TOOL_NAMES } from './file-tools';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
@@ -98,10 +98,10 @@ export async function scanSkills(directory: string): Promise<SkillEntry[]> {
 
 export type ToolFile = { name: string; description: string; inputSchema: Record<string, unknown> };
 
-/** tools/*.json: the parameter description of each tool, bound to its executor by name. */
-export async function readToolFiles(directory: string, defaults?: AgentPackageName): Promise<ToolFile[]> {
+/** Chat package tools and the dispatch contract used by the runtime and architecture view. */
+export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<ToolFile[]> {
   const source = packageSource(directory, defaults);
-  const files = (await source.entries('tools')).filter((name) => name.endsWith('.json'));
+  const files = (await source.entries('tools')).filter((name) => name.endsWith('.json') && name !== `${backgroundDispatchTool.name}.json`);
   const tools = await Promise.all(files.map(async (name) => {
     const content = await source.read(`tools/${name}`);
     if (content === undefined) return undefined;
@@ -111,7 +111,7 @@ export async function readToolFiles(directory: string, defaults?: AgentPackageNa
     }
     return { name: value.name.trim(), description: value.description, inputSchema: value.inputSchema };
   }));
-  return tools.filter((tool): tool is ToolFile => tool !== undefined);
+  return [...tools.filter((tool): tool is ToolFile => !!tool && tool.name !== backgroundDispatchTool.name), backgroundDispatchTool];
 }
 
 export type McpServerConfig =

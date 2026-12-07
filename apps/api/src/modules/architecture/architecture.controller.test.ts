@@ -30,7 +30,9 @@ it('shows bundled definitions in an empty directory without writing files', asyn
   const chat = view.agents.find(agent => agent.id === 'chat-agent')!;
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.directory).toBe(join(directory, 'chat-agent'));
-  expect(chat.tools.map(({ name }) => name)).toContain('run_bg_task');
+  expect(chat.tools.find(({ name }) => name === 'run_bg_task')?.parameters).toContainEqual({
+    name: 'mode', type: 'string', required: true, description: expect.stringContaining('call_back'),
+  });
   expect(chat.models).toEqual([]);
   expect(coder).toMatchObject({ engine: 'codex', model: null, subAgents: [{ name: 'investigator', engine: 'native', tools: ['read'] }] });
   expect(await readdir(directory)).toEqual([]);

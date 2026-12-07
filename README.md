@@ -33,7 +33,7 @@ worklite restart
 | --- | --- |
 | `chat-agent/prompts/*.md` | 按文件名顺序加载系统指令 |
 | `chat-agent/skills/<技能>/SKILL.md` | 加载技能名称、用途与路径 |
-| `chat-agent/tools/*.json` | 定义 `read`、`bash`、`edit`、`write`、`run_bg_task`、`read_background_progress` 的参数 |
+| `chat-agent/tools/*.json` | 定义 `read`、`bash`、`edit`、`write`、`read_background_progress` 的参数 |
 | `chat-agent/mcps.json` | 将 HTTP 或 stdio MCP 服务的工具注册到 Chat |
 | `coder/prompts/*.md`、`coder/skills/` | coder 的系统指令和技能 |
 | `coder/engine.json` | 选择 `codex` 或 `claude`，并可指定 `model` |
@@ -56,11 +56,13 @@ engine: claude
 按 coder 提供的目标和约束执行，回报变更与验证结果。
 ```
 
-Chat 接收的代码任务需要项目绝对路径。派发后任务独立执行，状态依次为待执行、执行中及完成、失败或取消。结束后通过原任务 ID 续办会恢复同一个执行引擎会话。后台任务可以在当前对话内提问，Web 和终端支持选择答案，微信接受编号或文字。WorkLite 重启时将中断的后台任务记为失败。
+Chat 接收的代码任务需要项目绝对路径，并在派发前收集必要信息。内置工具 `run_bg_task` 在受理后立即返回任务标识并结束当前 Chat 回合。任务独立执行，缺少必须确认的信息时记为失败。结束后通过原任务 ID 续办会恢复同一个执行引擎会话。WorkLite 重启时将中断的后台任务记为失败。
 
-Web 展开任务行可查看最近进展。微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。Chat 和 coder 可通过回复末尾的 `产物：<绝对路径>` 交付文件。
+派发或续办时需指定 `mode`。默认由 Chat 选择 `call_back`，任务完成或失败后将结果投递到原会话，并写入后续 Chat 的上下文。用户要求静默时 Chat 选择 `silent`，状态与结果只写任务记录。两种模式的状态都可在 CLI 后台任务列表查看。
 
-`/api/conversations` 用于创建和列出会话。会话详情包含已保存的消息、待执行的消息和待答问题。客户端以最后处理的消息序号连接 `/api/conversations/:id/events?after=<序号>`，然后接收实时更新。
+微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。Chat 和 coder 可通过回复末尾的 `产物：<绝对路径>` 交付文件。
+
+`/api/conversations` 用于创建和列出会话。会话详情包含已保存的消息和待执行的消息。客户端以最后处理的消息序号连接 `/api/conversations/:id/events?after=<序号>`，然后接收实时更新。
 
 ## CLI Chat
 
@@ -73,11 +75,11 @@ worklite chat -p "你好"
 worklite chat --json "你好"
 ```
 
-输入 `/` 打开 OpenTUI 命令菜单，用方向键选择，Tab 补全，Enter 执行。`/help` 查看命令和快捷键，`/sessions [关键词]` 查找终端会话，`/resume <会话 ID>` 恢复会话，`/history` 重载当前对话，`/status` 查看会话状态，`/answer <答案>` 回答当前问题。
+输入 `/` 打开 OpenTUI 命令菜单，用方向键选择，Tab 补全，Enter 执行。`/help` 查看命令和快捷键，`/sessions [关键词]` 查找终端会话，`/resume <会话 ID>` 恢复会话，`/history` 重载当前对话，`/status` 查看会话状态。
 
 生成回复时可以继续发送消息，服务端按提交顺序执行。队列在重连后可见，保存在当前服务进程内。Esc 先关闭菜单。输入框为空时，Esc 撤回最后一条排队消息供编辑，队列为空时停止本轮。`/cancel` 停止当前回复并清空队列，`/cancel <任务 ID>` 取消后台任务。交互式 CLI 显示 Chat 工具的名称和状态，已结束的调用可随会话重放。
 
-默认使用 OpenTUI 渲染 Markdown 和问题选项。`--plain` 使用线性终端，`--api-url` 或 `WORKLITE_API_URL` 可指定服务地址。单次模式等待回复和已派发任务完成，遇到待答问题时退出码为 3。`--continue` 按 API 地址恢复最近使用的终端会话。会话入口和输入历史默认保存在 `~/.worklite/cli/`，可用 `WORKLITE_CLI_HOME` 指定其他目录。
+默认使用 OpenTUI 渲染 Markdown。`--plain` 使用线性终端，`--api-url` 或 `WORKLITE_API_URL` 可指定服务地址。单次模式随当前 Chat 回合结束而退出，派发任务时输出受理回执。`--continue` 按 API 地址恢复最近使用的终端会话。会话入口和输入历史默认保存在 `~/.worklite/cli/`，可用 `WORKLITE_CLI_HOME` 指定其他目录。
 
 消息渠道将后台任务状态封装为 `bg-task-list` 消息，通过 `GET /api/message-channels/messages/bg-tasks` 提供给 OpenTUI。Running Tasks 显示各渠道的待执行和执行中任务。Completed Tasks 显示最近七条已结束的任务，包括完成、失败和取消。
 
