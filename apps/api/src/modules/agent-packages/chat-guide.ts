@@ -20,7 +20,7 @@ Coder 可以在执行任务时通过 \`run_sub_agent\` 委派给自己的子 Age
 - \`native\`（默认）在 WorkLite Agent Loop 内运行，未指定模型时按 Chat 的模型顺序选择。
 - \`codex\` 和 \`claude\` 每次委派开启自己的引擎会话，未指定模型时使用执行引擎的默认模型。
 
-子 Agent 的结果返回给 Coder，由 Coder 汇总进后台任务结果。CLI 和微信都可以收到原任务的回传。当前实例的 Coder 引擎、配置模型和子 Agent 名单由本主题的实时配置提供。`,
+子 Agent 的结果返回给 Coder，由 Coder 汇总进后台任务结果。CLI 和微信都可以收到原任务的回传。可以在 Chat 询问当前实例的 Coder 引擎、配置模型和子 Agent 名单。`,
   },
   background_tasks: {
     title: '后台任务、进度与续办',
@@ -50,7 +50,7 @@ Web 的「Chat」用于开始和查看对话。CLI 中 \`wlc\` 默认开始新�
 
 Codex 和 Antigravity 订阅在模型提供商的「账号池」里授权，授权后分别使用 \`codex/<model>\` 与 \`antigravity/<model>\`。第三方客户端使用远程 Gateway API 时，在模型提供商页面生成 Gateway API Key，Base URL 为 WorkLite HTTPS 地址加 \`/api/gateway/v1\`。通过 \`GET /models\` 查看可用模型，使用生成的密钥做请求认证。
 
-本主题的实时配置包含 Chat 的候选模型顺序、Coder 的配置模型和 Gateway 服务状态。配置模型与单次请求实际选用的模型有区别，后者见 Gateway 请求记录。`,
+可以在 Chat 查询候选模型顺序、Coder 的配置模型和 Gateway 服务状态。配置模型与单次请求实际选用的模型有区别，后者见 Gateway 请求记录。`,
   },
   remote_access: {
     title: '本地启动、远程登录与连接问题',

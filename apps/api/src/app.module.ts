@@ -6,6 +6,7 @@ import { DatabaseModule } from './infrastructure/database.module';
 import { ModelProvidersModule } from './modules/model-providers/model-providers.module';
 import { CommandsModule } from './modules/commands/commands.module';
 import { ArchitectureModule } from './modules/architecture/architecture.module';
+import { GuideController } from './modules/agent-packages/guide.controller';
 import { ChatModule } from './modules/chat/chat.module';
 import { ConnectionsModule } from './modules/connections/connections.module';
 import { UpgradesModule } from './modules/upgrades/upgrades.module';
@@ -25,6 +26,6 @@ import { ApiRequestLogsModule } from './modules/api-request-logs/api-request-log
     ConnectionsModule,
     ModelProvidersModule,
   ],
-  controllers: [HealthController, SettingsController],
+  controllers: [HealthController, SettingsController, GuideController],
 })
 export class AppModule {}

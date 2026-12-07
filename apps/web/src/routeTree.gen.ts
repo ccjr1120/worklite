@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ArchitectureRouteImport } from './routes/architecture'
 import { Route as ChatRouteImport } from './routes/chat'
+import { Route as GuideRouteImport } from './routes/guide'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as ModelProvidersRouteImport } from './routes/model-providers'
 import { Route as SettingsRouteRouteImport } from './routes/settings/route'
@@ -32,6 +33,11 @@ const ArchitectureRoute = ArchitectureRouteImport.update({
 const ChatRoute = ChatRouteImport.update({
   id: '/chat',
   path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GuideRoute = GuideRouteImport.update({
+  id: '/guide',
+  path: '/guide',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsRoute = LogsRouteImport.update({
@@ -71,6 +77,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/architecture': typeof ArchitectureRoute
   '/chat': typeof ChatRoute
+  '/guide': typeof GuideRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
   '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
@@ -81,6 +88,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/architecture': typeof ArchitectureRoute
   '/chat': typeof ChatRoute
+  '/guide': typeof GuideRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
   '/model-providers/claude-code': typeof ModelProvidersClaudeCodeRoute
@@ -93,6 +101,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/architecture': typeof ArchitectureRoute
   '/chat': typeof ChatRoute
+  '/guide': typeof GuideRoute
   '/logs': typeof LogsRoute
   '/model-providers': typeof ModelProvidersRoute
   '/model-providers_/claude-code': typeof ModelProvidersClaudeCodeRoute
@@ -106,6 +115,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/architecture'
     | '/chat'
+    | '/guide'
     | '/logs'
     | '/model-providers'
     | '/model-providers/claude-code'
@@ -116,6 +126,7 @@ export interface FileRouteTypes {
     | '/'
     | '/architecture'
     | '/chat'
+    | '/guide'
     | '/logs'
     | '/model-providers'
     | '/model-providers/claude-code'
@@ -127,6 +138,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/architecture'
     | '/chat'
+    | '/guide'
     | '/logs'
     | '/model-providers'
     | '/model-providers_/claude-code'
@@ -139,6 +151,7 @@ export interface RootRouteChildren {
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
   ArchitectureRoute: typeof ArchitectureRoute
   ChatRoute: typeof ChatRoute
+  GuideRoute: typeof GuideRoute
   LogsRoute: typeof LogsRoute
   ModelProvidersRoute: typeof ModelProvidersRoute
   ModelProvidersClaudeCodeRoute: typeof ModelProvidersClaudeCodeRoute
@@ -165,6 +178,13 @@ declare module '@tanstack/react-router' {
       path: '/chat'
       fullPath: '/chat'
       preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/guide': {
+      id: '/guide'
+      path: '/guide'
+      fullPath: '/guide'
+      preLoaderRoute: typeof GuideRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/logs': {
@@ -231,6 +251,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
   ArchitectureRoute: ArchitectureRoute,
   ChatRoute: ChatRoute,
+  GuideRoute: GuideRoute,
   LogsRoute: LogsRoute,
   ModelProvidersRoute: ModelProvidersRoute,
   ModelProvidersClaudeCodeRoute: ModelProvidersClaudeCodeRoute,

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n/config';
@@ -81,10 +81,13 @@ describe('Sidebar', () => {
     expect(reloadPage).toHaveBeenCalledTimes(1);
   });
 
-  it('links to Chat, its architecture, providers and logs', () => {
+  it('groups the independent guide and architecture links together', () => {
     renderSidebar(false);
     expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute('href', '/chat');
-    expect(screen.getByRole('link', { name: 'Agent 架构图' })).toHaveAttribute('href', '/architecture');
+    const docs = within(screen.getByRole('region', { name: '文档' }));
+    expect(docs.getAllByRole('link').map(({ textContent }) => textContent)).toEqual(['使用指南', '技术架构']);
+    expect(docs.getByRole('link', { name: '使用指南' })).toHaveAttribute('href', '/guide');
+    expect(docs.getByRole('link', { name: '技术架构' })).toHaveAttribute('href', '/architecture');
     expect(screen.getByRole('link', { name: '模型提供商' })).toHaveAttribute('href', '/model-providers');
     expect(screen.getByRole('link', { name: '日志' })).toHaveAttribute('href', '/logs');
   });
@@ -111,6 +114,7 @@ describe('Sidebar', () => {
 
     expect(screen.getByRole('button', { name: '展开侧边栏' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('工作区')).not.toBeInTheDocument();
+    expect(screen.queryByText('文档')).not.toBeInTheDocument();
     expect(screen.queryByText('配置')).not.toBeInTheDocument();
   });
 

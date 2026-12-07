@@ -2,6 +2,7 @@
   "nav": {
     "home": "首页",
     "workspace": "工作区",
+    "documentation": "文档",
     "configuration": "配置",
     "manage": "管理",
     "workflows": "工作流",
@@ -18,7 +19,8 @@
     "chat": "Chat",
     "live": "有正在进行的对话",
     "agents": "Agents",
-    "architecture": "Agent 架构图"
+    "guide": "使用指南",
+    "architecture": "技术架构"
   },
   "command": {
     "title": "命令菜单",

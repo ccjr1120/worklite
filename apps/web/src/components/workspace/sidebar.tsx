@@ -1,13 +1,14 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import {
+  BookOpen,
   KeyRound,
   LogOut,
   MessageSquareText,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   ScrollText,
   Settings,
-  Network,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,6 +26,13 @@ const navigationGroups = [
     labelKey: 'nav.workspace',
     items: [
       { id: 'chat', labelKey: 'nav.chat', to: '/chat', icon: MessageSquareText },
+    ],
+  },
+  {
+    id: 'documentation',
+    labelKey: 'nav.documentation',
+    items: [
+      { id: 'guide', labelKey: 'nav.guide', to: '/guide', icon: BookOpen },
       { id: 'architecture', labelKey: 'nav.architecture', to: '/architecture', icon: Network },
     ],
   },
