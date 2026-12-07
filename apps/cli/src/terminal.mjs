@@ -208,7 +208,7 @@ export class OpenTuiTerminal {
   layoutTaskPanel() {
     const { width, height } = this.renderer;
     const visible = width >= 72 && height >= 10;
-    const sidebarWidth = visible ? Math.min(32, Math.floor(width * 0.3)) : 0;
+    const sidebarWidth = visible ? Math.floor(width * 0.3) : 0;
     this.sidebar.width = sidebarWidth;
     this.sidebar.visible = visible;
     this.chatWidth = width - sidebarWidth;

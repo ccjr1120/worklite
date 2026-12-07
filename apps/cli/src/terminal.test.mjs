@@ -102,6 +102,36 @@ test('shows the global running and completed lists on the left across chat reset
   }
 });
 
+test('sizes the task sidebar to 30% of the terminal width without a cap', async () => {
+  for (const width of [80, 107, 120, 144, 200]) {
+    const setup = await createTestRenderer({ width, height: 24 });
+    const terminal = new OpenTuiTerminal(setup.renderer);
+    try {
+      terminal.start();
+      await setup.flush();
+      const sidebarWidth = Math.floor(width * 0.3);
+      expect(terminal.sidebar.visible).toBe(true);
+      expect(terminal.sidebar.width).toBe(sidebarWidth);
+      expect(terminal.chatWidth).toBe(width - sidebarWidth);
+    } finally {
+      terminal.close();
+      await terminal.whenClosed;
+    }
+  }
+
+  const narrow = await createTestRenderer({ width: 71, height: 24 });
+  const terminal = new OpenTuiTerminal(narrow.renderer);
+  try {
+    terminal.start();
+    await narrow.flush();
+    expect(terminal.sidebar.visible).toBe(false);
+    expect(terminal.chatWidth).toBe(71);
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
 test('renders the input queue and updates a tool in place', async () => {
   const setup = await createTestRenderer({ width: 90, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
