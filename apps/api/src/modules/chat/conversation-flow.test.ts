@@ -1,6 +1,6 @@
 /* @vitest-environment node */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -9,6 +9,7 @@ import { bgTasks, createDb, initializeDatabase } from '@worklite/db';
 import type { ModelAdapter, ModelStep } from '@worklite/agent-runtime';
 import type { ConversationStreamEvent, ConversationToolCall, GatewayStats } from '@worklite/contracts';
 import { expect, it, vi } from 'vitest';
+import { chatGuideEntry } from '../agent-packages/chat-guide';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { CoderService } from '../coder/coder.service';
 import { ConversationsController } from '../connections/conversations.controller';
@@ -34,6 +35,95 @@ function toolCall(name: string, input: Record<string, unknown>): ModelStep {
     toolCalls: [{ id, name, input }],
   };
 }
+
+it('bounds Chat file reads and answers a WorkLite question from the bundled guide', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-chat-read-'));
+  const agentsDirectory = join(directory, 'agents');
+  const chatDirectory = join(agentsDirectory, 'chat-agent');
+  const guide = chatGuideEntry(chatDirectory);
+  vi.stubEnv('WORKLITE_AGENTS_DIR', agentsDirectory);
+  const db = createDb(':memory:');
+  const conversations = new ConversationsService(db);
+  const tasks = new BgTasksService(db, {} as CoderService);
+  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const question = '我想知道 Coder Agent 的运行流程';
+  const answer = 'Chat 派发后台任务，Coder 在项目目录执行，结果回传原会话。';
+  try {
+    await initializeDatabase(db);
+    const tools = join(chatDirectory, 'tools');
+    await mkdir(tools, { recursive: true });
+    await Promise.all(['bash', 'edit', 'write'].map((name) => writeFile(join(tools, `${name}.json`), JSON.stringify({
+      name, description: name, inputSchema: {},
+    }))));
+    await writeFile(join(tools, 'read.json'), JSON.stringify({ name: 'read', description: '读取文件', inputSchema: { type: 'object' } }));
+    await mkdir(guide.directory, { recursive: true });
+    await writeFile(guide.file, 'previous release');
+    const lines = join(directory, 'lines.txt');
+    const large = join(directory, 'large.txt');
+    await writeFile(lines, Array.from({ length: 150 }, (_, index) => `line-${index + 1}`).join('\n'));
+    await writeFile(large, '界🙂'.repeat(5000));
+
+    const { id } = conversations.create('cli');
+    const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'run_bg_task']);
+      const last = messages.at(-1)!;
+      if (last.role === 'user' && last.content === question) {
+        expect(instructions).toContain('先读 worklite-guide');
+        expect(instructions).toContain(guide.file);
+        return toolCall('read', { path: guide.file });
+      }
+      if (last.role === 'user') {
+        const calls = [
+          toolCall('read', { path: lines, offset: 5, limit: 500 }),
+          toolCall('read', { path: large }),
+          toolCall('read', { path: lines }),
+        ];
+        return {
+          message: { role: 'assistant', content: calls.flatMap(({ message }) => message.content) },
+          toolCalls: calls.flatMap(({ toolCalls }) => toolCalls),
+        };
+      }
+      if (last.role !== 'tool') throw new Error('Expected a tool result');
+      if (last.content.includes('WorkLite 使用指南')) {
+        expect(last.isError).toBe(false);
+        expect(last.content).toContain('Coder Agent 的运行流程');
+        expect(last.content).toContain('结果回传');
+        return reply(answer);
+      }
+      const [lineRead, largeRead, exhausted] = messages.filter((message) => message.role === 'tool').slice(-3);
+      expect(lineRead.isError).toBe(false);
+      expect(lineRead.content.split('\n')).toHaveLength(100);
+      expect(lineRead.content.split('\n').at(0)).toBe('5\tline-5');
+      expect(lineRead.content.split('\n').at(-1)).toBe('104\tline-104');
+      expect(largeRead.isError).toBe(false);
+      expect(Buffer.byteLength(largeRead.content)).toBeLessThanOrEqual(4096);
+      expect(largeRead.content).toMatch(/^1\t(?:界🙂)*(?:界)?…（已截断）$/u);
+      expect(exhausted).toMatchObject({ isError: true, content: expect.stringContaining('本轮已用完文件读取次数') });
+      return reply('已查看文件。');
+    });
+    step.mockImplementation(model);
+
+    chat.send(id, '查看文件');
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    expect(conversations.messages(id).flatMap((message) => message.kind === 'tool' ? [message.payload.status] : [])).toEqual([
+      'completed', 'completed', 'failed',
+    ]);
+    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '已查看文件。' });
+    expect(model).toHaveBeenCalledTimes(2);
+
+    chat.send(id, question);
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    expect(conversations.messages(id).slice(-3).map(({ kind }) => kind)).toEqual(['input', 'tool', 'note']);
+    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: answer });
+    expect(model).toHaveBeenCalledTimes(4);
+    expect(tasks.list(id)).toEqual([]);
+  } finally {
+    await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it('handles a new Chat turn while a callback task runs and continues the task silently in its engine session', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-flow-'));

@@ -6,17 +6,12 @@ import type { SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
-import { FILE_TOOL_NAMES } from './file-tools';
+import { chatGuideEntry } from './chat-guide';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
 
-const chatTaskToolNames = ['run_bg_task', 'read_background_progress'] as const;
-const chatToolNames = new Set<string>([...FILE_TOOL_NAMES, ...chatTaskToolNames]);
-export type ChatTaskToolName = (typeof chatTaskToolNames)[number];
-
-export function isChatPackageTool(name: string): boolean {
-  return chatToolNames.has(name);
-}
+const configuredChatToolNames = ['read', 'read_background_progress'] as const;
+export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name;
 
 export function agentsRoot(): string {
   return process.env.WORKLITE_AGENTS_DIR?.trim() || join(homedir(), '.worklite', 'agents');
@@ -96,22 +91,27 @@ export async function scanSkills(directory: string): Promise<SkillEntry[]> {
   return entries;
 }
 
+export async function readChatSkills(directory: string): Promise<SkillEntry[]> {
+  const guide = chatGuideEntry(directory);
+  return [guide, ...(await scanSkills(directory)).filter(({ name }) => name !== guide.name)];
+}
+
 export type ToolFile = { name: string; description: string; inputSchema: Record<string, unknown> };
 
 /** Chat package tools and the dispatch contract used by the runtime and architecture view. */
-export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<ToolFile[]> {
+export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<Array<ToolFile & { name: ChatToolName }>> {
   const source = packageSource(directory, defaults);
-  const files = (await source.entries('tools')).filter((name) => name.endsWith('.json') && name !== `${backgroundDispatchTool.name}.json`);
-  const tools = await Promise.all(files.map(async (name) => {
-    const content = await source.read(`tools/${name}`);
+  const tools = await Promise.all(configuredChatToolNames.map(async (name) => {
+    const file = `tools/${name}.json`;
+    const content = await source.read(file);
     if (content === undefined) return undefined;
     const value = JSON.parse(content) as Partial<ToolFile> | null;
-    if (typeof value?.name !== 'string' || !value.name.trim() || typeof value.description !== 'string' || !isRecord(value.inputSchema)) {
-      throw new Error(`Tool definition ${join(directory, 'tools', name)} needs name, description and inputSchema.`);
+    if (value?.name !== name || typeof value.description !== 'string' || !isRecord(value.inputSchema)) {
+      throw new Error(`Tool definition ${join(directory, file)} needs name ${name}, description and inputSchema.`);
     }
-    return { name: value.name.trim(), description: value.description, inputSchema: value.inputSchema };
+    return { name, description: value.description, inputSchema: value.inputSchema };
   }));
-  return [...tools.filter((tool): tool is ToolFile => !!tool && tool.name !== backgroundDispatchTool.name), backgroundDispatchTool];
+  return [...tools.filter((tool) => tool !== undefined), backgroundDispatchTool];
 }
 
 export type McpServerConfig =
