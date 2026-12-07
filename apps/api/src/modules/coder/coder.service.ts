@@ -31,7 +31,7 @@ export type CoderObserver = {
   onSession(id: string): Promise<void>;
   onProgress(text: string): Promise<void>;
   onReport(report: CoderReport): Promise<void>;
-  /** Asks the user through the task's conversation; undefined when the question was cancelled. */
+  /** Rejects requests for input that the background task cannot obtain. */
   onQuestion(question: string, options?: string[]): Promise<string | undefined>;
 };
 
@@ -133,6 +133,7 @@ export class CoderService {
               '',
               `工作目录：${task.workingDirectory}`,
               `后台任务标识：${task.id}`,
+              '按派发时收到的要求独立执行。若缺少必须由用户确认的信息，通过提问工具说明缺少什么，任务会以该原因为失败结果。',
               '完成后用最终回复提交任务回报：调查任务写结论与定位依据，修改任务写变更摘要与验证结果；失败时写明原因。',
               '如有产物，在回报末尾逐行写「产物：<绝对路径>」。',
             ].join('\n');

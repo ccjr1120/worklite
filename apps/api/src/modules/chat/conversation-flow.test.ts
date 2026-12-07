@@ -35,7 +35,7 @@ function toolCall(name: string, input: Record<string, unknown>): ModelStep {
   };
 }
 
-it('dispatches, delegates, answers and continues through the same conversation and engine session', async () => {
+it('handles a new Chat turn while a callback task runs and continues the task silently in its engine session', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-flow-'));
   const db = createDb(':memory:');
   const previous = process.env.WORKLITE_AGENTS_DIR;
@@ -58,6 +58,8 @@ it('dispatches, delegates, answers and continues through the same conversation a
     const api = new ConversationsController(conversations, chat, tasks, messages);
     const { id } = api.create({ channel: 'cli' });
     const resumeIds: Array<string | undefined> = [];
+    let finishTask!: () => void;
+    const taskGate = new Promise<void>((resolve) => { finishTask = resolve; });
     vi.spyOn(engines, 'run').mockImplementation(async (request) => {
       resumeIds.push(request.resumeId);
       await request.onSession('coder-thread');
@@ -76,8 +78,8 @@ it('dispatches, delegates, answers and continues through the same conversation a
       } finally {
         await client.close();
       }
-      const answer = await request.onQuestion?.('Include the report?', ['Yes', 'No']);
-      return `${answer}\n产物：${file}`;
+      await taskGate;
+      return `Report ready.\n产物：${file}`;
     });
     step.mockImplementation(async (request) => {
       const last = request.messages.at(-1)!;
@@ -90,45 +92,61 @@ it('dispatches, delegates, answers and continues through the same conversation a
         }
         return toolCall('read', { path: file });
       }
-      if (last.role === 'tool') return reply('');
-      const task = tasks.list(id)[0];
-      return toolCall('run_bg_task', { agent: 'coder', requirement: 'Read the fixture', workingDirectory: directory, ...(task && { taskId: task.id }) });
+      if (last.role === 'tool') throw new Error('Chat continued after accepting a background task.');
+      if (last.content === 'Send another message') return reply('I can still reply.');
+      if (last.content === 'Continue silently') {
+        expect(request.messages.some((message) => message.role === 'user' && String(message.content).includes('后台任务通知'))).toBe(true);
+        return toolCall('run_bg_task', {
+          agent: 'coder', mode: 'silent', requirement: 'Continue the same task', taskId: tasks.list(id)[0].id,
+        });
+      }
+      const dispatch = toolCall('run_bg_task', { agent: 'coder', mode: 'call_back', requirement: 'Read the fixture', workingDirectory: directory });
+      const poll = toolCall('read_background_progress', { taskId: 'unused' });
+      const toolCalls = [...dispatch.toolCalls, ...poll.toolCalls];
+      return {
+        message: { role: 'assistant', content: toolCalls.map(({ id, name, input }) => ({ type: 'tool-call', toolCallId: id, toolName: name, input })) },
+        toolCalls,
+      };
     });
 
+    const replies = () => api.detail(id).messages.filter((message) => message.kind === 'note');
+    const results = () => api.detail(id).messages.filter((message) => message.kind === 'result');
     try {
       api.send(id, { text: 'Dispatch a coder task' });
-      await vi.waitFor(() => expect(api.detail(id).openQuestions).toHaveLength(1));
+      await vi.waitFor(() => {
+        expect(replies()[0]?.payload.text).toContain('后台任务已受理');
+        expect(api.detail(id).conversation.busy).toBe(false);
+        expect(tasks.list(id)[0]?.status).toBe('running');
+      });
       const [running] = tasks.list(id);
       expect(taskList.backgroundTasks()).toMatchObject({
         type: 'bg-task-list', payload: { running: [{ id: running.id, status: 'running', elapsedMs: expect.any(Number) }], completed: [] },
       });
-      const [questionId] = api.detail(id).openQuestions;
-      api.answer(id, { questionId, text: 'Yes' });
+      expect(results()).toEqual([]);
+      expect(api.detail(id).messages.filter((message) => message.kind === 'tool').map(({ payload }) => [payload.name, payload.status])).toEqual([
+        ['run_bg_task', 'completed'], ['read_background_progress', 'failed'],
+      ]);
+      api.send(id, { text: 'Send another message' });
+      await vi.waitFor(() => expect(replies()[1]?.payload.text).toBe('I can still reply.'));
+      expect(tasks.list(id)[0].status).toBe('running');
+      finishTask();
+      await vi.waitFor(() => expect(results().map(({ payload }) => payload)).toEqual([
+        expect.objectContaining({ text: 'Report ready.', status: 'completed', attachments: [file] }),
+      ]));
+      const [task] = tasks.list(id);
+      expect(await readFile(join(task.directory, 'activity.jsonl'), 'utf8')).toContain('fixture report');
+      api.send(id, { text: 'Continue silently' });
       await vi.waitFor(() => {
-        expect(api.detail(id).messages.find((message) => message.kind === 'result')?.payload).toMatchObject({
-          text: 'Yes', status: 'completed', attachments: [file],
-        });
+        expect(tasks.list(id)).toMatchObject([{ id: task.id, mode: 'silent', status: 'completed', result: { summary: 'Continued in the same thread.' } }]);
+        expect(replies()).toHaveLength(3);
         expect(api.detail(id).conversation.busy).toBe(false);
       });
-      expect(api.detail(id).openQuestions).toEqual([]);
-      expect(api.detail(id).messages.find((message) => message.kind === 'note')?.payload).toMatchObject({
-        text: expect.stringContaining('后台任务已受理'), replyDurationMs: expect.any(Number),
-      });
-      expect(api.detail(id).messages.find((message) => message.kind === 'tool')?.payload).toMatchObject({
-        name: 'run_bg_task', status: 'completed',
-      });
-      const [task] = tasks.list(id);
-      expect(taskList.backgroundTasks()).toMatchObject({
-        type: 'bg-task-list', payload: { running: [], completed: [{ id: task.id, status: 'completed' }] },
-      });
-      expect(await readFile(join(task.directory, 'activity.jsonl'), 'utf8')).toContain('fixture report');
-      api.send(id, { text: 'Continue' });
-      await vi.waitFor(() => expect(api.detail(id).messages.filter((message) => message.kind === 'result')).toHaveLength(2));
-      expect(tasks.list(id)).toHaveLength(1);
+      expect(results()).toHaveLength(1);
       expect(resumeIds).toEqual([undefined, 'coder-thread']);
       const messages = api.detail(id).messages;
       expect(conversations.messages(id, messages.at(-2)!.sequence)).toEqual(messages.slice(-1));
     } finally {
+      finishTask();
       await tasks.onModuleDestroy();
       await chat.onModuleDestroy();
     }
@@ -136,6 +154,46 @@ it('dispatches, delegates, answers and continues through the same conversation a
     db.$client.close();
     if (previous === undefined) delete process.env.WORKLITE_AGENTS_DIR;
     else process.env.WORKLITE_AGENTS_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(['call_back', 'silent'] as const)('records a missing-input failure in %s mode', async (mode) => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-task-failure-'));
+  vi.stubEnv('WORKLITE_AGENTS_DIR', join(directory, 'agents'));
+  const db = createDb(':memory:');
+  const coder = {
+    run: vi.fn<CoderService['run']>(async (_task, observer) => {
+      await observer.onQuestion('Which format?');
+      throw new Error('No task report.');
+    }),
+  } as unknown as CoderService;
+  const tasks = new BgTasksService(db, coder);
+  const conversations = new ConversationsService(db);
+  const chat = new ChatService(conversations, tasks, new GatewayService());
+  try {
+    await initializeDatabase(db);
+    chat.onModuleInit();
+    const { id } = conversations.create('web');
+    step.mockResolvedValue(toolCall('run_bg_task', { agent: 'coder', mode, requirement: 'Prepare report', workingDirectory: directory }));
+    chat.send(id, 'Prepare report');
+
+    await vi.waitFor(() => {
+      expect(tasks.list(id)).toMatchObject([{ mode, status: 'failed', error: expect.stringContaining('Which format?') }]);
+      expect(chat.isBusy(id)).toBe(false);
+    });
+    const messages = conversations.messages(id);
+    const expected = mode === 'call_back' ? ['input', 'note', 'result'] : ['input', 'note'];
+    expect(messages.map(({ kind }) => kind)).toEqual(expected);
+    expect(messages[1].payload).toMatchObject({ text: expect.stringContaining('后台任务已受理') });
+    if (mode === 'call_back') expect(messages[2].payload).toMatchObject({ status: 'failed', text: expect.stringContaining('Which format?') });
+    expect(conversations.modelMessages(id).filter((message) => message.role === 'user' && String(message.content).includes('后台任务通知')))
+      .toHaveLength(mode === 'call_back' ? 1 : 0);
+  } finally {
+    await tasks.onModuleDestroy();
+    await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
   }
 });

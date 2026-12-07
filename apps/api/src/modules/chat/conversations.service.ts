@@ -1,13 +1,18 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 import type { LoopMessage } from '@worklite/agent-runtime';
-import type { ConversationChannel, ConversationMessage, ConversationMessageKind, ConversationPayloads, ConversationStreamEvent } from '@worklite/contracts';
+import { conversationMessageKinds, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent } from '@worklite/contracts';
 import { conversationMessages, conversationModelMessages, conversations, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 
 export type Conversation = typeof conversations.$inferSelect;
 type Listener = (conversationId: string, event: ConversationStreamEvent) => void;
+
+const channelMessage = and(
+  inArray(conversationMessages.kind, conversationMessageKinds),
+  or(ne(conversationMessages.kind, 'result'), inArray(sql`json_extract(${conversationMessages.payload}, '$.status')`, ['completed', 'failed'])),
+);
 
 /** Conversations, the ordered messages every channel shows, and Chat's model context. */
 @Injectable()
@@ -39,19 +44,19 @@ export class ConversationsService {
 
   messages(conversationId: string, afterSequence = 0): ConversationMessage[] {
     return this.db.select().from(conversationMessages)
-      .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, afterSequence)))
+      .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, afterSequence), channelMessage))
       .orderBy(asc(conversationMessages.sequence)).all()
       .map((row) => ({ id: row.id, conversationId: row.conversationId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), kind: row.kind, payload: row.payload }) as ConversationMessage);
   }
 
   message(conversationId: string, messageId: string): ConversationMessage {
     const row = this.db.select().from(conversationMessages)
-      .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId))).get();
+      .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId), channelMessage)).get();
     if (!row) throw new NotFoundException('消息不存在。');
     return { ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage;
   }
 
-  append<K extends ConversationMessageKind>(conversationId: string, kind: K, payload: ConversationPayloads[K]): ConversationMessage {
+  append<K extends ConversationMessageKind>(conversationId: string, kind: K, payload: ConversationPayloads[K], modelMessage?: LoopMessage): ConversationMessage {
     const message = this.db.transaction((tx) => {
       const { next } = tx.select({ next: sql<number>`coalesce(max(${conversationMessages.sequence}), 0) + 1` })
         .from(conversationMessages).where(eq(conversationMessages.conversationId, conversationId)).get()!;
@@ -61,6 +66,7 @@ export class ConversationsService {
       const title = kind === 'input' ? (payload as ConversationPayloads['input']).text.trim().split('\n')[0].slice(0, 60) : '';
       tx.update(conversations).set({ updatedAt: new Date(), ...(title ? { title: sql`case when ${conversations.title} = '' then ${title} else ${conversations.title} end` } : {}) })
         .where(eq(conversations.id, conversationId)).run();
+      if (modelMessage) this.appendModelMessages(conversationId, [modelMessage]);
       return row;
     });
     const view = { id: message.id, conversationId, sequence: message.sequence, createdAt: message.createdAt.toISOString(), kind, payload } as ConversationMessage;

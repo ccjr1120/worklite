@@ -57,20 +57,15 @@ const hook = (name, scope, mounts) =>
 
 const replyFormats = [
   part('note', '说明正文，可含 Markdown。', ''),
-  part('progress', '任务条目清单，含标识、标题、状态，可附进展。', ''),
-  part('question', '问题正文，可附选项和恢复操作信息。', ''),
   part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
-const taskReplyKinds = new Set(['progress', 'question', 'result']);
 const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
     part('架构图视图', '读取 GET /api/architecture 重新生成图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
-    part('progress', '任务条目显示标题与状态，可展开查看进展。', ''),
-    part('question', '显示问题和可选答案，接受选择或文字回复。', ''),
     part('result', '显示结论与正文，并呈现随结果交付的附件。', ''),
     part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
   ]),
@@ -79,17 +74,14 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
     part('消息队列', 'POST /api/conversations/:id/messages 将消息加入服务端会话队列。', '消息渠道封装待执行消息，供会话详情和 SSE 输出。轮到消息时才写入对话记录并启动 Chat 回合。'),
     part('Esc 和命令', '空输入按 Esc 请求 POST /api/conversations/:id/interrupt。', '服务端撤回最后一条排队消息供编辑，队列为空时通过 AbortSignal 停止本轮。斜杠菜单在本地解析命令，/cancel 清空队列并停止本轮。'),
     part('note', '在消息区按终端宽度排版正文和代码。', 'Chat 的最终回复携带服务端回合耗时，显示在正文下方。'),
-    part('progress', '窄窗口在当前对话显示任务进展。', ''),
-    part('question', '题干写入对话；有选项时显示选择菜单。', ''),
     part('result', '在消息区输出结论与正文，保留附件链接。', ''),
     part('artifact', '把产物引用解析为可打开的预览链接。', ''),
+    part('单次模式', '输出当前 Chat 回合的正文与产物后退出。', '派发回合输出受理回执，后台执行独立进行。'),
     cliTaskList,
     part('CLI 会话用量', '消费消息渠道输出的 chat-usage 消息', '在底部显示本会话模型和 token 用量。'),
   ]),
   part('微信', '绑定一个用户和一个当前会话。', '按消息序号读取会话消息，按已确认的分片续传。', [
     part('note', '表格转逐行键值，链接显示标签和完整网址。', ''),
-    part('progress', '合并任务更新，通知只取最近上报的一步。', ''),
-    part('question', '将问题与选项排成文本，接受编号或文字。', ''),
     part('result', '正文按 3500 UTF-8 字节分片，附件单独发送。', ''),
     part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
   ]),
@@ -188,17 +180,20 @@ function coderInstance(config) {
 }
 const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
 const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
-const taskEvents = part('任务事件', '后台任务发出状态、进度和问题。', 'Chat 将事件转换为进度、问题和结果消息。');
+const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
+const taskCallback = part('call_back', '完成或失败时通知原会话。', 'Chat 将结果保存到会话和后续模型上下文，消息渠道负责输出。');
+const silentTask = part('silent', '所有状态与结果只写任务记录。', '任务状态快照仍供消息渠道读取。');
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '将任务状态提供给消息渠道。', [
   taskSnapshot,
-  taskEvents,
-  part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、执行状态、最近进展和最终结果。', [
+  dispatchReceipt,
+  part('通知方式', '派发或续办时选定模式。', '模式保存在任务对象上。', [taskCallback, silentTask]),
+  part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、通知模式、执行状态、最近进展和最终结果。', [
     ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '保存任务要求、续办要求和工具活动记录。')] : []),
     taskAgent,
   ]),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
     part('待执行', '任务对象已建立，等待开始执行。', '派发回执携带任务标识。'),
-    part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消。'),
+    part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消；缺少必须确认的信息时任务失败。'),
     part('已完成', '执行结束并产出任务结果。', '保存结论与产物引用。'),
     part('失败', '执行因错误结束。', '保存错误原因和最后进展，启动时将中断任务记为失败。'),
     part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
@@ -212,7 +207,7 @@ function chatInstance(config) {
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例首次注册时载入包内指令。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', directory + '/tools/', '按名称绑定参数说明与执行器。', chatTools, '挂载'),
+      part('Tools', directory + '/tools/', '包内工具按名称绑定执行器，run_bg_task 使用内置参数契约。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
         config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
         config.mcpServers.map(({ name, transport }) =>
@@ -224,7 +219,7 @@ function chatInstance(config) {
       mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
     beforeTool: [mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数')],
-    afterTool: [mount('工具消息', '截断超长工具输出，再交回模型。', '随本轮模型历史一起保存。')],
+    afterTool: [mount('工具消息', '记录工具结果和派发回执。', '派发受理后本轮输出回执；普通工具结果交回模型。')],
     end: [replyDelivery],
   });
 }
@@ -319,6 +314,10 @@ function render(focusNode) {
     for (const child of positions.filter(position => position.node.subAgent)) edges.push([delegate, child, '按名称委派']);
   }
   const delivery = positions.find(position => position.node === replyDelivery);
+  if (taskModule && chatRoot) {
+    const receipt = positions.find(position => position.node === dispatchReceipt) ?? taskModule;
+    edges.push([receipt, delivery ?? chatRoot, '回执结束回合']);
+  }
   const verticalEdges = [], formatEdges = [];
   function placeBelow(parent, node, x, connect = true) {
     const y = parent.y + height + 56;
@@ -328,11 +327,11 @@ function render(focusNode) {
     return child;
   }
   if (delivery && expanded.has(replyDelivery)) {
-    const eventSource = positions.find(position => position.node === taskEvents) ?? taskModule;
+    const eventSource = positions.find(position => position.node === taskCallback) ?? taskModule;
     const formats = replyDelivery.children.map((format, i, siblings) => {
-      const fromTask = taskReplyKinds.has(format.name);
+      const fromTask = format.name === 'result';
       const card = placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column, !fromTask);
-      if (fromTask && eventSource) edges.push([eventSource, card, 'Chat 转换']);
+      if (fromTask && eventSource) edges.push([eventSource, card, '完成或失败回调']);
       return card;
     });
     const hubY = Math.max(...formats.map(item => item.y + height)) + 90;

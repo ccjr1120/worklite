@@ -47,16 +47,12 @@ function messageText(baseUrl, message) {
   const payload = message.payload;
   switch (message.kind) {
     case 'input': return `> ${payload.text}`;
-    case 'note':
-    case 'question': return payload.text;
+    case 'note': return payload.text;
     case 'result': return [`${payload.title} · ${payload.status}`, payload.text, fileLinks(baseUrl, message, payload.attachments)].filter(Boolean).join('\n\n');
     case 'artifact': return [payload.description, fileLinks(baseUrl, message, [payload.path])].filter(Boolean).join('\n\n');
     default: return '';
   }
 }
-
-const progressText = (item) => [item.title, item.status, item.progress?.trim().split('\n')[0]].filter(Boolean).join(' · ');
-const isActive = (status) => status === 'pending' || status === 'running';
 
 async function openConversation(client, store, signal) {
   const conversation = await post(client, '/conversations', { channel: 'cli' }, signal);
@@ -68,45 +64,22 @@ async function batch(client, store, detail, prompt, { options, output, signal })
   if (!prompt.trim()) throw new CliError('A prompt is required in single-run mode.', 2);
   const id = detail?.conversation.id ?? (await openConversation(client, store, signal)).id;
   const after = detail?.messages.at(-1)?.sequence ?? 0;
-  const [questionId] = detail?.openQuestions ?? [];
-  await post(client, `${conversationPath(id)}/${questionId ? 'answers' : 'messages'}`,
-    questionId ? { questionId, text: prompt } : { text: prompt }, signal);
+  await post(client, `${conversationPath(id)}/messages`, { text: prompt }, signal);
 
-  let busy = !questionId;
-  const tasks = new Set();
-  if (questionId) {
-    const question = detail.messages.find((message) => message.kind === 'question' && message.payload.questionId === questionId);
-    if (question?.payload.taskId) tasks.add(question.payload.taskId);
-  }
   const messages = [];
-  // The initial busy and question frames arrive after replay, even if the turn already finished.
   for await (const event of conversationEvents(client, id, { after, signal })) {
-    if (event.type === 'message') {
-      const message = event.message;
-      if (message.kind === 'input' || message.kind === 'tool') continue;
-      messages.push(message);
-      if (message.kind === 'progress') {
-        for (const item of message.payload.items) if (isActive(item.status)) tasks.add(item.id);
-      }
-      if (message.kind === 'result') tasks.delete(message.payload.taskId);
-      if (message.kind === 'question') break;
+    if (event.type === 'busy' && !event.busy) break;
+    if (event.type === 'message' && (event.message.kind === 'note' || event.message.kind === 'artifact')) {
+      messages.push(event.message);
     }
-    if (event.type === 'busy') busy = event.busy;
-    if (event.type === 'questions' && event.openQuestions.length) break;
-    if ((event.type === 'busy' || event.type === 'questions' || event.type === 'message') && !busy && tasks.size === 0 &&
-        (messages.length || event.type === 'questions')) break;
   }
 
-  const waiting = messages.some((message) => message.kind === 'question');
   if (options.json) output.write(JSON.stringify({ conversationId: id, messages }) + '\n');
   else for (const message of messages) {
-    if (message.kind === 'progress') continue;
     const text = messageText(client.baseUrl, message);
     if (text) output.write(terminalText(text) + '\n');
-    if (message.kind === 'question') for (const option of message.payload.options ?? []) output.write(terminalText(`- ${option}`) + '\n');
   }
-  if (waiting) return 3;
-  return messages.some((message) => message.kind === 'result' && message.payload.status !== 'completed') ? 1 : 0;
+  return 0;
 }
 
 async function pollBackgroundTasks(client, terminal, signal) {
@@ -129,13 +102,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
   let exiting = false;
   let interrupting = false;
   let delta = '';
-  let openQuestions = [];
   let queuedMessages = [];
-  const questions = new Map();
-
-  function showQuestion() {
-    terminal.setQuestion(questions.get(openQuestions[0]));
-  }
 
   function setQueue(entries) {
     queuedMessages = entries;
@@ -147,17 +114,8 @@ async function interactive(client, store, history, detail, prompt, { input, outp
       delta = '';
       terminal.setDelta('');
     }
-    if (message.kind === 'tool') {
-      terminal.tool(message.payload);
-    } else if (message.kind === 'progress') {
-      for (const item of message.payload.items) terminal.progress(item.id, progressText(item));
-    } else if (message.kind === 'result') {
-      terminal.progress(message.payload.taskId, '');
-      terminal.message(messageText(client.baseUrl, message));
-    } else {
-      if (message.kind === 'question') questions.set(message.payload.questionId, message.payload);
-      terminal.message(messageText(client.baseUrl, message), message.kind, message.payload.replyDurationMs);
-    }
+    if (message.kind === 'tool') terminal.tool(message.payload);
+    else terminal.message(messageText(client.baseUrl, message), message.kind, message.payload.replyDurationMs);
   }
 
   function attach(snapshot, conversation = snapshot?.conversation) {
@@ -166,8 +124,6 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     const streamSignal = AbortSignal.any([signal, watch.signal]);
     const conversationId = conversation?.id;
     id = conversationId;
-    questions.clear();
-    openQuestions = snapshot?.openQuestions ?? [];
     busy = snapshot?.conversation.busy ?? false;
     delta = '';
     terminal.reset();
@@ -175,7 +131,6 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     setQueue(snapshot ? snapshot.queuedMessages : []);
     for (const message of snapshot?.messages ?? []) add(message);
     if (!busy) terminal.setBusy(false);
-    showQuestion();
     if (!id) return;
     const after = snapshot?.messages.at(-1)?.sequence ?? 0;
     let usageRequest;
@@ -219,7 +174,6 @@ async function interactive(client, store, history, detail, prompt, { input, outp
               if (refresh) refreshUsage();
               break;
             }
-            case 'questions': openQuestions = event.openQuestions; showQuestion(); break;
           }
         }
       } catch (error) {
@@ -237,19 +191,9 @@ async function interactive(client, store, history, detail, prompt, { input, outp
     return requests;
   }
 
-  async function submit(line, { answerOnly = false } = {}) {
-    const questionId = openQuestions[0];
-    if (answerOnly && !questionId) throw new CliError('No pending question.');
+  async function submit(line) {
     if (!id) attach(undefined, await openConversation(client, store, signal));
-    if (questionId) {
-      const text = line.trim();
-      const option = /^\d+$/.test(text) ? questions.get(questionId)?.options?.[Number(text) - 1] : undefined;
-      await post(client, `${conversationPath(id)}/answers`, { questionId, text: option ?? line }, signal);
-      openQuestions = openQuestions.filter((pending) => pending !== questionId);
-      showQuestion();
-    } else {
-      await post(client, `${conversationPath(id)}/messages`, { text: line }, signal);
-    }
+    await post(client, `${conversationPath(id)}/messages`, { text: line }, signal);
   }
 
   async function cancel(taskId) {
@@ -293,11 +237,7 @@ async function interactive(client, store, history, detail, prompt, { input, outp
           else terminal.print('No conversation to reload.');
           break;
         case '/status':
-          terminal.print(!id ? 'New conversation' : `${busy ? 'Replying' : openQuestions.length ? 'Waiting for an answer' : 'Idle'} · ${id}`);
-          break;
-        case '/answer':
-          if (!arg) throw new CliError('Usage: /answer TEXT', 2);
-          await submit(arg, { answerOnly: true });
+          terminal.print(!id ? 'New conversation' : `${busy ? 'Replying' : 'Idle'} · ${id}`);
           break;
         case '/cancel': await cancel(arg); break;
         case undefined: await submit(line); break;

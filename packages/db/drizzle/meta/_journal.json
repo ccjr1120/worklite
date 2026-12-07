@@ -666,6 +666,13 @@
       "when": 1795800000014,
       "tag": "0098_remove_retired_agent_architecture",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1795800000015,
+      "tag": "0099_bg_task_dispatch_mode",
+      "breakpoints": true
     }
   ]
 }

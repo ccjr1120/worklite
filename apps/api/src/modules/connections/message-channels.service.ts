@@ -43,10 +43,6 @@ export class MessageChannelsService {
     return call && { type: 'tool', call };
   }
 
-  questions(conversationId: string): Extract<ConversationStreamEvent, { type: 'questions' }> {
-    return { type: 'questions', openQuestions: this.tasks.openQuestions(conversationId) };
-  }
-
   subscribe(listener: (conversationId: string, event: ConversationStreamEvent) => void): () => void {
     return this.conversations.subscribe(listener);
   }

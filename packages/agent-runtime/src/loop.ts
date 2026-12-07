@@ -17,7 +17,7 @@ export class AgentLoopError extends Error {
 
 export type AgentLoopOptions = {
   maxSteps?: number;
-  replyWhenEmpty?: (messages: readonly LoopMessage[]) => string | undefined;
+  replyAfterTools?: (messages: readonly LoopMessage[]) => string | undefined;
 };
 
 /**
@@ -26,10 +26,10 @@ export type AgentLoopOptions = {
  */
 export function agentLoop(model: ModelAdapter, options: AgentLoopOptions = {}): LoopDriver {
   const maxSteps = options.maxSteps ?? 24;
-  return (turn) => runAgentLoop(model, maxSteps, options.replyWhenEmpty, turn);
+  return (turn) => runAgentLoop(model, maxSteps, options.replyAfterTools, turn);
 }
 
-async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyWhenEmpty: AgentLoopOptions['replyWhenEmpty'], turn: LoopTurn): Promise<LoopOutcome> {
+async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyAfterTools: AgentLoopOptions['replyAfterTools'], turn: LoopTurn): Promise<LoopOutcome> {
   const { signal } = turn;
   const tools = new Map(turn.tools.map((tool) => [tool.name, tool]));
   const definitions = turn.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
@@ -62,10 +62,7 @@ async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyWhenEmpt
         append({ ...result.message, content });
         return { reply: text, messages: produced };
       }
-      const reply = replyWhenEmpty?.(produced);
-      if (!reply) throw new AgentLoopError('empty_reply', 'The model ended the turn without a reply.');
-      append({ role: 'assistant', content: [{ type: 'text', text: reply }] });
-      return { reply, messages: produced };
+      throw new AgentLoopError('empty_reply', 'The model ended the turn without a reply.');
     }
     append(result.message);
     for (const call of result.toolCalls) {
@@ -74,6 +71,11 @@ async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyWhenEmpt
       const message = await runToolCall(call, tools.get(call.name), turn);
       append(message);
       turn.onEvent?.({ type: 'tool-result', message });
+    }
+    const reply = replyAfterTools?.(produced);
+    if (reply) {
+      append({ role: 'assistant', content: [{ type: 'text', text: reply }] });
+      return { reply, messages: produced };
     }
   }
   throw new Error('unreachable');

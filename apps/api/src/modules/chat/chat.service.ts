@@ -4,8 +4,8 @@ import { dirname, isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
-import { agentsRoot, isChatPackageTool, readChatModels, readMcpConfig, readPrompts, readToolFiles, scanSkills, seedAgentPackage, type ChatTaskToolName, type SkillEntry } from '../agent-packages/agent-packages';
-import { BgTasksService, view, type BgTask, type BgTaskEvent, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
+import { agentsRoot, isChatPackageTool, readChatModels, readMcpConfig, readPrompts, readChatTools, scanSkills, seedAgentPackage, type ChatTaskToolName, type SkillEntry } from '../agent-packages/agent-packages';
+import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
 import { GatewayService } from '../model-providers/gateway.service';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
@@ -15,17 +15,17 @@ import { ConversationsService } from './conversations.service';
 
 type TurnQueue = {
   pending: QueuedConversationMessage[];
+  completions: BgTaskCompletion[];
   controller: AbortController;
   activeTool?: ConversationToolCall;
   finished?: Promise<void>;
 };
 
-type ChatInput = { conversationId: string; text: string; startedAt: number };
+type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
 const MAX_TOOL_MESSAGE = 40_000;
-const PROGRESS_INTERVAL_MS = 30_000;
 
 export function chatWorkingDirectory(): string {
   return dirname(agentsRoot());
@@ -53,7 +53,6 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ChatService.name);
   private instance?: Promise<AgentInstance<ChatState, ChatInput>>;
   private readonly queues = new Map<string, TurnQueue>();
-  private readonly lastProgress = new Map<string, number>();
   private unsubscribe?: () => void;
   private stopping = false;
 
@@ -64,7 +63,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    this.unsubscribe = this.tasks.subscribe((event) => this.onTaskEvent(event));
+    this.unsubscribe = this.tasks.subscribeCompletion((task) => this.onTaskCompletion(task));
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -100,7 +99,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     this.conversations.append(conversationId, 'input', { text });
-    const next: TurnQueue = { pending: [], controller: new AbortController() };
+    const next: TurnQueue = { pending: [], completions: [], controller: new AbortController() };
     this.queues.set(conversationId, next);
     next.finished = this.drain(conversationId, channel, next, text);
   }
@@ -127,6 +126,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
       while (text !== undefined && !this.stopping) {
         this.conversations.publish(conversationId, { type: 'busy', busy: true });
         await this.turn(conversationId, text, channel, queue);
+        for (const task of queue.completions.splice(0)) {
+          try { this.deliverResult(task); }
+          catch (error) { this.logger.error(error); }
+        }
         text = this.stopping ? undefined : queue.pending.shift()?.text;
         if (text !== undefined) {
           queue.controller = new AbortController();
@@ -141,11 +144,6 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
       if (queue.pending.length) this.publishQueue(conversationId);
       this.conversations.publish(conversationId, { type: 'busy', busy: false });
     }
-  }
-
-  answer(conversationId: string, questionId: string, text: string): void {
-    if (!this.tasks.answer(conversationId, questionId, text)) throw new ConflictException('该问题已结束或不属于当前会话。');
-    this.conversations.append(conversationId, 'input', { text });
   }
 
   cancel(conversationId: string, clearQueue = false): void {
@@ -170,7 +168,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     };
     try {
       const chat = await (this.instance ??= this.register());
-      await chat.turn({ conversationId, text, startedAt }, {
+      await chat.turn({ conversationId, text, startedAt, taskAccepted: false }, {
         signal,
         onEvent: (event) => {
           if (event.type === 'text-delta') {
@@ -210,7 +208,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
       loop: (turn, { input }) => {
         let candidates: Promise<ModelCandidate[]> | undefined;
         const model = gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId });
-        return agentLoop(model, { maxSteps: 40, replyWhenEmpty: dispatchReply })(turn, turn.context);
+        return agentLoop(model, { maxSteps: 40, replyAfterTools: dispatchReply })(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [
@@ -230,10 +228,14 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             run: async ({ assembly }) => {
               const plain: Record<string, ToolExecutor> = fileTools(chatWorkingDirectory);
               const bound: Record<string, BoundExecutor> & Record<ChatTaskToolName, BoundExecutor> = {
-                run_bg_task: (input, _context, turn) => this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput),
+                run_bg_task: async (input, _context, turn) => {
+                  const receipt = await this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput);
+                  turn.taskAccepted = true;
+                  return receipt;
+                },
                 read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
               };
-              for (const definition of await readToolFiles(assembly.state.directory)) {
+              for (const definition of await readChatTools(assembly.state.directory)) {
                 if (!isChatPackageTool(definition.name)) {
                   this.logger.warn(`Chat tool ${definition.name} has no executor and was not registered.`);
                   continue;
@@ -259,6 +261,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
+                '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。仅在用户追问任务时查询进度。',
                 skills.length
                   ? `## 技能清单\n选用技能时，先用 read 读取它的说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',
@@ -315,43 +318,19 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  // Task updates are delivered as typed replies and recorded in Chat's context for its next turn.
-  private onTaskEvent(event: BgTaskEvent): void {
-    const { task } = event;
-    if (event.type === 'questions') {
-      this.publishQuestions(task.conversationId);
-      return;
-    }
-    if (event.type === 'question') {
-      this.conversations.append(task.conversationId, 'question', { questionId: event.questionId, text: event.text, ...(event.options ? { options: event.options } : {}), taskId: task.id });
-      this.publishQuestions(task.conversationId);
-      return;
-    }
-    if (event.type === 'progress') {
-      const now = Date.now();
-      if (now - (this.lastProgress.get(task.id) ?? 0) < PROGRESS_INTERVAL_MS) return;
-      this.lastProgress.set(task.id, now);
-    }
-    if (task.status === 'pending' || task.status === 'running') {
-      this.conversations.append(task.conversationId, 'progress', { items: [{ id: task.id, title: task.title, status: task.status, ...(task.progress ? { progress: task.progress } : {}) }] });
-      return;
-    }
-    this.lastProgress.delete(task.id);
-    this.deliverResult(task);
+  private onTaskCompletion(task: BgTaskCompletion): void {
+    const queue = this.queues.get(task.conversationId);
+    if (queue) queue.completions.push(task);
+    else this.deliverResult(task);
   }
 
-  private publishQuestions(conversationId: string): void {
-    this.conversations.publish(conversationId, { type: 'questions', openQuestions: this.tasks.openQuestions(conversationId) });
-  }
-
-  private deliverResult(task: BgTask): void {
-    const status = task.status as 'completed' | 'failed' | 'cancelled';
-    const text = status === 'completed' ? task.result?.summary ?? '' : status === 'failed' ? `任务失败：${task.error ?? '未知原因'}` : '任务已取消。';
+  private deliverResult(task: BgTaskCompletion): void {
+    const { status } = task;
+    const text = status === 'completed' ? task.result?.summary ?? '' : `任务失败：${task.error ?? '未知原因'}`;
     const attachments = task.result?.artifacts ?? [];
-    this.conversations.append(task.conversationId, 'result', { taskId: task.id, title: task.title, status, text, attachments });
-    this.conversations.appendModelMessages(task.conversationId, [{
+    this.conversations.append(task.conversationId, 'result', { taskId: task.id, title: task.title, status, text, attachments }, {
       role: 'user',
       content: `[后台任务通知] ${JSON.stringify(view(task))}\n（此结果已直接展示给用户；用户追问时据此核对后回复。）`,
-    }]);
+    });
   }
 }

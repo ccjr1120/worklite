@@ -3,7 +3,7 @@ import { isAbsolute, extname, basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import type { Response } from 'express';
 import type {
-  AnswerConversationQuestionRequest, ConversationChannel, ConversationDetail, ConversationStreamEvent, ConversationSummary, QueuedConversationMessage, SendConversationMessageRequest,
+  ConversationChannel, ConversationDetail, ConversationStreamEvent, ConversationSummary, QueuedConversationMessage, SendConversationMessageRequest,
 } from '@worklite/contracts';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { ChatService } from '../chat/chat.service';
@@ -41,7 +41,7 @@ export class ConversationsController implements OnModuleDestroy {
   detail(@Param('id') id: string): ConversationDetail {
     return {
       conversation: this.summary(this.conversations.get(id)), messages: this.messages.messages(id),
-      queuedMessages: this.messages.queue(id).queuedMessages, openQuestions: this.messages.questions(id).openQuestions,
+      queuedMessages: this.messages.queue(id).queuedMessages,
     };
   }
 
@@ -60,13 +60,6 @@ export class ConversationsController implements OnModuleDestroy {
   send(@Param('id') id: string, @Body() body: SendConversationMessageRequest): void {
     if (typeof body?.text !== 'string') throw new BadRequestException('text 须为字符串。');
     this.chat.send(id, body.text);
-  }
-
-  @Post(':id/answers')
-  @HttpCode(202)
-  answer(@Param('id') id: string, @Body() body: AnswerConversationQuestionRequest): void {
-    if (typeof body?.questionId !== 'string' || typeof body.text !== 'string' || !body.text.trim()) throw new BadRequestException('需要 questionId 与回答内容。');
-    this.chat.answer(id, body.questionId, body.text);
   }
 
   @Post(':id/interrupt')
@@ -133,7 +126,6 @@ export class ConversationsController implements OnModuleDestroy {
     send(this.messages.queue(id));
     const activeTool = this.messages.activeTool(id);
     if (activeTool) send(activeTool);
-    send(this.messages.questions(id));
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
     response.on('close', () => {
       clearInterval(heartbeat);

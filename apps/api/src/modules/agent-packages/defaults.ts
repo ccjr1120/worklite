@@ -1,7 +1,26 @@
-import type { AgentPackageName } from './agent-packages';
+import type { AgentPackageName, ToolFile } from './agent-packages';
 
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
   `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }, null, 2)}\n`;
+
+export const backgroundDispatchTool: ToolFile = {
+  name: 'run_bg_task',
+  description: '异步派发或续办 Agent 任务。先收集必要信息，再选择通知方式。受理后本轮回复结束。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      agent: { type: 'string', enum: ['coder'], description: '执行任务的 Agent。' },
+      mode: { type: 'string', enum: ['call_back', 'silent'], description: 'call_back 在完成或失败时通知原会话；silent 只记录状态和结果。' },
+      title: { type: 'string', description: '任务的简短标题。' },
+      requirement: { type: 'string', description: '用户要求，完整转述，不要省略细节。' },
+      constraints: { type: 'string', description: '用户给出的约束。' },
+      workingDirectory: { type: 'string', description: '任务工作目录的绝对路径。' },
+      taskId: { type: 'string', description: '续办已有任务时传入原任务标识。' },
+    },
+    required: ['agent', 'mode', 'requirement'],
+    additionalProperties: false,
+  },
+};
 
 /** Files written into ~/.worklite/agents/<package>/ when they are missing. */
 export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, string>> = {
@@ -13,7 +32,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '- 调度｜通过后台任务模块派发 Agent 任务。',
       '- 委派｜传递用户要求、约束和工作目录。',
       '- 续办｜修改已有 Agent 任务时沿用原执行标识。',
-      '- 核验｜派发回执表示已受理；核对结果后再报告完成。',
+      '- 核验｜派发回执表示已受理；收到任务结果后可以据此回复。',
       '- 交付｜需要发送文件时，在回复末尾逐行填写「产物：<绝对路径>」，正文中说明用途。',
       '- 代码工作｜将代码调查、修改及 Git 操作交给代码助手，并提供绝对工作目录。',
       '',
@@ -37,15 +56,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       path: { type: 'string', description: '文件的绝对路径。' },
       content: { type: 'string', description: '完整文件内容。' },
     }, ['path', 'content']),
-    'tools/run_bg_task.json': tool('run_bg_task', '派发 Agent 任务，或按任务标识续办。返回受理回执和任务标识。', {
-      agent: { type: 'string', enum: ['coder'], description: '执行任务的 Agent。' },
-      title: { type: 'string', description: '任务的简短标题。' },
-      requirement: { type: 'string', description: '用户要求，完整转述，不要省略细节。' },
-      constraints: { type: 'string', description: '用户给出的约束。' },
-      workingDirectory: { type: 'string', description: '任务工作目录的绝对路径。' },
-      taskId: { type: 'string', description: '续办已有任务时传入原任务标识。' },
-    }, ['agent', 'requirement']),
-    'tools/read_background_progress.json': tool('read_background_progress', '按任务标识查询后台任务。返回任务状态、最近进展和执行结果。', {
+    'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询状态、最近进展和执行结果。', {
       taskId: { type: 'string', description: '后台任务标识。' },
     }, ['taskId']),
   },

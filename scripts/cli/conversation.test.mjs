@@ -8,11 +8,10 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { run } from '../worklite-chat.mjs';
 
-test('single-run JSON follows a background task across a stream reconnect', async (t) => {
+test('single-run JSON stops at the turn boundary across a stream reconnect', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-cli-'));
   const conversationId = 'conv_test';
-  const progress = { id: 'msg_one', conversationId, sequence: 1, kind: 'progress',
-    payload: { items: [{ id: 'task', title: 'Read file', status: 'running' }] } };
+  const note = { id: 'msg_one', conversationId, sequence: 1, kind: 'note', payload: { text: 'Background task accepted.' } };
   const result = { id: 'msg_two', conversationId, sequence: 2, kind: 'result',
     payload: { taskId: 'task', status: 'completed', title: 'Read file', text: 'Found it.', attachments: [] } };
   const cursors = [];
@@ -33,10 +32,11 @@ test('single-run JSON follows a background task across a stream reconnect', asyn
       cursors.push(after);
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const send = (event) => response.write(`data: ${JSON.stringify(event)}\n\n`);
-      send({ type: 'message', message: progress });
+      send({ type: 'message', message: note });
       if (after === '1') {
         send({ type: 'message', message: result });
         send({ type: 'busy', busy: false });
+        return;
       }
       return response.end();
     }
@@ -60,7 +60,7 @@ test('single-run JSON follows a background task across a stream reconnect', asyn
   assert.equal(code, 0);
   assert.deepEqual(submitted, { text: 'Read file' });
   assert.deepEqual(cursors, ['0', '1']);
-  assert.deepEqual(JSON.parse(text), { conversationId, messages: [progress, result] });
+  assert.deepEqual(JSON.parse(text), { conversationId, messages: [note] });
 });
 
 test('the interactive footer loads only the open conversation and refreshes after a reply', { timeout: 5000 }, async (t) => {
@@ -72,7 +72,7 @@ test('the interactive footer loads only the open conversation and refreshes afte
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     if (url.pathname === `/api/conversations/${id}`) {
-      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false, createdAt }, messages: [], queuedMessages: [], openQuestions: [] }));
+      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false, createdAt }, messages: [], queuedMessages: [] }));
     }
     if (url.pathname === `/api/message-channels/messages/chat-usage/${id}`) {
       queries.push(url.pathname);
@@ -94,7 +94,7 @@ test('the interactive footer loads only the open conversation and refreshes afte
   await once(server, 'listening');
   let close;
   const terminal = {
-    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {}, setQueue() {},
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQueue() {},
     setChatUsage(stats) { events.emit('usage', stats.summary.totalTokens); },
     close() { close(); },
     whenClosed: new Promise((resolve) => { close = resolve; }),
@@ -138,7 +138,7 @@ test('the task panel reads channel messages before Chat creates a conversation',
   const views = [];
   let close;
   const terminal = {
-    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {}, setQueue() {},
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQueue() {},
     close() { close(); },
     whenClosed: new Promise((resolve) => { close = resolve; }),
     setBackgroundTasks(view) {
@@ -169,7 +169,7 @@ test('interactive input is submitted in order and Escape recalls the latest queu
     const url = new URL(request.url, 'http://127.0.0.1');
     const path = `/api/conversations/${id}`;
     if (url.pathname === path) {
-      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: true }, messages: [], queuedMessages: [], openQuestions: [] }));
+      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: true }, messages: [], queuedMessages: [] }));
     }
     if (url.pathname === `${path}/events`) {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -192,7 +192,7 @@ test('interactive input is submitted in order and Escape recalls the latest queu
   });
   let close;
   const terminal = {
-    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQuestion() {},
+    start() {}, reset() {}, setBusy() {}, setDelta() {},
     setQueue(entries) { events.emit('queue', entries); },
     tool(call) { toolView.push(call); events.emit('tool', call); },
     print(text) { printed.push(text); },

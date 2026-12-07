@@ -2,7 +2,7 @@ import { Controller, Get, Header, InternalServerErrorException } from '@nestjs/c
 import type { ArchitectureAgent, ArchitectureConfiguration, ArchitectureTool } from '@worklite/contracts';
 import {
   agentPackageDirectory, isChatPackageTool, readChatModels, readCoderEngineConfig, readMcpConfig,
-  readPrompts, readSubAgents, readToolFiles, scanSkills, type SkillEntry, type ToolFile,
+  readPrompts, readSubAgents, readChatTools, scanSkills, type SkillEntry, type ToolFile,
 } from '../agent-packages/agent-packages';
 import { FILE_TOOL_NAMES } from '../agent-packages/file-tools';
 
@@ -24,7 +24,7 @@ async function readChat(): Promise<Extract<ArchitectureAgent, { id: 'chat-agent'
   const directory = agentPackageDirectory('chat-agent');
   const [prompts, skills, models, tools, servers] = await Promise.all([
     readPrompts(directory, 'chat-agent'), scanSkills(directory), readChatModels({ required: false }),
-    readToolFiles(directory, 'chat-agent'), readMcpConfig(directory),
+    readChatTools(directory, 'chat-agent'), readMcpConfig(directory),
   ]);
   return {
     id: 'chat-agent', name: 'Chat', directory, prompts, skills: skills.map(skillView), models,
