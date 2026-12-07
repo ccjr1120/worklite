@@ -46,6 +46,17 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
     'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询状态、最近进展和执行结果。', {
       taskId: { type: 'string', description: '后台任务标识。' },
     }, ['taskId']),
+    'tools/list_background_tasks.json': tool(
+      'list_background_tasks',
+      '列出当前会话最近的后台任务，含任务 ID、标题、状态、时间、项目目录和执行 Agent；可按项目目录、时间或执行 Agent 筛选，用于定位“上一个 Coder 任务”等没有任务 ID 的追问。',
+      {
+        workingDirectory: { type: 'string', description: '按项目工作目录（绝对路径）筛选。' },
+        agent: { type: 'string', enum: ['coder'], description: '按执行 Agent 筛选。' },
+        since: { type: 'string', description: '只返回此时间（含）之后创建的任务，ISO 8601。' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: '最多返回的任务数，默认 10。' },
+      },
+      [],
+    ),
   },
   coder: {
     'prompts/00-identity.md': [

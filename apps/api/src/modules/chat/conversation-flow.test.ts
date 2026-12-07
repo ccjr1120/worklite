@@ -84,7 +84,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'read_worklite_guide', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'read_worklite_guide', 'run_bg_task']);
       const last = messages.at(-1)!;
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
@@ -381,6 +381,48 @@ it('lists tasks across channels with the latest seven terminal results', async (
   }
 });
 
+
+it('lets Chat retrieve recent background tasks without a task id', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-task-search-'));
+  vi.stubEnv('WORKLITE_AGENTS_DIR', join(directory, 'agents'));
+  const db = createDb(':memory:');
+  const conversations = new ConversationsService(db);
+  const tasks = new BgTasksService(db, {} as CoderService);
+  const chat = new ChatService(conversations, tasks, new GatewayService());
+  try {
+    await initializeDatabase(db);
+    chat.onModuleInit();
+    const { id } = conversations.create('cli');
+    const time = new Date('2025-05-01T00:00:00Z');
+    db.insert(bgTasks).values({
+      id: 'bgt_previous', conversationId: id, agent: 'coder', mode: 'call_back', title: '上一个任务',
+      requirement: '修改登录', workingDirectory: directory, directory: join(directory, 'bgt_previous'),
+      status: 'completed', result: { summary: '改好了', artifacts: [] }, createdAt: time, updatedAt: time,
+    }).run();
+    step.mockImplementation(async ({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === 'user') return toolCall('list_background_tasks', { workingDirectory: directory });
+      if (last.role !== 'tool') throw new Error('Expected a tool result');
+      expect(last).toMatchObject({ toolName: 'list_background_tasks', isError: false });
+      expect(JSON.parse(last.content)).toEqual([{
+        taskId: 'bgt_previous', title: '上一个任务', status: 'completed', agent: 'coder',
+        workingDirectory: directory, createdAt: time.toISOString(), updatedAt: time.toISOString(),
+      }]);
+      return reply('上一个任务是「上一个任务」，已完成。');
+    });
+
+    chat.send(id, '上一个 Coder 做的任务是什么？');
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    expect(conversations.messages(id).flatMap(({ kind, payload }) => kind === 'tool' ? [[payload.name, payload.status]] : []))
+      .toEqual([['list_background_tasks', 'completed']]);
+    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '上一个任务是「上一个任务」，已完成。' });
+  } finally {
+    await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it('runs queued turns in order, lets CLI edit the latest one, and replays tool outcomes', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-queue-'));

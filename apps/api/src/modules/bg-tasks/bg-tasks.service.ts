@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import { randomUUID } from 'node:crypto';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
 import type { BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
@@ -35,9 +35,29 @@ export type TaskProgressView = {
   error: string | null;
 };
 
+export type TaskSummaryView = {
+  taskId: string;
+  title: string;
+  status: BgTaskStatus;
+  agent: BgTask['agent'];
+  workingDirectory: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TaskSearchInput = {
+  /** Exact project directory of the task. */
+  workingDirectory?: string;
+  agent?: BgTask['agent'];
+  /** Only tasks created at or after this ISO 8601 time. */
+  since?: string;
+  limit?: number;
+};
+
 const ACTIVE: BgTaskStatus[] = ['pending', 'running'];
 const TERMINAL: BgTaskStatus[] = ['completed', 'failed', 'cancelled'];
 const RECENT_TASK_LIMIT = 7;
+const SEARCH_TASK_LIMIT = 20;
 
 export function bgTasksRoot(): string {
   return join(agentPackageDirectory('chat-agent'), 'bg-tasks');
@@ -126,6 +146,26 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
 
   list(conversationId: string): BgTask[] {
     return this.db.select().from(bgTasks).where(eq(bgTasks.conversationId, conversationId)).all();
+  }
+
+  /** Read-only search of this conversation's recent tasks, newest first. */
+  search(conversationId: string, input: TaskSearchInput = {}): TaskSummaryView[] {
+    const since = input.since === undefined ? undefined : new Date(input.since);
+    if (since && Number.isNaN(since.getTime())) throw new BadRequestException('since 须为 ISO 8601 时间。');
+    const workingDirectory = input.workingDirectory?.trim();
+    const limit = Math.min(Math.max(Math.trunc(input.limit ?? 10), 1), SEARCH_TASK_LIMIT);
+    const filters = [eq(bgTasks.conversationId, conversationId)];
+    if (workingDirectory) filters.push(eq(bgTasks.workingDirectory, workingDirectory));
+    if (input.agent) filters.push(eq(bgTasks.agent, input.agent));
+    if (since) filters.push(gte(bgTasks.createdAt, since));
+    return this.db.select({
+      id: bgTasks.id, title: bgTasks.title, status: bgTasks.status, agent: bgTasks.agent,
+      workingDirectory: bgTasks.workingDirectory, createdAt: bgTasks.createdAt, updatedAt: bgTasks.updatedAt,
+    }).from(bgTasks).where(and(...filters))
+      .orderBy(desc(bgTasks.createdAt), desc(bgTasks.id)).limit(limit).all()
+      .map(({ id, createdAt, updatedAt, ...task }) => ({
+        taskId: id, ...task, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(),
+      }));
   }
 
   overview(): BgTaskList {

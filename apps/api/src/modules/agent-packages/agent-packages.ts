@@ -10,7 +10,7 @@ import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
 
-const configuredChatToolNames = ['read', 'read_background_progress'] as const;
+const configuredChatToolNames = ['read', 'read_background_progress', 'list_background_tasks'] as const;
 export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
 
 export function agentsRoot(): string {

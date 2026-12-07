@@ -10,7 +10,7 @@ import {
 } from '../agent-packages/agent-packages';
 import { installChatGuide, workliteGuide, type WorkliteGuideTopic } from '../agent-packages/chat-guide';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
-import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
+import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt, type TaskSearchInput } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
 import { GatewayService } from '../model-providers/gateway.service';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
@@ -253,6 +253,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                   return receipt;
                 },
                 read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
+                list_background_tasks: async (input, _context, turn) => this.tasks.search(turn.conversationId, input as TaskSearchInput),
               };
               for (const definition of await readChatTools(assembly.state.directory)) {
                 assembly.state.bound.set(definition.name, bound[definition.name]);
@@ -275,7 +276,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
-                '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。仅在用户追问任务时查询进度。',
+                '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。用户追问任务时，有任务 ID 用 read_background_progress；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间检索后再查询进度。',
                 '回答 WorkLite 平台问题时，用 read_worklite_guide 读取对应主题并据此直接回复。问当前实例的 Coder 引擎、子 Agent、模型配置或会话渠道时，使用相应主题和 includeCurrent: true。只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。回答这类问题只需指南和只读查询结果，不要用 read 自行查目录、Agent 定义或配置文件。若实时信息不可读，说明缺少哪些信息。',
                 `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。用户要求调查项目源码、跨文件追踪、修改代码或进行 Git 操作时，交给 Coder。`,
                 skills.length
