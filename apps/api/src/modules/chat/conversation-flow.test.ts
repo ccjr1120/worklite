@@ -72,7 +72,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     await mkdir(guide.directory, { recursive: true });
     await writeFile(guide.file, 'previous release');
     await writeFile(join(chatDirectory, 'model.json'), JSON.stringify({ model: ['provider/chat', 'provider/fallback'] }));
-    const coderDirectory = join(agentsDirectory, 'coder');
+    const coderDirectory = join(agentsDirectory, '代码助手');
     const reviewerDirectory = join(coderDirectory, 'subagents', 'reviewer');
     const scoutDirectory = join(coderDirectory, 'subagents', 'scout');
     await Promise.all([reviewerDirectory, scoutDirectory].map((directory) => mkdir(directory, { recursive: true })));
@@ -112,13 +112,13 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
         const result = JSON.parse(last.content);
         expect(result.guide).toContain(guideQuestion.guide);
         if (guideQuestion.topic === 'agents' && guideQuestion.includeCurrent) {
-          expect(result.current).toEqual({
-            coder: { runtime: 'native' },
-            subAgents: [
+          expect(result.current).toMatchObject([
+            { id: 'coder', name: '代码助手', directory: coderDirectory, runtime: 'native', subAgents: [
               { name: 'reviewer', description: '审查变更', engine: 'codex', model: null },
               { name: 'scout', description: '调查实现', engine: 'native', model: null },
-            ],
-          });
+            ] },
+            { id: 'miniprogram', name: '小程序助手', runtime: 'native', subAgents: [{ name: 'operator', engine: 'claude' }] },
+          ]);
           return reply('Coder 使用内置循环，子 Agent 包括 reviewer 和 scout。');
         }
         if (userMessage?.content === modelQuestion) {
@@ -268,7 +268,7 @@ it('delegates through the configured Claude and Codex agents, returns the callba
     await initializeDatabase(db);
     const file = join(directory, 'report.txt');
     await writeFile(file, 'fixture report');
-    const children = join(agents, 'coder', 'subagents');
+    const children = join(agents, '代码助手', 'subagents');
     await Promise.all(['im-cc', 'im-codex'].map((name) => mkdir(join(children, name), { recursive: true })));
     await writeFile(join(children, 'im-cc', 'AGENT.md'), '---\ndescription: 只读调查夹具\nengine: claude\ntools: [read]\n---\n调查夹具。');
     await writeFile(join(children, 'im-codex', 'AGENT.md'), '---\ndescription: 实现并验证\nengine: codex\ntools: [write]\n---\n实现并验证。');
@@ -439,7 +439,7 @@ it.each(['call_back', 'silent'] as const)('records a missing-input failure in %s
     throw new Error('No task report.');
   });
   try {
-    const childDirectory = join(directory, 'agents/coder/subagents/im-cc');
+    const childDirectory = join(directory, 'agents/代码助手/subagents/im-cc');
     await mkdir(childDirectory, { recursive: true });
     await writeFile(join(childDirectory, 'AGENT.md'), '---\nengine: claude\n---\n准备报告。');
     await initializeDatabase(db);
@@ -690,6 +690,65 @@ it('lets Chat write a configuration file once per turn', async () => {
     expect(await readFile(second, 'utf8')).toBe('{"enabled":true}');
     expect(tasks.list(id)).toEqual([]);
   } finally {
+    await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('dispatches a platform task to the mini-program Agent with its private skills', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-miniprogram-'));
+  vi.stubEnv('WORKLITE_AGENTS_DIR', directory);
+  const db = createDb(':memory:');
+  const gateway = new GatewayService();
+  const engines = new EnginesService({} as never, {} as never);
+  const tasks = new BgTasksService(db, new CoderService(gateway, new SubAgentsService(gateway, engines)));
+  const conversations = new ConversationsService(db);
+  const chat = new ChatService(conversations, tasks, gateway);
+  const workingDirectory = join(directory, '小程序助手');
+  const skills = ['wechat-miniprogram-status', 'wechat-miniprogram-release'].sort().map((name) => ({
+    name, directory: join(workingDirectory, 'skills', name),
+  }));
+  try {
+    await initializeDatabase(db);
+    for (const skill of skills) {
+      await mkdir(skill.directory, { recursive: true });
+      await writeFile(join(skill.directory, 'SKILL.md'), `---\nname: ${skill.name}\n---\n测试技能`);
+    }
+    const chatDirectory = join(directory, 'chat-agent');
+    await mkdir(chatDirectory, { recursive: true });
+    await writeFile(join(chatDirectory, 'model.json'), JSON.stringify({ model: 'provider/chat' }));
+    const run = vi.spyOn(engines, 'run').mockImplementation(async (request) => {
+      expect(request).toMatchObject({
+        engine: 'claude', workingDirectory, correlation: { surface: 'miniprogram' }, skills,
+      });
+      return '小程序查询准备就绪。';
+    });
+    chat.onModuleInit();
+    const { id } = conversations.create('cli');
+    step.mockImplementation(async ({ messages, tools }) => {
+      if (tools.some(({ name }) => name === 'run_bg_task')) {
+        return toolCall('run_bg_task', { agent: 'miniprogram', mode: 'call_back', requirement: '检查小程序查询准备情况' });
+      }
+      if (messages.at(-1)?.role === 'tool') return reply('小程序查询准备就绪。');
+      return toolCall('run_sub_agent', { agent: 'operator', goal: '只检查技能', workingDirectory });
+    });
+    chat.send(id, '检查小程序查询准备情况');
+    await vi.waitFor(() => {
+      expect(tasks.list(id)).toMatchObject([{ agent: 'miniprogram', status: 'completed', workingDirectory }]);
+      expect(conversations.messages(id).at(-1)).toMatchObject({
+        kind: 'result', payload: { text: '小程序查询准备就绪。' },
+      });
+    });
+    expect(run).toHaveBeenCalledOnce();
+    const [task] = tasks.list(id);
+    expect(tasks.search(id, { agent: 'coder' })).toEqual([]);
+    await expect(tasks.dispatch(id, {
+      agent: 'coder', mode: 'silent', taskId: task.id, requirement: '续办',
+    })).rejects.toThrow('续办任务须使用原执行 Agent');
+  } finally {
+    await tasks.onModuleDestroy();
     await chat.onModuleDestroy();
     db.$client.close();
     vi.unstubAllEnvs();

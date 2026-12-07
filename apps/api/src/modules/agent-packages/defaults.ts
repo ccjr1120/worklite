@@ -1,3 +1,4 @@
+import { BACKGROUND_AGENTS } from '@worklite/contracts';
 import type { AgentPackageName, ToolFile } from './agent-packages';
 import { CHAT_READ_LIMITS } from './chat-read';
 import { writeTool } from './chat-write';
@@ -15,12 +16,12 @@ export const backgroundDispatchTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      agent: { type: 'string', enum: ['coder'], description: '执行任务的 Agent。' },
+      agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: 'coder 为代码助手，miniprogram 为小程序助手。' },
       mode: { type: 'string', enum: ['call_back', 'silent'], description: 'call_back 在完成或失败时通知原会话；silent 只记录状态和结果。' },
       title: { type: 'string', description: '任务的简短标题。' },
       requirement: { type: 'string', description: '用户要求，完整转述，不要省略细节。' },
       constraints: { type: 'string', description: '用户给出的约束。' },
-      workingDirectory: { type: 'string', description: '任务工作目录的绝对路径。' },
+      workingDirectory: { type: 'string', description: '项目工作目录的绝对路径。小程序账号和平台任务无项目目录时可省略。' },
       taskId: { type: 'string', description: '续办已有任务时传入原任务标识。' },
       guideTopic: { ...guideTopicSchema, description: '仅用于查过指南后仍缺答案的 WorkLite 产品问题。指定要补写的章节。' + guideTopicSchema.description },
     },
@@ -41,7 +42,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '- 续办｜修改已有 Agent 任务时沿用原执行标识。',
       '- 核验｜派发回执表示已受理；收到任务结果后可以据此回复。',
       '- 交付｜需要发送文件时，在回复末尾逐行填写「产物：<绝对路径>」，正文中说明用途。',
-      '- 代码工作｜将代码调查、修改及 Git 操作交给代码助手，并提供绝对工作目录。',
+      '- 代码工作｜将一般代码调查、修改及 Git 操作交给代码助手，并提供绝对工作目录。',
       '',
     ].join('\n'),
     'tools/read.json': tool('read', `读取已知路径的普通文件。每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。`, {
@@ -57,7 +58,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '列出当前会话最近的后台任务，含任务 ID、标题、状态、时间、项目目录和执行 Agent；可按项目目录、时间或执行 Agent 筛选，用于定位“上一个 Coder 任务”等没有任务 ID 的追问。',
       {
         workingDirectory: { type: 'string', description: '按项目工作目录（绝对路径）筛选。' },
-        agent: { type: 'string', enum: ['coder'], description: '按执行 Agent 筛选。' },
+        agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: '按执行 Agent 筛选。' },
         since: { type: 'string', description: '只返回此时间（含）之后创建的任务，ISO 8601。' },
         limit: { type: 'integer', minimum: 1, maximum: 20, description: '最多返回的任务数，默认 10。' },
       },
@@ -74,6 +75,28 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '',
       '- 调查任务给出定位依据；修改任务列出变更与检查结果。',
       '- 委派子任务时明确目标与约束，核验结果后向父任务回报。',
+      '',
+    ].join('\n'),
+  },
+  miniprogram: {
+    'prompts/00-identity.md': [
+      '你是小程序助手，负责编排微信小程序和小游戏的项目开发、平台状态查询、体验版、备案、提审和发布任务。',
+      '将具体工作交给 operator，并完整传递用户给出的目标、约束、工作目录及已经确认的权限。',
+      '缺少账号、项目或平台确认时如实回报。执行任何上传、提审、发布等对外操作前须有用户明确授权。',
+      '',
+    ].join('\n'),
+    'subagents/operator/AGENT.md': [
+      '---',
+      'description: 执行小程序和小游戏的开发、管理、状态查询及经授权的发布工作。适用时读取对应的微信小程序技能。',
+      'engine: claude',
+      'skills: [wechat-miniprogram-status, wechat-miniprogram-release]',
+      'tools: [read, edit, write, bash]',
+      '---',
+      '',
+      '先确认目标及工作目录。代码工作遵循项目约定，完成后验证并回报。',
+      '查询清单、AppID、审核及备案状态时使用 wechat-miniprogram-status。注册、体验版、备案、提审及发布使用 wechat-miniprogram-release。',
+      '优先使用 API 或 CLI。需要电脑或浏览器界面自动化时先取得本次任务的明确许可。登录或实名验证需要用户操作时，回报具体环节。',
+      '密钥和登录凭据不得写入回报或项目文件。上传、提审和发布前核对本次用户授权。',
       '',
     ].join('\n'),
   },

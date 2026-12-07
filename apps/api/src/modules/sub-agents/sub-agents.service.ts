@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { BackgroundAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnOptions } from '@worklite/agent-runtime';
 import { toolInputIssues } from '@worklite/model-gateway';
@@ -17,7 +18,7 @@ type SubAgentTask = {
   goal: string;
   constraints: string;
   workingDirectory: string;
-  parentTask: { id: string; conversationId: string; directory: string; readOnly?: boolean };
+  parentTask: { agent: BackgroundAgentId; id: string; conversationId: string; directory: string; readOnly?: boolean };
   onProgress(tool: string): Promise<void>;
   onQuestion(question: string, options?: string[]): Promise<string | undefined>;
 };
@@ -34,7 +35,7 @@ type SubAgentState = { skills: SkillEntry[] };
 export class SubAgentsService {
   constructor(private readonly gateway: GatewayService, private readonly engines: EnginesService) {}
 
-  /** Creates the child instances for one coder registration. */
+  /** Creates the child instances for one background Agent registration. */
   async register(packageDirectory: string, packageSkills: readonly SkillEntry[]): Promise<Map<string, RegisteredSubAgent>> {
     const agents = new Map<string, RegisteredSubAgent>();
     for (const definition of await readSubAgents(packageDirectory)) {
@@ -59,7 +60,7 @@ export class SubAgentsService {
       readOnly: input.parentTask.readOnly,
       onSession: () => {}, // A child starts its own session for each delegation.
       skills: assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
-      correlation: { surface: 'coder', conversationId: input.parentTask.conversationId },
+      correlation: { surface: input.parentTask.agent, conversationId: input.parentTask.conversationId },
       onActivity: (activity) => {
         if (activity.phase === 'tool-started' && activity.tool) return input.onProgress(activity.tool);
       },
@@ -68,7 +69,7 @@ export class SubAgentsService {
 
     return (turn, { input }) => {
       const adapter = gatewayModel(async () => this.gateway.publicModelCandidates(model ? [model] : await readChatModels()), {
-        surface: 'coder', conversationId: input.parentTask.conversationId,
+        surface: input.parentTask.agent, conversationId: input.parentTask.conversationId,
       });
       return agentLoop(adapter)(turn, turn.context);
     };
@@ -96,7 +97,7 @@ export class SubAgentsService {
           name: '子任务上下文',
           run: (context) => {
             const { workingDirectory, parentTask, goal, constraints } = context.input;
-            context.instructions += `\n\n工作目录：${workingDirectory}\n所属 coder 任务：${parentTask.id}`;
+            context.instructions += `\n\n工作目录：${workingDirectory}\n所属后台任务：${parentTask.id}`;
             for (const skill of context.assembly.state.skills) {
               context.instructions += `\n技能 ${skill.name}：${skill.description}（${skill.file}）`;
             }

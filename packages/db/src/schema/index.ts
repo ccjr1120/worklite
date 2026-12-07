@@ -1,3 +1,4 @@
+import type { BackgroundAgentId } from '@worklite/contracts';
 import { sql } from 'drizzle-orm';
 import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
@@ -101,7 +102,7 @@ export const conversationModelMessages = sqliteTable('conversation_model_message
 export const bgTasks = sqliteTable('bg_tasks', {
   id: text('id').primaryKey(),
   conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
-  agent: text('agent').$type<'coder'>().notNull(),
+  agent: text('agent').$type<BackgroundAgentId>().notNull(),
   title: text('title').notNull(),
   requirement: text('requirement').notNull(),
   constraints: text('constraints').notNull().default(''),

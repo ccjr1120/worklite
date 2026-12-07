@@ -1,3 +1,10 @@
+export const BACKGROUND_AGENTS = {
+  coder: '代码助手',
+  miniprogram: '小程序助手',
+} as const;
+
+export type BackgroundAgentId = keyof typeof BACKGROUND_AGENTS;
+
 export type ArchitectureSkill = { name: string; description: string };
 export type SubAgentEngine = 'native' | 'codex' | 'claude';
 
@@ -21,8 +28,8 @@ export type ArchitectureAgent = AgentPackageConfiguration & (
     tools: ArchitectureTool[];
     mcpServers: Array<{ name: string; transport: 'http' | 'stdio' }>;
   }
-  | {
-    id: 'coder';
+  | { [Id in BackgroundAgentId]: {
+    id: Id;
     name: string;
     subAgents: Array<{
       name: string;
@@ -33,7 +40,7 @@ export type ArchitectureAgent = AgentPackageConfiguration & (
       skills: ArchitectureSkill[];
       tools: string[];
     }>;
-  }
+  } }[BackgroundAgentId]
 );
 
 export type ArchitectureConfiguration = {

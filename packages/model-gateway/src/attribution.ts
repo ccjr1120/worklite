@@ -1,3 +1,5 @@
+import type { GatewaySurface } from '@worklite/contracts';
+
 /**
  * Gateway usage attribution: the platform features a model request can be charged to,
  * and the headers that carry that charge to the Gateway.
@@ -7,23 +9,13 @@
  * declares none as `unattributed` rather than letting it join another surface's
  * totals. `apps/gateway/src/worklite/attribution.ts` reads these headers when it records the request.
  */
-export type GatewaySurface =
-  // Chat's own model loop.
-  | 'chat'
-  // Coder and its native sub-agents running a background task.
-  | 'coder'
-  // A Provider connection test issued from WorkLite.
-  | 'provider_test'
-  // A client outside WorkLite calling the Gateway's public endpoints directly.
-  | 'external'
-  // A request that reached the Gateway without any attribution header.
-  | 'unattributed';
+export type { GatewaySurface } from '@worklite/contracts';
 
 export type GatewayCorrelation = {
   surface: GatewaySurface;
   /** Chat conversation the request belongs to. */
   conversationId?: string;
-  /** Coding engine that issued the request on a coder task. */
+  /** Engine that issued the request on a background task. */
   executor?: 'claude' | 'codex';
 };
 

@@ -1,5 +1,5 @@
 import { Controller, Get, Header, InternalServerErrorException } from '@nestjs/common';
-import type { ArchitectureAgent, ArchitectureConfiguration, ArchitectureTool } from '@worklite/contracts';
+import { BACKGROUND_AGENTS, type BackgroundAgentId, type ArchitectureAgent, type ArchitectureConfiguration, type ArchitectureTool } from '@worklite/contracts';
 import {
   agentPackageDirectory, readChatModels, readChatSkills, readSubAgents, readMcpConfig,
   readPrompts, readChatTools, scanSkills, type SkillEntry, type ToolFile,
@@ -12,7 +12,7 @@ export class ArchitectureController {
   @Header('Cache-Control', 'no-store')
   async configuration(): Promise<ArchitectureConfiguration> {
     try {
-      const agents = await Promise.all([readChat(), readCoder()]);
+      const agents = await Promise.all([readChat(), ...Object.keys(BACKGROUND_AGENTS).map((id) => readBackgroundAgent(id as BackgroundAgentId))]);
       return { agents };
     } catch {
       throw new InternalServerErrorException('无法读取架构图配置，请检查 Agent 包目录中的配置文件。');
@@ -33,13 +33,13 @@ async function readChat(): Promise<Extract<ArchitectureAgent, { id: 'chat-agent'
   };
 }
 
-async function readCoder(): Promise<Extract<ArchitectureAgent, { id: 'coder' }>> {
-  const directory = agentPackageDirectory('coder');
+async function readBackgroundAgent(id: BackgroundAgentId): Promise<Extract<ArchitectureAgent, { id: BackgroundAgentId }>> {
+  const directory = agentPackageDirectory(id);
   const [prompts, skills, subAgents] = await Promise.all([
-    readPrompts(directory, 'coder'), scanSkills(directory), readSubAgents(directory),
+    readPrompts(directory, id), scanSkills(directory), readSubAgents(directory, id),
   ]);
   return {
-    id: 'coder', name: '代码助手', directory, prompts, skills: skills.map(skillView),
+    id, name: BACKGROUND_AGENTS[id], directory, prompts, skills: skills.map(skillView),
     subAgents: subAgents.map(({ name, description, instructions, engine, model, skills: assigned, tools }) => ({
       name, description, instructions, engine, model,
       skills: skills.filter((skill) => assigned.includes(skill.name)).map(skillView),

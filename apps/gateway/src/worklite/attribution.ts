@@ -9,6 +9,7 @@
 const GATEWAY_SURFACES = [
   'chat',
   'coder',
+  'miniprogram',
   'provider_test',
   'external',
   'unattributed',

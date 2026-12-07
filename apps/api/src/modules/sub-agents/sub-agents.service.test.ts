@@ -46,9 +46,9 @@ async function withTools(server: EngineMcpServer, run: (client: Client) => Promi
 
 it('delegates to the configured Codex and Claude adapters with independent sessions', async () => {
   await Promise.all([
-    write('agents/coder/subagents/im-codex/AGENT.md', '---\nengine: codex\nmodel: provider/child\ntools: [read]\nskills: [verify]\n---\nCodex instructions.'),
-    write('agents/coder/subagents/im-cc/AGENT.md', '---\nengine: claude\ntools: [read]\n---\nClaude instructions.'),
-    write('agents/coder/skills/verify/SKILL.md', '---\nname: verify\n---\nVerify the change.'),
+    write('agents/代码助手/subagents/im-codex/AGENT.md', '---\nengine: codex\nmodel: provider/child\ntools: [read]\nskills: [verify]\n---\nCodex instructions.'),
+    write('agents/代码助手/subagents/im-cc/AGENT.md', '---\nengine: claude\ntools: [read]\n---\nClaude instructions.'),
+    write('agents/代码助手/skills/verify/SKILL.md', '---\nname: verify\n---\nVerify the change.'),
     write('project/child/README.md', 'Project fixture'),
     write('task/requirement.md', 'Dispatch both children'),
   ]);
@@ -58,7 +58,7 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
   const claude = new ClaudeEngine({} as never);
   const engines = new EnginesService(codex, claude);
   const subAgents = new SubAgentsService(new GatewayService(), engines);
-  const packageDirectory = join(directory, 'agents', 'coder');
+  const packageDirectory = join(directory, 'agents', '代码助手');
   const agents = await subAgents.register(packageDirectory, await scanSkills(packageDirectory));
   const signal = new AbortController().signal;
   const onProgress = vi.fn(async () => {});
@@ -97,7 +97,7 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
 
   const task = {
     goal: 'Check the fixture', constraints: 'Keep the project intact', workingDirectory,
-    parentTask: { id: 'task', conversationId: 'conversation', directory: taskDirectory },
+    parentTask: { agent: 'coder' as const, id: 'task', conversationId: 'conversation', directory: taskDirectory },
     onProgress, onQuestion,
   };
   expect(await agents.get('im-codex')!.run(task, { signal })).toBe('codex child report');
@@ -119,6 +119,6 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
 });
 
 it('rejects an unknown sub-agent engine in its configuration file', async () => {
-  await write('agents/coder/subagents/invalid/AGENT.md', '---\nengine: unknown\n---\nRole instructions.');
-  await expect(readSubAgents(join(directory, 'agents', 'coder'))).rejects.toThrow('AGENT.md 的 engine 须为 native、codex 或 claude');
+  await write('agents/代码助手/subagents/invalid/AGENT.md', '---\nengine: unknown\n---\nRole instructions.');
+  await expect(readSubAgents(join(directory, 'agents', '代码助手'))).rejects.toThrow('AGENT.md 的 engine 须为 native、codex 或 claude');
 });

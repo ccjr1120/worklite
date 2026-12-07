@@ -2,7 +2,7 @@ import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import type { SubAgentEngine } from '@worklite/contracts';
+import { BACKGROUND_AGENTS, type BackgroundAgentId, type SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
@@ -10,7 +10,7 @@ import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 import { writeTool } from './chat-write';
 import { findTool, grepTool } from './file-search';
 
-export type AgentPackageName = 'chat-agent' | 'coder';
+export type AgentPackageName = 'chat-agent' | BackgroundAgentId;
 
 const configuredChatToolNames = ['read', 'read_background_progress', 'list_background_tasks', writeTool.name, findTool.name, grepTool.name] as const;
 export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
@@ -24,7 +24,7 @@ export function guideDataDirectory(): string {
 }
 
 export function agentPackageDirectory(name: AgentPackageName): string {
-  return join(agentsRoot(), name);
+  return join(agentsRoot(), name === 'chat-agent' ? name : BACKGROUND_AGENTS[name]);
 }
 
 /** Writes the bundled default files of a package that are missing; existing files are never replaced. */
@@ -32,9 +32,10 @@ export async function seedAgentPackage(name: AgentPackageName): Promise<string> 
   const directory = agentPackageDirectory(name);
   for (const [path, content] of Object.entries(AGENT_PACKAGE_DEFAULTS[name])) {
     const target = join(directory, path);
-    if (await exists(target)) continue;
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, content);
+    await writeFile(target, content, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
   }
   return directory;
 }
@@ -135,7 +136,7 @@ export type SubAgentDefinition = {
   instructions: string;
   engine: SubAgentEngine;
   model: string | null;
-  /** Skill names from the coder package's skills/ assigned to this sub-Agent. */
+  /** Skill names from the parent package's skills/ assigned to this sub-Agent. */
   skills: string[];
   /** Assigned tool categories: read, edit, write, bash. */
   tools: string[];
@@ -143,8 +144,8 @@ export type SubAgentDefinition = {
 };
 
 /** subagents/<name>/AGENT.md: frontmatter (description, engine, model, skills, tools) and the role instructions. */
-export async function readSubAgents(directory: string): Promise<SubAgentDefinition[]> {
-  const source = packageSource(directory);
+export async function readSubAgents(directory: string, defaults?: BackgroundAgentId): Promise<SubAgentDefinition[]> {
+  const source = packageSource(directory, defaults);
   const agents: SubAgentDefinition[] = [];
   for (const name of await source.entries('subagents')) {
     const content = await source.read(`subagents/${name}/AGENT.md`).catch((error: unknown) => {

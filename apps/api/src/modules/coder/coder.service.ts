@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BACKGROUND_AGENTS, type BackgroundAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
@@ -10,6 +11,7 @@ import { GatewayService } from '../model-providers/gateway.service';
 import { SubAgentsService, type RegisteredSubAgent } from '../sub-agents/sub-agents.service';
 
 export type CoderTask = {
+  agent: BackgroundAgentId;
   id: string;
   conversationId: string;
   /** The task directory, where the activity log is kept. */
@@ -68,10 +70,10 @@ export class CoderService {
 
   /** Assembles a coder instance from its package and runs one execution of the task. */
   async run(task: CoderTask, observer: CoderObserver, signal: AbortSignal): Promise<CoderReport> {
-    const coder = await registerAgent(this.coderDefinition());
+    const coder = await registerAgent(this.definition(task.agent));
     let report: CoderReport | undefined;
     await coder.turn({ task, observer: { ...observer, onReport: async (value) => { report = value; await observer.onReport(value); } } }, { signal });
-    if (!report) throw new Error('coder ended without a task report.');
+    if (!report) throw new Error(`${BACKGROUND_AGENTS[task.agent]} 未提交任务回报。`);
     return report;
   }
 
@@ -93,23 +95,24 @@ export class CoderService {
     return result.toolCalls.find(({ name, rejection }) => name === guideNoteTool.name && !rejection)?.input;
   }
 
-  private coderDefinition(): AgentDefinition<CoderState, CoderInput> {
+  private definition(agent: BackgroundAgentId): AgentDefinition<CoderState, CoderInput> {
+    const name = BACKGROUND_AGENTS[agent];
     return {
-      name: 'coder',
+      name: agent,
       state: () => ({ directory: '', skills: [], subAgents: new Map() }),
       loop: (turn, { input }) => {
         let candidates: Promise<ModelCandidate[]> | undefined;
         const model = gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
-          surface: 'coder', conversationId: input.task.conversationId,
+          surface: agent, conversationId: input.task.conversationId,
         });
         return agentLoop(model)(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [
           {
-            name: 'coder 系统提示词',
+            name: `${name}系统提示词`,
             run: async ({ assembly }) => {
-              assembly.state.directory = await seedAgentPackage('coder');
+              assembly.state.directory = await seedAgentPackage(agent);
               assembly.instructions.push(...await readPrompts(assembly.state.directory));
               assembly.state.skills = await scanSkills(assembly.state.directory);
             },
@@ -126,7 +129,7 @@ export class CoderService {
               const names = [...assembly.state.subAgents].map(([name, agent]) => `${name}：${agent.description}`);
               addTool(assembly, {
                 name: 'run_sub_agent',
-                description: `从 coder 所属的子 Agent 中选择执行者，传入子任务目标、约束和工作目录，返回子任务结果。可选子 Agent：\n${names.join('\n') || '（无）'}`,
+                description: `从${name}所属的子 Agent 中选择执行者，传入子任务目标、约束和工作目录，返回子任务结果。可选子 Agent：\n${names.join('\n') || '（无）'}`,
                 inputSchema: {
                   type: 'object',
                   properties: {
@@ -186,7 +189,7 @@ export class CoderService {
           run: ({ input, outcome }) => {
             const delegation = outcome.messages.filter((message) => message.role === 'tool')
               .filter(({ toolName }) => toolName === 'run_sub_agent').at(-1);
-            if (!delegation) throw new Error(`Coder 未完成委派：${outcome.reply.trim()}`);
+            if (!delegation) throw new Error(`${name}未完成委派：${outcome.reply.trim()}`);
             if (delegation.isError) throw new Error(delegation.content);
             return input.observer.onReport(parseReport(outcome.reply));
           },

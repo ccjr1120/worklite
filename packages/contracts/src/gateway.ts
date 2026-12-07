@@ -35,6 +35,7 @@ export type GatewayTimeRange = {
 export const GATEWAY_SURFACES = [
   'chat',
   'coder',
+  'miniprogram',
   'provider_test',
   'external',
   'unattributed',
@@ -50,7 +51,7 @@ export type GatewayStatsGroupBy = (typeof GATEWAY_STATS_GROUP_BYS)[number];
 export type GatewayAttributionFilters = {
   surface?: GatewaySurface;
   conversationId?: string;
-  /** Coding engine of a coder task: claude or codex. */
+  /** Engine of a background Agent task: claude or codex. */
   executor?: string;
 };
 

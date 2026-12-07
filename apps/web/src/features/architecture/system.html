@@ -128,8 +128,8 @@ const chatTools = (chatConfig?.tools ?? []).map(toolNode);
 const dispatchTask = chatTools.find(tool => tool.name === 'run_bg_task');
 const queryTasks = chatTools.filter(tool => tool.name === 'read_background_progress' || tool.name === 'list_background_tasks');
 
-function childAgent(agent, coderDirectory) {
-  const directory = coderDirectory + '/subagents/' + agent.name;
+function childAgent(agent, parent) {
+  const directory = parent.directory + '/subagents/' + agent.name;
   const agentFile = directory + '/AGENT.md';
   const engine = agent.engine === 'native' ? null : engineNames[agent.engine];
   const modelFile = agent.model || engine ? agentFile
@@ -153,23 +153,22 @@ function childAgent(agent, coderDirectory) {
     afterTool: [mount('工具结果', '把工具输入和结果写入所属后台任务的活动记录。', engine ? '以调用标识关联引擎的输入和结果事件。' : 'agentLoop 将同一结果交回模型。')],
     end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎提问和进展通过所属代码助手任务传回。' : '')],
   });
-  return { ...instance, subAgent: true, collapsed: true };
+  return { ...instance, parentAgentId: parent.id, collapsed: true };
 }
 
-const delegateSubAgent = part('run_sub_agent', '接收子 Agent 名称、目标、约束和工作目录。', '在 Coder 的 Agent Loop 内调用，返回子任务结果。');
-
-function coderInstance(config) {
+function backgroundAgentInstance(config) {
   const directory = config.directory;
-  const subAgents = config.subAgents.map(agent => childAgent(agent, directory));
-  return agentInstance(config.name + ' 实例', '编排代码工作的 Agent', '按任务目标选择子 Agent，并汇总回报。', {
+  const subAgents = config.subAgents.map(agent => childAgent(agent, config));
+  const delegate = { ...part('run_sub_agent', '接收子 Agent 名称、目标、约束和工作目录。', '返回当前 Agent 的子任务结果。'), delegatesFor: config.id };
+  return agentInstance(config.name + ' 实例', '后台任务 Agent', '按任务目标选择子 Agent，并汇总回报。', {
     loopDescription: gatewayLoopDescription,
     loopMounts: [withDetails(mount('模型绑定', (chatConfig?.directory ?? 'chat-agent') + '/model.json', '沿用 Chat 的模型顺序。'),
       (chatConfig?.models ?? []).join('\n'))],
     register: [
-      textMount('代码助手系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
+      textMount(config.name + '系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', 'WorkLite 注册委派工具。', '在当前代码助手 注册的子 Agent 中选择执行者。', [delegateSubAgent], '挂载'),
-      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '注册到代码助手，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
+      part('Tools', 'WorkLite 注册委派工具。', '在当前 Agent 注册的子 Agent 中选择执行者。', [delegate], '挂载'),
+      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
     ],
     start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时载入前次要求和已有回报。')],
     beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于父任务目录内。')],
@@ -177,7 +176,7 @@ function coderInstance(config) {
     end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
   });
 }
-const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
+const taskAgent = part('Agent 任务', '代码助手、小程序助手', '按 Agent 标识派发，续办沿用原执行 Agent。');
 const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
 const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
 const taskCallback = part('call_back', '完成或失败时通知原会话。', 'Chat 将结果保存到会话和后续模型上下文，消息渠道负责输出。');
@@ -223,11 +222,10 @@ function chatInstance(config) {
   });
 }
 const agents = new Map(configuredAgents.map(config => [config.id,
-  config.id === 'chat-agent' ? chatInstance(config) : coderInstance(config),
+  config.id === 'chat-agent' ? chatInstance(config) : backgroundAgentInstance(config),
 ]));
-const coder = agents.get('coder');
-const roots = [...agents.values()].flatMap(node => node === coder ? [background, node] : [node]);
-if (chatConfig && !coder) roots.push(background);
+const backgroundAgents = configuredAgents.filter(config => config.id !== 'chat-agent');
+const roots = [...(chatConfig ? [agents.get('chat-agent')] : []), background, ...backgroundAgents.map(({ id }) => agents.get(id))];
 const documentation = part('Web 文档', '侧栏的文档分组包含使用指南与技术架构。', '', [
   part('使用指南', 'Web 通过 GET /api/guide 读取两级目录与 Markdown，Chat 搜索同一份指南。', '发布包提供 docs/guide/ 基线，主机的 WorkLite 数据目录保存核验补充。', [
     part('调查与补写', 'Coder 将调查回报整理成结构化正文、专题和源码行号。', '核验依据后原子更新对应章节的专题，再由消息渠道投递结果。失败或缺证据时保留原指南。', [], '写入'),
@@ -306,7 +304,6 @@ function render(focusNode) {
   }
   const callers = positions.filter(p => p.node === dispatchTask || queryTasks.includes(p.node));
   const taskModule = rootPositions.get(background);
-  const coderRoot = rootPositions.get(coder);
   const chatRoot = rootPositions.get(agents.get('chat-agent'));
   if (chatRoot && taskModule && dispatchTask && !callers.some(p => p.node === dispatchTask)) {
     edges.push([chatRoot, taskModule, '派发 / 续办']);
@@ -314,13 +311,14 @@ function render(focusNode) {
   for (const caller of callers) {
     if (taskModule) edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : '检索 / 查询进展']);
   }
-  if (taskModule && coderRoot) {
-    const task = positions.find(p => p.node === taskAgent) ?? taskModule;
-    edges.push([task, coderRoot, '调度执行']);
-  }
-  const delegate = positions.find(position => position.node === delegateSubAgent);
-  if (delegate) {
-    for (const child of positions.filter(position => position.node.subAgent)) edges.push([delegate, child, '按名称委派']);
+  const task = positions.find(p => p.node === taskAgent) ?? taskModule;
+  for (const { id } of backgroundAgents) {
+    const agentRoot = rootPositions.get(agents.get(id));
+    if (task && agentRoot) edges.push([task, agentRoot, '调度执行']);
+    const delegate = positions.find(position => position.node.delegatesFor === id);
+    if (delegate) {
+      for (const child of positions.filter(position => position.node.parentAgentId === id)) edges.push([delegate, child, '按名称委派']);
+    }
   }
   const delivery = positions.find(position => position.node === replyDelivery);
   if (taskModule && chatRoot) {
@@ -394,7 +392,7 @@ function render(focusNode) {
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
   ]);
   component(482, 'Agent Loop', [
-    ['agentLoop', 'Chat 和 Coder 通过 Gateway 调用模型。'],
+    ['agentLoop', 'Chat、代码助手和小程序助手通过 Gateway 调用模型。'],
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);

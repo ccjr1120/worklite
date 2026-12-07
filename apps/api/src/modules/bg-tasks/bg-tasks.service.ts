@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
-import type { BgTaskList } from '@worklite/contracts';
+import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { workliteReleaseRoot } from '../../infrastructure/release-root';
-import { agentPackageDirectory, guideDataDirectory } from '../agent-packages/agent-packages';
+import { agentPackageDirectory, guideDataDirectory, seedAgentPackage } from '../agent-packages/agent-packages';
 import { completeGuideInvestigation, guideLink, guideTaskRequirement, type GuideInvestigation } from '../agent-packages/guide-library';
 import { CoderService, type CoderTask } from '../coder/coder.service';
 
@@ -16,7 +16,7 @@ export type BgTaskStatus = StoredBgTaskStatus;
 export type BgTaskCompletion = BgTask & { status: 'completed' | 'failed' };
 
 export type DispatchInput = {
-  agent: 'coder';
+  agent: BackgroundAgentId;
   mode: BgTask['mode'];
   title?: string;
   requirement: string;
@@ -99,17 +99,20 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   async dispatch(conversationId: string, input: DispatchInput, investigation?: GuideInvestigation): Promise<DispatchReceipt> {
-    if (input.agent !== 'coder') throw new BadRequestException('Agent 任务当前只支持 coder。');
+    if (!Object.hasOwn(BACKGROUND_AGENTS, input.agent)) throw new BadRequestException('未知的后台任务 Agent。');
+    if (investigation && input.agent !== 'coder') throw new BadRequestException('指南调查须由代码助手执行。');
     if (input.mode !== 'call_back' && input.mode !== 'silent') throw new BadRequestException('派发模式须为 call_back 或 silent。');
     const requirement = input.requirement?.trim();
     if (!requirement) throw new BadRequestException('任务要求不能为空。');
     if (input.taskId) return this.continueTask(conversationId, input.taskId, requirement, input);
 
-    const workingDirectory = await requireDirectory(investigation ? workliteReleaseRoot() : input.workingDirectory);
+    const directoryInput = investigation ? workliteReleaseRoot() : input.workingDirectory;
+    const workingDirectory = await requireDirectory(directoryInput ??
+      (input.agent === 'miniprogram' ? await seedAgentPackage(input.agent) : undefined));
     const id = `bgt_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const directory = join(bgTasksRoot(), id);
     await mkdir(directory, { recursive: true });
-    const fields = { id, conversationId, agent: 'coder' as const, mode: investigation ? 'call_back' as const : input.mode,
+    const fields = { id, conversationId, agent: input.agent, mode: investigation ? 'call_back' as const : input.mode,
       directory, workingDirectory, title: input.title?.trim() || firstLine(requirement),
       requirement: investigation ? guideTaskRequirement(investigation) : requirement,
       constraints: investigation ? '只读调查 WorkLite，自行核验后回报。' : input.constraints?.trim() ?? '' };
@@ -122,6 +125,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
 
   private async continueTask(conversationId: string, taskId: string, requirement: string, input: DispatchInput): Promise<DispatchReceipt> {
     const task = this.owned(conversationId, taskId);
+    if (task.agent !== input.agent) throw new BadRequestException('续办任务须使用原执行 Agent。');
     if (ACTIVE.includes(task.status) || this.running.has(taskId) || this.continuing.has(taskId)) {
       throw new ConflictException(`任务 ${taskId} 仍在执行，等它结束或取消后再续办。`);
     }
@@ -225,7 +229,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
       signal.throwIfAborted();
       this.update(task.id, { status: 'running' });
       await this.coder.run({
-        id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
+        agent: task.agent, id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
         constraints: task.constraints, workingDirectory: task.workingDirectory, previousRun, readOnly: Boolean(investigation),
       }, {
         onProgress: async (text) => { this.update(task.id, { progress: text.slice(0, 500) }); },

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, Logger, type OnModu
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
+import { BACKGROUND_AGENTS, type BackgroundAgentId } from '@worklite/contracts';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import {
@@ -298,9 +299,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 context.instructions,
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。用户追问任务时，有任务 ID 用 read_background_progress；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间检索后再查询进度。',
                 guideInstructions,
-                `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。用户要求调查项目源码、跨文件追踪、修改代码或进行 Git 操作时，交给 Coder。`,
+                `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。一般项目的源码调查、修改和 Git 操作交给代码助手。`,
+                '微信小程序和小游戏的开发、平台查询、备案、提审或发布交给小程序助手（agent: miniprogram）。有项目就提供目标主机上的绝对路径，纯平台或账号任务可省略工作目录。',
                 '用户明确要求修改 WorkLite 配置时可用 write。每轮只写一次，目标须是 Agent 配置目录内的单个文本文件。覆盖前自动备份并返回 diff。按名称搜索用 find，按内容搜索用 grep。',
-                '用户只给项目名时，先用 find 按目录名找项目，必要时用 * 通配。找到唯一明确的匹配后，把绝对路径交给 Coder。存在多个候选时请用户选一个，搜索无结果时再询问目录。',
+                '用户只给项目名时，先用 find 按目录名找项目，必要时用 * 通配。找到唯一明确的匹配后，把绝对路径交给执行 Agent。存在多个候选时请用户选一个，搜索无结果时再询问目录。',
                 skills.length
                   ? `## 技能清单\nWorkLite 指南使用 read_worklite_guide，其他技能用 read 读取说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',
@@ -361,11 +363,14 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   private async guideConfiguration(topic: WorkliteGuideTopic, conversationId: string) {
     switch (topic) {
       case 'agents': {
-        const subAgents = await readSubAgents(agentPackageDirectory('coder'));
-        return {
-          coder: { runtime: 'native' },
-          subAgents: subAgents.map(({ name, description, engine, model }) => ({ name, description, engine, model })),
-        };
+        return Promise.all((Object.keys(BACKGROUND_AGENTS) as BackgroundAgentId[]).map(async (id) => {
+          const directory = agentPackageDirectory(id);
+          const subAgents = await readSubAgents(directory, id);
+          return {
+            id, name: BACKGROUND_AGENTS[id], directory, runtime: 'native',
+            subAgents: subAgents.map(({ name, description, engine, model, skills }) => ({ name, description, engine, model, skills })),
+          };
+        }));
       }
       case 'models': {
         const [chatModels, gateway] = await Promise.all([

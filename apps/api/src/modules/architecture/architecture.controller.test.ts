@@ -26,7 +26,7 @@ async function configFile(path: string, content: string): Promise<void> {
 
 it('shows bundled definitions in an empty directory without writing files', async () => {
   const view = await architecture.configuration();
-  expect(view.agents.map(({ id, name }) => [id, name])).toEqual([['chat-agent', 'Chat'], ['coder', '代码助手']]);
+  expect(view.agents.map(({ id, name }) => [id, name])).toEqual([['chat-agent', 'Chat'], ['coder', '代码助手'], ['miniprogram', '小程序助手']]);
   const chat = view.agents.find(agent => agent.id === 'chat-agent')!;
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.directory).toBe(join(directory, 'chat-agent'));
@@ -38,7 +38,12 @@ it('shows bundled definitions in an empty directory without writing files', asyn
     name: 'topic', type: 'string', required: false, description: expect.stringContaining('remote_access'),
   });
   expect(chat.models).toEqual([]);
+  expect(coder.directory).toBe(join(directory, '代码助手'));
   expect(coder.subAgents).toEqual([]);
+  expect(view.agents.find(agent => agent.id === 'miniprogram')).toMatchObject({
+    directory: join(directory, '小程序助手'),
+    subAgents: [{ name: 'operator', engine: 'claude' }],
+  });
   expect(await readdir(directory)).toEqual([]);
 });
 
@@ -55,8 +60,8 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
     configFile('chat-agent/mcps.json', JSON.stringify({
       servers: { docs: { url: 'https://example.test', headers: { Authorization: 'secret-value' } } },
     })),
-    configFile('coder/skills/review/SKILL.md', '---\nname: review\ndescription: 审查变更\n---\n审查指令'),
-    configFile('coder/subagents/scout/AGENT.md', '---\ndescription: 调查实现\nengine: codex\nmodel: provider/review\nskills: [review, absent]\ntools: [read, unknown]\n---\n本地子 Agent 指令'),
+    configFile('代码助手/skills/review/SKILL.md', '---\nname: review\ndescription: 审查变更\n---\n审查指令'),
+    configFile('代码助手/subagents/scout/AGENT.md', '---\ndescription: 调查实现\nengine: codex\nmodel: provider/review\nskills: [review, absent]\ntools: [read, unknown]\n---\n本地子 Agent 指令'),
   ]);
 
   const view = await architecture.configuration();
@@ -77,10 +82,10 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
     }],
   });
 
-  await configFile('coder/subagents/reviewer/AGENT.md', '你负责审查。');
+  await configFile('代码助手/subagents/reviewer/AGENT.md', '你负责审查。');
   const updated = await architecture.configuration();
   expect(updated.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['reviewer', 'scout']);
-  await rm(join(directory, 'coder/subagents/reviewer'), { recursive: true });
+  await rm(join(directory, '代码助手/subagents/reviewer'), { recursive: true });
   const afterRemoval = await architecture.configuration();
   expect(afterRemoval.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['scout']);
 });
