@@ -195,16 +195,57 @@ test('uses slash completion and closes menus before passing Escape to the conver
     await flush();
     expect(lines).toEqual(['/resume conv_example']);
 
-    await mockInput.typeText('/he');
+    await mockInput.typeText('/re');
     mockInput.pressEscape();
     await flush();
     expect(terminal.menu.visible).toBe(false);
-    expect(terminal.editor.plainText).toBe('/he');
+    expect(terminal.editor.plainText).toBe('/re');
     expect(escapes).toEqual([]);
     terminal.editor.setText('');
     mockInput.pressEscape();
     await flush();
     expect(escapes).toEqual([false]);
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
+test('splits into two independent panes and routes input to the focused one', async () => {
+  const setup = await createTestRenderer({ width: 110, height: 30 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  try {
+    terminal.start();
+    terminal.message('upper reply');
+    const lower = terminal.split();
+    lower.message('lower reply');
+    await setup.flush();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain('upper reply');
+    expect(frame).toContain('lower reply');
+    expect(terminal.activePane).toBe(lower);
+
+    const lines = [];
+    terminal.onLine = (line) => lines.push(['upper', line]);
+    lower.onLine = (line) => lines.push(['lower', line]);
+    terminal.keypress({ name: 'f2', preventDefault() {}, stopPropagation() {} });
+    expect(terminal.activePane).toBe(terminal);
+
+    terminal.unsplit();
+    await setup.flush();
+    expect(terminal.lowerPane).toBeUndefined();
+    expect(setup.captureCharFrame()).not.toContain('lower reply');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
+test('refuses to split a terminal that is too short', async () => {
+  const setup = await createTestRenderer({ width: 110, height: 12 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  try {
+    expect(() => terminal.split()).toThrow('at least 16 rows');
   } finally {
     terminal.close();
     await terminal.whenClosed;

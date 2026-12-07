@@ -3,13 +3,11 @@ import { stripVTControlCharacters } from 'node:util';
 
 export const COMMANDS = {
   '/new': ['Start a conversation'],
-  '/sessions': ['List CLI conversations', '[SEARCH]'],
+  '/clear': ['Start a conversation'],
   '/resume': ['Resume a CLI conversation', 'ID'],
-  '/history': ['Reload the current transcript'],
-  '/status': ['Show conversation status'],
-  '/cancel': ['Stop the reply and clear its queue, or cancel a background task', '[TASK]'],
+  '/split': ['Open the lower chat pane'],
+  '/unsplit': ['Hide the lower chat pane'],
   '/reload': ['Reload the CLI'],
-  '/help': ['Show available commands and shortcuts'],
   '/exit': ['Exit WorkLite'],
 };
 

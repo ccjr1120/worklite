@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { SessionStore, conversationEvents, conversationPath, readableError } from './cli/client.mjs';
 import { InputHistory } from './cli/input-history.mjs';
 import { connectClient } from './cli/remote-session.mjs';
-import { ChatTerminal, COMMANDS, terminalText } from './cli/terminal.mjs';
+import { ChatTerminal, terminalText } from './cli/terminal.mjs';
 import { RELOAD_EXIT_CODE } from './cli/launch.mjs';
 import { CliError } from './cli/options.mjs';
 
@@ -92,190 +92,192 @@ async function pollBackgroundTasks(client, terminal, signal) {
 }
 
 async function interactive(client, store, history, detail, prompt, { input, output, options, signal, terminalFactory }) {
-  const terminal = await terminalFactory({ input, output, noColor: options.noColor, inputHistory: history.load() });
-  const taskList = terminal.setBackgroundTasks ? new AbortController() : null;
-  let id;
-  let watch;
+  const root = await terminalFactory({ input, output, noColor: options.noColor, inputHistory: history.load() });
+  const taskList = root.setBackgroundTasks ? new AbortController() : null;
   let exitCode = 0;
-  let busy = false;
-  let requests = Promise.resolve();
   let exiting = false;
-  let interrupting = false;
-  let delta = '';
-  let queuedMessages = [];
+  let stopLower;
 
-  function setQueue(entries) {
-    queuedMessages = entries;
-    terminal.setQueue(entries);
-  }
+  function startPane(terminal, store, detail) {
+    let watch;
+    let id;
+    let busy = false;
+    let requests = Promise.resolve();
+    let interrupting = false;
+    let delta = '';
+    let queuedMessages = [];
 
-  function add(message) {
-    if (message.kind === 'note') {
+    function setQueue(entries) {
+      queuedMessages = entries;
+      terminal.setQueue(entries);
+    }
+
+    function add(message) {
+      if (message.kind === 'note') {
+        delta = '';
+        terminal.setDelta('');
+      }
+      if (message.kind === 'tool') terminal.tool(message.payload);
+      else terminal.message(messageText(client.baseUrl, message), message.kind, message.payload.replyDurationMs);
+    }
+
+    function attach(snapshot, conversation = snapshot?.conversation) {
+      watch?.abort();
+      watch = new AbortController();
+      const streamSignal = AbortSignal.any([signal, watch.signal]);
+      const conversationId = conversation?.id;
+      id = conversationId;
+      busy = snapshot?.conversation.busy ?? false;
       delta = '';
-      terminal.setDelta('');
-    }
-    if (message.kind === 'tool') terminal.tool(message.payload);
-    else terminal.message(messageText(client.baseUrl, message), message.kind, message.payload.replyDurationMs);
-  }
-
-  function attach(snapshot, conversation = snapshot?.conversation) {
-    watch?.abort();
-    watch = new AbortController();
-    const streamSignal = AbortSignal.any([signal, watch.signal]);
-    const conversationId = conversation?.id;
-    id = conversationId;
-    busy = snapshot?.conversation.busy ?? false;
-    delta = '';
-    terminal.reset();
-    terminal.setBusy(busy);
-    setQueue(snapshot ? snapshot.queuedMessages : []);
-    for (const message of snapshot?.messages ?? []) add(message);
-    if (!busy) terminal.setBusy(false);
-    if (!id) return;
-    const after = snapshot?.messages.at(-1)?.sequence ?? 0;
-    let usageRequest;
-    let reconnecting = false;
-    function refreshUsage() {
-      if (!terminal.setChatUsage) return;
-      usageRequest?.abort();
-      usageRequest = new AbortController();
-      const usageSignal = AbortSignal.any([streamSignal, usageRequest.signal]);
-      void client.request(`/message-channels/messages/chat-usage/${encodeURIComponent(conversationId)}`, { signal: usageSignal }).then((message) => {
-        if (!usageSignal.aborted && message?.type === 'chat-usage') terminal.setChatUsage(message.payload);
-      }).catch(() => { /* Usage is supplementary to the conversation stream. */ });
-    }
-    refreshUsage();
-    void (async () => {
-      try {
-        const onRetry = () => {
-          reconnecting = true;
-          terminal.clearTool?.();
-          delta = '';
-          terminal.setDelta('');
-        };
-        for await (const event of conversationEvents(client, conversationId, { after, signal: streamSignal, onRetry })) {
-          if (streamSignal.aborted) break;
-          switch (event.type) {
-            case 'message': add(event.message); break;
-            case 'delta': delta += event.text; terminal.setDelta(delta); break;
-            case 'queue': setQueue(event.queuedMessages); break;
-            case 'tool':
-              delta = '';
-              terminal.setDelta('');
-              terminal.tool({ ...event.call, status: 'running' });
-              break;
-            case 'busy': {
-              const refresh = !event.busy && (busy || reconnecting);
-              busy = event.busy;
-              reconnecting = false;
-              delta = '';
-              terminal.setDelta('');
-              terminal.setBusy(busy);
-              if (refresh) refreshUsage();
-              break;
+      terminal.reset();
+      terminal.setBusy(busy);
+      setQueue(snapshot ? snapshot.queuedMessages : []);
+      for (const message of snapshot?.messages ?? []) add(message);
+      if (!busy) terminal.setBusy(false);
+      if (!id) return;
+      const after = snapshot?.messages.at(-1)?.sequence ?? 0;
+      let usageRequest;
+      let reconnecting = false;
+      function refreshUsage() {
+        if (!terminal.setChatUsage) return;
+        usageRequest?.abort();
+        usageRequest = new AbortController();
+        const usageSignal = AbortSignal.any([streamSignal, usageRequest.signal]);
+        void client.request(`/message-channels/messages/chat-usage/${encodeURIComponent(conversationId)}`, { signal: usageSignal }).then((message) => {
+          if (!usageSignal.aborted && message?.type === 'chat-usage') terminal.setChatUsage(message.payload);
+        }).catch(() => { /* Usage is supplementary to the conversation stream. */ });
+      }
+      refreshUsage();
+      void (async () => {
+        try {
+          const onRetry = () => {
+            reconnecting = true;
+            terminal.clearTool?.();
+            delta = '';
+            terminal.setDelta('');
+          };
+          for await (const event of conversationEvents(client, conversationId, { after, signal: streamSignal, onRetry })) {
+            if (streamSignal.aborted) break;
+            switch (event.type) {
+              case 'message': add(event.message); break;
+              case 'delta': delta += event.text; terminal.setDelta(delta); break;
+              case 'queue': setQueue(event.queuedMessages); break;
+              case 'tool':
+                delta = '';
+                terminal.setDelta('');
+                terminal.tool({ ...event.call, status: 'running' });
+                break;
+              case 'busy': {
+                const refresh = !event.busy && (busy || reconnecting);
+                busy = event.busy;
+                reconnecting = false;
+                delta = '';
+                terminal.setDelta('');
+                terminal.setBusy(busy);
+                if (refresh) refreshUsage();
+                break;
+              }
             }
           }
+        } catch (error) {
+          if (!streamSignal.aborted) terminal.print(`Error: ${readableError(error).message}. Use /resume ${conversationId} to reconnect.`);
         }
-      } catch (error) {
-        if (!streamSignal.aborted) terminal.print(`Error: ${readableError(error).message}. Use /resume ${conversationId} to reconnect.`);
-      }
-    })();
-  }
-
-  function schedule(action) {
-    requests = requests.then(async () => {
-      if (!signal.aborted) await action();
-    }).catch((error) => {
-      if (!signal.aborted) terminal.print(`Error: ${readableError(error).message}`);
-    });
-    return requests;
-  }
-
-  async function submit(line) {
-    if (!id) attach(undefined, await openConversation(client, store, signal));
-    await post(client, `${conversationPath(id)}/messages`, { text: line }, signal);
-  }
-
-  async function cancel(taskId) {
-    if (id) {
-      const path = taskId ? `tasks/${encodeURIComponent(taskId)}/cancel` : 'cancel';
-      await post(client, `${conversationPath(id)}/${path}`, taskId ? undefined : { clearQueue: true }, signal);
+      })();
     }
+
+    function schedule(action) {
+      requests = requests.then(async () => {
+        if (!signal.aborted) await action();
+      }).catch((error) => {
+        if (!signal.aborted) terminal.print(`Error: ${readableError(error).message}`);
+      });
+      return requests;
+    }
+
+    async function submit(line) {
+      if (!id) attach(undefined, await openConversation(client, store, signal));
+      await post(client, `${conversationPath(id)}/messages`, { text: line }, signal);
+    }
+
+    async function cancel() {
+      if (id) await post(client, `${conversationPath(id)}/cancel`, { clearQueue: true }, signal);
+    }
+
+    terminal.onLine = (line) => {
+      const text = line.trim();
+      if (!text || exiting) return;
+      const [, command, arg = ''] = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
+      if (!command && text === 'exit' || command === '/exit' || command === '/reload') {
+        exiting = true;
+        if (command === '/reload') exitCode = RELOAD_EXIT_CODE;
+        return schedule(() => root.close());
+      }
+      if (!command) history.record(line);
+      return schedule(async () => {
+        switch (command) {
+          case '/new':
+          case '/clear': store.save(null); attach(undefined); break;
+          case '/resume': {
+            if (!arg) throw new CliError('Usage: /resume ID', 2);
+            const next = await loadConversation(client, arg, signal);
+            store.save(arg);
+            attach(next);
+            break;
+          }
+          case '/split': {
+            if (!root.split) throw new CliError('Split is not available in plain mode.');
+            const hadLower = Boolean(root.lowerPane);
+            const lower = root.split();
+            if (!hadLower) stopLower = startPane(lower, { save() {} }, undefined);
+            break;
+          }
+          case '/unsplit':
+            root.unsplit?.();
+            stopLower?.();
+            stopLower = undefined;
+            break;
+          case undefined: await submit(line); break;
+          default: throw new CliError(`Unknown command ${command}. Run /help for commands.`);
+        }
+      });
+    };
+    terminal.onEscape = (hasDraft) => {
+      if (hasDraft || exiting || interrupting) return;
+      interrupting = true;
+      const target = id;
+      const queuedMessageId = queuedMessages.at(-1)?.id;
+      return schedule(async () => {
+        if (!id || (target && target !== id)) return;
+        const { withdrawn } = await post(client, `${conversationPath(id)}/interrupt`, { queuedMessageId }, signal);
+        if (withdrawn) terminal.restoreDraft(withdrawn.text);
+      }).finally(() => { interrupting = false; });
+    };
+    terminal.onInterrupt = () => {
+      if (exiting) return;
+      return schedule(() => busy || queuedMessages.length ? cancel() : root.close());
+    };
+    attach(detail);
+    return () => watch?.abort();
   }
 
-  terminal.onLine = (line) => {
-    const text = line.trim();
-    if (!text || exiting) return;
-    const [, command, arg = ''] = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
-    if (command === '/exit' || command === '/reload') {
-      exiting = true;
-      if (command === '/reload') exitCode = RELOAD_EXIT_CODE;
-      return schedule(() => terminal.close());
-    }
-    if (!command) history.record(line);
-    return schedule(async () => {
-      switch (command) {
-        case '/help': {
-          const commands = Object.entries(COMMANDS).map(([name, [description, args]]) =>
-            [name, args].filter(Boolean).join(' ').padEnd(20) + description);
-          terminal.print(commands.join('\n') +
-            '\n\nEnter send · Tab complete · ↑/↓ select or recall input\n' +
-            'Esc dismisses the menu. With an empty draft, Esc recalls the last queued message or stops the reply.');
-          break;
-        }
-        case '/new': store.save(null); attach(undefined); break;
-        case '/sessions': terminal.print(formatSessions(await listSessions(client, { search: arg, signal }))); break;
-        case '/resume': {
-          if (!arg) throw new CliError('Usage: /resume ID', 2);
-          const next = await loadConversation(client, arg, signal);
-          store.save(arg);
-          attach(next);
-          break;
-        }
-        case '/history':
-          if (id) attach(await loadConversation(client, id, signal));
-          else terminal.print('No conversation to reload.');
-          break;
-        case '/status':
-          terminal.print(!id ? 'New conversation' : `${busy ? 'Replying' : 'Idle'} · ${id}`);
-          break;
-        case '/cancel': await cancel(arg); break;
-        case undefined: await submit(line); break;
-        default: throw new CliError(`Unknown command ${command}. Run /help for commands.`);
-      }
-    });
-  };
-  terminal.onEscape = (hasDraft) => {
-    if (hasDraft || exiting || interrupting) return;
-    interrupting = true;
-    const target = id;
-    const queuedMessageId = queuedMessages.at(-1)?.id;
-    return schedule(async () => {
-      if (!id || (target && target !== id)) return;
-      const { withdrawn } = await post(client, `${conversationPath(id)}/interrupt`, { queuedMessageId }, signal);
-      if (withdrawn) terminal.restoreDraft(withdrawn.text);
-    }).finally(() => { interrupting = false; });
-  };
-  terminal.onInterrupt = () => {
-    if (exiting) return;
-    return schedule(() => busy || queuedMessages.length ? cancel() : terminal.close());
-  };
-  const close = () => terminal.close();
+  const close = () => root.close();
   signal.addEventListener('abort', close, { once: true });
+  let stopPrimary;
   try {
     signal.throwIfAborted();
-    terminal.start();
-    if (taskList) void pollBackgroundTasks(client, terminal, AbortSignal.any([signal, taskList.signal]));
-    attach(detail);
-    if (prompt) await terminal.onLine(prompt);
-    await terminal.whenClosed;
+    root.start();
+    if (taskList) void pollBackgroundTasks(client, root, AbortSignal.any([signal, taskList.signal]));
+    stopPrimary = startPane(root, store, detail);
+    if (prompt) await root.onLine(prompt);
+    await root.whenClosed;
     signal.throwIfAborted();
     return exitCode;
   } finally {
     taskList?.abort();
-    watch?.abort();
+    stopPrimary?.();
+    stopLower?.();
     signal.removeEventListener('abort', close);
-    terminal.close();
+    root.close();
   }
 }
 
