@@ -1,10 +1,11 @@
 import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { GATEWAY_STATS_GROUP_BYS, GATEWAY_SURFACES } from '@worklite/contracts';
+import { GatewayKeysService } from './gateway-keys.service';
 import { GatewayService } from './gateway.service';
 import { LocalClaudeProxyService } from './local-claude-proxy.service';
 import { requireLocalGatewayRequest } from './local-gateway-request';
-import type { CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, SubscriptionSignIn, SubscriptionAccount, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
+import type { GatewayApiKey, GeneratedGatewayApiKey, CreateModelProviderRequest, DiscoverModelProviderResult, LocalClaudeProxyView, SubscriptionSignIn, SubscriptionAccount, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayStatsGroupBy, GatewaySurface, GatewayStats, TestModelProviderRequest, UpdateModelProviderModelsRequest, UpdateModelProviderModelsResult, UpdateModelProviderRequest } from '@worklite/contracts';
 
 // Express turns a repeated query parameter into an array, so every value is reduced to
 // one string before it is validated or forwarded; a repeated filter takes its first
@@ -51,6 +52,7 @@ function statsGroupBy(value: unknown): GatewayStatsGroupBy | undefined {
 export class GatewayController {
   constructor(
     private readonly gateway: GatewayService,
+    private readonly keys: GatewayKeysService,
     private readonly localClaude: LocalClaudeProxyService,
   ) {}
 
@@ -152,6 +154,27 @@ export class GatewayController {
   private subscriptionRequest<T>(request: Request, path: string, init?: RequestInit): Promise<T> {
     requireLocalGatewayRequest(request, '请在本机打开 WorkLite 来管理订阅账号。');
     return this.gateway.subscriptionManagement(path, init);
+  }
+
+  @Get('api-keys')
+  @Header('Cache-Control', 'no-store')
+  gatewayKeys(@Req() request: Request): Promise<GatewayApiKey[]> {
+    requireLocalGatewayRequest(request, '请通过 WorkLite 管理 Gateway API Key。');
+    return this.keys.list();
+  }
+
+  @Post('api-keys')
+  @Header('Cache-Control', 'no-store')
+  generateGatewayKey(@Req() request: Request, @Body() body: { name?: unknown } | undefined): Promise<GeneratedGatewayApiKey> {
+    requireLocalGatewayRequest(request, '请通过 WorkLite 管理 Gateway API Key。');
+    return this.keys.generate(body?.name);
+  }
+
+  @Delete('api-keys/:id')
+  @HttpCode(204)
+  revokeGatewayKey(@Req() request: Request, @Param('id') id: string): Promise<void> {
+    requireLocalGatewayRequest(request, '请通过 WorkLite 管理 Gateway API Key。');
+    return this.keys.revoke(id);
   }
 
   @Post('providers')

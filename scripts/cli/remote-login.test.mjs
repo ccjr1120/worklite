@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -8,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { hash, readCredentials, writeCredentials } from '../remote-credentials.mjs';
 import { createRemoteWeb, loadRemoteWebConfig } from '../remote-web.mjs';
 import { clientReleaseRoute } from './client-release.mjs';
 
@@ -61,12 +63,29 @@ basicConstraints=critical,CA:TRUE
   }));
   await writeFile(join(directory, 'password'), `${password}\n`, { mode: 0o600 });
   const config = loadRemoteWebConfig(configPath);
+  const keysPath = '/api/gateway/api-keys';
   const calls = [];
   let closeEventStream;
   const eventStreamClosed = new Promise((resolve) => { closeEventStream = resolve; });
   const upstream = createServer(async (request, response) => {
     const { method, url, headers } = request;
     calls.push({ method, url, cookie: headers.cookie, authorization: headers.authorization, key: headers['x-api-key'], surface: headers['x-worklite-surface'] });
+    if (url === keysPath || url.startsWith(keysPath + '/')) {
+      assert.equal(headers.origin, undefined);
+      const keys = readCredentials(config.gatewayKeyStorePath) ?? [];
+      if (method === 'GET') return response.end(JSON.stringify(keys.map(({ id, name }) => ({ id, name }))));
+      if (method === 'DELETE') {
+        const id = url.slice(keysPath.length + 1);
+        writeCredentials(config.gatewayKeyStorePath, keys.filter((entry) => entry.id !== id));
+        return response.writeHead(204).end();
+      }
+      const { name } = JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString());
+      if (!name.trim()) return response.writeHead(400).end();
+      const id = randomUUID();
+      const key = 'wlg_' + randomBytes(32).toString('hex');
+      writeCredentials(config.gatewayKeyStorePath, [...keys, { id, name, digest: hash(key).toString('hex') }]);
+      return response.writeHead(201, { 'Cache-Control': 'no-store' }).end(JSON.stringify({ id, name, key }));
+    }
     if (url === '/api/health') return response.end('{"status":"ok"}');
     if (url === '/api/gateway/v1/models') return response.end('{"data":[{"id":"test/model"}]}');
     if (url === '/api/gateway/v1/chat/completions') {
@@ -162,7 +181,6 @@ basicConstraints=critical,CA:TRUE
   assert.equal((await cli(env, ['status'])).code, 0);
   assert.equal((await web('/api/health', { headers })).status, 401);
 
-  const keysPath = '/api/gateway/api-keys';
   const modelsPath = '/api/gateway/v1/models';
   const admin = { Authorization: `Bearer ${token}`, Origin: origin };
   const generate = (extraHeaders, name = 'External project') => web(keysPath, {
@@ -173,6 +191,7 @@ basicConstraints=critical,CA:TRUE
   assert.equal((await web('/api/gateway/../gateway/V1/models/', { headers: admin })).status, 401);
   assert.equal((await generate({ Origin: origin })).status, 401);
   assert.equal((await generate({ Authorization: admin.Authorization })).status, 403);
+  assert.equal((await generate({ ...admin, Origin: 'https://other.example' })).status, 403);
   assert.equal((await generate(admin, ' ')).status, 400);
 
   const webLogin = await web('/worklite/login', form({ password }));
@@ -219,6 +238,8 @@ basicConstraints=critical,CA:TRUE
   assert.equal((await web(`${keysPath}/${id}`, { method: 'DELETE', headers: admin })).status, 204);
   assert.equal((await web(modelsPath, { headers: modelAuth })).status, 401);
   assert.deepEqual(JSON.parse((await web(keysPath, { headers: admin })).body), []);
+  assert.ok(calls.some((call) => call.method === 'POST' && call.url === keysPath));
+  assert.ok(calls.some((call) => call.method === 'DELETE' && call.url === `${keysPath}/${id}`));
   await t.test('wlc installs only a changed client version before running it', async () => {
     const bin = join(directory, 'bin');
     await mkdir(bin);

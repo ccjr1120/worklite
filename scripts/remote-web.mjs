@@ -6,12 +6,13 @@ import { isIP } from 'node:net';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { clientReleaseRoute, clientReleaseVersion } from './cli/client-release.mjs';
 import { hash } from './remote-credentials.mjs';
-import { createRemoteGateway, gatewayKeysPath, isGatewayModelPath, supportsGatewayModelRequest } from './remote-gateway.mjs';
+import { acceptsGatewayKey, isGatewayModelPath, supportsGatewayModelRequest } from './remote-gateway.mjs';
 import { createRemoteSessions } from './remote-web-sessions.mjs';
 
 const loginPath = '/worklite/login';
 const sessionPath = '/worklite/session';
 const logoutPath = '/worklite/logout';
+const gatewayKeysPath = '/api/gateway/api-keys';
 const cookieName = '__Host-worklite';
 const browserCookieSeconds = 400 * 24 * 60 * 60;
 const loginWindow = 60_000;
@@ -139,6 +140,9 @@ function proxyHeaders(headers, exclude) {
 
 function proxy(request, response, webPort, url, signal, modelRequest = false) {
   const headers = proxyHeaders(request.headers, ['authorization', 'cookie', 'forwarded', 'host', 'x-api-key']);
+  const path = url.pathname.toLowerCase();
+  // The HTTPS entry has already checked the session and the origin of writes.
+  if (signal && (path === gatewayKeysPath || path.startsWith(gatewayKeysPath + '/'))) delete headers.origin;
   if (modelRequest) {
     for (const name of Object.keys(headers)) if (name.startsWith('x-worklite-')) delete headers[name];
     headers['x-worklite-surface'] = 'external';
@@ -180,7 +184,6 @@ function serveClientRelease(request, response, path) {
 
 export function createRemoteWeb(config, webPort, clientReleasePath) {
   const sessions = createRemoteSessions(config);
-  const gateway = createRemoteGateway(config.gatewayKeyStorePath);
   let attempts = new Map();
   let resetAttemptsAt = 0;
   let totalAttempts = 0;
@@ -196,7 +199,7 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
     if (url.pathname.startsWith('//')) return authError(response, 400, 'Invalid WorkLite request.');
     const path = url.pathname.toLowerCase();
     if (isGatewayModelPath(path)) {
-      if (!gateway.accepts(request.headers)) {
+      if (!acceptsGatewayKey(config.gatewayKeyStorePath, request.headers)) {
         return json(response, 401, { error: { message: 'A valid Gateway API key is required.' } });
       }
       if (!supportsGatewayModelRequest(path.replace(/\/$/, ''), request.method)) {
@@ -283,31 +286,6 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
     if (!bearer && cookie) response.setHeader('Set-Cookie', sessionCookie(cookie));
     if (url.pathname === sessionPath) {
       return request.method === 'GET' ? send(response, 204) : authError(response, 405, 'Method not allowed.');
-    }
-    if (path === gatewayKeysPath) {
-      if (request.method === 'GET') return json(response, 200, gateway.list());
-      if (request.method !== 'POST') return authError(response, 405, 'Method not allowed.');
-      if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
-        return authError(response, 415, 'Expected an application/json request.');
-      }
-      const body = await authBody(request);
-      if (body === null) return authError(response, 413, 'API key name request is too large.', { Connection: 'close' });
-      let name;
-      try { name = JSON.parse(body)?.name; }
-      catch { return authError(response, 400, 'Invalid Gateway API key request.'); }
-      if (typeof name !== 'string' || !name.trim() || name.trim().length > 64) {
-        return authError(response, 400, 'API key names must contain 1–64 characters.');
-      }
-      if (session.aborted) return authError(response, 401, 'Log in to WorkLite first.', { 'X-WorkLite-Auth': 'required' });
-      return json(response, 201, gateway.generate(name.trim()));
-    }
-    if (path.startsWith(gatewayKeysPath + '/')) {
-      const id = path.slice(gatewayKeysPath.length + 1);
-      if (request.method !== 'DELETE' || !/^[a-f0-9-]{36}$/.test(id)) {
-        return authError(response, 404, 'Gateway API key endpoint not found.');
-      }
-      gateway.revoke(id);
-      return send(response, 204);
     }
     if (url.pathname === clientReleaseRoute) return serveClientRelease(request, response, clientReleasePath);
     proxy(request, response, webPort, url, session);

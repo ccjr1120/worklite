@@ -276,7 +276,16 @@ it('handles a new Chat turn while a callback task runs and continues the task si
         expect.objectContaining({ text: 'Report ready.', status: 'completed', attachments: [file] }),
       ]));
       const [task] = tasks.list(id);
-      expect(await readFile(join(task.directory, 'activity.jsonl'), 'utf8')).toContain('fixture report');
+      const activity = await readFile(join(task.directory, 'activity.jsonl'), 'utf8');
+      const entries = activity.trim().split('\n').map((line) => JSON.parse(line));
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          tool: 'run_sub_agent',
+          input: JSON.stringify({ agent: 'scout', goal: 'Read the fixture report', workingDirectory: directory }),
+          output: 'Sub-agent read the fixture.',
+        }),
+        expect.objectContaining({ tool: 'read', input: JSON.stringify({ path: file }), output: expect.stringContaining('fixture report') }),
+      ]));
       api.send(id, { text: 'Continue silently' });
       await vi.waitFor(() => {
         expect(tasks.list(id)).toMatchObject([{ id: task.id, mode: 'silent', status: 'completed', result: { summary: 'Continued in the same thread.' } }]);

@@ -82,8 +82,9 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
       const read = await client.callTool({ name: 'read', arguments: { path: join(workingDirectory, 'README.md') } });
       expect(read.content).toEqual([{ type: 'text', text: expect.stringContaining('Project fixture') }]);
     });
-    await request.onActivity?.({ phase: 'tool-started', tool: 'fixture-tool' });
-    await request.onActivity?.({ phase: 'tool-completed', tool: 'fixture-tool', status: 'completed', output: `${request.engine} output` });
+    const tool = { itemId: `${request.engine}-tool`, tool: 'fixture-tool' };
+    await request.onActivity?.({ ...tool, phase: 'tool-started', input: `${request.engine} input` });
+    await request.onActivity?.({ ...tool, phase: 'tool-completed', status: 'completed', output: `${request.engine} output` });
     return `${request.engine} child report`;
   };
   const codexRun = vi.spyOn(codex, 'run').mockImplementation(async (request, skills) => {
@@ -127,8 +128,15 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
   expect(observer.onProgress.mock.calls).toEqual([['im-codex：fixture-tool'], ['im-cc：fixture-tool']]);
   expect(observer.onQuestion.mock.calls).toEqual([['Continue?', ['Continue']]]);
   const log = await readFile(join(taskDirectory, 'activity.jsonl'), 'utf8');
-  expect(log).toContain('codex output');
-  expect(log).toContain('claude output');
+  const entries = log.trim().split('\n').map((line) => JSON.parse(line));
+  expect(entries.filter((entry) => entry.tool === 'fixture-tool')).toMatchObject([
+    { id: 'codex-tool', input: 'codex input', output: 'codex output', isError: false },
+    { id: 'claude-tool', input: 'claude input', output: 'claude output', isError: false },
+  ]);
+  expect(entries.filter((entry) => entry.tool === 'read')).toMatchObject([
+    { input: JSON.stringify({ path: join(workingDirectory, 'README.md') }) },
+    { input: JSON.stringify({ path: join(workingDirectory, 'README.md') }) },
+  ]);
 });
 
 it('rejects an unknown sub-agent engine in its configuration file', async () => {
