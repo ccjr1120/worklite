@@ -10,6 +10,8 @@ import {
 } from '../agent-packages/agent-packages';
 import { installChatGuide, workliteGuide, type WorkliteGuideTopic } from '../agent-packages/chat-guide';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
+import { findConfigFile, reserveConfigWrite, writeConfigFile } from '../agent-packages/config-tools';
+import { findProjects } from '../agent-packages/project-search';
 import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt, type TaskSearchInput } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
 import { GatewayService } from '../model-providers/gateway.service';
@@ -25,7 +27,7 @@ type TurnQueue = {
   finished?: Promise<void>;
 };
 
-type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean; fileReads: number };
+type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean; fileReads: number; fileWrites: number };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
@@ -171,7 +173,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     };
     try {
       const chat = await (this.instance ??= this.register());
-      await chat.turn({ conversationId, text, startedAt, taskAccepted: false, fileReads: 0 }, {
+      await chat.turn({ conversationId, text, startedAt, taskAccepted: false, fileReads: 0, fileWrites: 0 }, {
         signal,
         onEvent: (event) => {
           if (event.type === 'text-delta') {
@@ -254,6 +256,12 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 },
                 read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
                 list_background_tasks: async (input, _context, turn) => this.tasks.search(turn.conversationId, input as TaskSearchInput),
+                write_config: async (input, { signal }, turn) => {
+                  reserveConfigWrite(turn);
+                  return writeConfigFile(input, agentsRoot(), signal);
+                },
+                find_config: async (input, { signal }) => findConfigFile(input, agentsRoot(), signal),
+                find_projects: async (input, { signal }) => findProjects(input, signal),
               };
               for (const definition of await readChatTools(assembly.state.directory)) {
                 assembly.state.bound.set(definition.name, bound[definition.name]);
@@ -279,6 +287,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。用户追问任务时，有任务 ID 用 read_background_progress；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间检索后再查询进度。',
                 '回答 WorkLite 平台问题时，用 read_worklite_guide 读取对应主题并据此直接回复。问当前实例的 Coder 运行方式、子 Agent、模型配置或会话渠道时，使用相应主题和 includeCurrent: true。只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。回答这类问题只需指南和只读查询结果，不要用 read 自行查目录、Agent 定义或配置文件。若实时信息不可读，说明缺少哪些信息。',
                 `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。用户要求调查项目源码、跨文件追踪、修改代码或进行 Git 操作时，交给 Coder。`,
+                '用户明确要求修改 WorkLite 配置时用 write_config：仅限 <workliteHome>/agents 下的单个文本配置文件（.json/.md/.yaml/.yml/.toml/.txt/.conf/.ini），每轮最多一次，会自动备份并返回 diff。查找配置用 find_config（只读，可按文件名或内容）。两者都不能用于代码工程目录。',
+                '用户只给项目名或关键词时，先调用 find_projects 在主机上找项目。找到唯一明确的匹配后，用返回的绝对路径派发；有多个可能匹配时请用户选一个，搜索失败时再询问目录。',
                 skills.length
                   ? `## 技能清单\nWorkLite 指南使用 read_worklite_guide，其他技能用 read 读取说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',

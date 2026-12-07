@@ -214,7 +214,7 @@ function chatInstance(config) {
         ), '挂载'),
     ],
     start: [
-      mount('动态提示词', '在内存中组装本轮系统提示词。', '平台问题用 read_worklite_guide 读取对应章节，可合并 Agent 包配置、Gateway 状态与当前会话渠道，再由 Chat 回答。项目源码调查经后台任务交给 Coder。'),
+      mount('动态提示词', '装配本轮提示词、配置查找与单文件修改约束。', '平台问题用 read_worklite_guide 读取对应章节，可合并 Agent 包配置、Gateway 状态与当前会话渠道，再由 Chat 回答。先用 find_projects 定位具名项目，再经后台任务交给 Coder。'),
       mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],

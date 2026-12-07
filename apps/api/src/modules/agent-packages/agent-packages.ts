@@ -7,10 +7,12 @@ import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
 import { chatGuideEntry, workliteGuideTool } from './chat-guide';
+import { CONFIG_TOOL_NAMES } from './config-tools';
+import { findProjectsTool } from './project-search';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
 
-const configuredChatToolNames = ['read', 'read_background_progress', 'list_background_tasks'] as const;
+const configuredChatToolNames = ['read', 'read_background_progress', 'list_background_tasks', ...CONFIG_TOOL_NAMES, findProjectsTool.name] as const;
 export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
 
 export function agentsRoot(): string {

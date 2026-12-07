@@ -13,6 +13,10 @@ export const workliteGuide = {
 
 Chat 在 Web、CLI 或微信接收用户消息，直接回答 WorkLite 使用问题。用户要求调查项目代码、实现、验证或进行 Git 操作时，Chat 收集任务要求、约束和项目绝对路径，交给后台任务模块。Coder 在指定项目目录内编排任务，并把子 Agent 的结果汇总给后台任务模块。
 
+Chat 可以用 \`find_projects\` 从主机用户的主目录按目录名或项目内文本关键词查找项目，并返回绝对路径。有多个匹配时可选择目标项目。
+
+配置检索用 \`find_config\`，只访问 Agent 配置目录。明确要求修改时用 \`write_config\`，每轮最多写一次，每次只写一个文本配置文件。修改已有文件前会创建备份，工具返回改动的 diff。
+
 Coder 是独立的 WorkLite Agent Runtime 实例。它和 Chat 一样通过内置 Agent Loop 调用 Gateway，沿用 \`chat-agent/model.json\` 的模型顺序。
 
 Coder 通过 \`run_sub_agent\` 根据任务目标和角色说明选择已配置的子 Agent。Codex 和 Claude 子 Agent 每次委派开启自己的执行会话，native 子 Agent 通过 WorkLite 内置 Agent Loop 执行。

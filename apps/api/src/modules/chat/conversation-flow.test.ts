@@ -84,7 +84,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'read_worklite_guide', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write_config', 'find_config', 'find_projects', 'read_worklite_guide', 'run_bg_task']);
       const last = messages.at(-1)!;
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
@@ -559,6 +559,61 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
     db.$client.close();
     if (previous === undefined) delete process.env.WORKLITE_AGENTS_DIR;
     else process.env.WORKLITE_AGENTS_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('lets Chat find a configuration and enforces one write per turn', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-chat-config-flow-'));
+  const agents = join(directory, 'agents');
+  const packageDirectory = join(agents, 'chat-agent');
+  const first = join(packageDirectory, 'first.json');
+  const second = join(packageDirectory, 'second.json');
+  vi.stubEnv('WORKLITE_AGENTS_DIR', agents);
+  const db = createDb(':memory:');
+  const conversations = new ConversationsService(db);
+  const tasks = new BgTasksService(db, {} as CoderService);
+  const chat = new ChatService(conversations, tasks, new GatewayService());
+  try {
+    await initializeDatabase(db);
+    await mkdir(packageDirectory, { recursive: true });
+    await Promise.all([first, second].map((file) => writeFile(file, '{"enabled":false}')));
+    const { id } = conversations.create('cli');
+    step.mockImplementation(async ({ instructions, messages, tools }) => {
+      expect(instructions).toContain('先调用 find_projects');
+      expect(tools.map(({ name }) => name)).toContain('find_projects');
+      const last = messages.at(-1)!;
+      if (last.role === 'tool') return reply('配置工具已执行');
+      if (last.content === '第二轮修改') return toolCall('write_config', { path: second, content: '{"enabled":true}' });
+      const calls = [
+        toolCall('find_config', { name: 'first.json' }),
+        toolCall('write_config', { path: first, content: '{"enabled":true}' }),
+        toolCall('write_config', { path: second, content: '{"enabled":true}' }),
+      ];
+      return {
+        message: { role: 'assistant', content: calls.flatMap(({ message }) => message.content) },
+        toolCalls: calls.flatMap(({ toolCalls }) => toolCalls),
+      };
+    });
+
+    chat.send(id, '查找并修改配置');
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    const toolResults = conversations.messages(id).flatMap((message) => message.kind === 'tool' ? [message.payload] : []);
+    expect(toolResults).toMatchObject([
+      { name: 'find_config', status: 'completed' },
+      { name: 'write_config', status: 'completed' },
+      { name: 'write_config', status: 'failed' },
+    ]);
+    expect(await readFile(first, 'utf8')).toBe('{"enabled":true}');
+    expect(await readFile(second, 'utf8')).toBe('{"enabled":false}');
+    chat.send(id, '第二轮修改');
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    expect(await readFile(second, 'utf8')).toBe('{"enabled":true}');
+    expect(tasks.list(id)).toEqual([]);
+  } finally {
+    await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
   }
 });

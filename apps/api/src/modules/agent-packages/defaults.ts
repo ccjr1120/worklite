@@ -1,8 +1,12 @@
 import type { AgentPackageName, ToolFile } from './agent-packages';
 import { CHAT_READ_LIMITS } from './chat-read';
+import { findConfigTool, writeConfigTool } from './config-tools';
+import { findProjectsTool } from './project-search';
 
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
   `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }, null, 2)}\n`;
+
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const backgroundDispatchTool = {
   name: 'run_bg_task' as const,
@@ -57,6 +61,9 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       },
       [],
     ),
+    'tools/write_config.json': json(writeConfigTool),
+    'tools/find_config.json': json(findConfigTool),
+    'tools/find_projects.json': json(findProjectsTool),
   },
   coder: {
     'prompts/00-identity.md': [
