@@ -3,8 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "dev": "nest start --watch --builder webpack --webpackPath webpack.config.js",
-    "start": "nest start",
+    "dev": "node ../../scripts/install-search-tools.mjs && nest start --watch --builder webpack --webpackPath webpack.config.js",
+    "start": "node ../../scripts/install-search-tools.mjs && nest start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0"
   },

@@ -112,6 +112,7 @@ async function build(root, log) {
   await withRouteTreeRestored(root, async () => {
     for (const argv of [
       ['install', '--frozen-lockfile'],
+      ['search:prepare'],
       ['--filter', '@worklite/cli', 'build'],
       ['--filter', '@worklite/gateway', 'build'],
       ['--filter', '@worklite/api', 'exec', 'nest', 'build', '--builder', 'webpack', '--webpackPath', 'webpack.config.js'],

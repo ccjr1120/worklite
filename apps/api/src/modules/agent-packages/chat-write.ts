@@ -1,80 +1,44 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { ToolFile } from './agent-packages';
+import { link, lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { FILE_TOOL_DEFINITIONS } from './file-tools';
 
-/** Extensions accepted by both config tools. Only plain text configuration files are allowed. */
+/** Extensions accepted by Chat writes. */
 const CONFIG_EXTENSIONS = new Set(['.json', '.md', '.yaml', '.yml', '.toml', '.txt', '.conf', '.ini']);
 
-/** Directories that never contain user configuration and are skipped by find_config. */
+/** Directories outside the write allowlist. */
 const SKIP_DIRECTORIES = new Set(['.git', 'node_modules', 'bg-tasks']);
 
-export const CONFIG_TOOL_LIMITS = {
-  writeCallsPerTurn: 1,
-  findDefaultResults: 20,
-  findMaxResults: 50,
-  maxFileBytes: 1024 * 1024,
-  findLineChars: 200,
-  findMatchesPerFile: 20,
-  diffMaxChars: 40_000,
+const writeLimits = { maxFileBytes: 1024 * 1024, diffMaxChars: 40_000 } as const;
+
+export const writeTool = {
+  ...FILE_TOOL_DEFINITIONS.write,
+  name: 'write',
+  description: '写入单个文本文件的完整内容。Chat 每轮只允许在 Agent 配置目录内写一次。修改已有文件前备份，返回路径和 diff。',
 } as const;
 
-export const writeConfigTool = {
-  name: 'write_config',
-  description: '修改 WorkLite Agent 配置目录中的单个文本配置文件。path 为绝对路径或相对 <workliteHome>/agents 的路径；仅允许 .json/.md/.yaml/.yml/.toml/.txt/.conf/.ini。每轮最多一次，写入前自动备份为 .bak.<时间戳>，返回 path、backupPath 与行级 diff。',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      path: { type: 'string', description: '目标文件的绝对路径，或相对 <workliteHome>/agents 的路径。' },
-      content: { type: 'string', description: '完整的新文件内容（覆盖写入）。' },
-    },
-    required: ['path', 'content'],
-    additionalProperties: false,
-  },
-} as const satisfies ToolFile;
-
-export const findConfigTool = {
-  name: 'find_config',
-  description: '在 WorkLite Agent 配置目录中查找配置文件，只读。可按文件名（子串或 *、? 通配）和/或内容关键字查找；返回路径及命中的行号与片段。跳过 .git、node_modules、bg-tasks 和符号链接，单文件超过 1 MiB 时跳过。',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      name: { type: 'string', description: '文件名子串或简单通配（*、?），不区分大小写。' },
-      content: { type: 'string', description: '内容关键字，返回命中的行号与片段。' },
-      directory: { type: 'string', description: '相对 <workliteHome>/agents 的子目录，默认为整个目录。' },
-      maxResults: { type: 'integer', minimum: 1, maximum: 50, description: '最多返回的文件数，默认 20。' },
-    },
-    anyOf: [{ required: ['name'] }, { required: ['content'] }],
-    additionalProperties: false,
-  },
-} as const satisfies ToolFile;
-
-export const CONFIG_TOOL_NAMES = [writeConfigTool.name, findConfigTool.name] as const;
-
-export type WriteConfigResult = { path: string; backupPath: string | null; diff: string };
-export type FindConfigMatch = { line: number; text: string };
-export type FindConfigResult = { path: string; matches: FindConfigMatch[] };
+export type WriteResult = { path: string; backupPath: string | null; diff: string };
 
 const writing = new Set<string>();
 const blockedEntry = (name: string) => name.startsWith('.') || SKIP_DIRECTORIES.has(name);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
 /** Counts a write against the current turn; throws once the per-turn limit is used. */
-export function reserveConfigWrite(turn: { fileWrites: number }): void {
-  if (turn.fileWrites >= CONFIG_TOOL_LIMITS.writeCallsPerTurn) {
+export function reserveWrite(turn: { fileWrites: number }): void {
+  if (turn.fileWrites >= 1) {
     throw new Error('本轮已执行过配置写入，每轮最多一次。');
   }
   turn.fileWrites++;
 }
 
-export async function writeConfigFile(input: Record<string, unknown>, configuredRoot: string, signal?: AbortSignal): Promise<WriteConfigResult> {
+export async function writeChatFile(input: Record<string, unknown>, configuredRoot: string, signal?: AbortSignal): Promise<WriteResult> {
   const rawPath = requireString(input.path, 'path');
   const content = requireContent(input.content);
   if (!CONFIG_EXTENSIONS.has(extname(rawPath).toLowerCase())) {
     throw new Error(`只允许写入 ${[...CONFIG_EXTENSIONS].join('、')} 扩展名的文本配置。`);
   }
-  if (content.includes('\0') || Buffer.byteLength(content) > CONFIG_TOOL_LIMITS.maxFileBytes) {
+  if (content.includes('\0') || Buffer.byteLength(content) > writeLimits.maxFileBytes) {
     throw new Error('仅支持不超过 1 MiB 的 UTF-8 文本配置。');
   }
   const root = await configRoot(configuredRoot);
@@ -92,7 +56,7 @@ export async function writeConfigFile(input: Record<string, unknown>, configured
     if (file) {
       try {
         const info = await file.stat();
-        if (!info.isFile() || info.nlink !== 1 || info.size > CONFIG_TOOL_LIMITS.maxFileBytes) {
+        if (!info.isFile() || info.nlink !== 1 || info.size > writeLimits.maxFileBytes) {
           throw new Error('仅支持不超过 1 MiB 的普通文本配置，不能使用硬链接。');
         }
         identity = info;
@@ -131,23 +95,6 @@ export async function writeConfigFile(input: Record<string, unknown>, configured
   }
 }
 
-export async function findConfigFile(input: Record<string, unknown>, configuredRoot: string, signal?: AbortSignal): Promise<FindConfigResult[]> {
-  const name = optionalString(input.name, 'name')?.trim() || undefined;
-  const content = optionalString(input.content, 'content')?.trim() || undefined;
-  if (!name && !content) throw new Error('name 与 content 至少提供一个。');
-  const directory = optionalString(input.directory, 'directory')?.trim() || '.';
-  const maxResults = normalizeMaxResults(input.maxResults);
-  const root = await configRoot(configuredRoot);
-  const base = await configPath(root, directory, true);
-  const results: FindConfigResult[] = [];
-  await walk(base.target, async (file) => {
-    const entry = await matchConfigFile(file, name, content);
-    if (entry) results.push({ ...entry, path: join(base.path, relative(base.target, file)) });
-    return results.length < maxResults;
-  }, signal);
-  return results;
-}
-
 type ConfigRoot = { path: string; real: string };
 
 async function configRoot(configuredRoot: string): Promise<ConfigRoot> {
@@ -168,10 +115,10 @@ async function hasGit(directory: string): Promise<boolean> {
   });
 }
 
-async function configPath(root: ConfigRoot, raw: string, allowRoot = false): Promise<{ path: string; target: string }> {
+async function configPath(root: ConfigRoot, raw: string): Promise<{ path: string; target: string }> {
   const path = resolve(root.path, raw);
   const origin = isInsideOrSame(root.path, path) ? root.path : root.real;
-  if (!isInsideOrSame(origin, path) || (!allowRoot && origin === path)) {
+  if (!isInside(origin, path)) {
     throw new Error('路径不在 WorkLite Agent 配置目录内。');
   }
   const parts = relative(origin, path).split(sep).filter(Boolean);
@@ -207,18 +154,6 @@ function requireContent(value: unknown): string {
   return value;
 }
 
-function optionalString(value: unknown, key: string): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string') throw new Error(`${key} 须为字符串。`);
-  return value;
-}
-
-function normalizeMaxResults(value: unknown): number {
-  if (value === undefined) return CONFIG_TOOL_LIMITS.findDefaultResults;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new Error('maxResults 须为整数。');
-  return Math.min(CONFIG_TOOL_LIMITS.findMaxResults, Math.max(1, value));
-}
-
 function isInside(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -244,56 +179,6 @@ async function writeBackup(path: string, target: string, original: Buffer): Prom
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   }
-}
-
-async function walk(directory: string, visit: (file: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
-  signal?.throwIfAborted();
-  if (await hasGit(directory)) return true;
-  const entries = await readdir(directory, { withFileTypes: true });
-  entries.sort((left, right) => left.name.localeCompare(right.name));
-  for (const entry of entries) {
-    signal?.throwIfAborted();
-    if (entry.isSymbolicLink() || blockedEntry(entry.name)) continue;
-    const path = join(directory, entry.name);
-    if (entry.isDirectory() && !(await walk(path, visit, signal))) return false;
-    if (entry.isFile() && CONFIG_EXTENSIONS.has(extname(entry.name).toLowerCase()) && !(await visit(path))) return false;
-  }
-  return true;
-}
-
-async function matchConfigFile(file: string, name: string | undefined, content: string | undefined): Promise<FindConfigResult | null> {
-  if (name && !nameMatches(basename(file), name)) return null;
-  const info = await lstat(file);
-  if (!info.isFile() || info.nlink !== 1 || info.size > CONFIG_TOOL_LIMITS.maxFileBytes) return null;
-  if (!content) return { path: file, matches: [] };
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const text = decodeConfig(await handle.readFile());
-    const needle = content.toLowerCase();
-    const matches: FindConfigMatch[] = [];
-    const lines = text.split('\n');
-    for (let index = 0; index < lines.length && matches.length < CONFIG_TOOL_LIMITS.findMatchesPerFile; index++) {
-      const line = lines[index];
-      const offset = line.toLowerCase().indexOf(needle);
-      if (offset < 0) continue;
-      const start = Math.max(0, offset - 60);
-      const end = start + CONFIG_TOOL_LIMITS.findLineChars;
-      matches.push({ line: index + 1, text: `${start > 0 ? '…' : ''}${line.slice(start, end)}${line.length > end ? '…' : ''}` });
-    }
-    return matches.length ? { path: file, matches } : null;
-  } catch {
-    return null;
-  } finally {
-    await handle.close();
-  }
-}
-
-function nameMatches(fileName: string, pattern: string): boolean {
-  const target = fileName.toLowerCase();
-  const lower = pattern.toLowerCase();
-  if (!/[*?]/.test(lower)) return target.includes(lower);
-  const escaped = lower.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`, 'u').test(target);
 }
 
 type DiffLine = { type: ' ' | '-' | '+'; line: string };
@@ -339,8 +224,8 @@ export function unifiedDiff(before: string, after: string, context = 3): string 
     for (const op of slice) output.push(`${op.type}${op.line}`);
   }
   const diff = output.join('\n');
-  return diff.length > CONFIG_TOOL_LIMITS.diffMaxChars
-    ? `${diff.slice(0, CONFIG_TOOL_LIMITS.diffMaxChars)}\n…（diff 已截断）`
+  return diff.length > writeLimits.diffMaxChars
+    ? `${diff.slice(0, writeLimits.diffMaxChars)}\n…（diff 已截断）`
     : diff;
 }
 
