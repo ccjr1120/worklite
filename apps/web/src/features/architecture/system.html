@@ -214,7 +214,7 @@ function chatInstance(config) {
         ), '挂载'),
     ],
     start: [
-      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答。实例配置实时查询。指南缺口通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
+      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询。指南缺口通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
       mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],

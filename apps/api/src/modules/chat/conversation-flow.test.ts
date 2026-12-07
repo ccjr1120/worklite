@@ -220,7 +220,7 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
       const { matches } = JSON.parse(last.content);
       if (matches.some((match: { title: string }) => match.title === title)) {
         expect(matches[0]).toMatchObject({ title, markdown: answer, link: '/guide?section=records' });
-        return reply(answer);
+        return reply(answer + ' [指南](/?section=records)');
       }
       return toolCall('run_bg_task', { guideTopic: section, agent: 'coder', mode: 'call_back', requirement: user?.content });
     });
@@ -239,7 +239,7 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
 
     chat.send(id, question);
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
-    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: answer });
+    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: answer + ' [指南](/guide?section=records)' });
     expect(run).toHaveBeenCalledTimes(1);
     expect(prepareGuideNote).toHaveBeenCalledTimes(1);
     expect(vi.mocked(gatewayModel)).toHaveBeenCalledWith(expect.any(Function), { surface: 'coder', conversationId: id }, 'submit_guide_note');

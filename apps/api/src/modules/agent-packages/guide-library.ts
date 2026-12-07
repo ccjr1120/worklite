@@ -58,6 +58,13 @@ export function guideLink(topic: WorkliteGuideTopic): string {
   return '/guide?section=' + encodeURIComponent(topic);
 }
 
+export function normalizeGuideLinks(markdown: string): string {
+  return markdown.replace(/\]\(\/?\?section=(\w+)\)/g, (link, section: string) => {
+    const page = guideDirectory.find(({ id }) => id === section);
+    return page ? '](' + guideLink(page.id) + ')' : link;
+  });
+}
+
 export function guideTaskRequirement({ topic, question }: GuideInvestigation): string {
   const title = guideDirectory.find(({ id }) => id === topic)!.title;
   return [

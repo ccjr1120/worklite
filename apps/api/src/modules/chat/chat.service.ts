@@ -9,7 +9,7 @@ import {
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
 } from '../agent-packages/agent-packages';
 import { guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
-import { lookupGuide, type WorkliteGuideTopic } from '../agent-packages/guide-library';
+import { lookupGuide, normalizeGuideLinks, type WorkliteGuideTopic } from '../agent-packages/guide-library';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { reserveWrite, writeChatFile } from '../agent-packages/chat-write';
 import { findFiles, grepFiles } from '../agent-packages/file-search';
@@ -348,7 +348,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             this.conversations.appendModelMessages(input.conversationId, [{ role: 'user', content: input.text }, ...outcome.messages]);
             const { summary, artifacts } = parseReport(outcome.reply);
             if (summary) this.conversations.append(input.conversationId, 'note', {
-              text: summary, replyDurationMs: Math.round(performance.now() - input.startedAt),
+              text: input.guideConsulted ? normalizeGuideLinks(summary) : summary,
+              replyDurationMs: Math.round(performance.now() - input.startedAt),
             });
             for (const path of artifacts) this.conversations.append(input.conversationId, 'artifact', { path });
           },
