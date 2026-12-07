@@ -123,7 +123,7 @@ export class OpenTuiTerminal {
 
     this.menu = new SelectRenderable(renderer, {
       width: '100%', height: 1, visible: false, showDescription: false,
-      showScrollIndicator: false, wrapSelection: true,
+      showScrollIndicator: false, showSelectionIndicator: false, wrapSelection: true,
       backgroundColor: 'transparent', selectedBackgroundColor: c.selection, textColor: c.text, selectedTextColor: c.accent,
     });
     const composer = new BoxRenderable(renderer, {

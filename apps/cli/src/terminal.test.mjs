@@ -175,7 +175,7 @@ test('groups consecutive tools in two rows during execution and replay', async (
 });
 
 test('uses slash completion and closes menus before passing Escape to the conversation', async () => {
-  const { renderer, mockInput, flush } = await createTestRenderer({ width: 100, height: 26, kittyKeyboard: true });
+  const { renderer, mockInput, flush, captureCharFrame } = await createTestRenderer({ width: 100, height: 26, kittyKeyboard: true });
   const terminal = new OpenTuiTerminal(renderer);
   const lines = [];
   const escapes = [];
@@ -186,6 +186,9 @@ test('uses slash completion and closes menus before passing Escape to the conver
     await mockInput.typeText('/res');
     await flush();
     expect(terminal.menu.options.map(({ name }) => name)).toEqual(['/resume ID']);
+    const menuFrame = captureCharFrame();
+    expect(menuFrame).toContain('/resume ID');
+    expect(menuFrame).not.toContain('▶');
     mockInput.pressTab();
     await mockInput.typeText('conv_example');
     mockInput.pressEnter();
