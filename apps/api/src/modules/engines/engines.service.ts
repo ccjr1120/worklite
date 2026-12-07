@@ -49,6 +49,7 @@ export class EnginesService {
         })
         : undefined;
       const produced: LoopMessage[] = [];
+      const toolInputs = new Map<string, string>();
       try {
         const reply = await this.run({
           ...base,
@@ -58,7 +59,13 @@ export class EnginesService {
           signal: turn.signal,
           checkToolUse: (use) => beforeNativeToolCall(use, turn),
           onActivity: async (activity) => {
-            if (activity.phase === 'tool-completed') produced.push(await afterNativeToolCall(activity, turn));
+            const { itemId, input, phase } = activity;
+            if (phase === 'tool-started' && itemId && input !== undefined) toolInputs.set(itemId, input);
+            if (phase === 'tool-completed') {
+              const toolInput = input ?? (itemId ? toolInputs.get(itemId) : undefined);
+              if (itemId) toolInputs.delete(itemId);
+              produced.push(await afterNativeToolCall({ ...activity, input: toolInput }, turn));
+            }
             await base.onActivity?.(activity);
           },
           onTextDelta: (delta) => turn.onEvent?.({ type: 'text-delta', delta }),

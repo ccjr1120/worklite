@@ -100,6 +100,8 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.textContent).toContain('GET /api/message-channels/messages/bg-tasks');
   expect(canvas.querySelector('[data-from="Gateway API Key"][data-to="Gateway 模型 API"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="WorkLite 登录会话"][data-to="Gateway 密钥管理"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="Gateway 密钥管理"][data-to="Gateway 密钥 API"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="Gateway 密钥 API"][data-to="Gateway 密钥文件"]')).not.toBeNull();
   view.dispatchEvent(new MouseEvent('click'));
   expect(canvas.querySelector('[aria-label="coder 实例"]')?.getAttribute('aria-expanded')).toBe('false');
 });
