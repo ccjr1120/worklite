@@ -2,10 +2,38 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import type { ToolContext } from '@worklite/agent-runtime';
+import type { ToolFile } from './agent-packages';
 
 export type ToolExecutor = (input: Record<string, unknown>, context: ToolContext) => Promise<unknown>;
 
 export const FILE_TOOL_NAMES = ['read', 'edit', 'write', 'bash'] as const;
+
+function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolFile {
+  return { name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } };
+}
+
+export const FILE_TOOL_DEFINITIONS = {
+  read: tool('read', '读取项目文件或列出目录。', {
+    path: { type: 'string', description: '文件或目录的绝对路径。' },
+    offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
+    limit: { type: 'integer', minimum: 1, description: '最多读取的行数。' },
+  }, ['path']),
+  edit: tool('edit', '匹配原文，对文件做局部替换。', {
+    path: { type: 'string', description: '文件的绝对路径。' },
+    oldText: { type: 'string', description: '要替换的原文，必须在文件中唯一出现。' },
+    newText: { type: 'string', description: '替换后的内容。' },
+  }, ['path', 'oldText', 'newText']),
+  write: tool('write', '写入完整文件，可新建或覆盖。', {
+    path: { type: 'string', description: '文件的绝对路径。' },
+    content: { type: 'string', description: '完整文件内容。' },
+  }, ['path', 'content']),
+  bash: tool('bash', '运行 shell 命令，取得输出和退出状态。', {
+    command: { type: 'string', description: '要运行的命令。' },
+    cwd: { type: 'string', description: '工作目录的绝对路径，默认为子任务工作目录。' },
+    timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600, description: '超时秒数，默认 120。' },
+  }, ['command']),
+} satisfies Record<typeof FILE_TOOL_NAMES[number], ToolFile>;
+
 
 const MAX_OUTPUT = 60_000;
 

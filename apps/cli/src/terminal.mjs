@@ -122,7 +122,7 @@ export class OpenTuiTerminal {
     this.queue = { box: queue, scroll: queueScroll, text: queueText, entries: [] };
 
     this.menu = new SelectRenderable(renderer, {
-      width: '100%', height: 1, visible: false, showDescription: false,
+      width: '100%', height: 1, visible: false, showDescription: false, showSelectionIndicator: false,
       showScrollIndicator: false, wrapSelection: true,
       backgroundColor: 'transparent', selectedBackgroundColor: c.selection, textColor: c.text, selectedTextColor: c.accent,
     });

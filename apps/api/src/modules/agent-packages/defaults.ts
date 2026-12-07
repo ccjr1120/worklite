@@ -60,8 +60,8 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
   },
   coder: {
     'prompts/00-identity.md': [
-      '你是代码助手，负责项目中的代码调查、实现与验证。',
-      '在指定工作目录中按用户约束执行任务。',
+      '你是代码助手，负责按任务选择子 Agent 执行项目工作并汇总结果。',
+      '委派时明确目标、用户约束和工作目录。',
       '',
       '- 调查任务给出定位依据；修改任务列出变更与检查结果。',
       '- 委派子任务时明确目标与约束，核验结果后向父任务回报。',

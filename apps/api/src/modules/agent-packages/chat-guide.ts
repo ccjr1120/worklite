@@ -11,26 +11,23 @@ export const workliteGuide = {
     title: 'Chat、Coder 与子 Agent',
     text: `## Chat、Coder 与子 Agent
 
-Chat 在 Web、CLI 或微信接收用户消息，直接回答 WorkLite 使用问题。用户要求调查项目代码、实现、验证或进行 Git 操作时，Chat 收集任务要求、约束和项目绝对路径，交给后台任务模块。Coder 在指定项目目录内执行任务，并把结果交回后台任务模块。
+Chat 在 Web、CLI 或微信接收用户消息，直接回答 WorkLite 使用问题。用户要求调查项目代码、实现、验证或进行 Git 操作时，Chat 收集任务要求、约束和项目绝对路径，交给后台任务模块。Coder 在指定项目目录内编排任务，并把子 Agent 的结果汇总给后台任务模块。
 
-Coder 的执行引擎和可选模型由 \`coder/engine.json\` 配置。Codex 使用本机 Codex App Server，Claude 使用 Claude Agent SDK。没有引擎配置文件时，Coder 默认用 Codex。未指定模型时由相应引擎选择默认模型。
+Coder 是独立的 WorkLite Agent Runtime 实例。它和 Chat 一样通过内置 Agent Loop 调用 Gateway，沿用 \`chat-agent/model.json\` 的模型顺序。
 
-Coder 可以在执行任务时通过 \`run_sub_agent\` 委派给自己的子 Agent。定义位于 \`coder/subagents/<名称>/AGENT.md\`，可配置职责、引擎、模型、技能和工具。子任务工作目录须位于父任务目录内。子 Agent 独立选择运行方式：
+Coder 通过 \`run_sub_agent\` 根据任务目标和角色说明选择已配置的子 Agent。Codex 和 Claude 子 Agent 每次委派开启自己的执行会话，native 子 Agent 通过 WorkLite 内置 Agent Loop 执行。
 
-- \`native\`（默认）在 WorkLite Agent Loop 内运行，未指定模型时按 Chat 的模型顺序选择。
-- \`codex\` 和 \`claude\` 每次委派开启自己的引擎会话，未指定模型时使用执行引擎的默认模型。
-
-子 Agent 的结果返回给 Coder，由 Coder 汇总进后台任务结果。CLI 和微信都可以收到原任务的回传。可以在 Chat 询问当前实例的 Coder 引擎、配置模型和子 Agent 名单。`,
+子任务工作目录须位于父任务目录内。需要先调查再实现时，Coder 可以依次委派并把调查结论传给实现子 Agent。子 Agent 的定义位于 \`coder/subagents/<名称>/AGENT.md\`。可以在 Chat 查询 Coder 的运行方式和子 Agent 名单。`,
   },
   background_tasks: {
     title: '后台任务、进度与续办',
     text: `## 后台任务、进度与续办
 
-Chat 收到项目级工作请求后收集要求和约束。新的 Coder 任务还需要运行 WorkLite 主机上的项目绝对路径。受理后 Chat 回报任务 ID 并结束这一轮，任务在后台独立执行，用户可以继续聊天。
+Chat 收到项目级工作请求后收集要求和约束。新的 Coder 任务需要运行 WorkLite 主机上的项目绝对路径。受理后 Chat 回报任务 ID 并结束这一轮，任务在后台独立执行，用户可以继续聊天。
 
 默认采用 \`call_back\`，任务完成或失败时自动回到原会话。明确要求静默时采用 \`silent\`，状态和结果保存在任务记录。CLI 的后台任务列表显示进行中和最近结束的任务。询问单项进度时提供原任务 ID，Chat 使用任务进度查询；不知道任务 ID 时，Chat 会按项目目录或时间检索当前会话最近的任务来定位。
 
-任务结束或取消后，可提供原任务 ID 和新要求续办。保存了执行会话时，Coder 会接续原引擎会话。CLI 的 \`/cancel <任务 ID>\` 用于取消后台任务。服务重启时，中断的后台任务会记为失败，可用原任务 ID 续办。`,
+任务结束或取消后，可提供原任务 ID 和新要求续办。续办沿用原任务 ID，默认沿用原工作目录。Coder 结合前次要求和已有回报重新安排子 Agent。CLI 的 \`/cancel <任务 ID>\` 用于取消后台任务。服务重启时，中断的后台任务会记为失败，可用原任务 ID 续办。`,
   },
   channels: {
     title: 'Web、CLI 与微信会话',
@@ -46,11 +43,11 @@ Web 的「Chat」用于开始和查看对话。CLI 中 \`wlc\` 默认开始新�
     title: '模型提供商、Gateway 与模型选择',
     text: `## 模型提供商、Gateway 与模型选择
 
-在「模型提供商」管理供应商及其模型，公开模型 ID 格式是 \`供应商名/模型名\`。在 \`chat-agent/model.json\` 用 \`model\` 配置一个 ID 或按优先级配置一组 ID。Coder 和子 Agent 有各自的模型配置，Codex 执行引擎使用 Gateway 模型时需要 Responses 协议，Claude 执行引擎可使用 Anthropic Messages 协议。
+在「模型提供商」管理供应商及其模型，公开模型 ID 格式是 \`供应商名/模型名\`。在 \`chat-agent/model.json\` 用 \`model\` 配置一个 ID 或按优先级配置一组 ID。Coder 沿用 Chat 的模型顺序。子 Agent 可单独配置模型。使用 Gateway 模型时，Codex 引擎需要 Responses 协议，Claude 引擎可使用 Anthropic Messages 协议。
 
 Codex 和 Antigravity 订阅在模型提供商的「账号池」里授权，授权后分别使用 \`codex/<model>\` 与 \`antigravity/<model>\`。第三方客户端使用远程 Gateway API 时，在模型提供商页面生成 Gateway API Key，Base URL 为 WorkLite HTTPS 地址加 \`/api/gateway/v1\`。通过 \`GET /models\` 查看可用模型，使用生成的密钥做请求认证。
 
-可以在 Chat 查询候选模型顺序、Coder 的配置模型和 Gateway 服务状态。配置模型与单次请求实际选用的模型有区别，后者见 Gateway 请求记录。`,
+可以在 Chat 查询 Chat 与 Coder 共用的候选模型顺序和 Gateway 服务状态。配置模型与单次请求实际选用的模型有区别，后者见 Gateway 请求记录。`,
   },
   remote_access: {
     title: '本地启动、远程登录与连接问题',
@@ -102,7 +99,7 @@ description: ${description}
 
 # WorkLite 使用指南
 
-调用 read_worklite_guide 获取与问题相关的章节。问当前 Coder、子 Agent、模型配置或会话渠道时，传 includeCurrent: true。
+调用 read_worklite_guide 获取与问题相关的章节。问当前 Coder 运行方式、子 Agent、模型配置或会话渠道时，传 includeCurrent: true。
 
 ${Object.entries(workliteGuide).map(([key, { title }]) => `- ${key} · ${title}`).join('\n')}
 

@@ -38,7 +38,7 @@ it('shows bundled definitions in an empty directory without writing files', asyn
     name: 'topic', type: 'string', required: true, description: expect.stringContaining('remote_access'),
   });
   expect(chat.models).toEqual([]);
-  expect(coder).toMatchObject({ engine: 'codex', model: null, subAgents: [] });
+  expect(coder.subAgents).toEqual([]);
   expect(await readdir(directory)).toEqual([]);
 });
 
@@ -55,7 +55,6 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
     configFile('chat-agent/mcps.json', JSON.stringify({
       servers: { docs: { url: 'https://example.test', headers: { Authorization: 'secret-value' } } },
     })),
-    configFile('coder/engine.json', JSON.stringify({ engine: 'claude', model: 'provider/coder' })),
     configFile('coder/skills/review/SKILL.md', '---\nname: review\ndescription: 审查变更\n---\n审查指令'),
     configFile('coder/subagents/scout/AGENT.md', '---\ndescription: 调查实现\nengine: codex\nmodel: provider/review\nskills: [review, absent]\ntools: [read, unknown]\n---\n本地子 Agent 指令'),
   ]);
@@ -72,7 +71,6 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   });
   expect(chat.mcpServers).toEqual([{ name: 'docs', transport: 'http' }]);
   expect(coder).toMatchObject({
-    engine: 'claude', model: 'provider/coder',
     subAgents: [{
       name: 'scout', description: '调查实现', engine: 'codex', model: 'provider/review',
       instructions: '本地子 Agent 指令', skills: [{ name: 'review', description: '审查变更' }], tools: ['read'],

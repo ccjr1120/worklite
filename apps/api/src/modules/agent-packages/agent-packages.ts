@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
-import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
+import { ENGINE_NAMES } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
 import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 
@@ -53,17 +53,6 @@ export async function readChatModels({ required = true } = {}): Promise<string[]
   const models = normalizePublicModelList(raw);
   if (!models.length) throw new Error(`${file} 中的 model 为空。`);
   return models;
-}
-
-export async function readCoderEngineConfig(directory: string): Promise<{ engine: EngineName; model: string | null }> {
-  try {
-    const value = JSON.parse(await readFile(join(directory, 'engine.json'), 'utf8')) as { engine?: unknown; model?: unknown };
-    if (!ENGINE_NAMES.includes(value.engine as EngineName)) throw new Error(`${join(directory, 'engine.json')} 的 engine 须为 ${ENGINE_NAMES.join(' 或 ')}。`);
-    return { engine: value.engine as EngineName, model: typeof value.model === 'string' && value.model.trim() ? value.model.trim() : null };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { engine: 'codex', model: null };
-    throw error;
-  }
 }
 
 /** prompts/*.md in name order, each trimmed, as fixed instruction sections. */
@@ -148,8 +137,8 @@ export type SubAgentDefinition = {
 };
 
 /** subagents/<name>/AGENT.md: frontmatter (description, engine, model, skills, tools) and the role instructions. */
-export async function readSubAgents(directory: string, defaults?: AgentPackageName): Promise<SubAgentDefinition[]> {
-  const source = packageSource(directory, defaults);
+export async function readSubAgents(directory: string): Promise<SubAgentDefinition[]> {
+  const source = packageSource(directory);
   const agents: SubAgentDefinition[] = [];
   for (const name of await source.entries('subagents')) {
     const content = await source.read(`subagents/${name}/AGENT.md`).catch((error: unknown) => {
@@ -173,13 +162,6 @@ export async function readSubAgents(directory: string, defaults?: AgentPackageNa
     });
   }
   return agents;
-}
-
-export async function readCoderConfiguration(directory: string) {
-  const [config, subAgents] = await Promise.all([
-    readCoderEngineConfig(directory), readSubAgents(directory, 'coder'),
-  ]);
-  return { ...config, subAgents };
 }
 
 /** Read the same files a runtime loads, with optional bundled defaults for a read-only view. */

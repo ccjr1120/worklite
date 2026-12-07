@@ -9,6 +9,7 @@ import { bgTasks, createDb, initializeDatabase } from '@worklite/db';
 import type { ModelAdapter, ModelStep } from '@worklite/agent-runtime';
 import type { ConversationStreamEvent, ConversationToolCall, GatewayStats } from '@worklite/contracts';
 import { expect, it, vi } from 'vitest';
+import { gatewayModel } from '../model-providers/gateway-model';
 import { chatGuideEntry } from '../agent-packages/chat-guide';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { CoderService } from '../coder/coder.service';
@@ -22,7 +23,7 @@ import { ChatService } from './chat.service';
 import { ConversationsService } from './conversations.service';
 
 const { step } = vi.hoisted(() => ({ step: vi.fn<ModelAdapter['step']>() }));
-vi.mock('../model-providers/gateway-model', () => ({ gatewayModel: () => ({ step }) }));
+vi.mock('../model-providers/gateway-model', () => ({ gatewayModel: vi.fn(() => ({ step })) }));
 
 function reply(text: string): ModelStep {
   return { message: { role: 'assistant', content: [{ type: 'text', text }] }, toolCalls: [] };
@@ -54,8 +55,8 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   const answer = 'Chat 派发后台任务，Coder 在项目目录执行，结果回传原会话。';
   const guideQuestions = new Map([
     [question, { topic: 'agents', includeCurrent: false, guide: 'run_sub_agent' }],
-    [currentQuestion, { topic: 'agents', includeCurrent: true, guide: '子 Agent 独立选择运行方式' }],
-    [clarifyQuestion, { topic: 'agents', includeCurrent: true, guide: '子 Agent 独立选择运行方式' }],
+    [currentQuestion, { topic: 'agents', includeCurrent: true, guide: '根据任务目标和角色说明选择' }],
+    [clarifyQuestion, { topic: 'agents', includeCurrent: true, guide: '根据任务目标和角色说明选择' }],
     [connectionQuestion, { topic: 'remote_access', includeCurrent: false, guide: 'wlc status' }],
     [modelQuestion, { topic: 'models', includeCurrent: true, guide: '/api/gateway/v1' }],
   ]);
@@ -74,7 +75,6 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     const reviewerDirectory = join(coderDirectory, 'subagents', 'reviewer');
     const scoutDirectory = join(coderDirectory, 'subagents', 'scout');
     await Promise.all([reviewerDirectory, scoutDirectory].map((directory) => mkdir(directory, { recursive: true })));
-    await writeFile(join(coderDirectory, 'engine.json'), JSON.stringify({ engine: 'claude', model: 'provider/coder' }));
     await writeFile(join(reviewerDirectory, 'AGENT.md'), '---\ndescription: 审查变更\nengine: codex\n---\n内部角色指令');
     await writeFile(join(scoutDirectory, 'AGENT.md'), '---\ndescription: 调查实现\n---\n内部角色指令');
     const lines = join(directory, 'lines.txt');
@@ -112,20 +112,20 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
         expect(result.guide).toContain(guideQuestion.guide);
         if (guideQuestion.topic === 'agents' && guideQuestion.includeCurrent) {
           expect(result.current).toEqual({
-            coder: { engine: 'claude', model: 'provider/coder' },
+            coder: { runtime: 'native' },
             subAgents: [
               { name: 'reviewer', description: '审查变更', engine: 'codex', model: null },
               { name: 'scout', description: '调查实现', engine: 'native', model: null },
             ],
           });
-          return reply('Coder 使用 Claude；子 Agent 包括 reviewer 和 scout。');
+          return reply('Coder 使用内置循环，子 Agent 包括 reviewer 和 scout。');
         }
         if (userMessage?.content === modelQuestion) {
           expect(result.current).toMatchObject({
-            chatModels: ['provider/chat', 'provider/fallback'], coder: { engine: 'claude', model: 'provider/coder' },
+            chatModels: ['provider/chat', 'provider/fallback'],
             gatewayStatus: expect.any(String),
           });
-          return reply('Chat 优先使用 provider/chat，Coder 配置为 provider/coder。');
+          return reply('Chat 和 Coder 都优先使用 provider/chat。');
         }
         expect(result).not.toHaveProperty('current');
         return reply(userMessage?.content === connectionQuestion ? '先用 wlc status 确认连接。' : answer);
@@ -153,10 +153,10 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const replies = [
       [question, answer],
-      [currentQuestion, 'Coder 使用 Claude；子 Agent 包括 reviewer 和 scout。'],
-      [clarifyQuestion, 'Coder 使用 Claude；子 Agent 包括 reviewer 和 scout。'],
+      [currentQuestion, 'Coder 使用内置循环，子 Agent 包括 reviewer 和 scout。'],
+      [clarifyQuestion, 'Coder 使用内置循环，子 Agent 包括 reviewer 和 scout。'],
       [connectionQuestion, '先用 wlc status 确认连接。'],
-      [modelQuestion, 'Chat 优先使用 provider/chat，Coder 配置为 provider/coder。'],
+      [modelQuestion, 'Chat 和 Coder 都优先使用 provider/chat。'],
     ];
     for (const [input, expected] of replies) {
       chat.send(id, input);
@@ -177,7 +177,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   }
 });
 
-it('handles a new Chat turn while a callback task runs and continues the task silently in its engine session', async () => {
+it('delegates through the configured Claude and Codex agents, returns the callback and starts a fresh delegation on continuation', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-flow-'));
   const db = createDb(':memory:');
   const previous = process.env.WORKLITE_AGENTS_DIR;
@@ -187,11 +187,19 @@ it('handles a new Chat turn while a callback task runs and continues the task si
     await initializeDatabase(db);
     const file = join(directory, 'report.txt');
     await writeFile(file, 'fixture report');
-    await mkdir(join(agents, 'coder/subagents/scout'), { recursive: true });
-    await writeFile(join(agents, 'coder/subagents/scout/AGENT.md'), '---\ndescription: 只读调查夹具\nengine: native\ntools: [read]\n---\n读取夹具文件并回报内容。');
+    const children = join(agents, 'coder', 'subagents');
+    await Promise.all(['im-cc', 'im-codex'].map((name) => mkdir(join(children, name), { recursive: true })));
+    await writeFile(join(children, 'im-cc', 'AGENT.md'), '---\ndescription: 只读调查夹具\nengine: claude\ntools: [read]\n---\n调查夹具。');
+    await writeFile(join(children, 'im-codex', 'AGENT.md'), '---\ndescription: 实现并验证\nengine: codex\ntools: [write]\n---\n实现并验证。');
     const engines = new EnginesService({} as never, {} as never);
     const gateway = new GatewayService();
-    const tasks = new BgTasksService(db, new CoderService(engines, new SubAgentsService(gateway, engines)));
+    const coder = new CoderService(gateway, new SubAgentsService(gateway, engines));
+    const tasks = new BgTasksService(db, coder);
+    const chatDirectory = join(directory, 'agents', 'chat-agent');
+    await mkdir(chatDirectory, { recursive: true });
+    await writeFile(join(chatDirectory, 'model.json'), JSON.stringify({ model: ['provider/primary', 'provider/fallback'] }));
+    const candidates = vi.spyOn(gateway, 'publicModelCandidates').mockResolvedValue([]);
+    vi.mocked(gatewayModel).mockClear();
     const conversations = new ConversationsService(db);
     const chat = new ChatService(conversations, tasks, gateway);
     chat.onModuleInit();
@@ -199,40 +207,62 @@ it('handles a new Chat turn while a callback task runs and continues the task si
     const taskList = new MessageChannelsController(messages);
     const api = new ConversationsController(conversations, chat, tasks, messages);
     const { id } = api.create({ channel: 'cli' });
-    const resumeIds: Array<string | undefined> = [];
+    const calls: string[] = [];
     let finishTask!: () => void;
     const taskGate = new Promise<void>((resolve) => { finishTask = resolve; });
     vi.spyOn(engines, 'run').mockImplementation(async (request) => {
-      resumeIds.push(request.resumeId);
-      await request.onSession('coder-thread');
-      if (request.resumeId) return 'Continued in the same thread.';
+      expect(request.resumeId).toBeUndefined();
+      expect(request.workingDirectory).toBe(directory);
+      const investigating = request.instructions.includes('调查夹具。');
+      expect(request.engine).toBe(investigating ? 'claude' : 'codex');
+      calls.push(investigating ? 'im-cc' : 'im-codex');
+      await request.onSession(`session-${calls.length}`);
       const server = request.mcpServers[0];
-      const client = new Client({ name: 'test-engine', version: '1.0.0' });
-      await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), {
-        requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } },
-      }));
+      const client = new Client({ name: 'test-child', version: '1.0.0' });
       try {
-        const { content } = await client.callTool({
-          name: 'run_sub_agent',
-          arguments: { agent: 'scout', goal: 'Read the fixture report', workingDirectory: directory },
-        }) as { content: Array<{ text: string }> };
-        expect(content[0].text).toBe('Sub-agent read the fixture.');
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.endpoint), {
+          requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } },
+        }));
+        if (investigating) {
+          expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(['read']);
+          const result = await client.callTool({ name: 'read', arguments: { path: file } });
+          expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining('fixture report') }]);
+          await taskGate;
+          return 'Found the fixture.';
+        }
+        expect(request.instructions).toContain('实现并验证。');
+        const firstRun = request.input.includes('Found the fixture.');
+        expect((await client.listTools()).tools.map(({ name }) => name)).toContain('write');
+        const result = await client.callTool({
+          name: 'write', arguments: { path: file, content: firstRun ? 'implementation report' : 'continued report' },
+        });
+        expect(result.isError).not.toBe(true);
+        return firstRun ? 'Implementation verified.' : 'Continuation verified.';
       } finally {
         await client.close();
       }
-      await taskGate;
-      return `Report ready.\n产物：${file}`;
     });
     step.mockImplementation(async (request) => {
       const last = request.messages.at(-1)!;
       if (!request.tools.some((tool) => tool.name === 'run_bg_task')) {
-        expect(request.tools.map((tool) => tool.name)).toEqual(['read']);
-        if (last.role === 'tool') {
-          expect(last.isError).toBe(false);
-          expect(last.content).toContain('fixture report');
-          return reply('Sub-agent read the fixture.');
+        expect(request.tools.map((tool) => tool.name)).toEqual(['run_sub_agent']);
+        expect(request.tools[0].inputSchema).toMatchObject({ properties: { agent: { enum: ['im-cc', 'im-codex'] } } });
+        const task = request.messages[0];
+        const continued = String(task.content).includes('上次结果：Report ready.');
+        if (last.role !== 'tool') {
+          return toolCall('run_sub_agent', {
+            agent: continued ? 'im-codex' : 'im-cc',
+            goal: continued ? 'Continue the implementation' : 'Read the fixture report',
+            workingDirectory: directory,
+          });
         }
-        return toolCall('read', { path: file });
+        expect(last.isError).toBe(false);
+        if (last.content === 'Found the fixture.') {
+          return toolCall('run_sub_agent', { agent: 'im-codex', goal: last.content, workingDirectory: directory });
+        }
+        expect(last.content).toBe(continued ? 'Continuation verified.' : 'Implementation verified.');
+        return reply(continued ? 'Continued with a new delegation.' : `Report ready.
+产物：${file}`);
       }
       if (last.role === 'tool') throw new Error('Chat continued after accepting a background task.');
       if (last.content === 'Send another message') return reply('I can still reply.');
@@ -281,19 +311,24 @@ it('handles a new Chat turn while a callback task runs and continues the task si
       expect(entries).toEqual(expect.arrayContaining([
         expect.objectContaining({
           tool: 'run_sub_agent',
-          input: JSON.stringify({ agent: 'scout', goal: 'Read the fixture report', workingDirectory: directory }),
-          output: 'Sub-agent read the fixture.',
+          input: JSON.stringify({ agent: 'im-cc', goal: 'Read the fixture report', workingDirectory: directory }),
+          output: 'Found the fixture.',
         }),
         expect.objectContaining({ tool: 'read', input: JSON.stringify({ path: file }), output: expect.stringContaining('fixture report') }),
       ]));
       api.send(id, { text: 'Continue silently' });
       await vi.waitFor(() => {
-        expect(tasks.list(id)).toMatchObject([{ id: task.id, mode: 'silent', status: 'completed', result: { summary: 'Continued in the same thread.' } }]);
+        expect(tasks.list(id)).toMatchObject([{ id: task.id, mode: 'silent', status: 'completed', result: { summary: 'Continued with a new delegation.' } }]);
         expect(replies()).toHaveLength(3);
         expect(api.detail(id).conversation.busy).toBe(false);
       });
       expect(results()).toHaveLength(1);
-      expect(resumeIds).toEqual([undefined, 'coder-thread']);
+      expect(calls).toEqual(['im-cc', 'im-codex', 'im-codex']);
+      expect(await readFile(file, 'utf8')).toBe('continued report');
+      const coderModels = vi.mocked(gatewayModel).mock.calls.filter(([, correlation]) => correlation.surface === 'coder');
+      expect(coderModels).toHaveLength(2);
+      await coderModels[0][0]();
+      expect(candidates).toHaveBeenCalledWith(['provider/primary', 'provider/fallback']);
       const messages = api.detail(id).messages;
       expect(conversations.messages(id, messages.at(-2)!.sequence)).toEqual(messages.slice(-1));
     } finally {
@@ -313,20 +348,33 @@ it.each(['call_back', 'silent'] as const)('records a missing-input failure in %s
   const directory = await mkdtemp(join(tmpdir(), 'worklite-task-failure-'));
   vi.stubEnv('WORKLITE_AGENTS_DIR', join(directory, 'agents'));
   const db = createDb(':memory:');
-  const coder = {
-    run: vi.fn<CoderService['run']>(async (_task, observer) => {
-      await observer.onQuestion('Which format?');
-      throw new Error('No task report.');
-    }),
-  } as unknown as CoderService;
-  const tasks = new BgTasksService(db, coder);
+  const engines = new EnginesService({} as never, {} as never);
+  const gateway = new GatewayService();
+  const tasks = new BgTasksService(db, new CoderService(gateway, new SubAgentsService(gateway, engines)));
   const conversations = new ConversationsService(db);
-  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const chat = new ChatService(conversations, tasks, gateway);
+  vi.spyOn(engines, 'run').mockImplementation(async (request) => {
+    await request.onQuestion?.('Which format?');
+    throw new Error('No task report.');
+  });
   try {
+    const childDirectory = join(directory, 'agents/coder/subagents/im-cc');
+    await mkdir(childDirectory, { recursive: true });
+    await writeFile(join(childDirectory, 'AGENT.md'), '---\nengine: claude\n---\n准备报告。');
     await initializeDatabase(db);
     chat.onModuleInit();
     const { id } = conversations.create('web');
-    step.mockResolvedValue(toolCall('run_bg_task', { agent: 'coder', mode, requirement: 'Prepare report', workingDirectory: directory }));
+    step.mockImplementation(async ({ messages, tools }) => {
+      if (tools.some(({ name }) => name === 'run_bg_task')) {
+        return toolCall('run_bg_task', { agent: 'coder', mode, requirement: 'Prepare report', workingDirectory: directory });
+      }
+      const last = messages.at(-1);
+      if (last?.role === 'tool') {
+        expect(last).toMatchObject({ isError: true, content: expect.stringContaining('Which format?') });
+        return reply('Which format?');
+      }
+      return toolCall('run_sub_agent', { agent: 'im-cc', goal: 'Prepare report', workingDirectory: directory });
+    });
     chat.send(id, 'Prepare report');
 
     await vi.waitFor(() => {

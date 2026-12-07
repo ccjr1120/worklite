@@ -24,8 +24,6 @@ export type ArchitectureAgent = AgentPackageConfiguration & (
   | {
     id: 'coder';
     name: string;
-    engine: 'codex' | 'claude';
-    model: string | null;
     subAgents: Array<{
       name: string;
       description: string;
