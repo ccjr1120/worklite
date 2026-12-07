@@ -1,16 +1,17 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
-import { agentsRoot, isChatPackageTool, readChatModels, readMcpConfig, readPrompts, readChatTools, scanSkills, seedAgentPackage, type ChatTaskToolName, type SkillEntry } from '../agent-packages/agent-packages';
+import { agentsRoot, readChatModels, readChatSkills, readMcpConfig, readPrompts, readChatTools, seedAgentPackage, type ChatToolName, type SkillEntry } from '../agent-packages/agent-packages';
+import { installChatGuide } from '../agent-packages/chat-guide';
+import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
 import { GatewayService } from '../model-providers/gateway.service';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
 import { gatewayModel } from '../model-providers/gateway-model';
-import { fileTools, type ToolExecutor } from '../agent-packages/file-tools';
 import { ConversationsService } from './conversations.service';
 
 type TurnQueue = {
@@ -21,7 +22,7 @@ type TurnQueue = {
   finished?: Promise<void>;
 };
 
-type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean };
+type ChatInput = { conversationId: string; text: string; startedAt: number; taskAccepted: boolean; fileReads: number };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
@@ -41,9 +42,8 @@ function dispatchReply(messages: readonly LoopMessage[]): string | undefined {
 }
 
 function toolSummary(name: string, input: unknown): string | undefined {
-  if (!input || typeof input !== 'object') return;
-  const values = input as Record<string, unknown>;
-  const value = name === 'bash' ? values.command : ['read', 'edit', 'write'].includes(name) ? values.path : undefined;
+  if (name !== 'read' || !input || typeof input !== 'object') return;
+  const value = (input as Record<string, unknown>).path;
   if (typeof value === 'string') return Array.from(value.trim().replace(/\s+/g, ' ')).slice(0, 200).join('') || undefined;
 }
 
@@ -168,7 +168,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     };
     try {
       const chat = await (this.instance ??= this.register());
-      await chat.turn({ conversationId, text, startedAt, taskAccepted: false }, {
+      await chat.turn({ conversationId, text, startedAt, taskAccepted: false, fileReads: 0 }, {
         signal,
         onEvent: (event) => {
           if (event.type === 'text-delta') {
@@ -221,13 +221,21 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
           },
           {
             name: 'Skills',
-            run: async ({ assembly }) => { assembly.state.skills = await scanSkills(assembly.state.directory); },
+            run: async ({ assembly }) => {
+              const { directory } = assembly.state;
+              await installChatGuide(directory);
+              assembly.state.skills = await readChatSkills(directory);
+            },
           },
           {
             name: 'Tools',
             run: async ({ assembly }) => {
-              const plain: Record<string, ToolExecutor> = fileTools(chatWorkingDirectory);
-              const bound: Record<string, BoundExecutor> & Record<ChatTaskToolName, BoundExecutor> = {
+              const bound: Record<ChatToolName, BoundExecutor> = {
+                read: async (input, { signal }, turn) => {
+                  if (turn.fileReads >= CHAT_READ_LIMITS.calls) throw new Error('本轮已用完文件读取次数，请根据已知信息回复或派发代码调查任务。');
+                  turn.fileReads++;
+                  return readChatFile(input, signal);
+                },
                 run_bg_task: async (input, _context, turn) => {
                   const receipt = await this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput);
                   turn.taskAccepted = true;
@@ -236,13 +244,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
               };
               for (const definition of await readChatTools(assembly.state.directory)) {
-                if (!isChatPackageTool(definition.name)) {
-                  this.logger.warn(`Chat tool ${definition.name} has no executor and was not registered.`);
-                  continue;
-                }
-                const execute = plain[definition.name];
-                if (bound[definition.name]) assembly.state.bound.set(definition.name, bound[definition.name]);
-                addTool(assembly, { ...definition, execute: execute ?? (async () => { throw new Error(`${definition.name} 未绑定到会话。`); }) });
+                assembly.state.bound.set(definition.name, bound[definition.name]);
+                addTool(assembly, { ...definition, execute: async () => { throw new Error(`${definition.name} 未绑定到会话。`); } });
               }
             },
           },
@@ -262,6 +265,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               context.instructions = [
                 context.instructions,
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。仅在用户追问任务时查询进度。',
+                `依据指南回答 WorkLite 使用方式和 Coder、后台任务流程。当前会话还没有相关指南内容时，先读 worklite-guide，再直接回复。read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。需要定位源码、跨文件追踪或修改代码时，交给 Coder。`,
                 skills.length
                   ? `## 技能清单\n选用技能时，先用 read 读取它的说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',
@@ -291,14 +295,14 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             const values = input as Record<string, unknown>;
             const issue = context.tool && toolInputIssues(values, context.tool.inputSchema)[0];
             if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
-            if (['read', 'edit', 'write'].includes(context.call.name) && (typeof values.path !== 'string' || !isAbsolute(values.path))) context.reject('path 须为绝对路径。');
-            if (context.call.name === 'bash' && (typeof values.command !== 'string' || !values.command.trim())) context.reject('command 不能为空。');
           },
         }],
         afterToolCall: [{
           name: '工具消息',
           run: (context) => {
-            if (context.message.content.length > MAX_TOOL_MESSAGE) {
+            if (context.call.name === 'read') {
+              if (context.message.isError) context.message.content = limitReadBytes(context.message.content);
+            } else if (context.message.content.length > MAX_TOOL_MESSAGE) {
               context.message.content = `${context.message.content.slice(0, MAX_TOOL_MESSAGE)}\n…（已截断）`;
             }
           },

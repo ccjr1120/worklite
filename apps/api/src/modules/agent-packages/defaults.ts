@@ -1,10 +1,11 @@
 import type { AgentPackageName, ToolFile } from './agent-packages';
+import { CHAT_READ_LIMITS } from './chat-read';
 
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
   `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }, null, 2)}\n`;
 
-export const backgroundDispatchTool: ToolFile = {
-  name: 'run_bg_task',
+export const backgroundDispatchTool = {
+  name: 'run_bg_task' as const,
   description: '异步派发或续办 Agent 任务。先收集必要信息，再选择通知方式。受理后本轮回复结束。',
   inputSchema: {
     type: 'object',
@@ -20,7 +21,7 @@ export const backgroundDispatchTool: ToolFile = {
     required: ['agent', 'mode', 'requirement'],
     additionalProperties: false,
   },
-};
+} satisfies ToolFile;
 
 /** Files written into ~/.worklite/agents/<package>/ when they are missing. */
 export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, string>> = {
@@ -37,25 +38,11 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '- 代码工作｜将代码调查、修改及 Git 操作交给代码助手，并提供绝对工作目录。',
       '',
     ].join('\n'),
-    'tools/read.json': tool('read', '按路径读取文件内容或列出目录。', {
+    'tools/read.json': tool('read', `读取已知路径的普通文件。每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。`, {
       path: { type: 'string', description: '文件的绝对路径。' },
       offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
-      limit: { type: 'integer', minimum: 1, description: '最多读取的行数。' },
+      limit: { type: 'integer', minimum: 1, maximum: CHAT_READ_LIMITS.lines, description: '最多读取的行数。' },
     }, ['path']),
-    'tools/bash.json': tool('bash', '运行 shell 命令，取得输出和退出状态。', {
-      command: { type: 'string', description: '要运行的命令。' },
-      cwd: { type: 'string', description: '工作目录的绝对路径，默认为 Chat 工作目录。' },
-      timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600, description: '超时秒数，默认 120。' },
-    }, ['command']),
-    'tools/edit.json': tool('edit', '匹配原文，对文件做局部替换。', {
-      path: { type: 'string', description: '文件的绝对路径。' },
-      oldText: { type: 'string', description: '要替换的原文，必须在文件中唯一出现。' },
-      newText: { type: 'string', description: '替换后的内容。' },
-    }, ['path', 'oldText', 'newText']),
-    'tools/write.json': tool('write', '写入完整文件，可新建或覆盖。', {
-      path: { type: 'string', description: '文件的绝对路径。' },
-      content: { type: 'string', description: '完整文件内容。' },
-    }, ['path', 'content']),
     'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询状态、最近进展和执行结果。', {
       taskId: { type: 'string', description: '后台任务标识。' },
     }, ['taskId']),

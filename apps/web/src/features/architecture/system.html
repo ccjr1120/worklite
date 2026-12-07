@@ -206,8 +206,8 @@ function chatInstance(config) {
     loopMounts: [textMount('模型绑定', directory + '/model.json', config.models.join('\n'), '每轮推理按配置顺序选择模型。')],
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例首次注册时载入包内指令。'),
-      skillMount(directory + '/skills/', config.skills),
-      part('Tools', directory + '/tools/', '包内工具按名称绑定执行器，run_bg_task 使用内置参数契约。', chatTools, '挂载'),
+      skillMount('随版本发布的 WorkLite 使用指南与 ' + directory + '/skills/', config.skills),
+      part('Tools', directory + '/tools/', '内置工具提供后台任务派发、进度查询和普通文件读取。read 接受绝对路径，每轮最多读取两次。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
         config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
         config.mcpServers.map(({ name, transport }) =>
@@ -215,11 +215,11 @@ function chatInstance(config) {
         ), '挂载'),
     ],
     start: [
-      mount('动态提示词', '在内存中组装本轮系统提示词。', '固定指令附上当前技能清单、可用工具摘要和工作目录。'),
+      mount('动态提示词', '在内存中组装本轮系统提示词。', '平台使用问题按需读取指南，源码调查经后台任务交给 Coder。'),
       mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
-    beforeTool: [mount('调用校验', '核对工具名称和必填参数', '文件工具检查路径参数，bash 检查命令参数')],
-    afterTool: [mount('工具消息', '记录工具结果和派发回执。', '派发受理后本轮输出回执；普通工具结果交回模型。')],
+    beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],
+    afterTool: [mount('工具消息', '记录工具结果和派发回执。', 'read 结果每次最多 100 行、4 KiB。派发受理后本轮输出回执。')],
     end: [replyDelivery],
   });
 }

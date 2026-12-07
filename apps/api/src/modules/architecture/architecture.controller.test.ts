@@ -30,6 +30,7 @@ it('shows bundled definitions in an empty directory without writing files', asyn
   const chat = view.agents.find(agent => agent.id === 'chat-agent')!;
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.directory).toBe(join(directory, 'chat-agent'));
+  expect(chat.skills).toEqual([{ name: 'worklite-guide', description: expect.stringContaining('WorkLite') }]);
   expect(chat.tools.find(({ name }) => name === 'run_bg_task')?.parameters).toContainEqual({
     name: 'mode', type: 'string', required: true, description: expect.stringContaining('call_back'),
   });
@@ -47,6 +48,7 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
       inputSchema: { type: 'object', required: ['path'], properties: { path: { type: 'string', description: '绝对路径' } } },
     })),
     configFile('chat-agent/tools/unknown.json', JSON.stringify({ name: 'unknown', description: '无执行器', inputSchema: {} })),
+    configFile('chat-agent/tools/bash.json', 'retired definition'),
     configFile('chat-agent/mcps.json', JSON.stringify({
       servers: { docs: { url: 'https://example.test', headers: { Authorization: 'secret-value' } } },
     })),
@@ -60,7 +62,7 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.prompts).toEqual(['本地 Chat 指令']);
   expect(chat.models).toEqual(['provider/fast', 'provider/fallback']);
-  expect(chat.tools.map(({ name }) => name)).not.toContain('unknown');
+  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'run_bg_task']);
   expect(chat.tools.find(({ name }) => name === 'read')).toEqual({
     name: 'read', description: '读取项目说明',
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],
