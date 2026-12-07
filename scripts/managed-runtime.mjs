@@ -27,12 +27,51 @@ if (environment.WORKLITE_PREFLIGHT !== '1') {
     if (config) {
       const remote = createRemoteWeb(config, Number(environment.WEB_PORT), join(releaseRoot, clientReleaseFile));
       remote.on('error', (error) => console.error(`WorkLite remote access unavailable: ${error.message}`));
-      remote.listen(config.port, config.listenHost, () => console.log(`WorkLite remote access: ${config.origin}`));
+      if (config.caddyExecutable) {
+        remote.listen(0, '127.0.0.1', () => {
+          if (stopping) { remote.close(); return; }
+          children.push(startCaddy(config, remote));
+        });
+      } else {
+        remote.listen(config.port, config.listenHost, () => console.log(`WorkLite remote access: ${config.origin}`));
+      }
     }
   } catch (error) {
     console.error(`WorkLite remote access unavailable: ${error.message}`);
   }
 }
+function startCaddy(config, remote) {
+  const caddy = spawn(config.caddyExecutable, ['run', '--config', '-', '--adapter', 'caddyfile'], {
+    cwd: releaseRoot,
+    env: { ...environment, XDG_DATA_HOME: join(homedir(), '.worklite', 'caddy-data') },
+    stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  caddy.once('error', (error) => {
+    console.error(`WorkLite Caddy unavailable: ${error.message}`);
+    remote.close();
+  });
+  caddy.once('exit', (code, signal) => {
+    remote.close();
+    if (!stopping) console.error(`WorkLite Caddy exited: ${signal ?? code}`);
+  });
+  caddy.stdin.on('error', (error) => console.error(`WorkLite Caddy configuration: ${error.message}`));
+  caddy.stdin.end(`{
+  admin off
+  persist_config off
+  auto_https disable_redirects
+  skip_install_trust
+}
+${config.origin} {
+  bind ${config.listenHost}
+  tls internal
+  reverse_proxy 127.0.0.1:${remote.address().port} {
+    header_up X-Real-IP {remote_host}
+  }
+}
+`);
+  return caddy;
+}
+
 async function stop(code) {
   if (stopping) return;
   stopping = true;

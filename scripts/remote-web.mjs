@@ -1,9 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { openSync, closeSync, fstatSync, readFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:https';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { isIP } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { clientReleaseRoute, clientReleaseVersion } from './cli/client-release.mjs';
 import { hash } from './remote-credentials.mjs';
 import { createRemoteGateway, gatewayKeysPath, isGatewayModelPath, supportsGatewayModelRequest } from './remote-gateway.mjs';
@@ -21,13 +21,16 @@ export function loadRemoteWebConfig(path) {
   let source;
   try { source = readFileSync(path, 'utf8'); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  const { origin, listenHost, certificateFile, keyFile, username, passwordFile } = JSON.parse(source);
+  const { origin, listenHost, caddyExecutable, certificateFile, keyFile, username, passwordFile } = JSON.parse(source);
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.href !== `${url.origin}/` || !isIP(listenHost)) {
     throw new Error('remote-web.json requires an HTTPS origin and an explicit listenHost IP address.');
   }
   if (typeof username !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(username)) {
     throw new Error('remote-web.json requires a username with 1–64 letters, numbers, dots, underscores or hyphens.');
+  }
+  if (caddyExecutable !== undefined && (typeof caddyExecutable !== 'string' || !isAbsolute(caddyExecutable))) {
+    throw new Error('caddyExecutable must be an absolute path.');
   }
   const relativeToConfig = (file) => resolve(dirname(path), file);
   const passwordFd = openSync(relativeToConfig(passwordFile), 'r');
@@ -45,8 +48,10 @@ export function loadRemoteWebConfig(path) {
     host: url.host,
     listenHost,
     port: Number(url.port || 443),
-    certificate: readFileSync(relativeToConfig(certificateFile)),
-    key: readFileSync(relativeToConfig(keyFile)),
+    ...(caddyExecutable ? { caddyExecutable } : {
+      certificate: readFileSync(relativeToConfig(certificateFile)),
+      key: readFileSync(relativeToConfig(keyFile)),
+    }),
     username,
     passwordHash: hash(password),
     sessionFile: relativeToConfig('remote-web-sessions.json'),
@@ -218,7 +223,7 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
         totalAttempts = 0;
         resetAttemptsAt = now + loginWindow;
       }
-      const peer = request.socket.remoteAddress;
+      const peer = config.caddyExecutable ? request.headers['x-real-ip'] : request.socket.remoteAddress;
       const count = attempts.get(peer) ?? 0;
       if (count >= 10 || totalAttempts >= 120) {
         return authError(response, 429, 'Too many login attempts. Try again in a minute.', {
@@ -308,15 +313,17 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
     proxy(request, response, webPort, url, session);
   }
 
-  const server = createServer({
-    cert: config.certificate, key: config.key, minVersion: 'TLSv1.2', headersTimeout: 10_000, requestTimeout: 30_000,
-  }, (request, response) => {
+  const onRequest = (request, response) => {
     void handle(request, response).catch((error) => {
       console.error('WorkLite HTTPS request failed:', error.message);
       if (response.headersSent) response.destroy();
       else authError(response, 500, 'WorkLite could not process the request.');
     });
-  });
+  };
+  const timeouts = { headersTimeout: 10_000, requestTimeout: 30_000 };
+  const server = config.caddyExecutable
+    ? createHttpServer(timeouts, onRequest)
+    : createHttpsServer({ ...timeouts, cert: config.certificate, key: config.key, minVersion: 'TLSv1.2' }, onRequest);
   server.on('close', sessions.close);
   return server;
 }

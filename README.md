@@ -98,6 +98,8 @@ worklite chat --json "你好"
 
 证书必须覆盖 `origin` 中的主机名或 IP。浏览器和 Node.js 都需要信任签发方。使用组织内 CA 时，CLI 可以通过 `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` 加载 CA 证书。文件路径相对于配置文件。密码文件需要权限 `0600` 或更严格，可以用 `(umask 077; openssl rand -hex 24 > ~/.worklite/remote-web.password)` 生成。持有此管理员密码的人可以操作服务器上的 WorkLite。
 
+使用 Caddy 管理局域网 HTTPS 时，将配置中的 `certificateFile` 和 `keyFile` 替换为 `caddyExecutable`，值为安装的 Caddy 2 可执行文件的绝对路径。`listenHost` 填写局域网接口地址，`origin` 可以使用与本机 Web 相同的端口，例如 `https://192.168.1.10:23390`。WorkLite 随应用启动 Caddy。Caddy 通过回环地址将请求转发至 WorkLite 登录入口。首次访问前，在客户端信任 Caddy 的公开根证书 `~/.worklite/caddy-data/caddy/pki/authorities/local/root.crt`。
+
 在主机上部署此版本并执行 `worklite restart`。浏览器访问配置的 HTTPS 地址即可登录。客户端必须能直接访问主机的 HTTPS 端口，例如通过同一局域网或 VPN。
 
 在客户端的项目目录中运行 `pnpm cli:install` 安装终端客户端，然后用服务器地址登录：

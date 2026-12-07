@@ -235,6 +235,7 @@ const coder = agents.get('coder');
 const roots = [...agents.values()].flatMap(node => node === coder ? [background, node] : [node]);
 if (chatConfig && !coder) roots.push(background);
 const remoteAccess = part('远程 HTTPS 入口', '由 remote-web.json 启用。', '按请求路径认证，转发前移除客户端凭据。', [
+  part('TLS 终止', '由 WorkLite 或托管的 Caddy 接收 HTTPS。', 'Caddy 使用内部 CA 签发证书，经回环 HTTP 将请求交给 WorkLite 的认证入口。', [], 'HTTPS'),
   part('Gateway API Key', '校验第三方客户端的 Bearer 或 x-api-key', '服务端持久化密钥摘要，撤销后拒绝新请求。', [
     part('Gateway 模型 API', '转发 /api/gateway/v1 下的模型列表和推理请求', 'Gateway 按供应商名和模型名选择模型，使用服务端配置的供应商凭据。', [], '授权调用'),
   ], '模型调用'),
