@@ -6,12 +6,12 @@ import type { SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
-import { chatGuideEntry } from './chat-guide';
+import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
 
 const configuredChatToolNames = ['read', 'read_background_progress'] as const;
-export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name;
+export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
 
 export function agentsRoot(): string {
   return process.env.WORKLITE_AGENTS_DIR?.trim() || join(homedir(), '.worklite', 'agents');
@@ -98,7 +98,7 @@ export async function readChatSkills(directory: string): Promise<SkillEntry[]> {
 
 export type ToolFile = { name: string; description: string; inputSchema: Record<string, unknown> };
 
-/** Chat package tools and the dispatch contract used by the runtime and architecture view. */
+/** Chat package tools and built-in contracts used by the runtime and architecture view. */
 export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<Array<ToolFile & { name: ChatToolName }>> {
   const source = packageSource(directory, defaults);
   const tools = await Promise.all(configuredChatToolNames.map(async (name) => {
@@ -111,7 +111,7 @@ export async function readChatTools(directory: string, defaults?: 'chat-agent'):
     }
     return { name, description: value.description, inputSchema: value.inputSchema };
   }));
-  return [...tools.filter((tool) => tool !== undefined), backgroundDispatchTool];
+  return [...tools.filter((tool) => tool !== undefined), workliteGuideTool, backgroundDispatchTool];
 }
 
 export type McpServerConfig =
@@ -173,6 +173,13 @@ export async function readSubAgents(directory: string, defaults?: AgentPackageNa
     });
   }
   return agents;
+}
+
+export async function readCoderConfiguration(directory: string) {
+  const [config, subAgents] = await Promise.all([
+    readCoderEngineConfig(directory), readSubAgents(directory, 'coder'),
+  ]);
+  return { ...config, subAgents };
 }
 
 /** Read the same files a runtime loads, with optional bundled defaults for a read-only view. */
