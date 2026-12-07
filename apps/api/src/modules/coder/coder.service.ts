@@ -1,13 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { isAbsolute } from 'node:path';
-import { addTool, registerAgent, type AgentDefinition, type TurnStartContext } from '@worklite/agent-runtime';
-import { toolInputIssues } from '@worklite/model-gateway';
+import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnStartContext } from '@worklite/agent-runtime';
+import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
-import { readCoderEngineConfig, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
-import type { EngineActivity, EngineName, EngineToolUse } from '../engines/engine.types';
-import { EnginesService, type EngineTurnSettings } from '../engines/engines.service';
-import { checkWorkingDirectory } from '../engines/tool-checks';
+import { readChatModels, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
+import { gatewayModel } from '../model-providers/gateway-model';
+import { GatewayService } from '../model-providers/gateway.service';
 import { SubAgentsService, type RegisteredSubAgent } from '../sub-agents/sub-agents.service';
 
 export type CoderTask = {
@@ -19,16 +18,13 @@ export type CoderTask = {
   requirement: string;
   constraints: string;
   workingDirectory: string;
-  /** Present when the task continues an earlier execution of the same task. */
-  engineSessionId: string | null;
+  previousRun?: { requirement: string; status: string; summary?: string; error?: string };
 };
 
 export type CoderReport = { summary: string; artifacts: string[] };
 
 /** How a coder execution reports back to its background task. */
 export type CoderObserver = {
-  onEngine(engine: EngineName): Promise<void>;
-  onSession(id: string): Promise<void>;
   onProgress(text: string): Promise<void>;
   onReport(report: CoderReport): Promise<void>;
   /** Rejects requests for input that the background task cannot obtain. */
@@ -37,27 +33,23 @@ export type CoderObserver = {
 
 type CoderState = {
   directory: string;
-  engine: EngineName;
-  model: string | null;
   skills: SkillEntry[];
   subAgents: Map<string, RegisteredSubAgent>;
 };
 
-type CoderInput = { task: CoderTask; engine: EngineName; observer: CoderObserver };
+type CoderInput = { task: CoderTask; observer: CoderObserver };
 
 const ARTIFACT_LINE = /^产物[:：]\s*(\S.*)$/;
 
 @Injectable()
 export class CoderService {
-  constructor(private readonly engines: EnginesService, private readonly subAgents: SubAgentsService) {}
+  constructor(private readonly gateway: GatewayService, private readonly subAgents: SubAgentsService) {}
 
   /** Assembles a coder instance from its package and runs one execution of the task. */
-  async run(task: CoderTask, observer: CoderObserver, signal: AbortSignal, engine?: EngineName): Promise<CoderReport> {
+  async run(task: CoderTask, observer: CoderObserver, signal: AbortSignal): Promise<CoderReport> {
     const coder = await registerAgent(this.coderDefinition());
-    const bound = engine ?? coder.assembly.state.engine;
-    await observer.onEngine(bound);
     let report: CoderReport | undefined;
-    await coder.turn({ task, engine: bound, observer: { ...observer, onReport: async (value) => { report = value; await observer.onReport(value); } } }, { signal });
+    await coder.turn({ task, observer: { ...observer, onReport: async (value) => { report = value; await observer.onReport(value); } } }, { signal });
     if (!report) throw new Error('coder ended without a task report.');
     return report;
   }
@@ -65,18 +57,14 @@ export class CoderService {
   private coderDefinition(): AgentDefinition<CoderState, CoderInput> {
     return {
       name: 'coder',
-      state: () => ({ directory: '', engine: 'codex', model: null, skills: [], subAgents: new Map() }),
-      loop: this.engines.loop((context: TurnStartContext<CoderState, CoderInput>): EngineTurnSettings => ({
-        engine: context.input.engine,
-        model: context.assembly.state.model,
-        workingDirectory: context.input.task.workingDirectory,
-        resumeId: context.input.task.engineSessionId ?? undefined,
-        onSession: (id) => context.input.observer.onSession(id),
-        skills: context.assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
-        correlation: { surface: 'coder', conversationId: context.input.task.conversationId },
-        onActivity: (activity) => progressOf(activity) ? context.input.observer.onProgress(progressOf(activity)!) : undefined,
-        onQuestion: (question, options) => context.input.observer.onQuestion(question, options),
-      })),
+      state: () => ({ directory: '', skills: [], subAgents: new Map() }),
+      loop: (turn, { input }) => {
+        let candidates: Promise<ModelCandidate[]> | undefined;
+        const model = gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
+          surface: 'coder', conversationId: input.task.conversationId,
+        });
+        return agentLoop(model)(turn, turn.context);
+      },
       hooks: {
         onAgentRegister: [
           {
@@ -116,14 +104,6 @@ export class CoderService {
               });
             },
           },
-          {
-            name: '执行引擎绑定',
-            run: async ({ assembly }) => {
-              const config = await readCoderEngineConfig(assembly.state.directory);
-              assembly.state.engine = config.engine;
-              assembly.state.model = config.model;
-            },
-          },
         ],
         onTurnStart: [{
           name: '任务上下文',
@@ -133,7 +113,8 @@ export class CoderService {
               '',
               `工作目录：${task.workingDirectory}`,
               `后台任务标识：${task.id}`,
-              '按派发时收到的要求独立执行。若缺少必须由用户确认的信息，通过提问工具说明缺少什么，任务会以该原因为失败结果。',
+              '你负责编排任务。通过 run_sub_agent 根据目标和可用角色的职责选择执行者。investigator 负责只读调查，implementer 负责代码变更、验证与 Git 操作。需要时可以先调查再实现。',
+              '委派时传递用户的目标、约束与工作目录。后续委派需要用到前一次结果时，把相关结论写入目标。若缺少必须由用户确认的信息，在最终回复里说明。',
               '完成后用最终回复提交任务回报：调查任务写结论与定位依据，修改任务写变更摘要与验证结果；失败时写明原因。',
               '如有产物，在回报末尾逐行写「产物：<绝对路径>」。',
             ].join('\n');
@@ -148,16 +129,13 @@ export class CoderService {
           name: '调用校验',
           run: (context) => {
             const { workingDirectory } = context.turn.input.task;
-            if (context.call.name === 'run_sub_agent') {
-              const issue = context.tool && toolInputIssues(context.call.input, context.tool.inputSchema)[0];
-              if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
-              const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
-              if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) context.reject(`子任务工作目录须为 ${workingDirectory} 内的绝对路径。`);
-              return;
+            if (!context.tool) return;
+            const issue = toolInputIssues(context.call.input, context.tool.inputSchema)[0];
+            if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
+            const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
+            if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) {
+              context.reject(`子任务工作目录须为 ${workingDirectory} 内的绝对路径。`);
             }
-            if (context.tool) return;
-            const rejection = checkWorkingDirectory(context.call.input as EngineToolUse, workingDirectory);
-            if (rejection) context.reject(rejection);
           },
         }],
         afterToolCall: [{
@@ -166,7 +144,13 @@ export class CoderService {
         }],
         onTurnEnd: [{
           name: '任务回报',
-          run: ({ input, outcome }) => input.observer.onReport(parseReport(outcome.reply)),
+          run: ({ input, outcome }) => {
+            const delegation = outcome.messages.filter((message) => message.role === 'tool')
+              .filter(({ toolName }) => toolName === 'run_sub_agent').at(-1);
+            if (!delegation) throw new Error(`Coder 未完成委派：${outcome.reply.trim()}`);
+            if (delegation.isError) throw new Error(delegation.content);
+            return input.observer.onReport(parseReport(outcome.reply));
+          },
         }],
       },
     };
@@ -202,7 +186,13 @@ function taskMessage(task: CoderTask): string {
     '',
     task.requirement,
     task.constraints ? `\n约束：\n${task.constraints}` : '',
-    task.engineSessionId ? '\n这是对同一任务的续办，在原有工作基础上继续。' : '',
+    task.previousRun ? [
+      '\n这是对同一任务的续办，在原有工作基础上继续。',
+      `上次要求：${task.previousRun.requirement}`,
+      `上次状态：${task.previousRun.status}`,
+      task.previousRun.summary ? `上次结果：${task.previousRun.summary}` : '',
+      task.previousRun.error ? `上次错误：${task.previousRun.error}` : '',
+    ].filter(Boolean).join('\n') : '',
   ].filter((line) => line !== '').join('\n');
 }
 
@@ -215,10 +205,4 @@ export function parseReport(reply: string): CoderReport {
     return false;
   });
   return { summary: lines.join('\n').trim(), artifacts: [...artifacts] };
-}
-
-function progressOf(activity: EngineActivity): string | undefined {
-  if (activity.phase === 'tool-started' && activity.summary) return activity.summary;
-  if (activity.phase === 'plan') return activity.plan?.find((step) => step.status === 'in_progress')?.step;
-  return undefined;
 }

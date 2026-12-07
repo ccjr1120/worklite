@@ -5,7 +5,7 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInst
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import {
-  agentPackageDirectory, agentsRoot, readChatModels, readChatSkills, readChatTools, readCoderConfiguration, readCoderEngineConfig,
+  agentPackageDirectory, agentsRoot, readChatModels, readChatSkills, readChatTools, readSubAgents,
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
 } from '../agent-packages/agent-packages';
 import { installChatGuide, workliteGuide, type WorkliteGuideTopic } from '../agent-packages/chat-guide';
@@ -276,7 +276,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               context.instructions = [
                 context.instructions,
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。仅在用户追问任务时查询进度。',
-                '回答 WorkLite 平台问题时，用 read_worklite_guide 读取对应主题并据此直接回复。问当前实例的 Coder 引擎、子 Agent、模型配置或会话渠道时，使用相应主题和 includeCurrent: true。只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。回答这类问题只需指南和只读查询结果，不要用 read 自行查目录、Agent 定义或配置文件。若实时信息不可读，说明缺少哪些信息。',
+                '回答 WorkLite 平台问题时，用 read_worklite_guide 读取对应主题并据此直接回复。问当前实例的 Coder 运行方式、子 Agent、模型配置或会话渠道时，使用相应主题和 includeCurrent: true。只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。回答这类问题只需指南和只读查询结果，不要用 read 自行查目录、Agent 定义或配置文件。若实时信息不可读，说明缺少哪些信息。',
                 `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。用户要求调查项目源码、跨文件追踪、修改代码或进行 Git 操作时，交给 Coder。`,
                 skills.length
                   ? `## 技能清单\nWorkLite 指南使用 read_worklite_guide，其他技能用 read 读取说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
@@ -337,17 +337,17 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
   private async guideConfiguration(topic: WorkliteGuideTopic, conversationId: string) {
     switch (topic) {
       case 'agents': {
-        const { subAgents, ...coder } = await readCoderConfiguration(agentPackageDirectory('coder'));
+        const subAgents = await readSubAgents(agentPackageDirectory('coder'));
         return {
-          coder,
+          coder: { runtime: 'native' },
           subAgents: subAgents.map(({ name, description, engine, model }) => ({ name, description, engine, model })),
         };
       }
       case 'models': {
-        const [chatModels, coder, gateway] = await Promise.all([
-          readChatModels({ required: false }), readCoderEngineConfig(agentPackageDirectory('coder')), this.gateway.status(),
+        const [chatModels, gateway] = await Promise.all([
+          readChatModels({ required: false }), this.gateway.status(),
         ]);
-        return { chatModels, coder, gatewayStatus: gateway.status };
+        return { chatModels, gatewayStatus: gateway.status };
       }
       case 'channels':
         return { conversationChannel: this.conversations.get(conversationId).channel };

@@ -4,9 +4,8 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnOptio
 import { toolInputIssues } from '@worklite/model-gateway';
 import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
-import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition, type ToolFile } from '../agent-packages/agent-packages';
-import { AGENT_PACKAGE_DEFAULTS } from '../agent-packages/defaults';
-import { FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
+import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
+import { FILE_TOOL_DEFINITIONS, FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
 import type { EngineToolUse } from '../engines/engine.types';
 import { EnginesService } from '../engines/engines.service';
 import { checkWorkingDirectory } from '../engines/tool-checks';
@@ -51,10 +50,11 @@ export class SubAgentsService {
     return agents;
   }
 
-  private loop({ engine, model }: SubAgentDefinition): AgentDefinition<SubAgentState, SubAgentInput>['loop'] {
+  private loop({ engine, model, nativeTools }: SubAgentDefinition): AgentDefinition<SubAgentState, SubAgentInput>['loop'] {
     if (engine !== 'native') return this.engines.loop(({ input, assembly }) => ({
       engine,
       model,
+      nativeTools,
       workingDirectory: input.workingDirectory,
       onSession: () => {}, // A child starts its own session for each delegation.
       skills: assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
@@ -86,7 +86,7 @@ export class SubAgentsService {
             assembly.state.skills = packageSkills.filter((skill) => definition.skills.includes(skill.name));
             for (const name of FILE_TOOL_NAMES) {
               if (!definition.tools.includes(name)) continue;
-              const tool = JSON.parse(AGENT_PACKAGE_DEFAULTS['chat-agent'][`tools/${name}.json`]) as ToolFile;
+              const tool = FILE_TOOL_DEFINITIONS[name];
               addTool(assembly, { ...tool, execute: async () => { throw new Error('子任务工具尚未绑定工作目录。'); } });
             }
           },
@@ -109,6 +109,10 @@ export class SubAgentsService {
           run: ({ call, tool, turn, reject }) => {
             const { workingDirectory } = turn.input;
             if (!tool) {
+              if (definition.nativeTools && !definition.nativeTools.includes(call.name)) {
+                reject(`子 Agent ${definition.name} 无权使用工具 ${call.name}。`);
+                return;
+              }
               const rejection = checkWorkingDirectory(call.input as EngineToolUse, workingDirectory);
               if (rejection) reject(rejection);
               return;

@@ -10,7 +10,7 @@ import {
   type Engine, type EngineActivity, type EngineRequest, type PreparedSkills,
 } from './engine.types';
 
-const FILE_INPUT_KEYS = ['file_path', 'notebook_path'];
+const FILE_INPUT_KEYS = ['file_path', 'notebook_path', 'path'];
 const logger = new Logger('ClaudeEngine');
 
 /** Claude CLI through the Agent SDK: one streamed turn per run, continued through its session id. */
@@ -32,7 +32,8 @@ export class ClaudeEngine implements Engine {
         persistSession: true,
         ...(request.resumeId ? { resume: request.resumeId } : {}),
         settingSources: ['user', 'project', 'local'],
-        settings: { env: settingsEnv(request) },
+        settings: { env: settingsEnv(request), ...(request.nativeTools ? { disableAllHooks: true } : {}) },
+        ...(request.nativeTools ? { tools: [...request.nativeTools], strictMcpConfig: true } : {}),
         env: await isolatedEnvironment(request.model),
         permissionMode: 'default',
         canUseTool: session.canUseTool,

@@ -6,8 +6,7 @@ import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readSubAgents } from '../agent-packages/agent-packages';
-import { CoderService } from '../coder/coder.service';
+import { readSubAgents, scanSkills } from '../agent-packages/agent-packages';
 import { ClaudeEngine } from '../engines/claude-engine';
 import { CodexEngine } from '../engines/codex-engine';
 import type { EngineMcpServer, EngineRequest } from '../engines/engine.types';
@@ -47,7 +46,6 @@ async function withTools(server: EngineMcpServer, run: (client: Client) => Promi
 
 it('delegates to the configured Codex and Claude adapters with independent sessions', async () => {
   await Promise.all([
-    write('agents/coder/engine.json', '{"engine":"codex","model":"provider/parent"}'),
     write('agents/coder/subagents/im-codex/AGENT.md', '---\nengine: codex\nmodel: provider/child\ntools: [read]\nskills: [verify]\n---\nCodex instructions.'),
     write('agents/coder/subagents/im-cc/AGENT.md', '---\nengine: claude\ntools: [read]\n---\nClaude instructions.'),
     write('agents/coder/skills/verify/SKILL.md', '---\nname: verify\n---\nVerify the change.'),
@@ -59,15 +57,12 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
   const codex = new CodexEngine({} as never);
   const claude = new ClaudeEngine({} as never);
   const engines = new EnginesService(codex, claude);
-  const coder = new CoderService(engines, new SubAgentsService(new GatewayService(), engines));
+  const subAgents = new SubAgentsService(new GatewayService(), engines);
+  const packageDirectory = join(directory, 'agents', 'coder');
+  const agents = await subAgents.register(packageDirectory, await scanSkills(packageDirectory));
   const signal = new AbortController().signal;
-  const observer = {
-    onEngine: vi.fn(async () => {}),
-    onSession: vi.fn(async () => {}),
-    onProgress: vi.fn(async () => {}),
-    onReport: vi.fn(async () => {}),
-    onQuestion: vi.fn(async () => 'Continue'),
-  };
+  const onProgress = vi.fn(async () => {});
+  const onQuestion = vi.fn(async () => 'Continue');
   const runChild = async (request: EngineRequest) => {
     expect(request.resumeId).toBeUndefined();
     expect(request.signal).toBe(signal);
@@ -87,20 +82,6 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
     return `${request.engine} child report`;
   };
   const codexRun = vi.spyOn(codex, 'run').mockImplementation(async (request, skills) => {
-    if (request.resumeId === 'parent-session') {
-      expect(request.model).toBe('provider/parent');
-      await request.onSession('parent-session');
-      await withTools(request.mcpServers[0], async (client) => {
-        for (const [agent, engine] of [['im-codex', 'codex'], ['im-cc', 'claude']]) {
-          const result = await client.callTool({
-            name: 'run_sub_agent',
-            arguments: { agent, goal: 'Check the fixture', constraints: 'Keep the project intact', workingDirectory },
-          });
-          expect(result.content).toEqual([{ type: 'text', text: `${engine} child report` }]);
-        }
-      });
-      return 'Both children completed.';
-    }
     expect(request.model).toBe('provider/child');
     expect(request.instructions).toContain('Codex instructions.');
     expect(await readFile(join(skills!.root, 'verify', 'SKILL.md'), 'utf8')).toContain('Verify the change.');
@@ -113,19 +94,17 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
     return runChild(request);
   });
 
-  const report = await coder.run({
-    id: 'task', conversationId: 'conversation', directory: taskDirectory, title: 'Delegate',
-    requirement: 'Dispatch both children', constraints: '', workingDirectory: join(directory, 'project'),
-    engineSessionId: 'parent-session',
-  }, observer, signal);
-
-  expect(report.summary).toBe('Both children completed.');
-  expect(codexRun).toHaveBeenCalledTimes(2);
-  expect(claudeRun).toHaveBeenCalledTimes(1);
-  expect(observer.onEngine.mock.calls).toEqual([['codex']]);
-  expect(observer.onSession.mock.calls).toEqual([['parent-session']]);
-  expect(observer.onProgress.mock.calls).toEqual([['im-codex：fixture-tool'], ['im-cc：fixture-tool']]);
-  expect(observer.onQuestion.mock.calls).toEqual([['Continue?', ['Continue']]]);
+  const task = {
+    goal: 'Check the fixture', constraints: 'Keep the project intact', workingDirectory,
+    parentTask: { id: 'task', conversationId: 'conversation', directory: taskDirectory },
+    onProgress, onQuestion,
+  };
+  expect(await agents.get('im-codex')!.run(task, { signal })).toBe('codex child report');
+  expect(await agents.get('im-cc')!.run(task, { signal })).toBe('claude child report');
+  expect(codexRun).toHaveBeenCalledOnce();
+  expect(claudeRun).toHaveBeenCalledOnce();
+  expect(onProgress.mock.calls).toEqual([['fixture-tool'], ['fixture-tool']]);
+  expect(onQuestion.mock.calls).toEqual([['Continue?', ['Continue']]]);
   const log = await readFile(join(taskDirectory, 'activity.jsonl'), 'utf8');
   expect(log).toContain('codex output');
   expect(log).toContain('claude output');

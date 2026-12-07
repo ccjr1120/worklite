@@ -155,24 +155,23 @@ function childAgent(agent, coderDirectory) {
   return { ...instance, subAgent: true, collapsed: true };
 }
 
-const delegateSubAgent = part('run_sub_agent', '接收子 Agent 名称、目标、约束和工作目录。', '经回合内 MCP 工具服务调用，返回子任务结果。');
+const delegateSubAgent = part('run_sub_agent', '接收子 Agent 名称、目标、约束和工作目录。', '在 Coder 的 Agent Loop 内调用，返回子任务结果。');
 
 function coderInstance(config) {
   const directory = config.directory;
   const subAgents = config.subAgents.map(agent => childAgent(agent, directory));
-  return agentInstance(config.name + ' 实例', '负责代码工作的 Agent', '承接代码调查、实现、界面修改与 Git 操作。', {
-    loopDescription: '通过绑定的执行引擎运行编码任务，处理工具调用。',
-    loopMounts: [],
+  return agentInstance(config.name + ' 实例', '编排代码工作的 Agent', '按任务目标选择子 Agent，并汇总回报。', {
+    loopDescription: gatewayLoopDescription,
+    loopMounts: [withDetails(mount('模型绑定', (chatConfig?.directory ?? 'chat-agent') + '/model.json', '沿用 Chat 的模型顺序。'),
+      (chatConfig?.models ?? []).join('\n'))],
     register: [
       textMount('coder 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', '执行引擎提供原生工具，WorkLite 注册委派工具。', '在当前 coder 注册的子 Agent 中选择执行者。', [delegateSubAgent], '挂载'),
+      part('Tools', 'WorkLite 注册委派工具。', '在当前 coder 注册的子 Agent 中选择执行者。', [delegateSubAgent], '挂载'),
       part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '注册到 coder，供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
-      withDetails(mount('执行引擎绑定', engineNames[config.engine], config.model ?? '使用执行引擎默认模型'),
-        directory + '/engine.json\n续办使用任务已保存的引擎与会话标识。'),
     ],
-    start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时关联原执行记录与引擎会话。')],
-    beforeTool: [mount('调用校验', '按本次任务的工作目录核对文件与命令参数。', '使用当前编码引擎已开放的工具。')],
+    start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时载入前次要求和已有回报。')],
+    beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于父任务目录内。')],
     afterTool: [mount('变更与验证', '将工具名称、输入和结果写入任务活动记录。', '按工具调用标识关联。')],
     end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
   });
@@ -385,16 +384,16 @@ function render(focusNode) {
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
   ]);
   component(482, 'Agent Loop', [
-    ['agentLoop', 'Chat 和子 Agent 通过 Gateway 调用模型。'],
+    ['agentLoop', 'Chat 和 Coder 通过 Gateway 调用模型。'],
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);
   component(946, '执行引擎', [
-    ['Codex App Server', '在项目目录执行编码任务，以 thread 标识续办。'],
-    ['Claude CLI', '在项目目录执行编码任务，以 session 标识续办。'],
+    ['Codex App Server', '为配置使用 Codex 的子 Agent 执行委派。'],
+    ['Claude CLI', '默认调查和实现子 Agent 的执行引擎。'],
   ]);
   svg('path', { class: 'edge', d: 'M862 84 H946' }, architecture);
-  svg('text', { class: 'relation', x: 904, y: 75 }, architecture, 'coder 调用');
+  svg('text', { class: 'relation', x: 904, y: 75 }, architecture, '子 Agent 执行');
   svg('path', { class: 'edge', d: 'M386 167 H440 V68 H482' }, architecture);
   svg('text', { class: 'relation', x: 438, y: 153 }, architecture, '启动');
   for (const agent of agents.values()) {

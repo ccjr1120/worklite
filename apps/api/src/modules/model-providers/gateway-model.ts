@@ -1,7 +1,7 @@
 import type { LoopMessage, ModelAdapter } from '@worklite/agent-runtime';
 import { createModelGateway, type GatewayAgentMessage, type GatewayCorrelation, type ModelCandidate } from '@worklite/model-gateway';
 
-/** The Chat Agent Loop's model: one Gateway step per call; tools are only declared, never executed here. */
+/** The WorkLite Agent Loop's model: one Gateway step per call; tools are only declared, never executed here. */
 export function gatewayModel(candidates: () => Promise<readonly ModelCandidate[]>, correlation: GatewayCorrelation): ModelAdapter {
   const gateway = createModelGateway();
   return {

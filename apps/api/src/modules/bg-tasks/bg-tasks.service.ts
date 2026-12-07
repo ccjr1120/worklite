@@ -7,7 +7,7 @@ import type { BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { agentPackageDirectory } from '../agent-packages/agent-packages';
-import { CoderService } from '../coder/coder.service';
+import { CoderService, type CoderTask } from '../coder/coder.service';
 
 export type BgTask = typeof bgTasks.$inferSelect;
 export type BgTaskStatus = StoredBgTaskStatus;
@@ -109,7 +109,10 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
       };
       await writeRequirement({ ...task, ...fields }, randomUUID());
       const updated = this.update(taskId, { ...fields, status: 'pending', progress: '', result: null, error: null });
-      this.start(updated);
+      this.start(updated, {
+        requirement: task.requirement, status: task.status,
+        summary: task.result?.summary, error: task.error ?? undefined,
+      });
       return { accepted: true, taskId, status: 'pending', continued: true };
     } finally {
       this.continuing.delete(taskId);
@@ -160,32 +163,26 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     return task;
   }
 
-  private start(task: BgTask): void {
+  private start(task: BgTask, previousRun?: CoderTask['previousRun']): void {
     const controller = new AbortController();
     const startedAt = performance.now();
-    const done = Promise.resolve().then(() => this.execute(task, controller.signal)).finally(() => this.running.delete(task.id));
+    const done = Promise.resolve().then(() => this.execute(task, controller.signal, previousRun)).finally(() => this.running.delete(task.id));
     this.running.set(task.id, { controller, done, startedAt });
   }
 
   // 待执行 → 执行中 → 已完成 / 失败 / 已取消
-  private async execute(task: BgTask, signal: AbortSignal): Promise<void> {
+  private async execute(task: BgTask, signal: AbortSignal, previousRun?: CoderTask['previousRun']): Promise<void> {
     try {
       signal.throwIfAborted();
       this.update(task.id, { status: 'running' });
       await this.coder.run({
         id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
-        constraints: task.constraints, workingDirectory: task.workingDirectory, engineSessionId: task.engineSessionId,
+        constraints: task.constraints, workingDirectory: task.workingDirectory, previousRun,
       }, {
-        onEngine: async (engine) => {
-          // A continuation stays on the engine whose session it resumes.
-          if (task.engine && task.engine !== engine) throw new Error(`任务 ${task.id} 由 ${task.engine} 开始，续办须使用同一执行引擎。`);
-          this.update(task.id, { engine });
-        },
-        onSession: async (id) => { this.update(task.id, { engineSessionId: id }); },
         onProgress: async (text) => { this.update(task.id, { progress: text.slice(0, 500) }); },
         onReport: async (report) => { this.finish(task.id, { status: 'completed', result: report }); },
         onQuestion: async (text) => { throw new Error(`后台任务需要确认：${text}`); },
-      }, signal, task.engine ?? undefined);
+      }, signal);
     } catch (error) {
       if (signal.aborted) this.finish(task.id, { status: 'cancelled' });
       else {

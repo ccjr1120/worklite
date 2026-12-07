@@ -20,7 +20,7 @@ it('renders configured tools and child Agents and treats config text as data', (
       mcpServers: [{ name: 'docs-mcp', transport: 'stdio' }],
     }, {
       id: 'coder', name: 'coder',
-      directory: '/agents/coder', prompts: ['本地 coder 指令'], skills: [], engine: 'claude', model: 'provider/coder',
+      directory: '/agents/coder', prompts: ['本地 coder 指令'], skills: [],
       subAgents: [
         { name: 'reviewer', description: '检查变更', instructions: '本地审查指令', engine: 'codex', model: 'provider/review', skills: [], tools: ['read'] },
         { name: 'investigator', description: '调查实现', instructions: '本地调查指令', engine: 'native', model: null, skills: [], tools: ['read'] },
@@ -49,7 +49,7 @@ it('renders configured tools and child Agents and treats config text as data', (
 
   expect(canvas.textContent).toContain('按本机配置派发任务');
   expect(canvas.textContent).toContain('docs-mcp');
-  expect(canvas.textContent).toContain('provider/coder');
+  expect(canvas.textContent).toContain('/agents/chat-agent/model.json');
   expect(canvas.querySelector('[aria-label="reviewer"]')?.getAttribute('aria-expanded')).toBe('false');
   expect(canvas.querySelector('[aria-label="investigator"]')?.getAttribute('aria-expanded')).toBe('false');
 
@@ -71,8 +71,8 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(loopDescriptions.some((description) => description?.includes('Codex App Server'))).toBe(true);
   canvas.querySelector('[aria-label="investigator"]')!.dispatchEvent(new MouseEvent('click'));
   const expandedLoopDescriptions = Array.from(canvas.querySelectorAll('[aria-label="Agent Loop"] title'), (title) => title.textContent);
-  expect(expandedLoopDescriptions.filter((description) => description?.includes('agentLoop 经 Gateway'))).toHaveLength(2);
-  expect(expandedLoopDescriptions.filter((description) => description?.includes('通过绑定的执行引擎'))).toHaveLength(2);
+  expect(expandedLoopDescriptions.filter((description) => description?.includes('agentLoop 经 Gateway'))).toHaveLength(3);
+  expect(expandedLoopDescriptions.filter((description) => description?.includes('通过绑定的执行引擎'))).toHaveLength(1);
 
   const view = document.querySelector('#fit')!;
   view.dispatchEvent(new MouseEvent('click'));
@@ -117,11 +117,11 @@ it('creates instance nodes only for the agents in the server response', () => {
 it('persists the iframe viewport and restores it on configuration refresh and remount', async () => {
   vi.useFakeTimers();
   const initial: ArchitectureConfiguration = {
-    agents: [{ id: 'coder', name: 'coder', directory: '/agents/coder', prompts: [], skills: [], engine: 'claude', model: null, subAgents: [] }],
+    agents: [{ id: 'coder', name: 'coder', directory: '/agents/coder', prompts: [], skills: [], subAgents: [] }],
   };
   const updated: ArchitectureConfiguration = {
     agents: [{
-      ...initial.agents[0], id: 'coder', engine: 'claude', model: null,
+      ...initial.agents[0], id: 'coder',
       subAgents: [{ name: 'reviewer', description: '', instructions: '审查变更', engine: 'native', model: null, skills: [], tools: [] }],
     }],
   };

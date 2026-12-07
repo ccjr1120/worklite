@@ -38,7 +38,10 @@ it('shows bundled definitions in an empty directory without writing files', asyn
     name: 'topic', type: 'string', required: true, description: expect.stringContaining('remote_access'),
   });
   expect(chat.models).toEqual([]);
-  expect(coder).toMatchObject({ engine: 'codex', model: null, subAgents: [{ name: 'investigator', engine: 'native', tools: ['read'] }] });
+  expect(coder.subAgents).toMatchObject([
+    { name: 'implementer', engine: 'claude', tools: ['read', 'edit', 'write', 'bash'] },
+    { name: 'investigator', engine: 'claude', tools: ['read'] },
+  ]);
   expect(await readdir(directory)).toEqual([]);
 });
 
@@ -55,9 +58,8 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
     configFile('chat-agent/mcps.json', JSON.stringify({
       servers: { docs: { url: 'https://example.test', headers: { Authorization: 'secret-value' } } },
     })),
-    configFile('coder/engine.json', JSON.stringify({ engine: 'claude', model: 'provider/coder' })),
     configFile('coder/skills/review/SKILL.md', '---\nname: review\ndescription: 审查变更\n---\n审查指令'),
-    configFile('coder/subagents/investigator/AGENT.md', '---\ndescription: 调查实现\nengine: codex\nmodel: provider/review\nskills: [review, absent]\ntools: [read, unknown]\n---\n本地子 Agent 指令'),
+    configFile('coder/subagents/investigator/AGENT.md', '---\ndescription: 调查实现\nengine: codex\nmodel: provider/review\nskills: [review, absent]\ntools: [read, bash]\n---\n本地子 Agent 指令'),
   ]);
 
   const view = await architecture.configuration();
@@ -71,18 +73,15 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],
   });
   expect(chat.mcpServers).toEqual([{ name: 'docs', transport: 'http' }]);
-  expect(coder).toMatchObject({
-    engine: 'claude', model: 'provider/coder',
-    subAgents: [{
-      name: 'investigator', description: '调查实现', engine: 'codex', model: 'provider/review',
-      instructions: '本地子 Agent 指令', skills: [{ name: 'review', description: '审查变更' }], tools: ['read'],
-    }],
+  expect(coder.subAgents.find(({ name }) => name === 'investigator')).toMatchObject({
+    description: '调查实现', engine: 'claude', model: 'provider/review',
+    instructions: '本地子 Agent 指令', skills: [{ name: 'review', description: '审查变更' }], tools: ['read'],
   });
 
   await configFile('coder/subagents/reviewer/AGENT.md', '你负责审查。');
   const updated = await architecture.configuration();
-  expect(updated.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['investigator', 'reviewer']);
+  expect(updated.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['implementer', 'investigator', 'reviewer']);
   await rm(join(directory, 'coder/subagents/reviewer'), { recursive: true });
   const afterRemoval = await architecture.configuration();
-  expect(afterRemoval.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['investigator']);
+  expect(afterRemoval.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['implementer', 'investigator']);
 });

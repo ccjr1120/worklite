@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
-import { EnginesModule } from '../engines/engines.module';
+import { ModelProvidersModule } from '../model-providers/model-providers.module';
 import { SubAgentsModule } from '../sub-agents/sub-agents.module';
 import { CoderService } from './coder.service';
 
-@Module({ imports: [EnginesModule, SubAgentsModule], providers: [CoderService], exports: [CoderService] })
+@Module({ imports: [ModelProvidersModule, SubAgentsModule], providers: [CoderService], exports: [CoderService] })
 export class CoderModule {}

@@ -112,8 +112,6 @@ export const bgTasks = sqliteTable('bg_tasks', {
   progress: text('progress').notNull().default(''),
   result: text('result', { mode: 'json' }).$type<{ summary: string; artifacts: string[] }>(),
   error: text('error'),
-  engine: text('engine').$type<'codex' | 'claude'>(),
-  engineSessionId: text('engine_session_id'),
   createdAt: timestamp('created_at'),
   updatedAt: timestamp('updated_at'),
 }, (table) => [

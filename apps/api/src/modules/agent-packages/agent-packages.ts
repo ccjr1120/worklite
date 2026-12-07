@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
-import { ENGINE_NAMES, type EngineName } from '../engines/engine.types';
-import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
+import { ENGINE_NAMES } from '../engines/engine.types';
+import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool, coderSubAgentRoles } from './defaults';
 import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 
 export type AgentPackageName = 'chat-agent' | 'coder';
@@ -53,17 +53,6 @@ export async function readChatModels({ required = true } = {}): Promise<string[]
   const models = normalizePublicModelList(raw);
   if (!models.length) throw new Error(`${file} 中的 model 为空。`);
   return models;
-}
-
-export async function readCoderEngineConfig(directory: string): Promise<{ engine: EngineName; model: string | null }> {
-  try {
-    const value = JSON.parse(await readFile(join(directory, 'engine.json'), 'utf8')) as { engine?: unknown; model?: unknown };
-    if (!ENGINE_NAMES.includes(value.engine as EngineName)) throw new Error(`${join(directory, 'engine.json')} 的 engine 须为 ${ENGINE_NAMES.join(' 或 ')}。`);
-    return { engine: value.engine as EngineName, model: typeof value.model === 'string' && value.model.trim() ? value.model.trim() : null };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { engine: 'codex', model: null };
-    throw error;
-  }
 }
 
 /** prompts/*.md in name order, each trimmed, as fixed instruction sections. */
@@ -143,13 +132,14 @@ export type SubAgentDefinition = {
   /** Skill names from the coder package's skills/ assigned to this sub-Agent. */
   skills: string[];
   /** Assigned tool categories: read, edit, write, bash. */
-  tools: string[];
+  tools: readonly string[];
+  nativeTools?: readonly string[];
   directory: string;
 };
 
 /** subagents/<name>/AGENT.md: frontmatter (description, engine, model, skills, tools) and the role instructions. */
-export async function readSubAgents(directory: string, defaults?: AgentPackageName): Promise<SubAgentDefinition[]> {
-  const source = packageSource(directory, defaults);
+export async function readSubAgents(directory: string): Promise<SubAgentDefinition[]> {
+  const source = packageSource(directory, 'coder');
   const agents: SubAgentDefinition[] = [];
   for (const name of await source.entries('subagents')) {
     const content = await source.read(`subagents/${name}/AGENT.md`).catch((error: unknown) => {
@@ -158,7 +148,8 @@ export async function readSubAgents(directory: string, defaults?: AgentPackageNa
     });
     if (content === undefined) continue;
     const { data, body } = splitFrontmatter(content);
-    const engine = data.engine === undefined || data.engine === 'native'
+    const role = coderSubAgentRoles.get(name);
+    const engine = role ? 'claude' : data.engine === undefined || data.engine === 'native'
       ? 'native' : ENGINE_NAMES.find((name) => name === data.engine);
     if (!engine) throw new Error(`${join(directory, 'subagents', name, 'AGENT.md')} 的 engine 须为 native、codex 或 claude。`);
     agents.push({
@@ -168,18 +159,12 @@ export async function readSubAgents(directory: string, defaults?: AgentPackageNa
       engine,
       model: typeof data.model === 'string' && data.model.trim() ? data.model.trim() : null,
       skills: stringList(data.skills),
-      tools: stringList(data.tools),
+      tools: role?.tools ?? stringList(data.tools),
+      nativeTools: role?.nativeTools,
       directory: join(directory, 'subagents', name),
     });
   }
   return agents;
-}
-
-export async function readCoderConfiguration(directory: string) {
-  const [config, subAgents] = await Promise.all([
-    readCoderEngineConfig(directory), readSubAgents(directory, 'coder'),
-  ]);
-  return { ...config, subAgents };
 }
 
 /** Read the same files a runtime loads, with optional bundled defaults for a read-only view. */

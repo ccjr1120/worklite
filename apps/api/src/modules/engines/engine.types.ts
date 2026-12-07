@@ -47,6 +47,8 @@ export type EngineRequest = {
   resumeId?: string;
   onSession: (id: string) => void | Promise<void>;
   mcpServers: readonly EngineMcpServer[];
+  /** Restricts the Claude tools available to this role. */
+  nativeTools?: readonly string[];
   /** Skill directories, each containing a SKILL.md. */
   skills: ReadonlyArray<{ name: string; directory: string }>;
   signal: AbortSignal;

@@ -23,6 +23,11 @@ export const backgroundDispatchTool = {
   },
 } satisfies ToolFile;
 
+export const coderSubAgentRoles = new Map<string, { tools: readonly string[]; nativeTools?: readonly string[] }>([
+  ['investigator', { tools: ['read'], nativeTools: ['Read', 'Glob', 'Grep', 'AskUserQuestion'] }],
+  ['implementer', { tools: ['read', 'edit', 'write', 'bash'] }],
+]);
+
 /** Files written into ~/.worklite/agents/<package>/ when they are missing. */
 export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, string>> = {
   'chat-agent': {
@@ -49,8 +54,8 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
   },
   coder: {
     'prompts/00-identity.md': [
-      '你是 coder，负责项目中的代码调查、实现与验证。',
-      '在指定工作目录中按用户约束执行任务。',
+      '你是 coder，负责选择子 Agent 执行项目任务并汇总结果。',
+      '根据任务目标选择子 Agent，明确目标、用户约束和工作目录。',
       '',
       '- 调查任务给出定位依据；修改任务列出变更与检查结果。',
       '- 委派子任务时明确目标与约束，核验结果后向父任务回报。',
@@ -59,12 +64,21 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
     'subagents/investigator/AGENT.md': [
       '---',
       'description: 只读调查代码，回报定位依据。',
-      'tools: [read]',
       '---',
       '',
       '你是 investigator，coder 的只读调查子 Agent。',
       '按给出的目标在工作目录中定位相关代码，不修改任何文件。',
       '回报结论，并为每条结论附上文件路径和行号作为依据。',
+      '',
+    ].join('\n'),
+    'subagents/implementer/AGENT.md': [
+      '---',
+      'description: 实现代码变更、执行 Git 操作并运行验证。',
+      '---',
+      '',
+      '你是 implementer，coder 的实现子 Agent。',
+      '在指定工作目录中按目标和用户约束实现修改或执行 Git 操作。按项目前置要求运行验证。',
+      '回报变更、验证结果和失败原因。有产物时附绝对路径。',
       '',
     ].join('\n'),
   },
