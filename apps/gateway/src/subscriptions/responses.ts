@@ -17,8 +17,7 @@ const turns = new Set<Turn>();
 const awaitingTool = new Map<string, Turn>();
 
 function scope(headers: Headers): string {
-  return ['x-worklite-conversation-id', 'x-worklite-agent-execution-id', 'x-worklite-workflow-run-id',
-    'x-worklite-team-run-id', 'x-worklite-node-run-id'].map((key) => headers.get(key) ?? '').join('\0');
+  return headers.get('x-worklite-conversation-id') ?? '';
 }
 
 function exhausted(account: SubscriptionProfile): boolean {

@@ -15,16 +15,12 @@ import type { RequestLogFilters } from './request-logs';
 
 /**
  * The identity of a group, as text a reader can act on. Grouping by surface shows the
- * surface alone; the finer dimensions show the surface plus the id they group on, so a
- * conversation row stays distinguishable from that conversation's project tasks.
+ * surface alone; grouping by conversation adds the conversation id, so a conversation's
+ * Chat row stays distinguishable from its coder row.
  */
 function groupLabel(group: GatewayAttributionGroup, groupBy: GatewayStatsGroupBy, surfaceLabel: (surface: GatewaySurface | null) => string): { title: string; detail: string | null } {
   if (groupBy === 'conversation') return { title: surfaceLabel(group.surface), detail: group.conversationId };
   if (groupBy === 'executor') return { title: surfaceLabel(group.surface), detail: group.executor };
-  if (groupBy === 'coder') return { title: group.coderId ?? '', detail: group.teamRunId };
-  if (groupBy === 'workflow') return { title: group.workflowId ?? '', detail: group.workflowRunId };
-  if (groupBy === 'team_run') return { title: group.teamRunId ?? '', detail: null };
-  if (groupBy === 'node_run') return { title: group.teamRunId ?? group.workflowRunId ?? '', detail: group.nodeRunId };
   return { title: surfaceLabel(group.surface), detail: null };
 }
 
@@ -32,10 +28,6 @@ function groupLabel(group: GatewayAttributionGroup, groupBy: GatewayStatsGroupBy
 function groupRequestFilters(group: GatewayAttributionGroup, groupBy: GatewayStatsGroupBy): RequestLogFilters {
   if (groupBy === 'conversation') return { surface: group.surface ?? undefined, conversationId: group.conversationId ?? undefined };
   if (groupBy === 'executor') return { surface: group.surface ?? undefined, executor: group.executor ?? undefined };
-  if (groupBy === 'coder') return { coderId: group.coderId ?? undefined, teamRunId: group.teamRunId ?? undefined };
-  if (groupBy === 'workflow') return { workflowId: group.workflowId ?? undefined, workflowRunId: group.workflowRunId ?? undefined };
-  if (groupBy === 'team_run') return { teamRunId: group.teamRunId ?? undefined };
-  if (groupBy === 'node_run') return { teamRunId: group.teamRunId ?? undefined, workflowRunId: group.workflowRunId ?? undefined, nodeRunId: group.nodeRunId ?? undefined };
   return { surface: group.surface ?? undefined };
 }
 
@@ -142,7 +134,7 @@ function GatewayUsage({ from, to, groupBy, onGroupByChange, onViewRequests }: {
       <Select value={groupBy} onValueChange={(value) => onGroupByChange(value as GatewayStatsGroupBy)}>
         <SelectTrigger className="w-[220px]" aria-label={t('usage.groupBy')}><SelectValue /></SelectTrigger>
         <SelectContent>
-          {GATEWAY_STATS_GROUP_BYS.filter((option) => !['coder', 'workflow', 'team_run', 'node_run', 'agent_run'].includes(option)).map((option) => <SelectItem key={option} value={option}>{t(`usage.groupBys.${option}` as never)}</SelectItem>)}
+          {GATEWAY_STATS_GROUP_BYS.map((option) => <SelectItem key={option} value={option}>{t(`usage.groupBys.${option}` as never)}</SelectItem>)}
         </SelectContent>
       </Select>
       {groups.length === 0 ? (

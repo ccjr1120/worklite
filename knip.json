@@ -61,9 +61,6 @@
       ]
     }
   },
-  "ignore": [
-    "src-tauri/target/**"
-  ],
   "ignoreUnresolved": [
     "apps/web/test/setup.ts"
   ]

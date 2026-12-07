@@ -29,11 +29,6 @@ type LogsSearch = {
   surface?: GatewaySurface;
   conversationId?: string;
   executor?: string;
-  coderId?: string;
-  teamRunId?: string;
-  workflowId?: string;
-  workflowRunId?: string;
-  nodeRunId?: string;
   requestLogId?: string;
   apiMethod?: string;
   apiRoute?: string;
@@ -76,17 +71,12 @@ export const Route = createFileRoute('/logs')({
       provider: optionalSearchText(search.provider),
       model: optionalSearchText(search.model),
       statusClass: tab === 'requests' && REQUEST_LOG_STATUS_CLASSES.includes(search.statusClass as GatewayRequestLogStatusClass) ? search.statusClass as GatewayRequestLogStatusClass : undefined,
-      groupBy: tab === 'usage' && GATEWAY_STATS_GROUP_BYS.filter((group) => !['coder', 'workflow', 'team_run', 'node_run', 'agent_run'].includes(group)).includes(search.groupBy as GatewayStatsGroupBy) ? search.groupBy as GatewayStatsGroupBy : undefined,
+      groupBy: tab === 'usage' && GATEWAY_STATS_GROUP_BYS.includes(search.groupBy as GatewayStatsGroupBy) ? search.groupBy as GatewayStatsGroupBy : undefined,
       // Attribution filters belong to the request list; the usage view has its own
       // grouping and would otherwise inherit a filter the reader cannot see there.
       surface: tab === 'requests' && GATEWAY_SURFACES.includes(search.surface as GatewaySurface) ? search.surface as GatewaySurface : undefined,
       conversationId: tab === 'requests' ? optionalSearchText(search.conversationId) : undefined,
       executor: tab === 'requests' ? optionalSearchText(search.executor) : undefined,
-      coderId: tab === 'requests' ? optionalSearchText(search.coderId) : undefined,
-      teamRunId: tab === 'requests' ? optionalSearchText(search.teamRunId) : undefined,
-      workflowId: tab === 'requests' ? optionalSearchText(search.workflowId) : undefined,
-      workflowRunId: tab === 'requests' ? optionalSearchText(search.workflowRunId) : undefined,
-      nodeRunId: tab === 'requests' ? optionalSearchText(search.nodeRunId) : undefined,
       requestLogId: tab === 'requests' ? optionalSearchText(search.requestLogId) : undefined,
       // Local API filters live under their own names and only on the local API tab.
       apiMethod: tab === 'api' ? optionalSearchText(search.apiMethod)?.toUpperCase() : undefined,
@@ -136,11 +126,6 @@ function LogsPage() {
         surface: next.surface,
         conversationId: next.conversationId,
         executor: next.executor,
-        coderId: next.coderId,
-        teamRunId: next.teamRunId,
-        workflowId: next.workflowId,
-        workflowRunId: next.workflowRunId,
-        nodeRunId: next.nodeRunId,
         requestLogId: undefined,
       },
     });
@@ -211,11 +196,6 @@ function LogsPage() {
               surface: search.surface,
               conversationId: search.conversationId,
               executor: search.executor,
-              coderId: search.coderId,
-              teamRunId: search.teamRunId,
-              workflowId: search.workflowId,
-              workflowRunId: search.workflowRunId,
-              nodeRunId: search.nodeRunId,
             }}
             onFiltersChange={changeFilters}
             focusedRequestId={search.requestLogId}

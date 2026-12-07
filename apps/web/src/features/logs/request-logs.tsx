@@ -21,16 +21,11 @@ type RequestLogFilters = {
   surface?: GatewaySurface;
   conversationId?: string;
   executor?: string;
-  coderId?: string;
-  teamRunId?: string;
-  workflowId?: string;
-  workflowRunId?: string;
-  nodeRunId?: string;
 };
 
 // The attribution part of a filter, as chips: these are set by following a usage row
 // rather than typed, so they are shown and cleared rather than offered as pickers.
-const ATTRIBUTION_FILTER_KEYS = ['surface', 'conversationId', 'executor', 'coderId', 'teamRunId', 'workflowId', 'workflowRunId', 'nodeRunId'] as const;
+const ATTRIBUTION_FILTER_KEYS = ['surface', 'conversationId', 'executor'] as const;
 
 function capturedBodyText(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -123,9 +118,6 @@ function RequestLogRow({ item, expanded, onToggle, locale, onOpenProvider }: { i
             <span className="font-mono">{t(`usage.surfaces.${item.surface}` as never)}</span>
             {item.executor ? <span className="font-mono">{item.executor}</span> : null}
             {item.conversationId ? <span className="font-mono">{t('requests.correlatedConversation', { id: item.conversationId })}</span> : null}
-            {item.workflowRunId ? <span className="font-mono">{t('requests.correlatedRun', { id: item.workflowRunId })}</span> : null}
-            {item.teamRunId ? <span className="font-mono">{t('requests.correlatedTeamRun', { id: item.teamRunId })}</span> : null}
-            {item.nodeRunId ? <span className="font-mono">{t('requests.correlatedNode', { id: item.nodeRunId })}</span> : null}
             {tokenMetrics.length ? <span className="tabular-nums" title={tokenMetricsExact.join(' · ')}>{tokenMetrics.join(' · ')}</span> : null}
             {onOpenProvider ? <Button type="button" variant="ghost" size="compact" className="ml-auto" onClick={() => onOpenProvider(item.provider)}><KeyRound className="size-4" aria-hidden="true" />{t('requests.openProvider')}</Button> : null}
           </div>
@@ -174,7 +166,7 @@ function GatewayRequestLogs({ from, to, providers, filters, onFiltersChange, foc
   useEffect(() => {
     setPages([]);
     setExpandedId(null);
-  }, [from, to, filters.provider, filters.model, filters.statusClass, filters.surface, filters.conversationId, filters.executor, filters.coderId, filters.teamRunId, filters.workflowId, filters.workflowRunId, filters.nodeRunId]);
+  }, [from, to, filters.provider, filters.model, filters.statusClass, filters.surface, filters.conversationId, filters.executor]);
 
   useEffect(() => {
     setExpandedId(focusedRequestId ?? null);

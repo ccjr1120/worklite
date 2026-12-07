@@ -70,7 +70,7 @@ async function streamRequest(id: string, scope = conversationId): Promise<string
 }
 
 function seed(id: string, scope: string, durationMs = 10, request: unknown = { instructions: '调试' }) {
-  const attribution = readAttribution(name => name === 'x-worklite-agent-execution-id' ? scope : null);
+  const attribution = readAttribution(name => name === 'x-worklite-conversation-id' ? scope : null);
   recordRequestLog({
     id, durationMs, attribution, provider: 'test', model: 'model', endpoint: '/v1/responses',
     status: 200, streaming: false, request, response: { kind: 'json', body: { output: '结果' } },
@@ -115,7 +115,6 @@ describe('Gateway session replay', () => {
     expect((await app.request(url)).status).toBe(403);
     expect((await app.request(url, { headers: { Authorization: 'Bearer wrong-token' } })).status).toBe(403);
     expect((await app.request(replay, authorized)).status).toBe(400);
-    expect((await app.request(`${url}&teamRunId=another-run`, authorized)).status).toBe(400);
 
     const firstResponse = await app.request(url, authorized);
     expect(firstResponse.headers.get('cache-control')).toBe('no-store');
@@ -148,11 +147,11 @@ describe('Gateway session replay', () => {
     const db = new BetterSqlite3(databasePath);
     try {
       const now = Date.now();
-      db.prepare('UPDATE gateway_request_logs SET occurred_at = ? WHERE agent_execution_id = ?').run(now, scope);
+      db.prepare('UPDATE gateway_request_logs SET occurred_at = ? WHERE conversation_id = ?').run(now, scope);
       db.prepare('UPDATE gateway_request_logs SET occurred_at = ? WHERE id = ?').run(now - 13 * 3_600_000, 'glog_replay_expired');
     } finally { db.close(); }
 
-    const url = `${replay}?agentExecutionId=${scope}`;
+    const url = `${replay}?conversationId=${scope}`;
     expect((await app.request(`${url}&cursor=invalid`, authorized)).status).toBe(400);
     const ids: string[] = [];
     let cursor: string | null = null;

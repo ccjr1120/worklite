@@ -55,12 +55,7 @@
       "statusClass": "所有状态",
       "surface": "功能",
       "conversationId": "对话",
-      "executor": "执行引擎",
-      "coderId": "Coder",
-      "teamRunId": "执行记录",
-      "workflowId": "Workflow",
-      "workflowRunId": "Workflow 运行",
-      "nodeRunId": "节点"
+      "executor": "执行引擎"
     },
     "statusClass": {
       "all": "所有状态",
@@ -86,7 +81,6 @@
     "response": "响应",
     "streamEvents": "响应流事件",
     "streaming": "流式",
-    "correlatedRun": "运行 {{id}}",
     "responseUnavailable": "未捕获到响应：{{reason}}",
     "emptyTitle": "该时间范围内没有捕获到请求",
     "emptyDescription": "供应商请求执行后，捕获的请求会显示在此处，并保留 12 小时。",
@@ -96,9 +90,7 @@
     },
     "error": "无法加载请求日志。",
     "detailError": "无法加载该捕获的请求。",
-    "correlatedConversation": "对话 {{id}}",
-    "correlatedTeamRun": "执行记录 {{id}}",
-    "correlatedNode": "节点 {{id}}"
+    "correlatedConversation": "对话 {{id}}"
   },
   "usage": {
     "title": "按功能/来源的用量",
@@ -108,19 +100,11 @@
     "groupBys": {
       "surface": "按功能",
       "conversation": "按对话",
-      "executor": "按执行引擎",
-      "coder": "按 Coder",
-      "workflow": "按 Workflow",
-      "team_run": "按执行记录",
-      "node_run": "按节点"
+      "executor": "按执行引擎"
     },
     "surfaces": {
       "chat": "Chat 主对话",
-      "chat_investigation": "Chat 调查",
-      "agent": "独立 Agent",
-      "workflow": "Workflow 节点",
-      "coder": "Coder 角色",
-      "coder_project_task": "Coder 角色（执行引擎）",
+      "coder": "Coder 后台任务",
       "provider_test": "供应商连接测试",
       "external": "外部直连",
       "unattributed": "未归因"
@@ -130,11 +114,7 @@
       "detail": {
         "surface": "说明",
         "conversation": "对话 ID",
-        "executor": "执行引擎",
-        "coder": "运行 ID",
-        "workflow": "运行 ID",
-        "team_run": "说明",
-        "node_run": "节点 ID"
+        "executor": "执行引擎"
       }
     },
     "noDetail": "—",

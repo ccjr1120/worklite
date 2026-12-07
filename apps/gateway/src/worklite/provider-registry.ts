@@ -46,16 +46,7 @@ type GatewayTimeRangeQuery = {
 type GatewayAttributionQuery = {
   surface?: string;
   conversationId?: string;
-  agentRunId?: string;
-  agentExecutionId?: string;
   executor?: string;
-  coderId?: string;
-  /** One id, or a comma-separated list of ids so a page of Runs is one query. */
-  teamRunId?: string;
-  workflowId?: string;
-  workflowRunId?: string;
-  /** One id, or a comma-separated list. A node is one Run role task attempt or one Workflow node run. */
-  nodeRunId?: string;
 };
 
 type GatewayUsageTotals = {
@@ -81,14 +72,7 @@ type GatewayAttributionGroup = GatewayUsageTotals & {
   lastRequestAt: string;
   surface: GatewaySurface | null;
   conversationId: string | null;
-  agentRunId: string | null;
-  agentExecutionId: string | null;
   executor: string | null;
-  coderId: string | null;
-  teamRunId: string | null;
-  workflowId: string | null;
-  workflowRunId: string | null;
-  nodeRunId: string | null;
 };
 
 type GatewayStats = {
@@ -194,15 +178,7 @@ function getDatabase(): BetterSqlite3.Database {
       total_tokens INTEGER,
       surface TEXT,
       conversation_id TEXT,
-      agent_run_id TEXT,
-      agent_execution_id TEXT,
-      executor TEXT,
-      workflow_id TEXT,
-      workflow_run_id TEXT,
-      coder_id TEXT,
-      team_run_id TEXT,
-      team_role TEXT,
-      node_run_id TEXT
+      executor TEXT
     );
     CREATE INDEX IF NOT EXISTS gateway_request_stats_occurred_idx ON gateway_request_stats(occurred_at);
     CREATE INDEX IF NOT EXISTS gateway_request_stats_provider_model_idx ON gateway_request_stats(provider_name, model);
@@ -217,17 +193,7 @@ function getDatabase(): BetterSqlite3.Database {
       streaming INTEGER NOT NULL DEFAULT 0,
       surface TEXT,
       conversation_id TEXT,
-      agent_run_id TEXT,
-      agent_execution_id TEXT,
       executor TEXT,
-      workflow_id TEXT,
-      workflow_run_id TEXT,
-      node_run_id TEXT,
-      coder_id TEXT,
-      team_run_id TEXT,
-      team_role TEXT,
-      team_task_attempt_id TEXT,
-      team_operation_key TEXT,
       prompt_tokens INTEGER,
       input_token_semantics TEXT,
       cache_read_tokens INTEGER,
@@ -240,21 +206,10 @@ function getDatabase(): BetterSqlite3.Database {
     );
     CREATE INDEX IF NOT EXISTS gateway_request_logs_occurred_idx ON gateway_request_logs(occurred_at);
     CREATE INDEX IF NOT EXISTS gateway_request_logs_provider_model_idx ON gateway_request_logs(provider_name, model);
-    CREATE INDEX IF NOT EXISTS gateway_request_logs_workflow_run_idx ON gateway_request_logs(workflow_run_id);
     CREATE INDEX IF NOT EXISTS gateway_request_stats_surface_idx ON gateway_request_stats(surface, occurred_at);
     CREATE INDEX IF NOT EXISTS gateway_request_stats_conversation_idx ON gateway_request_stats(conversation_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_stats_agent_run_idx ON gateway_request_stats(agent_run_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_stats_agent_execution_idx ON gateway_request_stats(agent_execution_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_stats_coder_idx ON gateway_request_stats(coder_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_stats_workflow_idx ON gateway_request_stats(workflow_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_stats_team_run_idx ON gateway_request_stats(team_run_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_stats_node_run_idx ON gateway_request_stats(node_run_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_logs_team_run_idx ON gateway_request_logs(team_run_id);
     CREATE INDEX IF NOT EXISTS gateway_request_logs_surface_idx ON gateway_request_logs(surface, occurred_at);
     CREATE INDEX IF NOT EXISTS gateway_request_logs_conversation_idx ON gateway_request_logs(conversation_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_logs_agent_run_idx ON gateway_request_logs(agent_run_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_logs_agent_execution_idx ON gateway_request_logs(agent_execution_id, occurred_at);
-    CREATE INDEX IF NOT EXISTS gateway_request_logs_node_run_idx ON gateway_request_logs(node_run_id);
   `);
   return database;
 }
@@ -575,7 +530,7 @@ export function recordRequestStat(input: {
   attribution?: GatewayAttribution;
 }): void {
   const attribution = input.attribution;
-  getDatabase().prepare(`INSERT INTO gateway_request_stats (occurred_at, provider_name, model, endpoint, status, duration_ms, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, surface, conversation_id, executor, workflow_id, workflow_run_id, coder_id, team_run_id, team_role, node_run_id, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  getDatabase().prepare(`INSERT INTO gateway_request_stats (occurred_at, provider_name, model, endpoint, status, duration_ms, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, surface, conversation_id, executor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     Date.now(),
     input.provider || 'Unknown',
     input.model || 'Unknown',
@@ -591,14 +546,6 @@ export function recordRequestStat(input: {
     attribution?.surface ?? UNATTRIBUTED_SURFACE,
     attribution?.conversationId ?? null,
     attribution?.executor ?? null,
-    attribution?.workflowId ?? null,
-    attribution?.workflowRunId ?? null,
-    attribution?.coderId ?? null,
-    attribution?.teamRunId ?? null,
-    attribution?.teamRole ?? null,
-    attribution?.nodeRunId ?? null,
-    attribution?.agentRunId ?? null,
-    attribution?.agentExecutionId ?? null,
   );
 }
 
@@ -620,63 +567,33 @@ const SURFACE_SQL = `COALESCE(surface, '${UNATTRIBUTED_SURFACE}')`;
 // the group for a property of the group.
 const GROUP_BY_FIELDS: Record<GatewayStatsGroupBy, Array<keyof typeof GROUP_FIELD_SQL>> = {
   surface: ['surface'],
-  // A conversation's executor traffic is charged to the same conversation, so the
-  // surface stays in the key: one row for its model loop, one for its project tasks.
+  // Chat and its background tasks are charged to the same conversation, so the
+  // surface stays in the key: one row for Chat, one for coder.
   conversation: ['surface', 'conversationId'],
-  agent_run: ['surface', 'agentExecutionId', 'agentRunId', 'executor'],
   executor: ['surface', 'executor'],
-  coder: ['coderId', 'teamRunId'],
-  workflow: ['workflowId', 'workflowRunId'],
-  team_run: ['teamRunId'],
-  // A node belongs to exactly one Run or one Workflow run, so both stay in the key and
-  // the reader can map a node back to its parent without a second question.
-  node_run: ['teamRunId', 'workflowRunId', 'nodeRunId'],
 };
 
 const GROUP_FIELD_SQL = {
   surface: { column: SURFACE_SQL, alias: 'surface' },
   conversationId: { column: 'conversation_id', alias: 'conversation_id' },
-  agentRunId: { column: 'agent_run_id', alias: 'agent_run_id' },
-  agentExecutionId: { column: 'agent_execution_id', alias: 'agent_execution_id' },
   executor: { column: 'executor', alias: 'executor' },
-  coderId: { column: 'coder_id', alias: 'coder_id' },
-  teamRunId: { column: 'team_run_id', alias: 'team_run_id' },
-  workflowId: { column: 'workflow_id', alias: 'workflow_id' },
-  workflowRunId: { column: 'workflow_run_id', alias: 'workflow_run_id' },
-  nodeRunId: { column: 'node_run_id', alias: 'node_run_id' },
 } as const;
 
 /**
- * Rows a dimension is actually about. Grouping by conversation, executor, Team or
- * Workflow without this would collect every unrelated request into one null-keyed
+ * Rows a dimension is actually about. Grouping by conversation without this would collect every unrelated request into one null-keyed
  * row, which reads like a real group and is not one. `surface` has no scope because
  * every request belongs to exactly one surface.
  */
 const GROUP_BY_SCOPE: Record<GatewayStatsGroupBy, string | null> = {
   surface: null,
   conversation: 'conversation_id IS NOT NULL',
-  agent_run: '(agent_run_id IS NOT NULL OR agent_execution_id IS NOT NULL)',
   executor: 'executor IS NOT NULL',
-  coder: 'coder_id IS NOT NULL',
-  workflow: 'workflow_id IS NOT NULL',
-  team_run: 'team_run_id IS NOT NULL',
-  // A Run's traffic recorded before node attribution existed stays visible as one row with
-  // a null nodeRunId under its Run, so a reader can tell "not attributed to a node" apart
-  // from "no traffic".
-  node_run: '(node_run_id IS NOT NULL OR team_run_id IS NOT NULL OR workflow_run_id IS NOT NULL)',
 };
 
 type AttributionGroupRow = {
   surface: string | null;
   conversation_id: string | null;
-  agent_run_id: string | null;
-  agent_execution_id: string | null;
   executor: string | null;
-  coder_id: string | null;
-  team_run_id: string | null;
-  workflow_id: string | null;
-  workflow_run_id: string | null;
-  node_run_id: string | null;
   requests: number;
   successful: number;
   duration_total: number;
@@ -688,14 +605,6 @@ type AttributionGroupRow = {
   usage_requests: number;
   last_request_at: number;
 };
-
-// Upper bound on ids in one list filter, well under SQLite's bound-parameter limit.
-const ID_LIST_LIMIT = 500;
-
-function idList(value: string | undefined): string[] {
-  if (!value) return [];
-  return [...new Set(value.split(',').map((id) => id.trim()).filter(Boolean))].slice(0, ID_LIST_LIMIT);
-}
 
 /**
  * Builds the attribution filter clause shared by statistics and request details.
@@ -715,30 +624,13 @@ function attributionConditions(query: GatewayAttributionQuery): { conditions: st
   }
   const columns: Array<[string, string | undefined]> = [
     ['conversation_id', query.conversationId],
-    ['agent_execution_id', query.agentExecutionId],
     ['executor', query.executor],
-    ['coder_id', query.coderId],
-    ['workflow_id', query.workflowId],
-    ['workflow_run_id', query.workflowRunId],
   ];
   for (const [column, value] of columns) {
     const trimmed = value?.trim();
     if (!trimmed) continue;
     conditions.push(`${column} = ?`);
     values.push(trimmed);
-  }
-  // Run and node ids accept a comma-separated list, so a page of Runs or the nodes of
-  // several Runs are answered by one query instead of one query per id.
-  const listColumns: Array<[string, string | undefined]> = [
-    ['agent_run_id', query.agentRunId],
-    ['team_run_id', query.teamRunId],
-    ['node_run_id', query.nodeRunId],
-  ];
-  for (const [column, value] of listColumns) {
-    const ids = idList(value);
-    if (!ids.length) continue;
-    conditions.push(ids.length === 1 ? `${column} = ?` : `${column} IN (${ids.map(() => '?').join(', ')})`);
-    values.push(...ids);
   }
   return { conditions, values };
 }
@@ -780,31 +672,14 @@ function attributionGroups(
     WHERE ${where}
     GROUP BY ${keyColumns.join(', ')}
     ORDER BY requests DESC`).all(fromMs, toMs, ...filters.values) as AttributionGroupRow[];
-  const fieldValue = (row: AttributionGroupRow, field: keyof typeof GROUP_FIELD_SQL): string | null => {
-    if (field === 'surface') return row.surface;
-    if (field === 'conversationId') return row.conversation_id;
-    if (field === 'agentRunId') return row.agent_run_id;
-    if (field === 'agentExecutionId') return row.agent_execution_id;
-    if (field === 'executor') return row.executor;
-    if (field === 'coderId') return row.coder_id;
-    if (field === 'teamRunId') return row.team_run_id;
-    if (field === 'workflowId') return row.workflow_id;
-    if (field === 'nodeRunId') return row.node_run_id;
-    return row.workflow_run_id;
-  };
+  const fieldValue = (row: AttributionGroupRow, field: keyof typeof GROUP_FIELD_SQL): string | null =>
+    field === 'surface' ? row.surface : field === 'executor' ? row.executor : row.conversation_id;
   return rows.map((row) => ({
     key: fields.map((field) => fieldValue(row, field) ?? '').join('\u0000'),
     lastRequestAt: new Date(row.last_request_at).toISOString(),
     surface: row.surface as GatewaySurface | null,
     conversationId: row.conversation_id,
-    agentRunId: row.agent_run_id,
-    agentExecutionId: row.agent_execution_id,
     executor: row.executor,
-    coderId: row.coder_id,
-    teamRunId: row.team_run_id,
-    workflowId: row.workflow_id,
-    workflowRunId: row.workflow_run_id,
-    nodeRunId: row.node_run_id,
     requests: row.requests,
     successful: row.successful,
     failed: row.requests - row.successful,
@@ -964,17 +839,7 @@ type GatewayRequestLogRow = {
   streaming: number;
   surface: string | null;
   conversation_id: string | null;
-  agent_run_id: string | null;
-  agent_execution_id: string | null;
   executor: string | null;
-  workflow_id: string | null;
-  workflow_run_id: string | null;
-  node_run_id: string | null;
-  coder_id: string | null;
-  team_run_id: string | null;
-  team_role: string | null;
-  team_task_attempt_id: string | null;
-  team_operation_key: string | null;
   prompt_tokens: number | null;
   input_token_semantics: InputTokenSemantics | null;
   cache_read_tokens: number | null;
@@ -990,7 +855,7 @@ type GatewayRequestLogListRow = Omit<GatewayRequestLogRow, 'request_body' | 'res
 
 // The list view never reads the captured bodies: selecting them pulled ~25 MB from
 // disk per page. Only the single-log detail query fetches them.
-const REQUEST_LOG_LIST_COLUMNS = 'id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, agent_run_id, agent_execution_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, response_kind';
+const REQUEST_LOG_LIST_COLUMNS = 'id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, executor, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, response_kind';
 
 export function recordRequestLog(input: {
   id?: string | null;
@@ -1023,7 +888,7 @@ export function recordRequestLog(input: {
     response = { kind: 'unavailable', reason: 'The response exceeded the Gateway capture size limit.' };
     responseBody = response.reason;
   }
-  database.prepare(`INSERT INTO gateway_request_logs (id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, executor, workflow_id, workflow_run_id, node_run_id, coder_id, team_run_id, team_role, team_task_attempt_id, team_operation_key, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, request_body, response_kind, response_body, agent_run_id, agent_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  database.prepare(`INSERT INTO gateway_request_logs (id, occurred_at, provider_name, model, endpoint, status, duration_ms, streaming, surface, conversation_id, executor, prompt_tokens, input_token_semantics, cache_read_tokens, cache_creation_tokens, completion_tokens, total_tokens, request_body, response_kind, response_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     id,
     occurredAt,
     input.provider || 'Unknown',
@@ -1035,14 +900,6 @@ export function recordRequestLog(input: {
     attribution?.surface ?? UNATTRIBUTED_SURFACE,
     attribution?.conversationId ?? null,
     attribution?.executor ?? null,
-    attribution?.workflowId ?? null,
-    attribution?.workflowRunId ?? null,
-    attribution?.nodeRunId ?? null,
-    attribution?.coderId ?? null,
-    attribution?.teamRunId ?? null,
-    attribution?.teamRole ?? null,
-    attribution?.teamTaskAttemptId ?? null,
-    attribution?.teamOperationKey ?? null,
     input.promptTokens ?? null,
     input.inputTokenSemantics ?? null,
     input.cacheReadTokens ?? null,
@@ -1052,8 +909,6 @@ export function recordRequestLog(input: {
     requestBody !== null && Buffer.byteLength(requestBody) <= maxBytes ? packBody(requestBody) : null,
     response?.kind === 'stream' ? 'sse' : response?.kind ?? 'unavailable',
     packBody(responseBody),
-    attribution?.agentRunId ?? null,
-    attribution?.agentExecutionId ?? null,
   );
   return id;
 }
@@ -1113,17 +968,7 @@ function requestLogListItem(row: GatewayRequestLogListRow) {
     // 'unattributed' rather than guessed from their other identifiers.
     surface: (row.surface ?? UNATTRIBUTED_SURFACE) as GatewaySurface,
     conversationId: row.conversation_id,
-    agentRunId: row.agent_run_id,
-    agentExecutionId: row.agent_execution_id,
     executor: row.executor,
-    workflowId: row.workflow_id,
-    workflowRunId: row.workflow_run_id,
-    nodeRunId: row.node_run_id,
-    coderId: row.coder_id,
-    teamRunId: row.team_run_id,
-    teamRole: row.team_role,
-    teamTaskAttemptId: row.team_task_attempt_id,
-    teamOperationKey: row.team_operation_key,
     promptTokens: freshPromptTokens(row.prompt_tokens, row.input_token_semantics, row.cache_read_tokens, row.cache_creation_tokens),
     completionTokens: row.completion_tokens,
     cacheReadTokens: row.cache_read_tokens,
@@ -1191,43 +1036,6 @@ export function requestLogs(query: GatewayTimeRangeQuery & GatewayAttributionQue
   };
 }
 
-// Upper bound on rows one timeline read returns; the newest rows win and the reader is told.
-const REQUEST_LOG_TIMELINE_LIMIT = 20_000;
-
-/**
- * The compact per-request timeline of selected nodes inside the retention window: when
- * each request started and what it cost, without bodies or provider details. It lets a
- * caller spread a node's tokens over the node's steps by request start time in one read.
- */
-export function requestLogTimeline(query: GatewayTimeRangeQuery & Pick<GatewayAttributionQuery, 'teamRunId' | 'nodeRunId'>) {
-  const database = getDatabase();
-  const { fromMs, toMs } = resolveTimeRange(query);
-  const retainedFromMs = requestLogRetainedFrom();
-  const servedFromMs = Math.max(fromMs, retainedFromMs);
-  const attribution = attributionConditions({ teamRunId: query.teamRunId, nodeRunId: query.nodeRunId });
-  // Without an id filter the timeline would be every request in the window.
-  if (!attribution.conditions.length) throw new RangeError('A teamRunId or nodeRunId filter is required.');
-  const where = ['occurred_at >= ?', 'occurred_at <= ?', ...attribution.conditions].join(' AND ');
-  const rows = database.prepare(`SELECT node_run_id, team_run_id, occurred_at, duration_ms, total_tokens FROM gateway_request_logs WHERE ${where} ORDER BY occurred_at DESC LIMIT ?`)
-    .all(servedFromMs, toMs, ...attribution.values, REQUEST_LOG_TIMELINE_LIMIT + 1) as Array<{ node_run_id: string | null; team_run_id: string | null; occurred_at: number; duration_ms: number; total_tokens: number | null }>;
-  const truncated = rows.length > REQUEST_LOG_TIMELINE_LIMIT;
-  return {
-    // occurred_at is recorded when the response finished, so the start is derived from it.
-    items: rows.slice(0, REQUEST_LOG_TIMELINE_LIMIT).map((row) => ({
-      nodeRunId: row.node_run_id,
-      teamRunId: row.team_run_id,
-      startedAt: new Date(row.occurred_at - row.duration_ms).toISOString(),
-      occurredAt: new Date(row.occurred_at).toISOString(),
-      totalTokens: row.total_tokens,
-    })),
-    truncated,
-    retentionHours: REQUEST_LOG_RETENTION_HOURS,
-    from: new Date(fromMs).toISOString(),
-    to: new Date(toMs).toISOString(),
-    retainedFrom: new Date(retainedFromMs).toISOString(),
-  };
-}
-
 function requestLogDetail(row: GatewayRequestLogListRow, bodies?: GatewayRequestLogRow) {
   const response: GatewayRequestLogResponse = bodies ? requestLogResponse(bodies) : {
     kind: 'unavailable',
@@ -1250,16 +1058,12 @@ export function requestLog(requestLogId: string, includeBodies = false) {
 
 const REPLAY_SCOPE_COLUMNS = {
   conversationId: 'conversation_id',
-  agentExecutionId: 'agent_execution_id',
-  agentRunId: 'agent_run_id',
-  workflowRunId: 'workflow_run_id',
-  teamRunId: 'team_run_id',
 } as const;
 
 export function requestLogReplay(query: Record<string, string | undefined>) {
   const scopes = Object.entries(REPLAY_SCOPE_COLUMNS)
     .flatMap(([key, column]) => query[key]?.trim() ? [{ key, column, value: query[key].trim() }] : []);
-  if (scopes.length !== 1) throw new RangeError('Provide exactly one conversation or execution ID.');
+  if (scopes.length !== 1) throw new RangeError('Provide a conversation ID.');
   const [{ key, column, value }] = scopes;
   const retainedFrom = requestLogRetainedFrom();
   const start = '(occurred_at - duration_ms)';

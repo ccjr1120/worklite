@@ -13,7 +13,6 @@ export default tseslint.config(
       '**/.turbo/**',
       '.wt/**',
       '.data/**',
-      'src-tauri/target/**',
       'apps/web/src/routeTree.gen.ts',
     ],
   },

@@ -11,8 +11,6 @@
   "scripts": {
     "dev": "node ./scripts/kill-dev-ports.mjs && pnpm --filter @worklite/web dev",
     "dev:web": "pnpm --filter @worklite/web dev",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
     "deploy:local": "node ./scripts/bump-deployment-version.mjs && node ./scripts/upgrade-runner.mjs deploy deployment && node ./scripts/install-command.mjs",
     "cli:install": "node ./scripts/refresh-cli.mjs .",
     "cli:install-wlc": "node ./scripts/install-command.mjs wlc",
@@ -25,7 +23,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",
-    "@tauri-apps/cli": "^2",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.3",
     "eslint": "^9.39.2",

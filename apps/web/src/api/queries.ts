@@ -16,8 +16,8 @@ export function useGatewayQuery() {
 
 // Attribution filters are part of the question, so they are part of the cache key;
 // leaving them out would serve a Chat-only answer for a Coder-only request.
-function attributionKey(query: { surface?: string; conversationId?: string; executor?: string; coderId?: string; teamRunId?: string; workflowId?: string; workflowRunId?: string; nodeRunId?: string }) {
-  return [query.surface ?? '', query.conversationId ?? '', query.executor ?? '', query.coderId ?? '', query.teamRunId ?? '', query.workflowId ?? '', query.workflowRunId ?? '', query.nodeRunId ?? ''] as const;
+function attributionKey(query: { surface?: string; conversationId?: string; executor?: string }) {
+  return [query.surface ?? '', query.conversationId ?? '', query.executor ?? ''] as const;
 }
 
 export function useGatewayStatsQuery(query: GatewayStatsQuery) {
