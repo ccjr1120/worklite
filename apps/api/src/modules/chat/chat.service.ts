@@ -4,8 +4,11 @@ import { dirname } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
-import { agentsRoot, readChatModels, readChatSkills, readMcpConfig, readPrompts, readChatTools, seedAgentPackage, type ChatToolName, type SkillEntry } from '../agent-packages/agent-packages';
-import { installChatGuide } from '../agent-packages/chat-guide';
+import {
+  agentPackageDirectory, agentsRoot, readChatModels, readChatSkills, readChatTools, readCoderConfiguration, readCoderEngineConfig,
+  readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
+} from '../agent-packages/agent-packages';
+import { installChatGuide, workliteGuide, type WorkliteGuideTopic } from '../agent-packages/chat-guide';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
@@ -232,10 +235,18 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             run: async ({ assembly }) => {
               const bound: Record<ChatToolName, BoundExecutor> = {
                 read: async (input, { signal }, turn) => {
-                  if (turn.fileReads >= CHAT_READ_LIMITS.calls) throw new Error('本轮已用完文件读取次数，请根据已知信息回复或派发代码调查任务。');
+                  if (turn.fileReads >= CHAT_READ_LIMITS.calls) throw new Error('本轮已用完文件读取次数，请根据已知信息回复。');
                   turn.fileReads++;
                   return readChatFile(input, signal);
                 },
+                  read_worklite_guide: async ({ topic, includeCurrent }, _context, turn) => {
+                    const chapter = topic as WorkliteGuideTopic;
+                    const guide = workliteGuide[chapter].text;
+                    if (includeCurrent !== true) return { guide };
+                    const current = await this.guideConfiguration(chapter, turn.conversationId)
+                      .catch(() => ({ error: '当前配置暂不可读。' }));
+                    return { guide, current };
+                  },
                 run_bg_task: async (input, _context, turn) => {
                   const receipt = await this.tasks.dispatch(turn.conversationId, input as unknown as DispatchInput);
                   turn.taskAccepted = true;
@@ -265,9 +276,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               context.instructions = [
                 context.instructions,
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 call_back；用户明确要求静默时选择 silent。仅在用户追问任务时查询进度。',
-                `依据指南回答 WorkLite 使用方式和 Coder、后台任务流程。当前会话还没有相关指南内容时，先读 worklite-guide，再直接回复。read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。需要定位源码、跨文件追踪或修改代码时，交给 Coder。`,
+                '回答 WorkLite 平台问题时，用 read_worklite_guide 读取对应主题并据此直接回复。问当前实例的 Coder 引擎、子 Agent、模型配置或会话渠道时，使用相应主题和 includeCurrent: true。只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。回答这类问题只需指南和只读查询结果，不要用 read 自行查目录、Agent 定义或配置文件。若实时信息不可读，说明缺少哪些信息。',
+                `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。用户要求调查项目源码、跨文件追踪、修改代码或进行 Git 操作时，交给 Coder。`,
                 skills.length
-                  ? `## 技能清单\n选用技能时，先用 read 读取它的说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
+                  ? `## 技能清单\nWorkLite 指南使用 read_worklite_guide，其他技能用 read 读取说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',
                 `## 可用工具\n${context.tools.map((tool) => `- ${tool.name}：${tool.description.split('\n')[0]}`).join('\n')}`,
                 `## 工作目录\n${chatWorkingDirectory()}`,
@@ -320,6 +332,26 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         }],
       },
     };
+  }
+
+  private async guideConfiguration(topic: WorkliteGuideTopic, conversationId: string) {
+    switch (topic) {
+      case 'agents': {
+        const { subAgents, ...coder } = await readCoderConfiguration(agentPackageDirectory('coder'));
+        return {
+          coder,
+          subAgents: subAgents.map(({ name, description, engine, model }) => ({ name, description, engine, model })),
+        };
+      }
+      case 'models': {
+        const [chatModels, coder, gateway] = await Promise.all([
+          readChatModels({ required: false }), readCoderEngineConfig(agentPackageDirectory('coder')), this.gateway.status(),
+        ]);
+        return { chatModels, coder, gatewayStatus: gateway.status };
+      }
+      case 'channels':
+        return { conversationChannel: this.conversations.get(conversationId).channel };
+    }
   }
 
   private onTaskCompletion(task: BgTaskCompletion): void {

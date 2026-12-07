@@ -47,7 +47,18 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   const tasks = new BgTasksService(db, {} as CoderService);
   const chat = new ChatService(conversations, tasks, new GatewayService());
   const question = '我想知道 Coder Agent 的运行流程';
+  const currentQuestion = '它有哪些子agent，它的运行时是什么';
+  const clarifyQuestion = '我指的是coder的子agent';
+  const connectionQuestion = 'wlc 连不上远程，该怎么排查？';
+  const modelQuestion = '当前配置了哪些模型？';
   const answer = 'Chat 派发后台任务，Coder 在项目目录执行，结果回传原会话。';
+  const guideQuestions = new Map([
+    [question, { topic: 'agents', includeCurrent: false, guide: 'run_sub_agent' }],
+    [currentQuestion, { topic: 'agents', includeCurrent: true, guide: '子 Agent 独立选择运行方式' }],
+    [clarifyQuestion, { topic: 'agents', includeCurrent: true, guide: '子 Agent 独立选择运行方式' }],
+    [connectionQuestion, { topic: 'remote_access', includeCurrent: false, guide: 'wlc status' }],
+    [modelQuestion, { topic: 'models', includeCurrent: true, guide: '/api/gateway/v1' }],
+  ]);
   try {
     await initializeDatabase(db);
     const tools = join(chatDirectory, 'tools');
@@ -58,6 +69,12 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     await writeFile(join(tools, 'read.json'), JSON.stringify({ name: 'read', description: '读取文件', inputSchema: { type: 'object' } }));
     await mkdir(guide.directory, { recursive: true });
     await writeFile(guide.file, 'previous release');
+    await writeFile(join(chatDirectory, 'model.json'), JSON.stringify({ model: ['provider/chat', 'provider/fallback'] }));
+    const coderDirectory = join(agentsDirectory, 'coder');
+    const reviewerDirectory = join(coderDirectory, 'subagents', 'reviewer');
+    await mkdir(reviewerDirectory, { recursive: true });
+    await writeFile(join(coderDirectory, 'engine.json'), JSON.stringify({ engine: 'claude', model: 'provider/coder' }));
+    await writeFile(join(reviewerDirectory, 'AGENT.md'), '---\ndescription: 审查变更\nengine: codex\n---\n内部角色指令');
     const lines = join(directory, 'lines.txt');
     const large = join(directory, 'large.txt');
     await writeFile(lines, Array.from({ length: 150 }, (_, index) => `line-${index + 1}`).join('\n'));
@@ -65,12 +82,14 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'read_worklite_guide', 'run_bg_task']);
       const last = messages.at(-1)!;
-      if (last.role === 'user' && last.content === question) {
-        expect(instructions).toContain('先读 worklite-guide');
+      const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
+      const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
+      if (last.role === 'user' && guideQuestion) {
+        expect(instructions).toContain('只问 WorkLite 的用法、内部运行方式或当前配置时，不派发后台任务。');
         expect(instructions).toContain(guide.file);
-        return toolCall('read', { path: guide.file });
+        return toolCall('read_worklite_guide', { topic: guideQuestion.topic, includeCurrent: guideQuestion.includeCurrent });
       }
       if (last.role === 'user') {
         const calls = [
@@ -84,11 +103,30 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
         };
       }
       if (last.role !== 'tool') throw new Error('Expected a tool result');
-      if (last.content.includes('WorkLite 使用指南')) {
+      if (guideQuestion) {
+        expect(last.toolName).toBe('read_worklite_guide');
         expect(last.isError).toBe(false);
-        expect(last.content).toContain('Coder Agent 的运行流程');
-        expect(last.content).toContain('结果回传');
-        return reply(answer);
+        const result = JSON.parse(last.content);
+        expect(result.guide).toContain(guideQuestion.guide);
+        if (guideQuestion.topic === 'agents' && guideQuestion.includeCurrent) {
+          expect(result.current).toEqual({
+            coder: { engine: 'claude', model: 'provider/coder' },
+            subAgents: [
+              { name: 'investigator', description: expect.any(String), engine: 'native', model: null },
+              { name: 'reviewer', description: '审查变更', engine: 'codex', model: null },
+            ],
+          });
+          return reply('Coder 使用 Claude；子 Agent 包括 investigator 和 reviewer。');
+        }
+        if (userMessage?.content === modelQuestion) {
+          expect(result.current).toMatchObject({
+            chatModels: ['provider/chat', 'provider/fallback'], coder: { engine: 'claude', model: 'provider/coder' },
+            gatewayStatus: expect.any(String),
+          });
+          return reply('Chat 优先使用 provider/chat，Coder 配置为 provider/coder。');
+        }
+        expect(result).not.toHaveProperty('current');
+        return reply(userMessage?.content === connectionQuestion ? '先用 wlc status 确认连接。' : answer);
       }
       const [lineRead, largeRead, exhausted] = messages.filter((message) => message.role === 'tool').slice(-3);
       expect(lineRead.isError).toBe(false);
@@ -111,11 +149,23 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '已查看文件。' });
     expect(model).toHaveBeenCalledTimes(2);
 
-    chat.send(id, question);
-    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
-    expect(conversations.messages(id).slice(-3).map(({ kind }) => kind)).toEqual(['input', 'tool', 'note']);
-    expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: answer });
-    expect(model).toHaveBeenCalledTimes(4);
+    const replies = [
+      [question, answer],
+      [currentQuestion, 'Coder 使用 Claude；子 Agent 包括 investigator 和 reviewer。'],
+      [clarifyQuestion, 'Coder 使用 Claude；子 Agent 包括 investigator 和 reviewer。'],
+      [connectionQuestion, '先用 wlc status 确认连接。'],
+      [modelQuestion, 'Chat 优先使用 provider/chat，Coder 配置为 provider/coder。'],
+    ];
+    for (const [input, expected] of replies) {
+      chat.send(id, input);
+      await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+      const messages = conversations.messages(id).slice(-3);
+      expect(messages.map(({ kind }) => kind)).toEqual(['input', 'tool', 'note']);
+      expect(messages[1]?.payload).toMatchObject({ name: 'read_worklite_guide', status: 'completed' });
+      expect(messages[2]?.payload).toMatchObject({ text: expected });
+    }
+    expect(await readFile(guide.file, 'utf8')).toContain('read_worklite_guide');
+    expect(model).toHaveBeenCalledTimes(12);
     expect(tasks.list(id)).toEqual([]);
   } finally {
     await chat.onModuleDestroy();

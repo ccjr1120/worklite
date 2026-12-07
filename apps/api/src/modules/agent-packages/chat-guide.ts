@@ -1,10 +1,99 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { SkillEntry } from './agent-packages';
+import type { SkillEntry, ToolFile } from './agent-packages';
 
 const name = 'worklite-guide';
-const description = '了解 WorkLite 的使用方式，包括 Chat、Coder Agent、后台任务派发、续办与结果回传。';
+const description = '按主题了解 WorkLite 的 Agent、后台任务、消息渠道、模型网关、远程接入及用量记录。';
+
+export const workliteGuide = {
+  agents: {
+    title: 'Chat、Coder 与子 Agent',
+    text: `## Chat、Coder 与子 Agent
+
+Chat 在 Web、CLI 或微信接收用户消息，直接回答 WorkLite 使用问题。用户要求调查项目代码、实现、验证或进行 Git 操作时，Chat 收集任务要求、约束和项目绝对路径，交给后台任务模块。Coder 在指定项目目录内执行任务，并把结果交回后台任务模块。
+
+Coder 的执行引擎和可选模型由 \`coder/engine.json\` 配置。Codex 使用本机 Codex App Server，Claude 使用 Claude Agent SDK。没有引擎配置文件时，Coder 默认用 Codex。未指定模型时由相应引擎选择默认模型。
+
+Coder 可以在执行任务时通过 \`run_sub_agent\` 委派给自己的子 Agent。定义位于 \`coder/subagents/<名称>/AGENT.md\`，可配置职责、引擎、模型、技能和工具。子任务工作目录须位于父任务目录内。子 Agent 独立选择运行方式：
+
+- \`native\`（默认）在 WorkLite Agent Loop 内运行，未指定模型时按 Chat 的模型顺序选择。
+- \`codex\` 和 \`claude\` 每次委派开启自己的引擎会话，未指定模型时使用执行引擎的默认模型。
+
+子 Agent 的结果返回给 Coder，由 Coder 汇总进后台任务结果。CLI 和微信都可以收到原任务的回传。当前实例的 Coder 引擎、配置模型和子 Agent 名单由本主题的实时配置提供。`,
+  },
+  background_tasks: {
+    title: '后台任务、进度与续办',
+    text: `## 后台任务、进度与续办
+
+Chat 收到项目级工作请求后收集要求和约束。新的 Coder 任务还需要运行 WorkLite 主机上的项目绝对路径。受理后 Chat 回报任务 ID 并结束这一轮，任务在后台独立执行，用户可以继续聊天。
+
+默认采用 \`call_back\`，任务完成或失败时自动回到原会话。明确要求静默时采用 \`silent\`，状态和结果保存在任务记录。CLI 的后台任务列表显示进行中和最近结束的任务。询问单项进度时提供原任务 ID，Chat 使用任务进度查询。
+
+任务结束或取消后，可提供原任务 ID 和新要求续办。保存了执行会话时，Coder 会接续原引擎会话。CLI 的 \`/cancel <任务 ID>\` 用于取消后台任务。服务重启时，中断的后台任务会记为失败，可用原任务 ID 续办。`,
+  },
+  channels: {
+    title: 'Web、CLI 与微信会话',
+    text: `## Web、CLI 与微信会话
+
+Web 的「Chat」用于开始和查看对话。CLI 中 \`wlc\` 默认开始新对话，\`wlc -c\` 接续这个服务地址下最近使用的 CLI 会话，\`wlc -r <会话 ID>\` 打开指定会话，\`wlc sessions\` 列出 CLI 会话。\`wlc -p "问题"\` 运行一轮后退出，\`--json\` 以 JSON 输出。
+
+交互式 CLI 的 \`/sessions\` 列出会话，\`/resume <会话 ID>\` 恢复指定会话，\`/history\` 重载当前对话。回复生成期间可以继续输入，服务端在同一会话中按顺序处理。\`/cancel\` 停止当前回复并清空该会话的消息队列。
+
+在 Web 的「Chat」中打开「微信设置」扫码绑定。微信发送「新对话」会开启并切换到新会话。后台任务结果按通知方式回到原会话。微信会分段发送长回复，图片和文件通过微信原生消息投递。`,
+  },
+  models: {
+    title: '模型提供商、Gateway 与模型选择',
+    text: `## 模型提供商、Gateway 与模型选择
+
+在「模型提供商」管理供应商及其模型，公开模型 ID 格式是 \`供应商名/模型名\`。在 \`chat-agent/model.json\` 用 \`model\` 配置一个 ID 或按优先级配置一组 ID。Coder 和子 Agent 有各自的模型配置，Codex 执行引擎使用 Gateway 模型时需要 Responses 协议，Claude 执行引擎可使用 Anthropic Messages 协议。
+
+Codex 和 Antigravity 订阅在模型提供商的「账号池」里授权，授权后分别使用 \`codex/<model>\` 与 \`antigravity/<model>\`。第三方客户端使用远程 Gateway API 时，在模型提供商页面生成 Gateway API Key，Base URL 为 WorkLite HTTPS 地址加 \`/api/gateway/v1\`。通过 \`GET /models\` 查看可用模型，使用生成的密钥做请求认证。
+
+本主题的实时配置包含 Chat 的候选模型顺序、Coder 的配置模型和 Gateway 服务状态。配置模型与单次请求实际选用的模型有区别，后者见 Gateway 请求记录。`,
+  },
+  remote_access: {
+    title: '本地启动、远程登录与连接问题',
+    text: `## 本地启动、远程登录与连接问题
+
+本机 macOS 通过 \`~/Applications/WorkLite.app\` 启动。服务端部署后用 \`worklite restart\` 接管新版本。远程 Web 和 CLI 访问同一 HTTPS 入口，主机以 \`~/.worklite/remote-web.json\` 配置入口地址和监听 IP。
+
+远程在浏览器打开 HTTPS 地址，或在 CLI 运行 \`wlc login <HTTPS 地址>\`。\`wlc status\` 检查连接，\`wlc logout\` 撤销当前登录。\`wlc\` 会检查服务端发布的 CLI 版本，更新后运行当前版本。项目路径使用服务端的绝对路径。
+
+碰到连接报错，先确认主机在线、地址和端口可达、HTTPS 证书覆盖访问地址且客户端信任其 CA。服务使用私有 CA 时，Node.js 客户端可用 \`NODE_EXTRA_CA_CERTS\` 加载 CA 证书。主机 IP 变化后，检查远程入口的监听地址和证书，再用新地址重新登录。`,
+  },
+  records: {
+    title: '用量、请求记录与回放',
+    text: `## 用量、请求记录与回放
+
+Gateway 记录模型请求的状态、用量及执行归因。排查某个会话的消耗时按会话 ID 查请求记录，区分 Chat 回合和 Coder 任务，分别检查请求次数、模型、输入、输出与缓存用量。任务的状态、产物及工具活动保存在任务记录。
+
+Gateway 默认只保存请求元数据和用量。正文回放需要管理员提前启用采集并配置回放凭据，且只覆盖保留期内已采集的记录。后台清理根据各类记录的保留策略回收数据库空间，已保存的会话和任务结果仍可独立查看。`,
+  },
+} as const;
+
+export type WorkliteGuideTopic = keyof typeof workliteGuide;
+
+export const workliteGuideTool = {
+  name: 'read_worklite_guide',
+  description: '按主题读取 WorkLite 详细使用指南。用户问当前 Agent、模型配置或当前会话渠道时，设置 includeCurrent。只查询信息。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      topic: {
+        type: 'string',
+        enum: Object.keys(workliteGuide),
+        description: Object.entries(workliteGuide).map(([key, { title }]) => `${key}（${title}）`).join('、'),
+      },
+      includeCurrent: {
+        type: 'boolean',
+        description: '同时读取当前实例信息。适用于 agents、models 和 channels，分别返回 Agent 配置、模型配置及 Gateway 状态、当前会话渠道。',
+      },
+    },
+    required: ['topic'],
+    additionalProperties: false,
+  },
+} as const satisfies ToolFile;
 
 const markdown = `---
 name: ${name}
@@ -13,19 +102,11 @@ description: ${description}
 
 # WorkLite 使用指南
 
-## Chat 和 Coder Agent
+调用 read_worklite_guide 获取与问题相关的章节。问当前 Coder、子 Agent、模型配置或会话渠道时，传 includeCurrent: true。
 
-Chat 回答平台使用问题，也可以查看已知路径下的简短文件内容。代码调查、实现、验证和 Git 操作由 Coder 执行。
+${Object.entries(workliteGuide).map(([key, { title }]) => `- ${key} · ${title}`).join('\n')}
 
-Coder Agent 的运行流程从 Chat 收集任务要求、约束和项目的绝对路径开始。Chat 通过后台任务派发给 Coder，后台任务模块记录要求及状态。Coder 在指定项目目录中使用配置的执行引擎完成调查或实现，再将结果写回任务。平台支持 Codex 和 Claude 执行引擎，具体选择取决于当前配置。
-
-## 派发与续办
-
-派发成功后，Chat 立即回复任务标识。任务在后台运行，你可以继续发送其他消息。任务结束或取消后，可以提供原任务标识和新要求来续办。已有执行会话时，Coder 会接续该会话。你也可以用任务标识询问进度。
-
-## 结果回传
-
-默认在后台任务完成或失败时通知原会话。明确要求静默执行时，任务状态和结果随任务记录保存，可以稍后主动查询。
+平台使用问题和当前配置查询由 Chat 直接回答。用户要求调查或修改项目代码时才派发给 Coder。用户问已有任务的进度时，按任务标识查询。
 `;
 
 export function chatGuideEntry(agentDirectory: string): SkillEntry {

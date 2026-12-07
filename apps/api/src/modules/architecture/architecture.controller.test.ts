@@ -34,6 +34,9 @@ it('shows bundled definitions in an empty directory without writing files', asyn
   expect(chat.tools.find(({ name }) => name === 'run_bg_task')?.parameters).toContainEqual({
     name: 'mode', type: 'string', required: true, description: expect.stringContaining('call_back'),
   });
+  expect(chat.tools.find(({ name }) => name === 'read_worklite_guide')?.parameters).toContainEqual({
+    name: 'topic', type: 'string', required: true, description: expect.stringContaining('remote_access'),
+  });
   expect(chat.models).toEqual([]);
   expect(coder).toMatchObject({ engine: 'codex', model: null, subAgents: [{ name: 'investigator', engine: 'native', tools: ['read'] }] });
   expect(await readdir(directory)).toEqual([]);
@@ -62,7 +65,7 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.prompts).toEqual(['本地 Chat 指令']);
   expect(chat.models).toEqual(['provider/fast', 'provider/fallback']);
-  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'run_bg_task']);
+  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'read_worklite_guide', 'run_bg_task']);
   expect(chat.tools.find(({ name }) => name === 'read')).toEqual({
     name: 'read', description: '读取项目说明',
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],

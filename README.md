@@ -42,7 +42,7 @@ worklite restart
 
 通过 `WORKLITE_AGENTS_DIR` 可指定另一个 Agent 包根目录。MCP 配置形如 `{"servers":{"docs":{"url":"https://example.com/mcp"}}}`。stdio 服务使用 `command`、`args` 和 `env`，HTTP 服务可配置 `headers`。
 
-Chat 的内置 WorkLite 使用指南随版本发布，包含 Chat 与 Coder 的分工、后台任务派发、续办和结果回传。Chat 按需读取指南，也可以查看已知路径的普通文件。每轮最多读取两次，每次最多 100 行、4 KiB。源码调查和代码修改由 Coder 执行。
+Chat 的内置 WorkLite 使用指南覆盖 Agent 与子 Agent、后台任务、Web／CLI／微信会话、模型与 Gateway、远程接入及请求记录。Chat 用 `read_worklite_guide` 按问题选择章节。查询当前实例时，工具可读取 Coder 与子 Agent 配置、模型与 Gateway 状态或当前会话渠道。已有后台任务的状态按任务 ID 查询。普通文件读取每轮最多两次，每次最多 100 行、4 KiB。源码调查和代码修改由 Coder 执行。
 
 coder 默认使用本机 Codex App Server。其 Gateway 模型须支持 Responses 协议。Claude Code 使用 Claude Agent SDK，可使用 Anthropic Messages 协议的 Gateway 模型。省略 `model` 时，执行引擎选择其默认模型。
 
