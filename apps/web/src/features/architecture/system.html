@@ -60,18 +60,18 @@ const replyFormats = [
   part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
-const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
-const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
+const cliTaskList = part('CLI 后台任务列表', '每 2 秒读取消息渠道输出的 bg-task-list 消息', '待执行和执行中任务首行显示标题，执行中附本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
+const channels = part('消息渠道', '封装会话消息和后台任务状态', '全部会话的后台任务由 GET /api/message-channels/messages/bg-tasks 输出，会话用量由 GET /api/message-channels/messages/chat-usage/:conversationId 输出。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
-    part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
+    part('远程登录', 'HTTPS 使用 HttpOnly Cookie，每次请求重新下发有效期。', '服务端只持久化会话摘要，无服务端有效期，重启后仍可验证。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
-    part('result', '显示结论与正文，并呈现随结果交付的附件。', ''),
+    part('result', '显示标题、状态与正文，并呈现随结果交付的附件。', ''),
     part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
   ]),
   part('CLI', '交互式终端', '连接会话 API，按消息序号接续输出，并订阅队列与工具状态。', [
-    part('工具调用', 'Runtime 的调用与结果事件由 Chat 记录状态、摘要和耗时，经消息渠道和会话 SSE 发送。', '连续调用合并为最多两行，展示状态、次数、工具耗时和最近摘要。结束记录供恢复会话时重放。'),
-    part('消息队列', 'POST /api/conversations/:id/messages 将消息加入服务端会话队列。', '消息渠道封装待执行消息，供会话详情和 SSE 输出。轮到消息时才写入对话记录并启动 Chat 回合。'),
-    part('Esc 和命令', '空输入按 Esc 请求 POST /api/conversations/:id/interrupt。', '服务端撤回最后一条排队消息供编辑，队列为空时通过 AbortSignal 停止本轮。斜杠菜单在本地解析命令，/cancel 清空队列并停止本轮。'),
+    part('工具调用', '仅 CLI 会话记录：Chat 记录 Runtime 调用的状态和耗时，read 附文件路径摘要。', '执行中状态只经会话 SSE 推送，结束记录写入会话供恢复时重放。连续调用合并为最多两行，展示状态、次数、工具耗时和最近摘要。'),
+    part('消息队列', 'POST /api/conversations/:id/messages：空闲时直接开始回合，回合进行中加入服务端内存队列。', '消息渠道封装待执行消息，供会话详情和 SSE 输出。轮到消息时才写入对话记录并启动 Chat 回合，队列不跨重启保留。'),
+    part('Esc 和命令', '空输入按 Esc 请求 POST /api/conversations/:id/interrupt。', '服务端撤回最后一条排队消息供编辑，队列为空时通过 AbortSignal 停止本轮。斜杠菜单在本地解析命令，/cancel 清空队列并停止本轮，/cancel <任务 ID> 取消后台任务。'),
     part('note', '在消息区按终端宽度排版正文和代码。', 'Chat 的最终回复携带服务端回合耗时，显示在正文下方。'),
     part('result', '在消息区输出结论与正文，保留附件链接。', ''),
     part('artifact', '把产物引用解析为可打开的预览链接。', ''),
@@ -79,13 +79,13 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
     cliTaskList,
     part('CLI 会话用量', '消费消息渠道输出的 chat-usage 消息', '在底部显示本会话模型和 token 用量。'),
   ]),
-  part('微信', '绑定一个用户和一个当前会话。', '按消息序号读取会话消息，按已确认的分片续传。', [
+  part('微信', '绑定一个用户和一个当前会话。', '按消息序号读取会话消息，正文按 3500 UTF-8 字节分片，按已确认的分片续传。', [
     part('note', '表格转逐行键值，链接显示标签和完整网址。', ''),
-    part('result', '正文按 3500 UTF-8 字节分片，附件单独发送。', ''),
-    part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
+    part('result', '正文发送后单独发送附件。', ''),
+    part('artifact', '扩展名和文件内容都是图片时发原生图片，其他附件发原生文件。', ''),
   ]),
 ], '输出至');
-const replyDelivery = part('回复投递', '保存 Chat 的模型历史和本轮回复。', '回合结束后把正文和产物引用写入会话。', replyFormats, '挂载');
+const replyDelivery = part('回复投递', '回合成功时保存 Chat 的模型历史和本轮回复。', '写入 note（正文与回合耗时）和 artifact（产物引用）；result 由后台任务回调写入。失败或取消的回合只写失败说明，不进入模型历史。', replyFormats, '挂载');
 const gatewayLoopDescription = 'agentLoop 经 Gateway 调用模型并回传工具结果。';
 
 function agentInstance(name, role, purpose, mounts) {
@@ -104,7 +104,7 @@ function agentInstance(name, role, purpose, mounts) {
 
 const configuredAgents = configuration?.agents ?? [];
 const chatConfig = configuredAgents.find(agent => agent.id === 'chat-agent');
-const engineNames = { codex: 'Codex App Server', claude: 'Claude CLI' };
+const engineNames = { codex: 'Codex App Server', claude: 'Claude Agent SDK' };
 
 function textMount(name, location, text, description) {
   return withDetails(mount(name, location, text ? description : '未配置'), text);
@@ -148,9 +148,9 @@ function childAgent(agent, coderDirectory) {
         agent.tools.map(name => part(name, '', '')), '挂载'),
     ],
     start: [mount('子任务上下文', '载入 coder 给出的目标、约束和工作目录。', '将本次调用关联到所属 coder 执行。')],
-    beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎的工具授权沿用工作目录检查。' : '')],
+    beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎原生工具按子 Agent 定义的白名单放行，并沿用工作目录检查。' : '')],
     afterTool: [mount('工具结果', '把工具结果写入所属后台任务的活动记录。', engine ? '执行引擎在自己的回合中处理工具结果。' : 'agentLoop 将同一结果交回模型。')],
-    end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎提问和进展通过所属 coder 任务传回。' : '')],
+    end: [mount('子任务回报', '将最终文本作为 run_sub_agent 的工具结果。', '执行出错时由 Runtime 转为错误工具结果。' + (engine ? '引擎提问会使所属后台任务失败，进展经 coder 任务更新。' : ''))],
   });
   return { ...instance, subAgent: true, collapsed: true };
 }
@@ -172,40 +172,45 @@ function coderInstance(config) {
     ],
     start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时载入前次要求和已有回报。')],
     beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于父任务目录内。')],
-    afterTool: [mount('变更与验证', '将工具名称、输入和结果写入任务活动记录。', '按工具调用标识关联。')],
-    end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
+    afterTool: [mount('变更与验证', '将工具名称、结果和错误状态写入 activity.jsonl。', '按工具调用标识关联，结果截取前 2000 字符，不记录工具输入。')],
+    end: [mount('任务回报', '把最终回复拆成结论摘要和产物引用，任务记为已完成。', '没有成功的 run_sub_agent 委派时任务失败；验证结果和失败原因由提示词要求写入回复。')],
   });
 }
-const taskAgent = part('Agent 任务', '当前唯一的任务类型', '绑定执行 Agent、工作目录与执行标识。');
-const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
+const taskAgent = part('Agent 任务', '当前唯一的任务类型，执行 Agent 只能是 coder', '绑定工作目录与所属会话。');
+const taskSnapshot = part('任务状态快照', '全部会话中待执行、执行中和最近结束的 7 项任务', '执行中的任务携带本进程内的执行耗时，由消息渠道封装成 bg-task-list 消息。');
 const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
-const taskCallback = part('call_back', '完成或失败时通知原会话。', 'Chat 将结果保存到会话和后续模型上下文，消息渠道负责输出。');
+const taskCallback = part('call_back', '完成或失败时通知原会话，取消不通知。', 'Chat 写入 result 消息并在模型历史追加后台任务通知，回合进行中则等回合结束；消息渠道负责输出。');
 const silentTask = part('silent', '所有状态与结果只写任务记录。', '任务状态快照仍供消息渠道读取。');
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '将任务状态提供给消息渠道。', [
   taskSnapshot,
   dispatchReceipt,
   part('通知方式', '派发或续办时选定模式。', '模式保存在任务对象上。', [taskCallback, silentTask]),
   part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、通知模式、执行状态、最近进展和最终结果。', [
-    ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '保存任务要求、续办要求和工具活动记录。')] : []),
+    ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', 'task.md 保存首次要求，task-<uuid>.md 保存续办要求，activity.jsonl 记录工具结果。')] : []),
     taskAgent,
   ]),
+  part('续办', 'run_bg_task 传入已结束任务的标识。', '可更新模式、工作目录、约束和标题，清空上次进展与结果；待执行或执行中的任务拒绝续办。'),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
     part('待执行', '任务对象已建立，等待开始执行。', '派发回执携带任务标识。'),
-    part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消；缺少必须确认的信息时任务失败。'),
+    part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消；子 Agent 需要用户确认时任务失败。'),
     part('已完成', '执行结束并产出任务结果。', '保存结论与产物引用。'),
-    part('失败', '执行因错误结束。', '保存错误原因和最后进展，启动时将中断任务记为失败。'),
-    part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
+    part('失败', '执行因错误结束。', '保存错误原因和最后进展，启动时将待执行和执行中的任务记为失败。'),
+    part('已取消', '经任务取消接口或 WorkLite 关闭时取消。', '保留取消状态与已有记录。'),
   ]),
 ]);
 function chatInstance(config) {
   const directory = config.directory;
   return agentInstance(config.name + ' 实例', 'WorkLite 对话 Agent', '按生命周期钩子装配提示词、工具与消息', {
     loopDescription: gatewayLoopDescription,
-    loopMounts: [textMount('模型绑定', directory + '/model.json', config.models.join('\n'), '每轮推理按配置顺序选择模型。')],
+    loopMounts: [
+      textMount('模型绑定', directory + '/model.json', config.models.join('\n'), '按配置顺序优先使用，可回退的错误时换下一个模型。'),
+      mount('回合约束', '最多 40 步，最后一步禁用工具以输出文本。', '工具调用串行执行。'),
+      mount('派发回执', 'run_bg_task 受理后直接输出回执并结束本轮。', '不再调用模型。'),
+    ],
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例首次注册时载入包内指令。'),
       skillMount('随版本发布的 WorkLite 使用指南与 ' + directory + '/skills/', config.skills),
-      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、派发后台任务、查询进度或读取普通文件。read 接受绝对路径，每轮最多读取两次。', chatTools, '挂载'),
+      part('Tools', '内置工具与 ' + directory + '/tools/', 'read_worklite_guide 和 run_bg_task 为内置工具，read 和 read_background_progress 来自 tools 目录。read 接受绝对路径，每轮最多两次，每次最多 100 行、4 KiB。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
         config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
         config.mcpServers.map(({ name, transport }) =>
@@ -213,11 +218,11 @@ function chatInstance(config) {
         ), '挂载'),
     ],
     start: [
-      mount('动态提示词', '在内存中组装本轮系统提示词。', '平台问题用 read_worklite_guide 读取对应章节，可合并 Agent 包配置、Gateway 状态与当前会话渠道，再由 Chat 回答。项目源码调查经后台任务交给 Coder。'),
-      mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
+      mount('动态提示词', '在内存中组装本轮系统提示词。', '平台问题用 read_worklite_guide 读取对应章节，需要时附带 Agent 包配置、Gateway 状态与当前会话渠道，再由 Chat 回答。项目源码调查经后台任务交给 Coder。'),
+      mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入，模型历史不压缩也不裁剪。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],
-    afterTool: [mount('工具消息', '记录工具结果和派发回执。', 'read 结果每次最多 100 行、4 KiB。派发受理后本轮输出回执。')],
+    afterTool: [mount('工具消息', '截断过长的工具结果。', 'read 错误截到 4 KiB，其他工具结果截到 40,000 字符。')],
     end: [replyDelivery],
   });
 }
@@ -232,12 +237,12 @@ const documentation = part('Web 文档', '侧栏的文档分组包含使用指�
   part('技术架构', 'GET /api/architecture 返回配置，Web 重新生成架构图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
 ]);
 const remoteAccess = part('远程 HTTPS 入口', '由 remote-web.json 启用。', '按请求路径认证，转发前移除客户端凭据。', [
-  part('Gateway API Key', '校验第三方客户端的 Bearer 或 x-api-key', '服务端持久化密钥摘要，撤销后拒绝新请求。', [
+  part('Gateway API Key', '校验第三方客户端的 Bearer 或 x-api-key', '服务端持久化密钥摘要；撤销即删除摘要，之后按未知密钥拒绝。', [
     part('Gateway 模型 API', '转发 /api/gateway/v1 下的模型列表和推理请求', 'Gateway 按供应商名和模型名选择模型，使用服务端配置的供应商凭据。', [], '授权调用'),
   ], '模型调用'),
   part('WorkLite 登录会话', '校验 Web Cookie 或 CLI Bearer', '会话摘要持久化，无服务端有效期。退出登录后撤销当前会话。', [
-    part('远程 Web / CLI', '访问 WorkLite 应用与 /worklite/client-release。', 'Web Cookie 随请求续期，wlc 复用已保存的令牌。', [], '授权访问'),
-    part('Gateway 密钥管理', '管理员生成、列出和撤销 Gateway API Key', '/api/gateway/api-keys。只有生成时返回完整密钥。', [], '授权管理'),
+    part('远程 Web / CLI', '访问 WorkLite 应用与 /worklite/client-release。', 'Web Cookie 每次请求重新下发有效期，wlc 复用已保存的令牌。', [], '授权访问'),
+    part('Gateway 密钥管理', '任一登录会话可生成、列出和撤销 Gateway API Key', '/api/gateway/api-keys 只由远程 HTTPS 入口提供，只有生成时返回完整密钥。', [], '授权管理'),
   ], '应用登录'),
 ]);
 roots.push(documentation, remoteAccess);
@@ -384,13 +389,13 @@ function render(focusNode) {
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
   ]);
   component(482, 'Agent Loop', [
-    ['agentLoop', 'Chat 和 Coder 通过 Gateway 调用模型。'],
+    ['agentLoop', 'Chat、Coder 和 native 子 Agent 通过 Gateway 调用模型。'],
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);
   component(946, '执行引擎', [
     ['Codex App Server', '为配置使用 Codex 的子 Agent 执行委派。'],
-    ['Claude CLI', '默认调查和实现子 Agent 的执行引擎。'],
+    ['Claude Agent SDK', '默认调查和实现子 Agent 的执行引擎。'],
   ]);
   svg('path', { class: 'edge', d: 'M862 84 H946' }, architecture);
   svg('text', { class: 'relation', x: 904, y: 75 }, architecture, '子 Agent 执行');
