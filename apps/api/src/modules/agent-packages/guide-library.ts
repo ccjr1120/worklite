@@ -52,7 +52,6 @@ type GuideNote = { title: string; markdown: string; sources: Source[] };
 type StoredNote = GuideNote & { queryHash: string };
 
 const MAX_NOTE_BYTES = 12 * 1024;
-const REPORT_FENCE = /\n\x60{3}worklite-guide[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}(?=\r?\n|$)/;
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 
 export function guideLink(topic: WorkliteGuideTopic): string {
@@ -66,13 +65,9 @@ export function guideTaskRequirement({ topic, question }: GuideInvestigation): s
     '',
     question,
     '',
-    '最终回报先向用户回答问题。给出操作步骤、适用条件及已核验的行为。',
-    '有可复用且已验证的结论时，在回报末尾另起一行追加以下格式。title 用简短稳定的专题名，markdown 写正文，sources 列出实际读取的仓库相对路径及对应行号。把实际结论填入 JSON。',
-    '\x60\x60\x60worklite-guide',
-    '{"title":"实际专题标题","markdown":"实际核验的指南正文","sources":[{"path":"apps/example/source.ts","line":1}]}',
-    '\x60\x60\x60',
-    '只调查，只读核验，不修改源码、配置、运行状态或指南文件。正文只写可复用的产品行为，省略对话内容、凭据、主机路径、实例配置和个人信息。',
-    '证据不足时向用户说明缺少什么，并省略 worklite-guide 区块。',
+    '最终回报先回答用户问题。给出操作步骤、适用条件、已核验的行为，以及实际读取的仓库相对路径和行号。',
+    '只调查，只读核验，不修改源码、配置、运行状态或指南文件。正文写可复用的产品行为，省略对话内容、凭据、主机路径、实例配置和个人信息。',
+    '证据不足时说明缺少什么。',
   ].join('\n');
 }
 
@@ -159,12 +154,10 @@ async function readGuidePage(dataDirectory: string, topic: WorkliteGuideTopic) {
 }
 
 export async function completeGuideInvestigation(
-  dataDirectory: string, repository: string, investigation: GuideInvestigation, summary: string, signal: AbortSignal,
-): Promise<{ summary: string; saved: boolean }> {
-  const report = summary.match(REPORT_FENCE);
-  const answer = (report ? summary.slice(0, report.index) : summary).trim();
-  const note = report && parseGuideNote(report[1]);
-  if (!answer || !note || !await sourcesExist(repository, note.sources)) return { summary: answer, saved: false };
+  dataDirectory: string, repository: string, investigation: GuideInvestigation, submission: unknown, signal: AbortSignal,
+): Promise<boolean> {
+  const note = parseGuideNote(submission);
+  if (!note || !await sourcesExist(repository, note.sources)) return false;
 
   const directory = join(dataDirectory, investigation.topic);
   const file = join(directory, hash(normalize(note.title)) + '.json');
@@ -178,18 +171,15 @@ export async function completeGuideInvestigation(
   } finally {
     await rm(temporary, { force: true });
   }
-  return { summary: answer, saved: true };
+  return true;
 }
 
-function parseGuideNote(text: string): GuideNote | undefined {
-  if (Buffer.byteLength(text) > MAX_NOTE_BYTES) return;
-  let value: unknown;
-  try { value = JSON.parse(text); }
-  catch { return; }
+function parseGuideNote(value: unknown): GuideNote | undefined {
   if (typeof value !== 'object' || value === null) return;
   const { title, markdown, sources } = value as Partial<GuideNote>;
   if (typeof title !== 'string' || !title.trim() || title.length > 100 || /[\r\n]/.test(title)
-    || typeof markdown !== 'string' || !markdown.trim() || !Array.isArray(sources) || sources.length < 1 || sources.length > 8
+    || typeof markdown !== 'string' || !markdown.trim() || Buffer.byteLength(markdown) > MAX_NOTE_BYTES
+    || !Array.isArray(sources) || sources.length < 1 || sources.length > 8
     || !sources.every(validSource)) return;
   return { title: title.trim(), markdown: markdown.trim(), sources };
 }

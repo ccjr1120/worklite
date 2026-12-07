@@ -230,7 +230,7 @@ const roots = [...agents.values()].flatMap(node => node === coder ? [background,
 if (chatConfig && !coder) roots.push(background);
 const documentation = part('Web 文档', '侧栏的文档分组包含使用指南与技术架构。', '', [
   part('使用指南', 'Web 通过 GET /api/guide 读取两级目录与 Markdown，Chat 搜索同一份指南。', '发布包提供 docs/guide/ 基线，主机的 WorkLite 数据目录保存核验补充。', [
-    part('调查与补写', '后台任务接收 Coder 的正文、专题和源码行号。', '核验依据后原子更新对应章节的专题，再由消息渠道投递结果。失败或缺证据时保留原指南。', [], '写入'),
+    part('调查与补写', 'Coder 将调查回报整理成结构化正文、专题和源码行号。', '核验依据后原子更新对应章节的专题，再由消息渠道投递结果。失败或缺证据时保留原指南。', [], '写入'),
   ]),
   part('技术架构', 'GET /api/architecture 返回配置，Web 重新生成架构图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
 ]);

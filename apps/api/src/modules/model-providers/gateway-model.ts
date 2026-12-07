@@ -2,7 +2,9 @@ import type { LoopMessage, ModelAdapter } from '@worklite/agent-runtime';
 import { createModelGateway, type GatewayAgentMessage, type GatewayCorrelation, type ModelCandidate } from '@worklite/model-gateway';
 
 /** The WorkLite Agent Loop's model: one Gateway step per call; tools are only declared, never executed here. */
-export function gatewayModel(candidates: () => Promise<readonly ModelCandidate[]>, correlation: GatewayCorrelation): ModelAdapter {
+export function gatewayModel(
+  candidates: () => Promise<readonly ModelCandidate[]>, correlation: GatewayCorrelation, requiredTool?: string,
+): ModelAdapter {
   const gateway = createModelGateway();
   return {
     async step(request) {
@@ -13,6 +15,7 @@ export function gatewayModel(candidates: () => Promise<readonly ModelCandidate[]
         skillScripts: [],
         builtinTools: request.tools,
         toolsDisabled: request.toolsDisabled,
+        requiredTool,
         parallelToolCalls: false,
         correlation,
         promptCacheKey: correlation.conversationId,

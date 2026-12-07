@@ -73,6 +73,7 @@ export type GenerateAgentStepRequest = {
   // Keeps the tool definitions the history refers to but forbids new calls, for a final
   // answer-only step once the caller's tool budget is spent.
   toolsDisabled?: boolean;
+  requiredTool?: string;
   maxContextTokens?: number;
   maxOutputTokens?: number;
   abortSignal?: AbortSignal;

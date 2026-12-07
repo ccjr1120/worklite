@@ -232,13 +232,8 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
         onReport: async (report) => {
           signal.throwIfAborted();
           if (investigation) {
-            const outcome = await completeGuideInvestigation(guideDataDirectory(), task.workingDirectory, investigation, report.summary, signal);
-            report = {
-              summary: outcome.summary + '\n\n' + (outcome.saved
-                ? '已补充到[使用指南](' + guideLink(investigation.topic) + ')。'
-                : '本次结果缺少可写入指南的核验依据。'),
-              artifacts: [],
-            };
+            const publication = await this.publishGuideNote(task, investigation, report.summary, signal);
+            report = { summary: report.summary + '\n\n' + publication, artifacts: [] };
           }
           this.finish(task.id, { status: 'completed', result: report });
         },
@@ -250,6 +245,18 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
         this.logger.warn(`Background task ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`);
         this.finish(task.id, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
       }
+    }
+  }
+
+  private async publishGuideNote(task: BgTask, investigation: GuideInvestigation, summary: string, signal: AbortSignal) {
+    try {
+      const note = await this.coder.prepareGuideNote(task.conversationId, summary, signal);
+      const saved = await completeGuideInvestigation(guideDataDirectory(), task.workingDirectory, investigation, note, signal);
+      return saved ? '已补充到[使用指南](' + guideLink(investigation.topic) + ')。' : '本次结果缺少可写入指南的核验依据。';
+    } catch (error) {
+      signal.throwIfAborted();
+      this.logger.warn('Could not publish guide investigation ' + task.id, error);
+      return '调查结果已回传，指南写入失败。';
     }
   }
 

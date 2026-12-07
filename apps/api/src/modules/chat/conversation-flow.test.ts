@@ -192,15 +192,15 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
   const run = vi.fn<CoderService['run']>(async (task, observer) => {
     expect(task.workingDirectory).toBe(process.cwd());
     expect(task.readOnly).toBe(true);
-    expect(task.requirement).toContain('worklite-guide');
-    const source = task.requirement.includes(question) ? 'README.md' : 'docs/imaginary-source.md';
-    const note = { title, markdown: answer, sources: [{ path: source, line: 1 }] };
-    const fence = '\x60\x60\x60';
-    const report = { summary: answer + '\n\n' + fence + 'worklite-guide\n' + JSON.stringify(note) + '\n' + fence, artifacts: [] };
+    expect(task.requirement).toContain('实际读取的仓库相对路径和行号');
+    const report = { summary: answer, artifacts: [] };
     await observer.onReport(report);
     return report;
   });
-  const tasks = new BgTasksService(db, { run } as unknown as CoderService);
+  const coder = new CoderService(new GatewayService(), {} as SubAgentsService);
+  const prepareGuideNote = vi.spyOn(coder, 'prepareGuideNote');
+  vi.spyOn(coder, 'run').mockImplementation(run);
+  const tasks = new BgTasksService(db, coder);
   const chat = new ChatService(conversations, tasks, new GatewayService());
   chat.onModuleInit();
 
@@ -208,7 +208,11 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
     await initializeDatabase(db);
     const { id } = conversations.create('cli');
     const results = () => conversations.messages(id).filter(({ kind }) => kind === 'result');
-    step.mockImplementation(async ({ messages }) => {
+    step.mockImplementation(async ({ messages, tools }) => {
+      if (tools[0]?.name === 'submit_guide_note') {
+        const path = run.mock.calls.length === 1 ? 'README.md' : 'docs/imaginary-source.md';
+        return toolCall('submit_guide_note', { title, markdown: answer, sources: [{ path, line: 1 }] });
+      }
       const user = messages.filter(({ role, content }) => role === 'user' && (content === question || content === unverified)).at(-1);
       const last = messages.at(-1)!;
       if (last.role === 'user') return toolCall('read_worklite_guide', { query: user?.content, topic: section });
@@ -237,6 +241,8 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
     expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: answer });
     expect(run).toHaveBeenCalledTimes(1);
+    expect(prepareGuideNote).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(gatewayModel)).toHaveBeenCalledWith(expect.any(Function), { surface: 'coder', conversationId: id }, 'submit_guide_note');
     expect(tasks.list(id)).toHaveLength(1);
 
     chat.send(id, unverified);

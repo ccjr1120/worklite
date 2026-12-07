@@ -111,6 +111,10 @@ export class AiSdkModelGateway implements ModelGateway {
         ...(useResponses ? { store: false as const, include: ['reasoning.encrypted_content'] } : {}),
         ...(request.promptCacheKey && candidate.provider.adapter !== 'anthropic' ? { promptCacheKey: request.promptCacheKey } : {}),
       };
+      const toolChoice = request.requiredTool && !request.toolsDisabled
+        ? { type: 'tool' as const, toolName: request.requiredTool }
+        : request.toolsDisabled && Object.keys(tools).length > 0 && candidate.provider.adapter !== 'anthropic'
+          ? 'none' as const : undefined;
       const modelRequest = {
         model,
         // Anthropic caches by explicit breakpoints: one after the stable system prompt and tool
@@ -122,7 +126,7 @@ export class AiSdkModelGateway implements ModelGateway {
         // The Anthropic adapter implements 'none' by dropping every tool definition, which the
         // Messages API rejects when the history holds tool_use blocks; there the caller's
         // instruction alone asks for a text answer.
-        ...(request.toolsDisabled && Object.keys(tools).length > 0 && candidate.provider.adapter !== 'anthropic' ? { toolChoice: 'none' as const } : {}),
+        ...(toolChoice ? { toolChoice } : {}),
         providerOptions: Object.keys(openaiProviderOptions).length > 0 ? { openai: openaiProviderOptions } : undefined,
         maxOutputTokens: request.maxOutputTokens ?? defaultMaxOutputTokens(candidate.provider),
         abortSignal: request.abortSignal,
