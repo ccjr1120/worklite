@@ -21,7 +21,7 @@ import { parseReport } from '../coder/coder.service';
 import { EnginesService } from '../engines/engines.service';
 import { GatewayService } from '../model-providers/gateway.service';
 import { investigate } from './investigate';
-import { turnHistory } from './chat-history';
+import { historyWindow, turnHistory } from './chat-history';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { ConversationsService } from './conversations.service';
@@ -350,7 +350,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             name: '会话消息',
             run: (context) => {
               const user = { role: 'user' as const, content: context.input.text };
-              context.messages.push(...this.conversations.modelMessages(context.input.conversationId), user);
+              context.messages.push(...historyWindow(this.conversations.modelMessages(context.input.conversationId)), user);
             },
           },
         ],
