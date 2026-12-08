@@ -261,9 +261,9 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                   return { ...guide, current };
                 },
                 cancel_bg_task: async ({ taskId }, _context, { conversationId }) => {
-                  if (typeof taskId === 'string') return this.tasks.cancel(conversationId, taskId);
+                  if (typeof taskId === 'string') return this.tasks.cancel(taskId);
                   const active = this.tasks.list(conversationId).filter(({ status }) => status === 'pending' || status === 'running');
-                  if (active.length === 1) return this.tasks.cancel(conversationId, active[0].id);
+                  if (active.length === 1) return this.tasks.cancel(active[0].id);
                   return { candidates: active.map(({ id, title }) => ({ taskId: id, title })) };
                 },
                 run_bg_task: async (input, _context, turn) => {
@@ -312,8 +312,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
-                '取消任务用 cancel_bg_task。仅 cancelled 确认取消；未结束说明已请求；已结束说明状态；多个候选请用户选，无候选告知。',
-                '派发前补齐必要信息，回执只表示受理。追问任务时按 ID 查进度；缺 ID 先列任务。',
+                '取消任务用 cancel_bg_task，可取消任意会话的任务。仅 cancelled 确认取消；未结束说明已请求；已结束说明状态；多个候选请用户选，无候选告知。',
+                '派发前目标不明确（缺对象、范围或验收标准）先向用户提问，不要猜测后派发；信息足够就直接派发。回执只表示受理。追问任务时按 ID 查进度；缺 ID 先列任务。',
                 guideInstructions,
                 '源码调查、修改和 Git 交给 coder，提供绝对项目路径。',
                 '小程序和小游戏开发及平台事务交给 miniprogram，有项目就提供目标主机绝对路径。',

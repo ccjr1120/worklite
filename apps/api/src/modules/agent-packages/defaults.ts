@@ -13,7 +13,7 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const backgroundCancelTool = {
   name: 'cancel_bg_task' as const,
-  description: '取消本会话任务。指代当前任务但未知 ID 时省略 taskId。',
+  description: '取消任意会话的后台任务。指代当前会话任务但未知 ID 时省略 taskId。',
   inputSchema: {
     type: 'object',
     properties: { taskId: { type: 'string', description: '要取消的后台任务标识。' } },

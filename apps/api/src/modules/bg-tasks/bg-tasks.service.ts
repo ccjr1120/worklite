@@ -218,8 +218,9 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
     return this.list(conversationId).some((task) => ACTIVE.includes(task.status) || this.running.has(task.id) || this.continuing.has(task.id));
   }
 
-  cancel(conversationId: string, taskId: string): TaskProgressView {
-    const task = this.owned(conversationId, taskId);
+  cancel(taskId: string): TaskProgressView {
+    const task = this.get(taskId);
+    if (!task) throw new NotFoundException('后台任务不存在。');
     const run = this.running.get(taskId);
     if (run) run.controller.abort(new Error('任务已取消。'));
     else if (task.status === 'pending') this.finish(taskId, { status: 'cancelled' });

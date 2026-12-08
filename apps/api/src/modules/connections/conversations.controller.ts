@@ -78,7 +78,7 @@ export class ConversationsController implements OnModuleDestroy {
   @Post(':id/tasks/:taskId/cancel')
   @HttpCode(202)
   cancelTask(@Param('id') id: string, @Param('taskId') taskId: string): void {
-    this.tasks.cancel(id, taskId);
+    this.tasks.cancel(taskId);
   }
 
   @Get(':id/messages/:messageId/files/:index')

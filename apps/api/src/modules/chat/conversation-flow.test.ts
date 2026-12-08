@@ -578,7 +578,7 @@ it('lets Chat find a task from another conversation and read its result', async 
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
     expect(conversations.messages(id).flatMap(({ kind, payload }) => kind === 'tool' ? [[payload.name, payload.status]] : []))
       .toEqual([['list_background_tasks', 'completed'], ['read_background_progress', 'completed']]);
-    expect(() => tasks.cancel(id, 'bgt_previous')).toThrow('当前会话中没有任务');
+    expect(tasks.cancel('bgt_previous')).toMatchObject({ status: 'completed' });
     await expect(tasks.dispatch(id, { agent: 'coder', mode: 'silent', taskId: 'bgt_previous', requirement: '继续' }))
       .rejects.toThrow('当前会话中没有任务');
     expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '上一个任务是「上一个任务」，已完成。' });
