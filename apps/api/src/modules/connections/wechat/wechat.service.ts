@@ -48,13 +48,19 @@ export function isWechatNewConversationCommand(text: string): boolean {
   return NEW_CONVERSATION_COMMANDS.has(text.trim());
 }
 
-const STATUS_LABELS = { completed: '已完成', failed: '失败' };
+const TURN_FAILURE_PREFIX = '本轮回复失败：';
+export const WECHAT_TURN_FAILURE_REPLY = '本轮回复失败，请稍后重试。';
 
 /** WeChat text for one unified reply; media is sent separately as native messages. */
 export function wechatText(message: ConversationMessage): string[] {
   switch (message.kind) {
-    case 'note': return formatWechatReply(message.payload.text);
-    case 'result': return formatWechatReply(`【${STATUS_LABELS[message.payload.status]}】${message.payload.title}\n\n${message.payload.text}`);
+    // Internal error details stay in the server log; the phone only gets the outcome.
+    case 'note': return formatWechatReply(message.payload.text.startsWith(TURN_FAILURE_PREFIX) ? WECHAT_TURN_FAILURE_REPLY : message.payload.text);
+    // A finished task is just its title and result; only a failure needs a marker.
+    case 'result': {
+      const { status, title, text } = message.payload;
+      return formatWechatReply([status === 'failed' ? `【失败】${title}` : title, text.trim()].filter(Boolean).join('\n\n'));
+    }
     case 'artifact': return message.payload.description ? formatWechatReply(message.payload.description) : [];
     case 'tool': return [];
     case 'input': return [];

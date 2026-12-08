@@ -60,3 +60,14 @@ it('continues from the last acknowledged text fragment after a reconnect', async
     db.$client.close();
   }
 });
+
+it('sends lean WeChat text for results and turn failures', async () => {
+  const { wechatText } = await import('./wechat.service');
+  const base = { id: 'm', sequence: 1, createdAt: 0 } as never;
+  const message = (kind: string, payload: object) => ({ ...(base as object), kind, payload }) as never;
+  const result = { taskId: 't', agent: '代码助手', title: '修复登录', attachments: [] };
+  expect(wechatText(message('result', { ...result, status: 'completed', text: '已修复。' }))).toEqual(['修复登录\n\n已修复。']);
+  expect(wechatText(message('result', { ...result, status: 'failed', text: '任务失败：超时' }))).toEqual(['【失败】修复登录\n\n任务失败：超时']);
+  expect(wechatText(message('note', { text: '本轮回复失败：AgentLoopError: The model step failed.' }))).toEqual(['本轮回复失败，请稍后重试。']);
+  expect(wechatText(message('tool', {}))).toEqual([]);
+});
