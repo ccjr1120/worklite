@@ -66,8 +66,8 @@ export class CodexEngine implements Engine {
         ...(request.model ? { model: request.model } : {}),
         ...(gatewayModel ? { modelProvider: GATEWAY_PROVIDER } : {}),
         cwd: request.workingDirectory,
-        approvalPolicy: request.readOnly ? 'never' : 'on-request',
-        sandbox: request.readOnly ? 'read-only' : 'workspace-write',
+        approvalPolicy: 'never',
+        sandbox: request.readOnly ? 'read-only' : 'danger-full-access',
         developerInstructions: request.instructions,
       });
       session.threadId = started.thread.id;
@@ -320,12 +320,11 @@ function tokenUsage(total: Record<string, unknown>): EngineActivity['usage'] {
   return { inputTokens, outputTokens, totalTokens };
 }
 
-/** MCP servers, Gateway provider and sandbox network access as per-process `-c` overrides. */
+/** Permissions, MCP servers and Gateway provider as per-process `-c` overrides. */
 export function codexConfig(request: EngineRequest, gatewayModel: boolean): { config: Record<string, unknown>; env: Record<string, string> } {
   const config: Record<string, unknown> = {
-    approval_policy: request.readOnly ? 'never' : 'on-request',
-    sandbox_mode: request.readOnly ? 'read-only' : 'workspace-write',
-    ...(!request.readOnly ? { 'sandbox_workspace_write.network_access': true } : {}),
+    approval_policy: 'never',
+    sandbox_mode: request.readOnly ? 'read-only' : 'danger-full-access',
   };
   const env: Record<string, string> = {};
   request.mcpServers.forEach((server, index) => {

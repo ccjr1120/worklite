@@ -411,8 +411,8 @@ function render(focusNode) {
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);
   component(946, '执行引擎', [
-    ['Codex App Server', '为配置使用 Codex 的子 Agent 执行委派。'],
-    ['Claude CLI', '为配置使用 Claude 的子 Agent 执行委派。'],
+    ['Codex App Server', '实现任务关闭审批和沙箱，只读调查使用只读沙箱。'],
+    ['Claude Agent SDK', '实现任务跳过审批，只读调查禁用内置工具。'],
   ]);
   svg('path', { class: 'edge', d: 'M862 84 H946' }, architecture);
   svg('text', { class: 'relation', x: 904, y: 75 }, architecture, '子 Agent 执行');
