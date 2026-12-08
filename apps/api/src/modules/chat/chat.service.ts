@@ -39,6 +39,8 @@ type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
 const MAX_TOOL_MESSAGE = 40_000;
+/** Model steps per Chat turn; the last one must answer without tools. */
+export const CHAT_MAX_STEPS = 12;
 
 export function chatWorkingDirectory(): string {
   return dirname(agentsRoot());
@@ -221,7 +223,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
       loop: (turn, { input }) => {
         let candidates: Promise<ModelCandidate[]> | undefined;
         const model = gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId });
-        return agentLoop(model, { maxSteps: 40, replyAfterTools: dispatchReply })(turn, turn.context);
+        // Every step resends the whole context; heavy reading belongs to investigate or a background task.
+        return agentLoop(model, { maxSteps: CHAT_MAX_STEPS, replyAfterTools: dispatchReply })(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [
@@ -323,7 +326,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 '取消任务用 cancel_bg_task，可取消任意会话的任务。仅 cancelled 确认取消；未结束说明已请求；已结束说明状态；多个候选请用户选，无候选告知。',
                 '派发前目标不明确（缺对象、范围或验收标准）先向用户提问，不要猜测后派发；信息足够就直接派发。回执只表示受理。追问任务时按 ID 查进度；缺 ID 先列任务。',
                 guideInstructions,
-                '只想知道信息时用 investigate 取简短结论，不要自己读大量内容。源码修改和 Git 交给 coder，提供绝对项目路径。',
+                '每轮最多 12 步模型调用。只想知道信息时用 investigate 取简短结论，不要自己读大量内容。源码修改和 Git 交给 coder，提供绝对项目路径。',
                 '小程序和小游戏开发及平台事务交给 miniprogram，有项目就提供目标主机绝对路径。',
                 '用户明确要求修改 WorkLite 配置时才可用 write。',
                 '仅有项目名时先用 find 按目录名找项目，唯一匹配直接用；多个请用户选，无结果再问路径。',
