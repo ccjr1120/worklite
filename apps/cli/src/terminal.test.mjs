@@ -297,3 +297,41 @@ test('renders a bordered card whose top border carries the title', async () => {
     await terminal.whenClosed;
   }
 });
+
+test('selects running and completed tasks and ignores records for the old selection', async () => {
+  const setup = await createTestRenderer({ width: 112, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  const press = (name) => terminal.keypress({ name, preventDefault() {}, stopPropagation() {} });
+  try {
+    terminal.start();
+    const running = { id: 'running', title: 'Active job', status: 'running' };
+    const completed = { id: 'done', title: 'Finished job', status: 'completed' };
+    terminal.setBackgroundTasks({ running: [running], completed: [completed] });
+
+    press('f4');
+    expect(terminal.selectedTaskId).toBe('running');
+    terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ tool: 'Read', ok: true }, { tool: 'Edit', ok: false }] });
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain('› ● Active job');
+    expect(setup.captureCharFrame()).toContain('✓ Read');
+    expect(setup.captureCharFrame()).toContain('✗ Edit');
+
+    press('f4');
+    expect(terminal.selectedTaskId).toBe('done');
+    terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ tool: 'StaleTool', ok: true }] });
+    terminal.setBackgroundTaskDetail({ id: 'done', activity: [{ tool: 'Bash', ok: true }] });
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain('› ✓ Finished job');
+    expect(setup.captureCharFrame()).toContain('✓ Bash');
+    expect(setup.captureCharFrame()).not.toContain('StaleTool');
+
+    press('f3');
+    terminal.setBackgroundTasks({ running: [], completed: [{ ...running, status: 'completed' }, completed] });
+    expect(terminal.selectedTaskId).toBe('running');
+    terminal.setBackgroundTasks({ running: [], completed: [completed] });
+    expect(terminal.selectedTaskId).toBeUndefined();
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});

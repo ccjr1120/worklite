@@ -17,6 +17,13 @@ export type BgTaskListMessage = {
   payload: BgTaskList;
 };
 
+export type BgTaskActivity = { tool: string; ok: boolean; at: string };
+
+export type BgTaskDetailMessage = {
+  type: 'bg-task-detail';
+  payload: { id: string; activity: BgTaskActivity[] };
+};
+
 export type ChatUsageMessage = {
   type: 'chat-usage';
   payload: GatewayStats;

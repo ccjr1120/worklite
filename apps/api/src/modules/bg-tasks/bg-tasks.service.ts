@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
-import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskList } from '@worklite/contracts';
+import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskActivity, type BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { workliteReleaseRoot } from '../../infrastructure/release-root';
@@ -182,6 +182,28 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
       .map(({ id, createdAt, updatedAt, ...task }) => ({
         taskId: id, ...task, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(),
       }));
+  }
+
+  async activity(taskId: string): Promise<BgTaskActivity[]> {
+    const task = this.get(taskId);
+    if (!task) throw new NotFoundException('后台任务不存在。');
+    const log = await readFile(join(task.directory, 'activity.jsonl'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    const activity: BgTaskActivity[] = [];
+    for (const line of log.split('\n')) {
+      if (!line) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (typeof entry?.tool === 'string' && typeof entry.isError === 'boolean' && typeof entry.at === 'string') {
+          activity.push({ tool: entry.tool, ok: !entry.isError, at: entry.at });
+        }
+      } catch {
+        // A malformed or partially written log line does not hide the other records.
+      }
+    }
+    return activity;
   }
 
   overview(): BgTaskList {

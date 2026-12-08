@@ -60,7 +60,7 @@ const replyFormats = [
   part('result', '结果正文，可附 Agent 名称、完成情况、结论摘要和附件。', '渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
-const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '终端至少 72 列、10 行时显示侧栏，宽度为终端宽度的 30%，向下取整。执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
+const cliTaskList = part('CLI 后台任务列表', '消费消息渠道的 bg-task-list 和 bg-task-detail 消息', '终端至少 72 列、10 行时显示侧栏，宽度为终端宽度的 30%，向下取整。执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可浏览最近 7 项。F3/F4 选中任务后，详情区仅显示工具名和执行成败。');
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
@@ -189,7 +189,7 @@ function backgroundAgentInstance(config) {
   });
 }
 const taskAgent = part('Agent 任务', '代码助手、小程序助手', '按 Agent 标识派发，续办沿用原执行 Agent。');
-const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
+const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '消息渠道封装列表摘要为 bg-task-list，按选中任务将日志中的工具名、时间和成败封装为 bg-task-detail。');
 const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
 const taskCallback = part('call_back', '用户明确要求完成后把结果投递到消息渠道供用户查看时选用。', '完成或失败时与 silent 相同，向消息渠道投递 result 消息，不写入 Chat 模型上下文。');
 const silentTask = part('silent', '默认模式，不向 Chat 模型上下文注入任务通知。', '完成或失败时仍向消息渠道投递 result 消息，状态快照供消息渠道读取。');

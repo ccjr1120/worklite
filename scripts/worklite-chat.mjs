@@ -103,6 +103,13 @@ async function pollBackgroundTasks(client, terminal, signal) {
     const message = await client.request('/message-channels/messages/bg-tasks', { signal, timeout: 5000 }).catch(() => null);
     if (signal.aborted) break;
     terminal.setBackgroundTasks(message?.type === 'bg-task-list' ? message.payload : null);
+    const taskId = terminal.selectedTaskId;
+    if (taskId) {
+      const detail = await client.request(`/message-channels/messages/bg-tasks/${encodeURIComponent(taskId)}`, { signal, timeout: 5000 }).catch(() => null);
+      if (!signal.aborted && detail?.type === 'bg-task-detail' && detail.payload.id === taskId) {
+        terminal.setBackgroundTaskDetail(detail.payload);
+      }
+    }
     await delay(2000, undefined, { signal }).catch(() => {});
   }
 }

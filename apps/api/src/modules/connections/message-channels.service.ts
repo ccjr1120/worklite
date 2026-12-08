@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { BgTaskListMessage, ChatUsageMessage, ConversationStreamEvent } from '@worklite/contracts';
+import type { BgTaskDetailMessage, BgTaskListMessage, ChatUsageMessage, ConversationStreamEvent } from '@worklite/contracts';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { ChatService } from '../chat/chat.service';
 import { ConversationsService } from '../chat/conversations.service';
@@ -16,6 +16,10 @@ export class MessageChannelsService {
 
   backgroundTasks(): BgTaskListMessage {
     return { type: 'bg-task-list', payload: this.tasks.overview() };
+  }
+
+  async backgroundTaskDetail(taskId: string): Promise<BgTaskDetailMessage> {
+    return { type: 'bg-task-detail', payload: { id: taskId, activity: await this.tasks.activity(taskId) } };
   }
 
   async chatUsage(conversationId: string): Promise<ChatUsageMessage> {
