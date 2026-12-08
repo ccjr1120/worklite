@@ -85,7 +85,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
       const last = messages.at(-1)!;
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
@@ -784,7 +784,7 @@ it('records Chat memory and injects it into the next turn', async () => {
       instructionsSeen.push(instructions);
       expect(tools.map(({ name }) => name)).toEqual([
         'read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep',
-        'remember_memory', 'forget_memory', 'read_worklite_guide', 'run_bg_task',
+        'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task',
       ]);
       const last = messages.at(-1)!;
       if (last.role === 'user' && last.content === '记住我的语言偏好') {
@@ -865,6 +865,54 @@ it('returns only display-safe execution records for the selected background task
     await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toMatchObject({ payload: { result: 'Done' } });
   } finally {
     db.$client.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('cancels the only active background task from Chat without dispatching another task', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-task-cancel-'));
+  vi.stubEnv('WORKLITE_AGENTS_DIR', join(directory, 'agents'));
+  const db = createDb(':memory:');
+  const gateway = new GatewayService();
+  const coder = new CoderService(gateway, new SubAgentsService(gateway, new EnginesService({} as never, {} as never)));
+  const tasks = new BgTasksService(db, coder);
+  const conversations = new ConversationsService(db);
+  const chat = new ChatService(conversations, tasks, gateway);
+  vi.spyOn(coder, 'run').mockImplementation(async (_task, _callbacks, signal) => {
+    return new Promise<never>((_resolve, reject) => {
+      signal.throwIfAborted();
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  try {
+    await initializeDatabase(db);
+    const { id } = conversations.create('cli');
+    const { taskId } = await tasks.dispatch(id, {
+      agent: 'coder', mode: 'silent', requirement: 'Prepare report', workingDirectory: directory,
+    });
+    step.mockImplementation(async ({ messages, tools }) => {
+      const last = messages.at(-1);
+      if (last?.role === 'tool') {
+        expect(last).toMatchObject({ toolName: 'cancel_bg_task', isError: false });
+        expect(JSON.parse(last.content)).toMatchObject({ taskId });
+        return reply('取消请求已发出。');
+      }
+      expect(last?.content).toBe('取消这个后台任务');
+      expect(tools.some(({ name }) => name === 'cancel_bg_task')).toBe(true);
+      return toolCall('cancel_bg_task', {});
+    });
+
+    chat.send(id, '取消这个后台任务');
+    await vi.waitFor(() => {
+      expect(tasks.list(id)).toMatchObject([{ id: taskId, status: 'cancelled' }]);
+      expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '取消请求已发出。' });
+    });
+    expect(coder.run).toHaveBeenCalledTimes(1);
+  } finally {
+    await chat.onModuleDestroy();
+    await tasks.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
   }
 });

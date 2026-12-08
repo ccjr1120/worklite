@@ -5,7 +5,7 @@ import { parse as parseYaml } from 'yaml';
 import { BACKGROUND_AGENTS, type BackgroundAgentId, type SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES } from '../engines/engine.types';
-import { AGENT_PACKAGE_DEFAULTS, backgroundDispatchTool } from './defaults';
+import { AGENT_PACKAGE_DEFAULTS, backgroundCancelTool, backgroundDispatchTool } from './defaults';
 import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 import { writeTool } from './chat-write';
 import { findTool, grepTool } from './file-search';
@@ -16,7 +16,7 @@ const configuredChatToolNames = [
   'read', 'read_background_progress', 'list_background_tasks', writeTool.name, findTool.name, grepTool.name,
   'remember_memory', 'forget_memory',
 ] as const;
-export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
+export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundCancelTool.name | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
 
 export function agentsRoot(): string {
   return process.env.WORKLITE_AGENTS_DIR?.trim() || join(homedir(), '.worklite', 'agents');
@@ -110,7 +110,7 @@ export async function readChatTools(directory: string, defaults?: 'chat-agent'):
     }
     return { name, description: value.description, inputSchema: value.inputSchema };
   }));
-  return [...tools.filter((tool) => tool !== undefined), workliteGuideTool, backgroundDispatchTool];
+  return [...tools.filter((tool) => tool !== undefined), workliteGuideTool, backgroundCancelTool, backgroundDispatchTool];
 }
 
 export type McpServerConfig =

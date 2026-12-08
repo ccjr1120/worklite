@@ -259,6 +259,12 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                     .catch(() => ({ error: '当前配置暂不可读。' }));
                   return { ...guide, current };
                 },
+                cancel_bg_task: async ({ taskId }, _context, { conversationId }) => {
+                  if (typeof taskId === 'string') return this.tasks.cancel(conversationId, taskId);
+                  const active = this.tasks.list(conversationId).filter(({ status }) => status === 'pending' || status === 'running');
+                  if (active.length === 1) return this.tasks.cancel(conversationId, active[0].id);
+                  return { candidates: active.map(({ id, title }) => ({ taskId: id, title })) };
+                },
                 run_bg_task: async (input, _context, turn) => {
                   const request = input as unknown as DispatchInput;
                   const topic = input.guideTopic as WorkliteGuideTopic | undefined;
@@ -305,6 +311,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
+                '用户要求取消后台任务时，调用 cancel_bg_task，禁止用 run_bg_task 派发取消请求。优先使用对话中明确指向的任务标识；指代当前任务且无法确定标识时省略 taskId。工具返回多个候选时请用户指出目标，无候选时告知当前会话没有可取消的任务。状态为 cancelled 时才确认已取消，仍在待执行或执行中时说明取消请求已发出，其他状态则说明任务已经结束。',
                 '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 silent；用户明确要求任务结束后把结果投递到消息渠道供用户查看时选择 call_back。用户追问任务时，有任务 ID 用 read_background_progress 跨会话查询；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间跨会话检索，再按任务 ID 查询进度。',
                 guideInstructions,
                 `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。一般项目的源码调查、修改和 Git 操作交给代码助手。`,

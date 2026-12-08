@@ -11,6 +11,16 @@ const tool = (name: string, description: string, properties: Record<string, unkn
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
+export const backgroundCancelTool = {
+  name: 'cancel_bg_task' as const,
+  description: '取消当前会话中的后台任务。已知任务标识时传入标识；指代当前任务且未给标识时，仅在当前会话恰好有一个待执行或执行中的任务时取消。',
+  inputSchema: {
+    type: 'object',
+    properties: { taskId: { type: 'string', description: '要取消的后台任务标识。' } },
+    additionalProperties: false,
+  },
+} satisfies ToolFile;
+
 export const backgroundDispatchTool = {
   name: 'run_bg_task' as const,
   description: '异步派发或续办 Agent 任务。先收集必要信息，再选择通知方式。受理后本轮回复结束。',

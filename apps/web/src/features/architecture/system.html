@@ -126,6 +126,7 @@ function toolNode(tool) {
 
 const chatTools = (chatConfig?.tools ?? []).map(toolNode);
 const dispatchTask = chatTools.find(tool => tool.name === 'run_bg_task');
+const cancelTask = chatTools.find(tool => tool.name === 'cancel_bg_task');
 const queryTasks = chatTools.filter(tool => tool.name === 'read_background_progress' || tool.name === 'list_background_tasks');
 
 const rememberMemoryTool = part('remember_memory', '记录值得长期保留的信息，按 key 去重或更新。', '仅在获得偏好、项目路径、常用命令或平台缓存等长期信息时调用。');
@@ -201,6 +202,7 @@ const background = part('后台任务（BG Task）', '独立管理任务对象�
     ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '保存任务要求、续办要求以及工具输入和结果。')] : []),
     taskAgent,
   ]),
+  part('取消', 'Chat 通过 cancel_bg_task 取消当前会话中的后台任务。', '按任务标识定位，或在当前会话只有一项待执行或执行中的任务时直接取消。'),
   part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
     part('待执行', '任务对象已建立，等待开始执行。', '派发回执携带任务标识。'),
     part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消；缺少必须确认的信息时任务失败。'),
@@ -316,14 +318,14 @@ function render(focusNode) {
     rootPositions.set(node, place(node, nextColumn));
     nextColumn = 1 + Math.max(...positions.slice(start).map(p => p.x / column));
   }
-  const callers = positions.filter(p => p.node === dispatchTask || queryTasks.includes(p.node));
+  const callers = positions.filter(p => p.node === dispatchTask || p.node === cancelTask || queryTasks.includes(p.node));
   const taskModule = rootPositions.get(background);
   const chatRoot = rootPositions.get(agents.get('chat-agent'));
   if (chatRoot && taskModule && dispatchTask && !callers.some(p => p.node === dispatchTask)) {
     edges.push([chatRoot, taskModule, '派发 / 续办']);
   }
   for (const caller of callers) {
-    if (taskModule) edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : '检索 / 查询进展']);
+    if (taskModule) edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : caller.node === cancelTask ? '取消' : '检索 / 查询进展']);
   }
   const task = positions.find(p => p.node === taskAgent) ?? taskModule;
   for (const { id } of backgroundAgents) {

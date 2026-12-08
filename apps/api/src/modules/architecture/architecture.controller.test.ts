@@ -69,7 +69,7 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.prompts).toEqual(['本地 Chat 指令']);
   expect(chat.models).toEqual(['provider/fast', 'provider/fallback']);
-  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'run_bg_task']);
+  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
   expect(chat.tools.find(({ name }) => name === 'read')).toEqual({
     name: 'read', description: '读取项目说明',
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],
