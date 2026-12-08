@@ -17,6 +17,7 @@ import { findFiles, grepFiles } from '../agent-packages/file-search';
 import { BgTasksService, view, type BgTaskCompletion, type DispatchInput, type DispatchReceipt, type TaskSearchInput } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
 import { GatewayService } from '../model-providers/gateway.service';
+import { turnHistory } from './chat-history';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { ConversationsService } from './conversations.service';
@@ -259,8 +260,11 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 run_bg_task: async (input, _context, turn) => {
                   const request = input as unknown as DispatchInput;
                   const topic = input.guideTopic as WorkliteGuideTopic | undefined;
-                  if (topic && (!turn.guideConsulted || request.taskId)) {
-                    throw new BadRequestException('新建指南调查前先搜索使用指南；续办时传原任务 ID。');
+                  if (topic && request.taskId) {
+                    throw new BadRequestException('续办任务不能带 guideTopic。去掉 guideTopic，保留 taskId 后重新派发。');
+                  }
+                  if (topic && !turn.guideConsulted) {
+                    throw new BadRequestException('本轮还没查过指南。先调用 read_worklite_guide（传 topic 或 query），再保留 guideTopic 重新派发。');
                   }
                   const investigation = topic ? { topic, question: request.requirement.trim() } : undefined;
                   const receipt = await this.tasks.dispatch(turn.conversationId, request, investigation);
@@ -347,7 +351,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         onTurnEnd: [{
           name: '回复投递',
           run: ({ input, outcome }) => {
-            this.conversations.appendModelMessages(input.conversationId, [{ role: 'user', content: input.text }, ...outcome.messages]);
+            this.conversations.appendModelMessages(input.conversationId, turnHistory(input.text, outcome.messages, outcome.reply));
             const { summary, artifacts } = parseReport(outcome.reply);
             if (summary) this.conversations.append(input.conversationId, 'note', {
               text: input.guideConsulted ? normalizeGuideLinks(summary) : summary,

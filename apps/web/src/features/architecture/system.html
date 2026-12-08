@@ -86,7 +86,7 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
     part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
   ]),
 ], '输出至');
-const replyDelivery = part('回复投递', '保存 Chat 的模型历史和本轮回复。', '回合结束后把正文和产物引用写入会话。', replyFormats, '挂载');
+const replyDelivery = part('回复投递', '保存 Chat 的模型历史和本轮回复。', '回合结束后模型历史只保存用户输入、截断的工具记录和最终回复；正文和产物引用写入会话。', replyFormats, '挂载');
 const gatewayLoopDescription = 'agentLoop 经 Gateway 调用模型并回传工具结果。';
 
 function agentInstance(name, role, purpose, mounts) {
@@ -213,8 +213,8 @@ function chatInstance(config) {
         ), '挂载'),
     ],
     start: [
-      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询。指南缺口通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
-      mount('会话消息', '本轮用户输入与此前的对话、工具结果', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
+      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
+      mount('会话消息', '本轮用户输入与此前的对话、工具记录', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],
     afterTool: [mount('工具消息', '记录工具结果和派发回执。', 'read 结果每次最多 100 行、4 KiB。派发受理后本轮输出回执。')],
