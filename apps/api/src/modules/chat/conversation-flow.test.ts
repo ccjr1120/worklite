@@ -47,7 +47,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
   const tasks = new BgTasksService(db, {} as CoderService);
-  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const chat = new ChatService(conversations, tasks, new GatewayService(), {} as EnginesService);
   const question = '我想知道 Coder Agent 的运行流程';
   const currentQuestion = '它有哪些子agent，它的运行时是什么';
   const clarifyQuestion = '我指的是coder的子agent';
@@ -85,7 +85,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
       const last = messages.at(-1)!;
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
@@ -202,7 +202,7 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
   const prepareGuideNote = vi.spyOn(coder, 'prepareGuideNote');
   vi.spyOn(coder, 'run').mockImplementation(run);
   const tasks = new BgTasksService(db, coder);
-  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const chat = new ChatService(conversations, tasks, new GatewayService(), {} as EnginesService);
   chat.onModuleInit();
 
   try {
@@ -283,7 +283,7 @@ it('delegates through the configured Claude and Codex agents, returns the callba
     const candidates = vi.spyOn(gateway, 'publicModelCandidates').mockResolvedValue([]);
     vi.mocked(gatewayModel).mockClear();
     const conversations = new ConversationsService(db);
-    const chat = new ChatService(conversations, tasks, gateway);
+    const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
     chat.onModuleInit();
     const messages = new MessageChannelsService(conversations, tasks, gateway, chat);
     const taskList = new MessageChannelsController(messages);
@@ -451,7 +451,7 @@ it.each(['call_back', 'silent'] as const)('records a missing-input failure in %s
   const gateway = new GatewayService();
   const tasks = new BgTasksService(db, new CoderService(gateway, new SubAgentsService(gateway, engines)));
   const conversations = new ConversationsService(db);
-  const chat = new ChatService(conversations, tasks, gateway);
+  const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
   vi.spyOn(engines, 'run').mockImplementation(async (request) => {
     await request.onQuestion?.('Which format?');
     throw new Error('No task report.');
@@ -521,7 +521,7 @@ it('lists tasks across channels with the latest seven terminal results', async (
     const stats = { summary: { totalTokens: 200 } } as GatewayStats;
     const gateway = { stats: vi.fn().mockResolvedValue(stats) } as unknown as GatewayService;
     const tasks = new BgTasksService(db, {} as CoderService);
-    const service = new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway));
+    const service = new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway, {} as EnginesService));
     const api = new MessageChannelsController(service);
     const { type, payload: overview } = api.backgroundTasks();
     expect(type).toBe('bg-task-list');
@@ -545,7 +545,7 @@ it('lets Chat find a task from another conversation and read its result', async 
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
   const tasks = new BgTasksService(db, {} as CoderService);
-  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const chat = new ChatService(conversations, tasks, new GatewayService(), {} as EnginesService);
   try {
     await initializeDatabase(db);
     chat.onModuleInit();
@@ -598,7 +598,7 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
   const conversations = new ConversationsService(db);
   const gateway = new GatewayService();
   const tasks = new BgTasksService(db, {} as CoderService);
-  const chat = new ChatService(conversations, tasks, gateway);
+  const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
   const messages = new MessageChannelsService(conversations, tasks, gateway, chat);
   const api = new ConversationsController(conversations, chat, tasks, messages);
   try {
@@ -682,7 +682,7 @@ it('lets Chat write a configuration file once per turn', async () => {
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
   const tasks = new BgTasksService(db, {} as CoderService);
-  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const chat = new ChatService(conversations, tasks, new GatewayService(), {} as EnginesService);
   try {
     await initializeDatabase(db);
     await mkdir(packageDirectory, { recursive: true });
@@ -733,7 +733,7 @@ it('dispatches a platform task to the mini-program Agent with its private skills
   const engines = new EnginesService({} as never, {} as never);
   const tasks = new BgTasksService(db, new CoderService(gateway, new SubAgentsService(gateway, engines)));
   const conversations = new ConversationsService(db);
-  const chat = new ChatService(conversations, tasks, gateway);
+  const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
   const workingDirectory = join(directory, '小程序助手');
   const skills = ['wechat-miniprogram-status', 'wechat-miniprogram-release'].sort().map((name) => ({
     name, directory: join(workingDirectory, 'skills', name),
@@ -791,7 +791,7 @@ it('records Chat memory and injects it into the next turn', async () => {
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
   const tasks = new BgTasksService(db, {} as CoderService);
-  const chat = new ChatService(conversations, tasks, new GatewayService());
+  const chat = new ChatService(conversations, tasks, new GatewayService(), {} as EnginesService);
   try {
     await initializeDatabase(db);
     const { id } = conversations.create('cli');
@@ -799,7 +799,7 @@ it('records Chat memory and injects it into the next turn', async () => {
     step.mockImplementation(async ({ instructions, messages, tools }) => {
       instructionsSeen.push(instructions);
       expect(tools.map(({ name }) => name)).toEqual([
-        'read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep',
+        'read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep',
         'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task',
       ]);
       const last = messages.at(-1)!;
@@ -848,7 +848,7 @@ it('returns bounded execution records in event order for the selected background
     }).run();
     const tasks = new BgTasksService(db, {} as CoderService);
     const gateway = new GatewayService();
-    const api = new MessageChannelsController(new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway)));
+    const api = new MessageChannelsController(new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway, {} as EnginesService)));
     await expect(api.backgroundTaskDetail('missing-task')).rejects.toMatchObject({ status: 404 });
     await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
       type: 'bg-task-detail', payload: { id: 'task-with-activity', activity: [] },
@@ -894,7 +894,7 @@ it('cancels the only active background task from Chat without dispatching anothe
   const coder = new CoderService(gateway, new SubAgentsService(gateway, new EnginesService({} as never, {} as never)));
   const tasks = new BgTasksService(db, coder);
   const conversations = new ConversationsService(db);
-  const chat = new ChatService(conversations, tasks, gateway);
+  const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
   vi.spyOn(coder, 'run').mockImplementation(async (_task, _callbacks, signal) => {
     return new Promise<never>((_resolve, reject) => {
       signal.throwIfAborted();

@@ -13,7 +13,7 @@ import { findTool, grepTool } from './file-search';
 export type AgentPackageName = 'chat-agent' | BackgroundAgentId;
 
 const configuredChatToolNames = [
-  'read', 'read_background_progress', 'list_background_tasks', writeTool.name, findTool.name, grepTool.name,
+  'read', 'investigate', 'read_background_progress', 'list_background_tasks', writeTool.name, findTool.name, grepTool.name,
   'remember_memory', 'forget_memory',
 ] as const;
 export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundCancelTool.name | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;

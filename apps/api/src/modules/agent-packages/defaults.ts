@@ -54,7 +54,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
       limit: { type: 'integer', minimum: 1, maximum: CHAT_READ_LIMITS.lines, description: '最多读取的行数。' },
     }, ['path']),
-    'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询任意会话派发的后台任务状态、最近进展和执行结果。', {
+    'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询任意会话派发的后台任务状态、进展步数和结果摘要（不含完整过程）。', {
       taskId: { type: 'string', description: '后台任务标识。' },
     }, ['taskId']),
     'tools/list_background_tasks.json': tool(
@@ -68,6 +68,10 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       },
       [],
     ),
+    'tools/investigate.json': tool('investigate', '派只读调查员在独立上下文里查找并核实信息，只返回简短结论。需要读多个文件或大量内容时用它，不要自己读。', {
+      question: { type: 'string', description: '要调查的具体问题。' },
+      workingDirectory: { type: 'string', description: '调查范围的绝对目录。' },
+    }, ['question', 'workingDirectory']),
     'tools/write.json': json(writeTool),
     'tools/find.json': json({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }),
     'tools/grep.json': json({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }),

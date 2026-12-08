@@ -18,7 +18,9 @@ import { reserveWrite, writeChatFile } from '../agent-packages/chat-write';
 import { findFiles, grepFiles } from '../agent-packages/file-search';
 import { BgTasksService, type BgTaskCompletion, type DispatchInput, type DispatchReceipt, type TaskSearchInput } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
+import { EnginesService } from '../engines/engines.service';
 import { GatewayService } from '../model-providers/gateway.service';
+import { investigate } from './investigate';
 import { turnHistory } from './chat-history';
 import { connectMcpServers, type McpConnections } from './chat-mcp';
 import { gatewayModel } from '../model-providers/gateway-model';
@@ -70,6 +72,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     private readonly conversations: ConversationsService,
     private readonly tasks: BgTasksService,
     private readonly gateway: GatewayService,
+    private readonly engines: EnginesService,
   ) {}
 
   onModuleInit(): void {
@@ -247,6 +250,11 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                   turn.fileReads++;
                   return readChatFile(input, signal);
                 },
+                investigate: async ({ question, workingDirectory }, { signal }, turn) => {
+                  if (typeof question !== 'string' || !question.trim() || typeof workingDirectory !== 'string') throw new Error('需要 question 和 workingDirectory。');
+                  const [model] = await readChatModels();
+                  return investigate(this.engines, { question, workingDirectory, model, conversationId: turn.conversationId, signal });
+                },
                 read_worklite_guide: async ({ topic, query, includeCurrent }, _context, turn) => {
                   const chapter = topic as WorkliteGuideTopic | undefined;
                   const search = typeof query === 'string' ? query.trim() || undefined : undefined;
@@ -315,7 +323,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 '取消任务用 cancel_bg_task，可取消任意会话的任务。仅 cancelled 确认取消；未结束说明已请求；已结束说明状态；多个候选请用户选，无候选告知。',
                 '派发前目标不明确（缺对象、范围或验收标准）先向用户提问，不要猜测后派发；信息足够就直接派发。回执只表示受理。追问任务时按 ID 查进度；缺 ID 先列任务。',
                 guideInstructions,
-                '源码调查、修改和 Git 交给 coder，提供绝对项目路径。',
+                '只想知道信息时用 investigate 取简短结论，不要自己读大量内容。源码修改和 Git 交给 coder，提供绝对项目路径。',
                 '小程序和小游戏开发及平台事务交给 miniprogram，有项目就提供目标主机绝对路径。',
                 '用户明确要求修改 WorkLite 配置时才可用 write。',
                 '仅有项目名时先用 find 按目录名找项目，唯一匹配直接用；多个请用户选，无结果再问路径。',

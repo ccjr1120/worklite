@@ -60,6 +60,8 @@ export type TaskSearchInput = {
 };
 
 const ACTIVE: BgTaskStatus[] = ['pending', 'running'];
+/** Number of progress reports received per running task. */
+const steps = new Map<string, number>();
 const TERMINAL: BgTaskStatus[] = ['completed', 'failed', 'cancelled'];
 const RECENT_TASK_LIMIT = 7;
 const SEARCH_TASK_LIMIT = 20;
@@ -144,6 +146,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
         ...(input.title?.trim() ? { title: input.title.trim() } : {}),
       };
       await writeRequirement({ ...task, ...fields }, randomUUID());
+      steps.delete(taskId);
       const updated = this.update(taskId, { ...fields, status: 'pending', progress: '', result: null, error: null });
       this.start(updated, { investigation, previousRun: {
         requirement: task.requirement, status: task.status,
@@ -250,7 +253,11 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
         agent: task.agent, id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,
         constraints: task.constraints, workingDirectory: task.workingDirectory, previousRun, readOnly: Boolean(investigation),
       }, {
-        onProgress: async (text) => { this.update(task.id, { progress: text.slice(0, 500) }); },
+        onProgress: async (text) => {
+          const step = (steps.get(task.id) ?? 0) + 1;
+          steps.set(task.id, step);
+          this.update(task.id, { progress: `第 ${step} 步 · ${text}`.slice(0, 200) });
+        },
         onReport: async (report) => {
           signal.throwIfAborted();
           if (investigation) {
@@ -283,6 +290,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private finish(taskId: string, change: { status: 'completed' | 'failed' | 'cancelled'; result?: BgTask['result']; error?: string }): void {
+    steps.delete(taskId);
     const task = this.db.update(bgTasks).set({
       status: change.status, result: change.result ?? null, error: change.error ?? null, updatedAt: new Date(),
     }).where(and(eq(bgTasks.id, taskId), inArray(bgTasks.status, ACTIVE))).returning().get();
@@ -310,8 +318,14 @@ async function readGuideInvestigation(directory: string): Promise<GuideInvestiga
   }
 }
 
+/** Chat sees a short digest of a task; the full record stays in the task's own files. */
+const VIEW_SUMMARY_LIMIT = 600;
+
 export function view(task: BgTask): TaskProgressView {
-  return { taskId: task.id, title: task.title, status: task.status, progress: task.progress, result: task.result ?? null, error: task.error };
+  const result = task.result
+    ? { ...task.result, summary: task.result.summary.length > VIEW_SUMMARY_LIMIT ? `${task.result.summary.slice(0, VIEW_SUMMARY_LIMIT)}…（摘要，完整记录见任务详情）` : task.result.summary }
+    : null;
+  return { taskId: task.id, title: task.title, status: task.status, progress: task.progress, result, error: task.error?.slice(0, 300) ?? null };
 }
 
 async function requireDirectory(path: string | undefined): Promise<string> {

@@ -219,7 +219,7 @@ function chatInstance(config) {
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例注册时载入包内指令。每轮追加精简的工具调用时机、指南流程、技能索引和记忆，工具参数约束由 schema 传递。'),
       skillMount('随版本发布的 WorkLite 使用指南与 ' + directory + '/skills/', config.skills),
-      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、派发后台任务、跨会话检索任务并按任务 ID 读取进度和结果、读取普通文件。read 接受绝对路径，每轮最多读取两次。', chatTools, '挂载'),
+      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、派发后台任务、跨会话检索任务并按任务 ID 读取进度步数和结果摘要、读取普通文件。investigate 由 Chat 调用共享 Runtime 的 Claude 引擎，在独立上下文中只读调查并仅返回不超过 1500 字的结论。read 接受绝对路径，每轮最多读取两次。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
         config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
         config.mcpServers.map(({ name, transport }) =>
