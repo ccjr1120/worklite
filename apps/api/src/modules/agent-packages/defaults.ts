@@ -13,7 +13,7 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const backgroundCancelTool = {
   name: 'cancel_bg_task' as const,
-  description: '取消当前会话中的后台任务。已知标识时传入 taskId，指代当前任务而标识未知时省略。返回多个候选时请用户选择，无候选时告知当前会话没有可取消的任务。',
+  description: '取消本会话任务。指代当前任务但未知 ID 时省略 taskId。',
   inputSchema: {
     type: 'object',
     properties: { taskId: { type: 'string', description: '要取消的后台任务标识。' } },
@@ -28,9 +28,9 @@ export const backgroundDispatchTool = {
     type: 'object',
     properties: {
       agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: 'coder 为代码助手，miniprogram 为小程序助手。' },
-      mode: { type: 'string', enum: ['call_back', 'silent'], description: '默认 silent；用户明确要求任务结束后把结果投递到消息渠道供用户查看时用 call_back。两种模式完成或失败时都会向消息渠道投递结果消息，均不写入 Chat 模型上下文。' },
+      mode: { type: 'string', enum: ['call_back', 'silent'], description: '默认 silent，明确要求完成后通知时用 call_back。' },
       title: { type: 'string', description: '任务的简短标题。' },
-      requirement: { type: 'string', description: '忠实转述用户的要求和已确认的信息，不省略细节，也不自行添加功能、测试、验收项或实现步骤。' },
+      requirement: { type: 'string', description: '完整转述已确认需求，不擅自加项。' },
       constraints: { type: 'string', description: '用户给出的约束。' },
       workingDirectory: { type: 'string', description: '项目工作目录的绝对路径。小程序账号和平台任务无项目目录时可省略。' },
       taskId: { type: 'string', description: '续办已有任务时传入原任务标识。' },
@@ -59,19 +59,19 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
     }, ['taskId']),
     'tools/list_background_tasks.json': tool(
       'list_background_tasks',
-      '列出最近的后台任务（含其他会话派发的），含任务 ID、所属会话 conversationId、标题、状态、时间、项目目录和执行 Agent；可按项目目录、时间或执行 Agent 筛选，用于定位“上一个 Coder 任务”等没有任务 ID 的追问。',
+      '跨会话筛选最近的后台任务，找到任务 ID。',
       {
-        workingDirectory: { type: 'string', description: '按项目工作目录（绝对路径）筛选。' },
-        agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: '按执行 Agent 筛选。' },
-        since: { type: 'string', description: '只返回此时间（含）之后创建的任务，ISO 8601。' },
-        limit: { type: 'integer', minimum: 1, maximum: 20, description: '最多返回的任务数，默认 10。' },
+        workingDirectory: { type: 'string', description: '绝对项目路径。' },
+        agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: '执行 Agent。' },
+        since: { type: 'string', description: '创建时间下限（含），ISO 8601。' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: '默认 10。' },
       },
       [],
     ),
     'tools/write.json': json(writeTool),
-    'tools/find.json': json(findTool),
-    'tools/grep.json': json(grepTool),
-    'tools/remember_memory.json': json(REMEMBER_MEMORY_TOOL),
+    'tools/find.json': json({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }),
+    'tools/grep.json': json({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }),
+    'tools/remember_memory.json': json({ ...REMEMBER_MEMORY_TOOL, description: '保存可复用的用户偏好，跳过一次性信息。同 key 更新。' }),
     'tools/forget_memory.json': json(FORGET_MEMORY_TOOL),
   },
   coder: {

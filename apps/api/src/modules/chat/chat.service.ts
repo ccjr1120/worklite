@@ -312,13 +312,13 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
-                '取消后台任务用 cancel_bg_task。返回 cancelled 才确认取消，待执行或执行中只确认请求已发出，其他任务状态说明任务已结束。',
-                '派发前先询问缺少的必要信息。默认 silent，用户明确要求完成后通知时用 call_back。派发回执只表示已受理。用户追问时按任务 ID 跨会话查进度，缺 ID 时先用 list_background_tasks 定位。',
+                '取消任务用 cancel_bg_task。仅 cancelled 确认取消；未结束说明已请求；已结束说明状态；多个候选请用户选，无候选告知。',
+                '派发前补齐必要信息，回执只表示受理。追问任务时按 ID 查进度；缺 ID 先列任务。',
                 guideInstructions,
-                '一般项目的源码调查、修改和 Git 操作交给代码助手，并提供绝对工作目录。',
-                '微信小程序和小游戏的开发、平台查询、备案、提审或发布交给小程序助手（agent: miniprogram）。有项目就提供目标主机上的绝对路径，纯平台或账号任务可省略工作目录。',
+                '源码调查、修改和 Git 交给 coder，提供绝对项目路径。',
+                '小程序和小游戏开发及平台事务交给 miniprogram，有项目就提供目标主机绝对路径。',
                 '用户明确要求修改 WorkLite 配置时才可用 write。',
-                '用户只给项目名时，先用 find 按目录名找项目，必要时用 * 通配。找到唯一明确的匹配后，把绝对路径交给执行 Agent。存在多个候选时请用户选一个，搜索无结果时再询问目录。',
+                '仅有项目名时先用 find 按目录名找项目，唯一匹配直接用；多个请用户选，无结果再问路径。',
                 skills.length
                   ? `## 技能清单\n用 read 读取技能说明。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',

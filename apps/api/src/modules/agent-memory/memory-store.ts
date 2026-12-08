@@ -153,7 +153,7 @@ export function renderMemory(entries: readonly MemoryEntry[], now = new Date()):
 }
 
 const MEMORY_RULES: Record<MemoryAgent, string> = {
-  chat: '用户透露常用语言、操作系统或设备、工作习惯等个人偏好时，用 remember_memory 记录；一次性信息不要记录。用户说“忘掉”某项信息时，用 forget_memory 按 key 删除。',
+  chat: '用户要求忘记时，用 forget_memory 按 key 删除。',
   coder: '记录用户实际工作过的项目绝对路径、技术栈、常用命令和约定，key 建议使用 project:<路径或名称>。后续任务优先从记忆定位项目，减少重复询问和搜索。',
   miniprogram: '记录用户拥有或管理的小程序与游戏、AppID、账号归属、审核和备案状态。平台接口查询结果作为缓存写入，source 使用“小程序平台”，staleAfterHours 可用 24。用户再次询问“我有哪些小程序”时先读记忆直接回答；除非用户要求刷新，才重新调用平台接口并用相同 key 覆盖记忆。',
 };
