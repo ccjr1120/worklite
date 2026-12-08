@@ -10,7 +10,7 @@ test('renders and resets the conversation transcript', async () => {
     terminal.message('> Read the repo', 'input');
     terminal.message('Read **README.md**.');
     await setup.flush();
-    expect(setup.captureCharFrame()).toContain('› Read the repo');
+    expect(setup.captureCharFrame()).toContain('❯ Read the repo');
     expect(setup.captureCharFrame()).toContain('• Read README.md.');
     terminal.reset();
     await setup.flush();

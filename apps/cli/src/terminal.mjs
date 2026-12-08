@@ -1,13 +1,15 @@
 import {
   BoxRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable, SyntaxStyle, TextAttributes,
-  TextareaRenderable, TextRenderable, bold, createCliRenderer, t,
+  TextareaRenderable, TextRenderable, bold, createCliRenderer, fg, t,
 } from '@opentui/core';
 import { commandOptions, durationText, terminalText, toolGroupText } from '../../../scripts/cli/terminal.mjs';
 
 const palette = {
   text: '#dce3ed', muted: '#8996a8', accent: '#82c8bb', border: '#4c817b',
   selection: '#253b40', error: '#ed9393', code: '#a7c7ef',
+  success: '#9fd49b', running: '#e8c482', userBackground: '#1a2429',
 };
+const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const minSplitHeight = 16;
 const tokenCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const graphemes = new Intl.Segmenter();
@@ -78,7 +80,10 @@ class ChatPane {
     this.chatWidth = renderer.width;
     this.paneHeight = renderer.height;
     this.colors = noColor || 'NO_COLOR' in process.env
-      ? { ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text }
+      ? {
+        ...palette, accent: palette.text, border: palette.muted, error: palette.text, code: palette.text,
+        success: palette.text, running: palette.text, userBackground: 'transparent',
+      }
       : palette;
     const c = this.colors;
     this.syntax = SyntaxStyle.fromStyles({
@@ -101,9 +106,10 @@ class ChatPane {
     this.transcript = new BoxRenderable(renderer, { width: '100%', flexDirection: 'column', gap: 1, flexShrink: 0 });
     this.stream = this.messageRow('', 'note', true);
     this.stream.box.visible = false;
-    this.status = new TextRenderable(renderer, { content: 'Thinking…', fg: c.muted, height: 1, visible: false });
+    this.status = new TextRenderable(renderer, { content: `${spinnerFrames[0]} Thinking…`, fg: c.muted, height: 1, visible: false });
+    this.spinnerFrame = 0;
     this.title = new TextRenderable(renderer, {
-      content: 'WorkLite', fg: c.accent, attributes: TextAttributes.BOLD, height: 1, flexShrink: 0, selectable: false,
+      content: t`${bold(fg(c.accent)('◆ WorkLite'))}`, height: 1, flexShrink: 0, selectable: false,
     });
     this.scroll.add(this.title);
     this.scroll.add(this.transcript);
@@ -128,11 +134,11 @@ class ChatPane {
       backgroundColor: 'transparent', selectedBackgroundColor: c.selection, textColor: c.text, selectedTextColor: c.accent,
     });
     const composer = new BoxRenderable(renderer, {
-      width: '100%', flexDirection: 'row', flexShrink: 0, border: ['top', 'bottom'],
+      width: '100%', flexDirection: 'row', flexShrink: 0, border: true, borderStyle: 'rounded',
       borderColor: c.border, paddingX: 1,
     });
     this.composer = composer;
-    composer.add(new TextRenderable(renderer, { content: '› ', fg: c.accent, width: 2, height: 1, flexShrink: 0, selectable: false }));
+    composer.add(new TextRenderable(renderer, { content: t`${bold('❯')} `, fg: c.accent, width: 2, height: 1, flexShrink: 0, selectable: false }));
     this.editor = new TextareaRenderable(renderer, {
       height: 1, flexGrow: 1, flexBasis: 0, minWidth: 1, placeholder: 'Ask anything', wrapMode: 'word',
       textColor: c.text, focusedTextColor: c.text, cursorColor: c.accent, placeholderColor: c.muted,
@@ -172,7 +178,7 @@ class ChatPane {
 
   resizeEditor() {
     const maximum = Math.max(1, Math.min(5, Math.floor(this.paneHeight / 3)));
-    const width = Math.max(1, this.chatWidth - 6);
+    const width = Math.max(1, this.chatWidth - 8);
     const lines = this.editor.editorView.measureForDimensions(width, maximum)?.lineCount ?? this.editor.lineCount;
     this.editor.height = Math.max(1, Math.min(maximum, lines));
   }
@@ -249,8 +255,11 @@ class ChatPane {
   messageRow(text, kind, streaming = false) {
     const r = this.renderer, c = this.colors;
     const user = kind === 'input';
-    const box = new BoxRenderable(r, { flexDirection: 'row', width: '100%', flexShrink: 0 });
-    const marker = new TextRenderable(r, { content: user ? '› ' : '• ', fg: c.accent, width: 2, height: 1, flexShrink: 0 });
+    const box = new BoxRenderable(r, {
+      flexDirection: 'row', width: '100%', flexShrink: 0,
+      ...(user ? { backgroundColor: c.userBackground, paddingRight: 1 } : {}),
+    });
+    const marker = new TextRenderable(r, { content: user ? '❯ ' : '• ', fg: c.accent, width: 2, height: 1, flexShrink: 0, attributes: user ? TextAttributes.BOLD : 0 });
     const column = new BoxRenderable(r, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 });
     const options = { content: terminalText(text), fg: c.text, width: '100%', flexShrink: 0, selectionBg: c.selection };
     const body = user
@@ -290,7 +299,7 @@ class ChatPane {
     const body = kind === 'input' && text.startsWith('> ') ? text.slice(2) : text;
     const row = this.messageRow(body, kind);
     if (Number.isFinite(replyDurationMs)) row.column.add(new TextRenderable(this.renderer, {
-      content: `Took ${durationText(replyDurationMs)}`, fg: this.colors.muted, height: 1, flexShrink: 0,
+      content: `Took ${durationText(replyDurationMs)}`, fg: this.colors.muted, attributes: TextAttributes.DIM, height: 1, flexShrink: 0,
     }));
     this.appendTranscript(row.box);
   }
@@ -299,7 +308,7 @@ class ChatPane {
   card({ title, body }) {
     const r = this.renderer, c = this.colors;
     const frame = new BoxRenderable(r, {
-      flexDirection: 'column', width: '100%', flexShrink: 0, border: true, borderColor: c.border, paddingX: 1,
+      flexDirection: 'column', width: '100%', flexShrink: 0, border: true, borderStyle: 'rounded', borderColor: c.border, paddingX: 1,
       title: fit(`─── ${singleLine(title)} ───`, Math.max(1, this.chatWidth - 6)), titleAlignment: 'left',
     });
     frame.add(new MarkdownRenderable(r, {
@@ -333,7 +342,15 @@ class ChatPane {
     const width = this.chatWidth - 2;
     const reserve = cellWidth(details) + 3;
     const title = width > reserve + 2 ? `${fit(heading, width - reserve)} · ${details}` : fit(`${heading} · ${details}`, width);
-    group.row.content = summary ? `${title}\n  ${fit(summary, width - 2)}` : title;
+    const c = this.colors;
+    const status = calls.at(-1).status;
+    const markerColor = { running: c.running, completed: c.success, failed: c.error }[status] ?? c.muted;
+    // Only the leading status marker is coloured; the text stays as toolGroupText rendered it.
+    const [marker, rest] = [title.slice(0, 1), title.slice(1)];
+    const head = [fg(markerColor)(marker), fg(c.muted)(rest)];
+    group.row.content = summary
+      ? t`${head[0]}${head[1]}${fg(c.muted)(`\n  ${fit(summary, width - 2)}`)}`
+      : t`${head[0]}${head[1]}`;
     group.row.height = summary ? 2 : 1;
   }
 
@@ -375,8 +392,23 @@ class ChatPane {
     this.updateStatus();
   }
 
+  stopSpinner() {
+    clearInterval(this.spinner);
+    this.spinner = undefined;
+  }
+
   updateStatus() {
-    this.status.visible = Boolean(this.busy && !this.stream.box.visible && !this.activeTool);
+    const visible = Boolean(this.busy && !this.stream.box.visible && !this.activeTool);
+    this.status.visible = visible;
+    if (visible && !this.spinner) {
+      this.spinner = setInterval(() => {
+        this.spinnerFrame = (this.spinnerFrame + 1) % spinnerFrames.length;
+        this.status.content = `${spinnerFrames[this.spinnerFrame]} Thinking…`;
+      }, 80);
+      this.spinner.unref?.();
+    } else if (!visible && this.spinner) {
+      this.stopSpinner();
+    }
   }
 
   updateMenu() {
@@ -503,6 +535,7 @@ export class OpenTuiTerminal extends ChatPane {
     if (!pane) return;
     this.lowerPane = undefined;
     this.chatColumn.remove(pane.chat);
+    pane.stopSpinner();
     pane.chat.destroyRecursively();
     this.focusPane(this);
     this.applyLayout();
@@ -663,6 +696,8 @@ export class OpenTuiTerminal extends ChatPane {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.stopSpinner();
+    this.lowerPane?.stopSpinner();
     this.renderer.keyInput.off('keypress', this.keyListener);
     this.renderer.off('resize', this.resizeListener);
     this.renderer.destroy();
