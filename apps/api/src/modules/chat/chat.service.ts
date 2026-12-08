@@ -11,7 +11,7 @@ import {
   agentPackageDirectory, agentsRoot, guideDataDirectory, readChatModels, readChatSkills, readChatTools, readSubAgents,
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
 } from '../agent-packages/agent-packages';
-import { guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
+import { chatGuideEntry, guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
 import { lookupGuide, normalizeGuideLinks, type WorkliteGuideTopic } from '../agent-packages/guide-library';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { reserveWrite, writeChatFile } from '../agent-packages/chat-write';
@@ -234,7 +234,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
             run: async ({ assembly }) => {
               const { directory } = assembly.state;
               await installChatGuide(directory);
-              assembly.state.skills = await readChatSkills(directory);
+              const guide = chatGuideEntry(directory);
+              assembly.state.skills = (await readChatSkills(directory)).filter(({ name }) => name !== guide.name);
             },
           },
           {
@@ -311,17 +312,16 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
-                '用户要求取消后台任务时，调用 cancel_bg_task，禁止用 run_bg_task 派发取消请求。优先使用对话中明确指向的任务标识；指代当前任务且无法确定标识时省略 taskId。工具返回多个候选时请用户指出目标，无候选时告知当前会话没有可取消的任务。状态为 cancelled 时才确认已取消，仍在待执行或执行中时说明取消请求已发出，其他状态则说明任务已经结束。',
-                '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 silent；用户明确要求任务结束后把结果投递到消息渠道供用户查看时选择 call_back。用户追问任务时，有任务 ID 用 read_background_progress 跨会话查询；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间跨会话检索，再按任务 ID 查询进度。',
+                '取消后台任务用 cancel_bg_task。返回 cancelled 才确认取消，待执行或执行中只确认请求已发出，其他任务状态说明任务已结束。',
+                '派发前先询问缺少的必要信息。默认 silent，用户明确要求完成后通知时用 call_back。派发回执只表示已受理。用户追问时按任务 ID 跨会话查进度，缺 ID 时先用 list_background_tasks 定位。',
                 guideInstructions,
-                `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。一般项目的源码调查、修改和 Git 操作交给代码助手。`,
+                '一般项目的源码调查、修改和 Git 操作交给代码助手，并提供绝对工作目录。',
                 '微信小程序和小游戏的开发、平台查询、备案、提审或发布交给小程序助手（agent: miniprogram）。有项目就提供目标主机上的绝对路径，纯平台或账号任务可省略工作目录。',
-                '用户明确要求修改 WorkLite 配置时可用 write。每轮只写一次，目标须是 Agent 配置目录内的单个文本文件。覆盖前自动备份并返回 diff。按名称搜索用 find，按内容搜索用 grep。',
+                '用户明确要求修改 WorkLite 配置时才可用 write。',
                 '用户只给项目名时，先用 find 按目录名找项目，必要时用 * 通配。找到唯一明确的匹配后，把绝对路径交给执行 Agent。存在多个候选时请用户选一个，搜索无结果时再询问目录。',
                 skills.length
-                  ? `## 技能清单\nWorkLite 指南使用 read_worklite_guide，其他技能用 read 读取说明文件。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
+                  ? `## 技能清单\n用 read 读取技能说明。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
                   : '',
-                `## 可用工具\n${context.tools.map((tool) => `- ${tool.name}：${tool.description.split('\n')[0]}`).join('\n')}`,
                 `## 工作目录\n${chatWorkingDirectory()}`,
               ].filter(Boolean).join('\n\n');
               const { bound } = context.assembly.state;

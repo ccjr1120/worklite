@@ -91,7 +91,8 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
       if (last.role === 'user' && guideQuestion) {
         expect(instructions).toContain('指南覆盖不足的 WorkLite 产品问题，用 run_bg_task 派 Coder 调查');
-        expect(instructions).toContain(guide.file);
+        expect(instructions).not.toContain(guide.file);
+        expect(instructions).not.toContain('## 可用工具');
         return toolCall('read_worklite_guide', { topic: guideQuestion.topic, includeCurrent: guideQuestion.includeCurrent });
       }
       if (last.role === 'user') {

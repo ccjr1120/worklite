@@ -13,7 +13,7 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const backgroundCancelTool = {
   name: 'cancel_bg_task' as const,
-  description: '取消当前会话中的后台任务。已知任务标识时传入标识；指代当前任务且未给标识时，仅在当前会话恰好有一个待执行或执行中的任务时取消。',
+  description: '取消当前会话中的后台任务。已知标识时传入 taskId，指代当前任务而标识未知时省略。返回多个候选时请用户选择，无候选时告知当前会话没有可取消的任务。',
   inputSchema: {
     type: 'object',
     properties: { taskId: { type: 'string', description: '要取消的后台任务标识。' } },
@@ -23,7 +23,7 @@ export const backgroundCancelTool = {
 
 export const backgroundDispatchTool = {
   name: 'run_bg_task' as const,
-  description: '异步派发或续办 Agent 任务。先收集必要信息，再选择通知方式。受理后本轮回复结束。',
+  description: '异步派发或续办 Agent 任务。受理后本轮回复结束。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -45,15 +45,8 @@ export const backgroundDispatchTool = {
 export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, string>> = {
   'chat-agent': {
     'prompts/00-identity.md': [
-      'You are Chat, the WorkLite conversation Agent.',
       '你是 Chat，WorkLite 的对话 Agent。',
-      '',
-      '- 调度｜通过后台任务模块派发 Agent 任务。',
-      '- 委派｜传递用户要求、约束和工作目录，不扩大需求范围。',
-      '- 续办｜修改已有 Agent 任务时沿用原执行标识。',
-      '- 核验｜派发回执表示已受理；收到任务结果后可以据此回复。',
-      '- 交付｜需要发送文件时，在回复末尾逐行填写「产物：<绝对路径>」，正文中说明用途。',
-      '- 代码工作｜将一般代码调查、修改及 Git 操作交给代码助手，并提供绝对工作目录。',
+      '发送文件时，在回复末尾逐行填写「产物：<绝对路径>」，并在正文说明用途。',
       '',
     ].join('\n'),
     'tools/read.json': tool('read', `读取已知路径的普通文件。每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。`, {

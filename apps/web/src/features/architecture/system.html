@@ -228,7 +228,7 @@ function chatInstance(config) {
       memoryNode(directory),
     ],
     start: [
-      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询，模型配置含提供商名称、协议、状态和模型。派发时忠实转述用户要求，不扩大范围。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
+      mount('动态提示词', '拼接固定指令、任务规则、自定义技能清单与工作目录。工具定义随模型请求单独传递。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询，模型配置含提供商名称、协议、状态和模型。派发时忠实转述用户要求，不扩大范围。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
       memoryInjection,
       mount('会话消息', '本轮用户输入与此前的对话、工具记录', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
