@@ -15,6 +15,7 @@ import { chatGuideEntry, guideInstructions, installChatGuide } from '../agent-pa
 import { lookupGuide, normalizeGuideLinks, type WorkliteGuideTopic } from '../agent-packages/guide-library';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { reserveWrite, writeChatFile } from '../agent-packages/chat-write';
+import { checkConfigModels, configModelIds } from '../agent-packages/config-models';
 import { findFiles, grepFiles } from '../agent-packages/file-search';
 import { BgTasksService, type BgTaskCompletion, type DispatchInput, type DispatchReceipt, type TaskSearchInput } from '../bg-tasks/bg-tasks.service';
 import { parseReport } from '../coder/coder.service';
@@ -294,6 +295,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 read_background_progress: async (input) => this.tasks.read(String(input.taskId ?? '')),
                 list_background_tasks: async (input) => this.tasks.search(input as TaskSearchInput),
                 write: async (input, { signal }, turn) => {
+                  const models = typeof input.path === 'string' && typeof input.content === 'string' ? configModelIds(input.path, input.content) : [];
+                  if (models.length) checkConfigModels(models, await this.gateway.agentModelIds());
                   reserveWrite(turn);
                   return writeChatFile(input, agentsRoot(), signal);
                 },
@@ -328,7 +331,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 guideInstructions,
                 '每轮最多 12 步模型调用。只想知道信息时用 investigate 取简短结论，不要自己读大量内容。源码修改和 Git 交给 coder，提供绝对项目路径。',
                 '小程序和小游戏开发及平台事务交给 miniprogram，有项目就提供目标主机绝对路径。',
-                '用户明确要求修改 WorkLite 配置时才可用 write。',
+                '用户明确要求修改 WorkLite 配置时才可用 write。写前确认目标 Agent（沿用对话里正在谈的 Agent），仍有歧义就先问，不要默认改 Chat。模型 ID 照抄当前配置列出的完整公开 ID。',
                 '仅有项目名时先用 find 按目录名找项目，唯一匹配直接用；多个请用户选，无结果再问路径。',
                 skills.length
                   ? `## 技能清单\n用 read 读取技能说明。\n${skills.map((skill) => `- ${skill.name}：${skill.description}（${skill.file}）`).join('\n')}`
@@ -411,7 +414,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         ]);
         return {
           chatModels, gatewayStatus: gateway.status,
-          providers: providers.map(({ name, protocol, status, models }) => ({ name, protocol, status, models })),
+          // Full public ids, so a model id is copied into config as listed rather than assembled.
+          providers: providers.map(({ name, protocol, status, models }) => ({ name, protocol, status, models: models.map((model) => `${name}/${model}`) })),
         };
       }
       case 'channels':
