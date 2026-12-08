@@ -22,6 +22,7 @@ import { GatewayService } from '../model-providers/gateway.service';
 import { SubAgentsService } from '../sub-agents/sub-agents.service';
 import { ChatService } from './chat.service';
 import { ConversationsService } from './conversations.service';
+import { workliteReleaseRoot } from '../../infrastructure/release-root';
 
 const { step } = vi.hoisted(() => ({ step: vi.fn<ModelAdapter['step']>() }));
 vi.mock('../model-providers/gateway-model', () => ({ gatewayModel: vi.fn(() => ({ step })) }));
@@ -191,7 +192,7 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
   const run = vi.fn<CoderService['run']>(async (task, observer) => {
-    expect(task.workingDirectory).toBe(process.cwd());
+    expect(task.workingDirectory).toBe(workliteReleaseRoot());
     expect(task.readOnly).toBe(true);
     expect(task.requirement).toContain('实际读取的仓库相对路径和行号');
     const report = { summary: answer, artifacts: [] };
