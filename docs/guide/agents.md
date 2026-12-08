@@ -11,7 +11,7 @@
 
 Runtime 管理 Agent 实例、提示词装配、工具、事件和运行生命周期。Agent Loop 是 Runtime 内部完成一次模型与工具交互的执行循环。后台任务 Agent 使用 WorkLite Runtime 并通过内置 Loop 调用 Gateway。它们和 Chat 共用 `chat-agent/model.json` 的模型候选顺序。
 
-两个后台任务 Agent 各自通过 `run_sub_agent` 根据任务目标和角色说明选择执行者。需要依赖前置调查时，可以先调查再实现。每次 Codex 或 Claude 委派开启独立执行会话，子任务工作目录必须位于父任务目录内。
+两个后台任务 Agent 各自通过 `run_sub_agent` 根据任务目标和角色说明选择执行者。需要依赖前置调查时，可以先调查再实现。长期记忆足以回答的查询直接回复，不再委派。每次 Codex 或 Claude 委派开启独立执行会话，子任务工作目录必须位于父任务目录内。
 
 ## 配置子 Agent
 

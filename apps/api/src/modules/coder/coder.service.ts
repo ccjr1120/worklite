@@ -5,7 +5,7 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnStart
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
-import { memoryInstructions } from '../agent-memory/memory-store';
+import { memoryInstructions, readMemory } from '../agent-memory/memory-store';
 import { makeMemoryTools } from '../agent-memory/memory-tools';
 import { readChatModels, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
 import { gatewayModel } from '../model-providers/gateway-model';
@@ -42,7 +42,7 @@ type CoderState = {
   subAgents: Map<string, RegisteredSubAgent>;
 };
 
-type CoderInput = { task: CoderTask; observer: CoderObserver };
+type CoderInput = { task: CoderTask; observer: CoderObserver; hasMemory?: boolean };
 
 const ARTIFACT_LINE = /^产物[:：]\s*(\S.*)$/;
 const guideNoteTool = {
@@ -160,6 +160,7 @@ export class CoderService {
               `工作目录：${task.workingDirectory}`,
               `后台任务标识：${task.id}`,
               '你负责编排任务。通过 run_sub_agent 根据任务目标和子 Agent 的职责说明选择执行者。小改动直接交给一个子 Agent 一次完成调查、实现和验证，不单独安排调查轮；任务确实需要分步时才多次委派。',
+              '长期记忆足以回答的查询，以及只需记住或忘掉信息的要求，直接处理并回复，无需委派；改动项目、实时数据或用户要求刷新时委派。',
               '委派时传递用户的目标、约束与工作目录。后续委派需要用到前一次结果时，把相关结论写入目标。若缺少必须由用户确认的信息，在最终回复里说明。',
               '完成后用最终回复提交任务回报：调查任务写结论与定位依据，修改任务写变更摘要与验证结果；失败时写明原因。',
               '如有产物，在回报末尾逐行写「产物：<绝对路径>」。',
@@ -175,6 +176,7 @@ export class CoderService {
           run: async (context) => {
             const block = await memoryInstructions(agent);
             if (block) context.instructions += `\n\n${block}`;
+            context.input.hasMemory = (await readMemory(agent)).length > 0;
           },
         }],
         beforeToolCall: [{
@@ -184,6 +186,7 @@ export class CoderService {
             if (!context.tool) return;
             const issue = toolInputIssues(context.call.input, context.tool.inputSchema)[0];
             if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
+            if (context.call.name !== 'run_sub_agent') return;
             const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
             if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) {
               context.reject(`子任务工作目录须为 ${workingDirectory} 内的绝对路径。`);
@@ -199,8 +202,10 @@ export class CoderService {
           run: ({ input, outcome }) => {
             const delegation = outcome.messages.filter((message) => message.role === 'tool')
               .filter(({ toolName }) => toolName === 'run_sub_agent').at(-1);
-            if (!delegation) throw new Error(`${name}未完成委派：${outcome.reply.trim()}`);
-            if (delegation.isError) throw new Error(delegation.content);
+            const usedMemory = input.hasMemory || outcome.messages.some((message) =>
+              message.role === 'tool' && !message.isError && (message.toolName === 'remember_memory' || message.toolName === 'forget_memory'));
+            if (!delegation && !usedMemory) throw new Error(`${name}未完成委派：${outcome.reply.trim()}`);
+            if (delegation?.isError) throw new Error(delegation.content);
             return input.observer.onReport(parseReport(outcome.reply));
           },
         }],
