@@ -298,17 +298,23 @@ test('renders a bordered card whose top border carries the title', async () => {
   }
 });
 
-test('selects running and completed tasks and ignores records for the old selection', async () => {
+test('selects visible task rows by mouse after scrolling and ignores stale records', async () => {
   const setup = await createTestRenderer({ width: 112, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
-  const press = (name) => terminal.keypress({ name, preventDefault() {}, stopPropagation() {} });
+  const click = async (label) => {
+    await setup.flush();
+    const row = setup.captureCharFrame().split('\n').findIndex((line) => line.includes(label));
+    expect(row).toBeGreaterThan(-1);
+    await setup.mockMouse.click(3, row);
+  };
   try {
     terminal.start();
-    const running = { id: 'running', title: 'Active job', status: 'running' };
+    const running = { id: 'running', title: 'Active job', status: 'running', progress: 'Reading project' };
     const completed = { id: 'done', title: 'Finished job', status: 'completed' };
-    terminal.setBackgroundTasks({ running: [running], completed: [completed] });
+    const older = Array.from({ length: 6 }, (_, i) => ({ id: `older-${i}`, title: `Older job ${i}`, status: 'completed' }));
+    terminal.setBackgroundTasks({ running: [running], completed: [completed, ...older] });
 
-    press('f4');
+    await click('Reading project');
     expect(terminal.selectedTaskId).toBe('running');
     terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ tool: 'Read', ok: true }, { tool: 'Edit', ok: false }] });
     await setup.flush();
@@ -316,7 +322,12 @@ test('selects running and completed tasks and ignores records for the old select
     expect(setup.captureCharFrame()).toContain('✓ Read');
     expect(setup.captureCharFrame()).toContain('✗ Edit');
 
-    press('f4');
+    terminal.completedTaskList.scroll.scrollTo(4);
+    await click('Older job 4');
+    expect(terminal.selectedTaskId).toBe('older-4');
+
+    terminal.completedTaskList.scroll.scrollTo(0);
+    await click('Finished job');
     expect(terminal.selectedTaskId).toBe('done');
     terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ tool: 'StaleTool', ok: true }] });
     terminal.setBackgroundTaskDetail({ id: 'done', activity: [{ tool: 'Bash', ok: true }] });
@@ -325,7 +336,7 @@ test('selects running and completed tasks and ignores records for the old select
     expect(setup.captureCharFrame()).toContain('✓ Bash');
     expect(setup.captureCharFrame()).not.toContain('StaleTool');
 
-    press('f3');
+    await click('Active job');
     terminal.setBackgroundTasks({ running: [], completed: [{ ...running, status: 'completed' }, completed] });
     expect(terminal.selectedTaskId).toBe('running');
     terminal.setBackgroundTasks({ running: [], completed: [completed] });

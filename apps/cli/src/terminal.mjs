@@ -427,6 +427,16 @@ export class OpenTuiTerminal extends ChatPane {
     this.runningTaskList = this.createTaskList('Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
     this.completedTaskList = this.createTaskList('Completed Tasks', { flexShrink: 0 });
     this.taskActivityList = this.createTaskList('Execution Records', { flexShrink: 0, stickyScroll: true, stickyStart: 'bottom' });
+    for (const list of [this.runningTaskList, this.completedTaskList]) {
+      list.text.onMouseDown = (event) => {
+        if (event.button !== 0) return;
+        const taskId = list.taskIdsByRow?.[event.y - list.text.screenY];
+        if (!taskId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.selectBackgroundTask(taskId);
+      };
+    }
     this.chatColumn = new BoxRenderable(renderer, {
       height: '100%', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0,
     });
@@ -533,22 +543,11 @@ export class OpenTuiTerminal extends ChatPane {
     return [...(this.backgroundTasks?.running ?? []), ...(this.backgroundTasks?.completed ?? [])];
   }
 
-  selectBackgroundTask(step) {
-    const tasks = this.backgroundTaskEntries();
-    if (!tasks.length) return;
-    const index = tasks.findIndex((task) => task.id === this.selectedTaskId);
-    const next = tasks[index === -1 ? (step < 0 ? tasks.length - 1 : 0) : (index + step + tasks.length) % tasks.length];
-    if (next.id === this.selectedTaskId) return;
-    this.selectedTaskId = next.id;
+  selectBackgroundTask(taskId) {
+    if (taskId === this.selectedTaskId) return;
+    this.selectedTaskId = taskId;
     this.taskActivity = undefined;
     this.renderTaskLists();
-
-    for (const [list, entries] of [[this.runningTaskList, this.backgroundTasks.running], [this.completedTaskList, this.backgroundTasks.completed]]) {
-      const position = entries.findIndex((task) => task.id === next.id);
-      if (position < 0) continue;
-      const row = entries.slice(0, position).reduce((count, task) => count + (singleLine(task.progress) ? 2 : 1), 0);
-      if (row < list.scroll.scrollTop || row >= list.scroll.scrollTop + list.scroll.viewport.height) list.scroll.scrollTop = row;
-    }
   }
 
   setBackgroundTaskDetail(detail) {
@@ -561,18 +560,27 @@ export class OpenTuiTerminal extends ChatPane {
     const view = this.backgroundTasks;
     if (!this.sidebar.visible) return;
     const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
-    const lines = (tasks, empty) => tasks?.length
-      ? tasks.flatMap((task) => {
+    const lines = (list, tasks, empty) => {
+      const rows = [];
+      const ids = [];
+      for (const task of tasks ?? []) {
         const detail = taskLabels[task.status] || (Number.isFinite(task.elapsedMs) ? durationText(task.elapsedMs) : '');
         const label = detail ? ` · ${detail}` : '';
         const marker = task.id === this.selectedTaskId ? `› ${taskMarkers[task.status]}` : taskMarkers[task.status];
         const title = fit(singleLine(task.title), width - cellWidth(marker) - 1 - cellWidth(label));
+        rows.push(`${marker} ${title}${label}`);
+        ids.push(task.id);
         const progress = singleLine(task.progress);
-        return [`${marker} ${title}${label}`, ...(progress ? [`  ${fit(progress, width - 2)}`] : [])];
-      })
-      : [fit(empty, width)];
-    const running = lines(view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
-    const completed = lines(view?.completed, view ? 'No completed tasks' : '—');
+        if (progress) {
+          rows.push(`  ${fit(progress, width - 2)}`);
+          ids.push(task.id);
+        }
+      }
+      list.taskIdsByRow = ids;
+      return rows.length ? rows : [fit(empty, width)];
+    };
+    const running = lines(this.runningTaskList, view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
+    const completed = lines(this.completedTaskList, view?.completed, view ? 'No completed tasks' : '—');
     // Keep room for the first active task and its progress on short terminals.
     const available = this.renderer.height - 7 - Math.min(2, running.length);
     this.completedTaskList.scroll.height = Math.max(1, Math.min(3, available, completed.length));
@@ -599,11 +607,6 @@ export class OpenTuiTerminal extends ChatPane {
     const pane = this.activePane;
     if (key.ctrl && key.name === 'c') { stop(); pane.onInterrupt(); return; }
     if (key.ctrl && key.name === 'd' && !pane.editor.plainText) { stop(); this.close(); return; }
-    if (this.sidebar.visible && (key.name === 'f3' || key.name === 'f4')) {
-      stop();
-      this.selectBackgroundTask(key.name === 'f3' ? -1 : 1);
-      return;
-    }
     if (key.name === 'f2' && this.lowerPane) { stop(); this.focusPane(pane === this ? this.lowerPane : this); return; }
     ChatPane.prototype.keypress.call(pane, key);
   }
