@@ -15,7 +15,10 @@ const logoutPath = '/worklite/logout';
 const gatewayKeysPath = '/api/gateway/api-keys';
 const cookieName = '__Host-worklite';
 const browserCookieSeconds = 400 * 24 * 60 * 60;
-const loginWindow = 60_000;
+const peerLoginWindow = 2 * 60 * 60_000;
+const maxPeerAttempts = 3;
+const totalLoginWindow = 60_000;
+const maxTotalAttempts = 120;
 const maxAuthBody = 4096;
 
 export function loadRemoteWebConfig(path) {
@@ -184,8 +187,8 @@ function serveClientRelease(request, response, path) {
 
 export function createRemoteWeb(config, webPort, clientReleasePath) {
   const sessions = createRemoteSessions(config);
-  let attempts = new Map();
-  let resetAttemptsAt = 0;
+  const attempts = new Map();
+  let resetTotalAt = 0;
   let totalAttempts = 0;
 
   async function handle(request, response) {
@@ -221,19 +224,23 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       }
       if (request.method !== 'POST') return authError(response, 405, 'Method not allowed.');
       const now = Date.now();
-      if (now >= resetAttemptsAt) {
-        attempts = new Map();
+      if (now >= resetTotalAt) {
+        for (const [key, entry] of attempts) if (now >= entry.resetAt) attempts.delete(key);
         totalAttempts = 0;
-        resetAttemptsAt = now + loginWindow;
+        resetTotalAt = now + totalLoginWindow;
       }
       const peer = config.caddyExecutable ? request.headers['x-real-ip'] : request.socket.remoteAddress;
-      const count = attempts.get(peer) ?? 0;
-      if (count >= 10 || totalAttempts >= 120) {
-        return authError(response, 429, 'Too many login attempts. Try again in a minute.', {
-          'Retry-After': String(Math.ceil((resetAttemptsAt - now) / 1000)), Connection: 'close',
+      let entry = attempts.get(peer);
+      if (!entry || now >= entry.resetAt) entry = { count: 0, resetAt: now + peerLoginWindow };
+      const peerBlocked = entry.count >= maxPeerAttempts;
+      if (peerBlocked || totalAttempts >= maxTotalAttempts) {
+        const seconds = Math.ceil(((peerBlocked ? entry.resetAt : resetTotalAt) - now) / 1000);
+        return authError(response, 429, `Too many login attempts. Try again in ${Math.ceil(seconds / 60)} min.`, {
+          'Retry-After': String(seconds), Connection: 'close',
         });
       }
-      attempts.set(peer, count + 1);
+      entry.count++;
+      attempts.set(peer, entry);
       totalAttempts++;
       const type = request.headers['content-type']?.split(';')[0];
       const cli = type === 'application/json';

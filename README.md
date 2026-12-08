@@ -101,7 +101,7 @@ worklite chat --json "你好"
 
 证书必须覆盖 `origin` 中的主机名或 IP。浏览器和 Node.js 都需要信任签发方。使用组织内 CA 时，CLI 可以通过 `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` 加载 CA 证书。文件路径相对于配置文件。密码文件需要权限 `0600` 或更严格，可以用 `(umask 077; openssl rand -hex 24 > ~/.worklite/remote-web.password)` 生成。持有此管理员密码的人可以操作服务器上的 WorkLite。
 
-使用 Caddy 管理局域网 HTTPS 时，将配置中的 `certificateFile` 和 `keyFile` 替换为 `caddyExecutable`，值为安装的 Caddy 2 可执行文件的绝对路径。`listenHost` 填写局域网接口地址，`origin` 可以使用与本机 Web 相同的端口，例如 `https://192.168.1.10:23390`。WorkLite 随应用启动 Caddy。Caddy 通过回环地址将请求转发至 WorkLite 登录入口。首次访问前，在客户端信任 Caddy 的公开根证书 `~/.worklite/caddy-data/caddy/pki/authorities/local/root.crt`。
+使用 Caddy 管理局域网 HTTPS 时，将配置中的 `certificateFile` 和 `keyFile` 替换为 `caddyExecutable`，值为安装的 Caddy 2 可执行文件的绝对路径。`listenHost` 填写局域网接口地址，`origin` 可以使用与本机 Web 相同的端口，例如 `https://192.168.1.10:23390`。WorkLite 随应用启动 Caddy。Caddy 通过回环地址将请求转发至 WorkLite 登录入口。经公网服务器中转时，`origin` 填服务器的 HTTPS 地址，`listenHost` 填 `::1`；中转程序以 PROXY 协议传递来源 IP，经 SSH 反向隧道连到该回环地址。Caddy 只接受来自回环地址的 PROXY 协议头。每个来源 IP 在 2 小时内最多尝试登录 3 次，登录成功后清零；全部来源合计每分钟最多 120 次。计数保存在内存中，重启后清空。首次访问前，在客户端信任 Caddy 的公开根证书 `~/.worklite/caddy-data/caddy/pki/authorities/local/root.crt`。
 
 在主机上部署此版本并执行 `worklite restart`。浏览器访问配置的 HTTPS 地址即可登录。客户端必须能直接访问主机的 HTTPS 端口，例如通过同一局域网或 VPN。
 

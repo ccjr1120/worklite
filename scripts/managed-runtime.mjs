@@ -60,6 +60,15 @@ function startCaddy(config, remote) {
   persist_config off
   auto_https disable_redirects
   skip_install_trust
+  default_sni ${new URL(config.origin).hostname}
+  servers {
+    listener_wrappers {
+      proxy_protocol {
+        allow 127.0.0.1/32 ::1/128
+      }
+      tls
+    }
+  }
 }
 ${config.origin} {
   bind ${config.listenHost}

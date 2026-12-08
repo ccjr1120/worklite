@@ -237,11 +237,11 @@ const gatewayKeyManagement = part('Gateway 密钥 API', '本地 Web 调用 WorkL
 ]);
 const remoteKeyManagement = part('Gateway 密钥管理', '登录后转发密钥管理请求至 WorkLite API。', '写请求需通过远程入口的同源检查。', [], '授权管理');
 const remoteAccess = part('远程 HTTPS 入口', '由 remote-web.json 启用。', '按请求路径认证，转发前移除客户端凭据。', [
-  part('TLS 终止', '由 WorkLite 或托管的 Caddy 接收 HTTPS。', 'Caddy 使用内部 CA 签发证书，经回环 HTTP 将请求交给 WorkLite 的认证入口。', [], 'HTTPS'),
+  part('TLS 终止', '由 WorkLite 或托管的 Caddy 接收 HTTPS。', 'Caddy 使用内部 CA 签发证书，经回环 HTTP 将请求交给 WorkLite 的认证入口。公网中转经 SSH 反向隧道接入回环地址，来源 IP 由 PROXY 协议传递。', [], 'HTTPS'),
   part('Gateway API Key', '校验第三方客户端的 Bearer 或 x-api-key', '读取当前密钥摘要；撤销后下一次请求即拒绝。', [
     part('Gateway 模型 API', '转发 /api/gateway/v1 下的模型列表和推理请求', 'Gateway 按供应商名和模型名选择模型，使用服务端配置的供应商凭据。', [], '授权调用'),
   ], '模型调用'),
-  part('WorkLite 登录会话', '校验 Web Cookie 或 CLI Bearer', '会话摘要持久化，无服务端有效期。退出登录后撤销当前会话。', [
+  part('WorkLite 登录会话', '校验 Web Cookie 或 CLI Bearer', '会话摘要持久化，无服务端有效期。退出登录后撤销当前会话。每个来源 IP 2 小时内最多尝试登录 3 次。', [
     part('远程 Web / CLI', '访问 WorkLite 应用与 /worklite/client-release。', 'Web Cookie 随请求续期，wlc 复用已保存的令牌。', [], '授权访问'),
     remoteKeyManagement,
   ], '应用登录'),
