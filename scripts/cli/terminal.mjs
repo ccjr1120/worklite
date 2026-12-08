@@ -88,6 +88,9 @@ export class ChatTerminal {
   message(text, _kind, replyDurationMs) {
     this.print(Number.isFinite(replyDurationMs) ? `${text}\nTook ${durationText(replyDurationMs)}` : text);
   }
+  card({ title, body }) {
+    this.print(`─── ${title.replace(/\s+/g, ' ')} ───\n${body}`);
+  }
   tool(call) { if (call.status !== 'running') this.pendingTools.set(call.id, call); }
   setQueue(entries) {
     if (!entries.length) return;

@@ -281,3 +281,19 @@ test('refuses to split a terminal that is too short', async () => {
     await terminal.whenClosed;
   }
 });
+
+test('renders a bordered card whose top border carries the title', async () => {
+  const setup = await createTestRenderer({ width: 90, height: 20 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  try {
+    terminal.start();
+    terminal.card({ title: '代码助手 · 修复登录', body: 'completed\n\n已完成修复。' });
+    await setup.flush();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain('─── 代码助手 · 修复登录 ───');
+    expect(frame).toContain('已完成修复。');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});

@@ -232,3 +232,12 @@ test('interactive input is submitted in order and Escape recalls the latest queu
   await terminal.onLine('exit');
   assert.equal(await chat, 0);
 });
+
+test('renders a result as a titled card, and unknown kinds fall back to plain text', async () => {
+  const { messageCard } = await import('../worklite-chat.mjs');
+  const base = { id: 'm', conversationId: 'c', sequence: 1 };
+  const card = messageCard('http://x', { ...base, kind: 'result',
+    payload: { taskId: 't', agent: '代码助手', title: '修复登录', status: 'completed', text: '好了', attachments: [] } });
+  assert.deepEqual(card, { title: '代码助手 · 修复登录', body: 'completed\n\n好了' });
+  assert.equal(messageCard('http://x', { ...base, kind: 'future-kind', payload: {} }), undefined);
+});

@@ -54,6 +54,22 @@ function messageText(baseUrl, message) {
   }
 }
 
+/**
+ * Channel-specific card renderers keyed by message kind. A kind without a renderer, or a terminal
+ * that cannot draw cards, falls back to the plain text of messageText.
+ */
+const cardRenderers = {
+  result: (baseUrl, message) => ({
+    title: [payloadAgent(message.payload), message.payload.title].filter(Boolean).join(' · '),
+    body: [`${message.payload.status}`, message.payload.text, fileLinks(baseUrl, message, message.payload.attachments)].filter(Boolean).join('\n\n'),
+  }),
+};
+const payloadAgent = (payload) => payload.agent;
+
+export function messageCard(baseUrl, message) {
+  return cardRenderers[message.kind]?.(baseUrl, message);
+}
+
 async function openConversation(client, store, signal) {
   const conversation = await post(client, '/conversations', { channel: 'cli' }, signal);
   store.save(conversation.id);
@@ -117,7 +133,9 @@ async function interactive(client, store, history, detail, prompt, { input, outp
         delta = '';
         terminal.setDelta('');
       }
+      const card = terminal.card && messageCard(client.baseUrl, message);
       if (message.kind === 'tool') terminal.tool(message.payload);
+      else if (card) terminal.card(card);
       else terminal.message(messageText(client.baseUrl, message), message.kind, message.payload.replyDurationMs);
     }
 

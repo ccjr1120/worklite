@@ -277,7 +277,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
 
   private notifyCompletion(task: BgTask): void {
     const { status } = task;
-    if (task.mode !== 'call_back' || (status !== 'completed' && status !== 'failed')) return;
+    if (status !== 'completed' && status !== 'failed') return;
     for (const listener of this.completionListeners) {
       try { listener({ ...task, status }); }
       catch (error) { this.logger.error(`Background task listener failed: ${error instanceof Error ? error.message : String(error)}`); }

@@ -34,7 +34,7 @@ export type ConversationPayloads = {
   /** 说明正文，可含 Markdown。 */
   note: { text: string; replyDurationMs?: number };
   /** 结果正文，可附完成情况、结论摘要和附件。 */
-  result: { taskId: string; title: string; status: 'completed' | 'failed'; text: string; attachments: string[] };
+  result: { taskId: string; /** Display name of the executing Agent. */ agent: string; title: string; status: 'completed' | 'failed'; text: string; attachments: string[] };
   /** 产物标识或文件路径，可附说明。 */
   artifact: { path: string; description?: string };
 };

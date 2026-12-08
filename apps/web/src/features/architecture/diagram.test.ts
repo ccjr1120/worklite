@@ -81,7 +81,8 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(canvas.querySelector('[data-from="消息渠道"][data-to="CLI"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="任务状态快照"][data-to="CLI"]')).toBeNull();
   expect(canvas.querySelector('[data-from="派发回执"][data-to="回复投递"]')).not.toBeNull();
-  expect(canvas.querySelector('[data-from="call_back"][data-to="result"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="后台任务（BG Task）"][data-to="result"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="call_back"][data-to="result"]')).toBeNull();
   expect(canvas.querySelector('[data-from="silent"][data-to="result"]')).toBeNull();
   expect(canvas.querySelector('[data-from="通知方式"][data-to="silent"]')).not.toBeNull();
   for (const kind of ['note', 'artifact']) {

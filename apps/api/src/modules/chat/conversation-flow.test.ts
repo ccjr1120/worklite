@@ -348,7 +348,7 @@ it('delegates through the configured Claude and Codex agents, returns the callba
       if (last.role === 'tool') throw new Error('Chat continued after accepting a background task.');
       if (last.content === 'Send another message') return reply('I can still reply.');
       if (last.content === 'Continue silently') {
-        expect(request.messages.some((message) => message.role === 'user' && String(message.content).includes('后台任务通知'))).toBe(true);
+        expect(request.messages.some((message) => message.role === 'user' && String(message.content).includes('后台任务通知'))).toBe(false);
         return toolCall('run_bg_task', {
           agent: 'coder', mode: 'silent', requirement: 'Continue the same task', taskId: tasks.list(id)[0].id,
         });
@@ -403,7 +403,9 @@ it('delegates through the configured Claude and Codex agents, returns the callba
         expect(replies()).toHaveLength(3);
         expect(api.detail(id).conversation.busy).toBe(false);
       });
-      expect(results()).toHaveLength(1);
+      // Silent continuation still delivers a result message (card data) to the channel, without model-context notices.
+      expect(results()).toHaveLength(2);
+      expect(results()[1].payload).toMatchObject({ status: 'completed', agent: '代码助手', text: 'Continued with a new delegation.' });
       expect(calls).toEqual(['im-cc', 'im-codex', 'im-codex']);
       expect(await readFile(file, 'utf8')).toBe('continued report');
       const coderModels = vi.mocked(gatewayModel).mock.calls.filter(([, correlation]) => correlation.surface === 'coder');
@@ -463,12 +465,13 @@ it.each(['call_back', 'silent'] as const)('records a missing-input failure in %s
       expect(chat.isBusy(id)).toBe(false);
     });
     const messages = conversations.messages(id);
-    const expected = mode === 'call_back' ? ['input', 'note', 'result'] : ['input', 'note'];
+    const expected = ['input', 'note', 'result'];
     expect(messages.map(({ kind }) => kind)).toEqual(expected);
     expect(messages[1].payload).toMatchObject({ text: expect.stringContaining('后台任务已受理') });
-    if (mode === 'call_back') expect(messages[2].payload).toMatchObject({ status: 'failed', text: expect.stringContaining('Which format?') });
+    expect(messages[2].payload).toMatchObject({ status: 'failed', text: expect.stringContaining('Which format?'), agent: '代码助手' });
+    // Results go to the message channel only, never into the Chat model history.
     expect(conversations.modelMessages(id).filter((message) => message.role === 'user' && String(message.content).includes('后台任务通知')))
-      .toHaveLength(mode === 'call_back' ? 1 : 0);
+      .toHaveLength(0);
   } finally {
     await tasks.onModuleDestroy();
     await chat.onModuleDestroy();

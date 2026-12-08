@@ -18,7 +18,7 @@ export const backgroundDispatchTool = {
     type: 'object',
     properties: {
       agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: 'coder 为代码助手，miniprogram 为小程序助手。' },
-      mode: { type: 'string', enum: ['call_back', 'silent'], description: 'call_back 在完成或失败时通知原会话；silent 只记录状态和结果。' },
+      mode: { type: 'string', enum: ['call_back', 'silent'], description: '默认 silent；用户明确要求任务结束后把结果投递到消息渠道供用户查看时用 call_back。两种模式完成或失败时都会向消息渠道投递结果消息，均不写入 Chat 模型上下文。' },
       title: { type: 'string', description: '任务的简短标题。' },
       requirement: { type: 'string', description: '忠实转述用户的要求和已确认的信息，不省略细节，也不自行添加功能、测试、验收项或实现步骤。' },
       constraints: { type: 'string', description: '用户给出的约束。' },

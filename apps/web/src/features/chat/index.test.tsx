@@ -32,7 +32,7 @@ it('replays messages and renders the background callback attachment', async () =
   const initial: ConversationMessage = { ...base, id: 'msg_1', sequence: 1, kind: 'input', payload: { text: 'Prepare a report' } };
   const result: ConversationMessage = {
     ...base, id: 'msg_2', sequence: 2, kind: 'result',
-    payload: { taskId: 'task', title: 'Report', status: 'completed', text: 'Report ready.', attachments: ['/tmp/report.pdf'] },
+    payload: { agent: '代码助手', taskId: 'task', title: 'Report', status: 'completed', text: 'Report ready.', attachments: ['/tmp/report.pdf'] },
   };
   vi.spyOn(api, 'conversations').mockResolvedValue([conversation]);
   vi.spyOn(api, 'conversation').mockResolvedValue({ conversation, messages: [initial], queuedMessages: [] });

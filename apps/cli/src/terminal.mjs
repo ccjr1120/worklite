@@ -290,6 +290,21 @@ class ChatPane {
     this.appendTranscript(row.box);
   }
 
+  /** A bordered card whose top border carries the title as "─── title ───". */
+  card({ title, body }) {
+    const r = this.renderer, c = this.colors;
+    const frame = new BoxRenderable(r, {
+      flexDirection: 'column', width: '100%', flexShrink: 0, border: true, borderColor: c.border, paddingX: 1,
+      title: fit(`─── ${singleLine(title)} ───`, Math.max(1, this.chatWidth - 6)), titleAlignment: 'left',
+    });
+    frame.add(new MarkdownRenderable(r, {
+      content: terminalText(body), fg: c.text, width: '100%', flexShrink: 0, selectionBg: c.selection,
+      syntaxStyle: this.syntax, conceal: true,
+      tableOptions: { style: 'columns', widthMode: 'full', wrapMode: 'word' },
+    }));
+    this.appendTranscript(frame);
+  }
+
   tool(call) {
     if (!this.toolGroup) {
       const row = new TextRenderable(this.renderer, { fg: this.colors.muted, width: '100%', flexShrink: 0, wrapMode: 'none' });

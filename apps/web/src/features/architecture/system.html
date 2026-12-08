@@ -57,7 +57,7 @@ const hook = (name, scope, mounts) =>
 
 const replyFormats = [
   part('note', '说明正文，可含 Markdown。', ''),
-  part('result', '结果正文，可附完成情况、结论摘要和附件。', ''),
+  part('result', '结果正文，可附 Agent 名称、完成情况、结论摘要和附件。', '渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
 const cliTaskList = part('CLI 后台任务列表', '消费消息渠道输出的 bg-task-list 消息', '终端至少 72 列、10 行时显示侧栏，宽度为终端宽度的 30%，向下取整。执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可滚动浏览最近 7 项。');
@@ -74,7 +74,7 @@ const channels = part('消息渠道', '封装会话消息和后台任务状态',
     part('Esc 和命令', '空输入按 Esc 请求 POST /api/conversations/:id/interrupt。', '服务端撤回最后一条排队消息供编辑，队列为空时通过 AbortSignal 停止本轮。斜杠菜单在本地解析命令，选中项仅以高亮显示。'),
     part('CLI 命令', '只处理消息渠道输出的消息', '/new、/clear、/resume、/split、/unsplit、/reload、/exit；输入 exit 退出。/split 在下方打开第二个独立会话面板，/unsplit 收起。'),
     part('note', '在消息区按终端宽度排版正文和代码。', 'Chat 的最终回复携带服务端回合耗时，显示在正文下方。'),
-    part('result', '在消息区输出结论与正文，保留附件链接。', ''),
+    part('result', '渲染为卡片：上边框「─── Agent 名称 · 任务短标题 ───」，卡片内输出状态、正文并保留附件链接。', ''),
     part('artifact', '把产物引用解析为可打开的预览链接。', ''),
     part('单次模式', '输出当前 Chat 回合的正文与产物后退出。', '派发回合输出受理回执，后台执行独立进行。'),
     cliTaskList,
@@ -191,8 +191,8 @@ function backgroundAgentInstance(config) {
 const taskAgent = part('Agent 任务', '代码助手、小程序助手', '按 Agent 标识派发，续办沿用原执行 Agent。');
 const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '执行中的任务携带本次执行耗时，由消息渠道封装成 bg-task-list 消息。');
 const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
-const taskCallback = part('call_back', '完成或失败时通知原会话。', 'Chat 将结果保存到会话和后续模型上下文，消息渠道负责输出。');
-const silentTask = part('silent', '所有状态与结果只写任务记录。', '任务状态快照仍供消息渠道读取。');
+const taskCallback = part('call_back', '用户明确要求完成后把结果投递到消息渠道供用户查看时选用。', '完成或失败时与 silent 相同，向消息渠道投递 result 消息，不写入 Chat 模型上下文。');
+const silentTask = part('silent', '默认模式，不向 Chat 模型上下文注入任务通知。', '完成或失败时仍向消息渠道投递 result 消息，状态快照供消息渠道读取。');
 const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '将任务状态提供给消息渠道。', [
   taskSnapshot,
   dispatchReceipt,
@@ -348,7 +348,7 @@ function render(focusNode) {
     return child;
   }
   if (delivery && expanded.has(replyDelivery)) {
-    const eventSource = positions.find(position => position.node === taskCallback) ?? taskModule;
+    const eventSource = taskModule;
     const formats = replyDelivery.children.map((format, i, siblings) => {
       const fromTask = format.name === 'result';
       const card = placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column, !fromTask);
