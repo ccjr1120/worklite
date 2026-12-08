@@ -539,7 +539,8 @@ export class OpenTuiTerminal extends ChatPane {
     this.backgroundTasks = snapshot;
     if (snapshot) {
       const clicked = this.clickedTaskId;
-      if (clicked && !snapshot.running.some((task) => task.id === clicked) && !snapshot.completed.some((task) => task.id === clicked)) {
+      if (clicked && !snapshot.running.some((task) => task.id === clicked)
+        && !snapshot.completed.some((task) => task.id === clicked && task.status !== 'cancelled')) {
         this.clickedTaskId = undefined;
       }
       const taskId = this.clickedTaskId ?? snapshot.running[0]?.id;
@@ -589,12 +590,13 @@ export class OpenTuiTerminal extends ChatPane {
         const label = detail ? ` · ${detail}` : '';
         const marker = task.id === this.selectedTaskId ? `› ${taskMarkers[task.status]}` : taskMarkers[task.status];
         const title = fit(singleLine(task.title), listWidth - cellWidth(marker) - 1 - cellWidth(label));
+        const taskId = task.status === 'cancelled' ? undefined : task.id;
         rows.push(`${marker} ${title}${label}`);
-        ids.push(task.id);
+        ids.push(taskId);
         const progress = singleLine(task.progress);
         if (progress) {
           rows.push(`  ${fit(progress, listWidth - 2)}`);
-          ids.push(task.id);
+          ids.push(taskId);
         }
       }
       list.taskIdsByRow = ids;

@@ -397,3 +397,44 @@ test('defaults to a running task and shows records beside the lists at wide widt
     await terminal.whenClosed;
   }
 });
+
+test('clears cancelled task details and ignores clicks on cancelled history rows', async () => {
+  const setup = await createTestRenderer({ width: 112, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  const running = { id: 'running', title: 'Selected job', status: 'running' };
+  const next = { id: 'next', title: 'Another job', status: 'running' };
+  const failed = { id: 'failed', title: 'Failed job', status: 'failed' };
+  const click = async (label) => {
+    await setup.flush();
+    const row = setup.captureCharFrame().split('\n').findIndex((line) => line.includes(label));
+    expect(row).toBeGreaterThan(-1);
+    await setup.mockMouse.click(3, row);
+  };
+  try {
+    terminal.start();
+    terminal.setBackgroundTasks({ running: [running, next], completed: [] });
+    await click('Selected job');
+    terminal.setBackgroundTaskDetail({ id: 'running', activity: [], result: 'Old records' });
+    const cancelled = { ...running, status: 'cancelled' };
+    terminal.setBackgroundTasks({ running: [next], completed: [cancelled] });
+    expect(terminal.selectedTaskId).toBe('next');
+    terminal.setBackgroundTaskDetail({ id: 'running', activity: [], result: 'Late records' });
+    await setup.flush();
+    expect(setup.captureCharFrame()).not.toContain('Old records');
+    expect(setup.captureCharFrame()).not.toContain('Late records');
+
+    terminal.setBackgroundTasks({ running: [], completed: [cancelled, failed] });
+    await click('Selected job');
+    await setup.flush();
+    expect(terminal.selectedTaskId).toBeUndefined();
+    expect(setup.captureCharFrame()).not.toContain('Execution Records');
+
+    await click('Failed job');
+    expect(terminal.selectedTaskId).toBe('failed');
+    await click('Selected job');
+    expect(terminal.selectedTaskId).toBe('failed');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
