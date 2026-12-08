@@ -5,6 +5,8 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInst
 import { BACKGROUND_AGENTS, type BackgroundAgentId } from '@worklite/contracts';
 import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
+import { memoryInstructions } from '../agent-memory/memory-store';
+import { runForgetMemory, runRememberMemory } from '../agent-memory/memory-tools';
 import {
   agentPackageDirectory, agentsRoot, guideDataDirectory, readChatModels, readChatSkills, readChatTools, readSubAgents,
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
@@ -279,6 +281,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 },
                 find: async (input, { signal }) => findFiles(input, signal),
                 grep: async (input, { signal }) => grepFiles(input, signal),
+                remember_memory: async (input) => runRememberMemory('chat', input),
+                forget_memory: async (input) => runForgetMemory('chat', input),
               };
               for (const definition of await readChatTools(assembly.state.directory)) {
                 assembly.state.bound.set(definition.name, bound[definition.name]);
@@ -318,6 +322,13 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 const execute = bound.get(tool.name);
                 return execute ? { ...tool, execute: (input, toolContext) => execute(input, toolContext, context.input) } : tool;
               });
+            },
+          },
+          {
+            name: '记忆注入',
+            run: async (context) => {
+              const block = await memoryInstructions('chat');
+              if (block) context.instructions += `\n\n${block}`;
             },
           },
           {

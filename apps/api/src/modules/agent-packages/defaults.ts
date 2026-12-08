@@ -1,4 +1,5 @@
 import { BACKGROUND_AGENTS } from '@worklite/contracts';
+import { FORGET_MEMORY_TOOL, REMEMBER_MEMORY_TOOL } from '../agent-memory/memory-definitions';
 import type { AgentPackageName, ToolFile } from './agent-packages';
 import { CHAT_READ_LIMITS } from './chat-read';
 import { writeTool } from './chat-write';
@@ -67,6 +68,8 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
     'tools/write.json': json(writeTool),
     'tools/find.json': json(findTool),
     'tools/grep.json': json(grepTool),
+    'tools/remember_memory.json': json(REMEMBER_MEMORY_TOOL),
+    'tools/forget_memory.json': json(FORGET_MEMORY_TOOL),
   },
   coder: {
     'prompts/00-identity.md': [

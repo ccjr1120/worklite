@@ -85,7 +85,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'read_worklite_guide', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'run_bg_task']);
       const last = messages.at(-1)!;
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
@@ -326,7 +326,7 @@ it('delegates through the configured Claude and Codex agents, returns the callba
     step.mockImplementation(async (request) => {
       const last = request.messages.at(-1)!;
       if (!request.tools.some((tool) => tool.name === 'run_bg_task')) {
-        expect(request.tools.map((tool) => tool.name)).toEqual(['run_sub_agent']);
+        expect(request.tools.map((tool) => tool.name)).toEqual(['run_sub_agent', 'remember_memory', 'forget_memory']);
         expect(request.tools[0].inputSchema).toMatchObject({ properties: { agent: { enum: ['im-cc', 'im-codex'] } } });
         const task = request.messages[0];
         const continued = String(task.content).includes('上次结果：Report ready.');
@@ -749,6 +749,57 @@ it('dispatches a platform task to the mini-program Agent with its private skills
     })).rejects.toThrow('续办任务须使用原执行 Agent');
   } finally {
     await tasks.onModuleDestroy();
+    await chat.onModuleDestroy();
+    db.$client.close();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('records Chat memory and injects it into the next turn', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-chat-memory-'));
+  const agents = join(directory, 'agents');
+  vi.stubEnv('WORKLITE_AGENTS_DIR', agents);
+  const db = createDb(':memory:');
+  const conversations = new ConversationsService(db);
+  const tasks = new BgTasksService(db, {} as CoderService);
+  const chat = new ChatService(conversations, tasks, new GatewayService());
+  try {
+    await initializeDatabase(db);
+    const { id } = conversations.create('cli');
+    const instructionsSeen: string[] = [];
+    step.mockImplementation(async ({ instructions, messages, tools }) => {
+      instructionsSeen.push(instructions);
+      expect(tools.map(({ name }) => name)).toEqual([
+        'read', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep',
+        'remember_memory', 'forget_memory', 'read_worklite_guide', 'run_bg_task',
+      ]);
+      const last = messages.at(-1)!;
+      if (last.role === 'user' && last.content === '记住我的语言偏好') {
+        return toolCall('remember_memory', { key: 'preferred-language', value: '用户偏好中文' });
+      }
+      if (last.role === 'tool') {
+        expect(last).toMatchObject({ toolName: 'remember_memory', isError: false });
+        expect(last.content).toContain('已记住 [preferred-language]');
+        return reply('已记住你的偏好。');
+      }
+      expect(last.role).toBe('user');
+      return reply('好的。');
+    });
+
+    chat.send(id, '记住我的语言偏好');
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    expect(JSON.parse(await readFile(join(agents, 'chat-agent', 'memory', 'memory.json'), 'utf8'))).toMatchObject({
+      version: 1,
+      entries: [expect.objectContaining({ key: 'preferred-language', value: '用户偏好中文', confidence: 'confirmed' })],
+    });
+
+    chat.send(id, '继续');
+    await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
+    const second = instructionsSeen.at(-1)!;
+    expect(second).toContain('## 长期记忆');
+    expect(second).toContain('[preferred-language] 用户偏好中文');
+  } finally {
     await chat.onModuleDestroy();
     db.$client.close();
     vi.unstubAllEnvs();

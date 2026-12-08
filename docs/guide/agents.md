@@ -28,3 +28,11 @@ engine: codex
 `engine` 可选 `native`、`codex` 或 `claude`。省略时使用 WorkLite 内置 Loop。`model` 可覆盖子 Agent 的模型，`skills` 指定技能名，`tools` 声明需要的文件工具。具体引擎与模型查[提供商与模型选择](/guide?section=models)。
 
 要核对当前实例，问 Chat「Coder 主 Agent 用什么 Runtime？当前有哪些子 Agent？分别使用哪个引擎和模型？」。Chat 会读取本机 Agent 定义。
+
+## Agent 记忆
+
+Chat、代码助手和小程序助手各自拥有一份独立记忆，分别保存在 `~/.worklite/agents/chat-agent/memory/memory.json`、`~/.worklite/agents/代码助手/memory/memory.json` 和 `~/.worklite/agents/小程序助手/memory/memory.json`。设置 `WORKLITE_AGENTS_DIR` 时改用该目录下的对应路径。三个文件互不可见。
+
+每轮开始时 Agent 读取自己的记忆并注入指令。`remember_memory` 按 `key` 新增或更新条目，`forget_memory` 按 `key` 删除。记忆仅在获得值得长期保留的信息时写入；容量上限为 100 条，超出时先淘汰最旧的待确认条目。
+
+子 Agent 不持有记忆，也不注册记忆工具；需要保留的结论由父 Agent 写入。记忆文件可直接编辑，下一轮生效。小程序平台查询结果作为缓存保存，超过 `staleAfterHours` 后注入时标注已过期；用户要求刷新时重新查询并覆盖同一 `key`。

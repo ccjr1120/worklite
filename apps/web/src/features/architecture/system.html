@@ -128,6 +128,13 @@ const chatTools = (chatConfig?.tools ?? []).map(toolNode);
 const dispatchTask = chatTools.find(tool => tool.name === 'run_bg_task');
 const queryTasks = chatTools.filter(tool => tool.name === 'read_background_progress' || tool.name === 'list_background_tasks');
 
+const rememberMemoryTool = part('remember_memory', '记录值得长期保留的信息，按 key 去重或更新。', '仅在获得偏好、项目路径、常用命令或平台缓存等长期信息时调用。');
+const forgetMemoryTool = part('forget_memory', '按 key 删除记忆条目。', '用户要求忘掉某项信息时调用。');
+const memoryInjection = mount('记忆注入', '读取当前 Agent 的 memory.json 并追加到本轮指令。', '每轮 onTurnStart 执行；文件缺失或读取失败时跳过，不影响本轮回复。');
+function memoryNode(directory) {
+  return part('Agent 记忆', directory + '/memory/memory.json', '三个 Agent 各用独立文件，互不可见；remember_memory / forget_memory 写入，每轮注入。子 Agent 不直接持有记忆，由父 Agent 根据子任务结论写入。');
+}
+
 function childAgent(agent, parent) {
   const directory = parent.directory + '/subagents/' + agent.name;
   const agentFile = directory + '/AGENT.md';
@@ -147,6 +154,7 @@ function childAgent(agent, parent) {
       part('Tools', '由子 Agent 定义分配 WorkLite 工具', agent.tools.length
         ? (engine ? '通过每轮 MCP 提供给执行引擎。' : '在 WorkLite 的 Agent Loop 中调用。') : '未分配 WorkLite 工具。',
         agent.tools.map(name => part(name, '', '')), '挂载'),
+      part('记忆边界', '子 Agent 不直接持有记忆。', '子 Agent 不注册记忆工具；需要长期保留的结论由父 Agent 写入。'),
     ],
     start: [mount('子任务上下文', '载入代码助手给出的目标、约束和工作目录。', '将本次调用关联到所属代码助手执行。')],
     beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎的工具授权沿用工作目录检查。' : '')],
@@ -167,10 +175,14 @@ function backgroundAgentInstance(config) {
     register: [
       textMount(config.name + '系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', 'WorkLite 注册委派工具。', '在当前 Agent 注册的子 Agent 中选择执行者。', [delegate], '挂载'),
+      part('Tools', 'WorkLite 注册委派与记忆工具。', '在当前 Agent 注册的子 Agent 中选择执行者，并维护本 Agent 的独立记忆。', [delegate, rememberMemoryTool, forgetMemoryTool], '挂载'),
       part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
+      memoryNode(directory),
     ],
-    start: [mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时载入前次要求和已有回报。')],
+    start: [
+      mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时载入前次要求和已有回报。'),
+      memoryInjection,
+    ],
     beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于父任务目录内。')],
     afterTool: [mount('变更与验证', '将工具标识、名称、输入、结果和错误状态写入 activity.jsonl。', '输入与结果各截取前 2000 字符。')],
     end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。')],
@@ -211,9 +223,11 @@ function chatInstance(config) {
         config.mcpServers.map(({ name, transport }) =>
           part(name, transport === 'http' ? 'HTTP' : 'stdio', '')
         ), '挂载'),
+      memoryNode(directory),
     ],
     start: [
       mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
+      memoryInjection,
       mount('会话消息', '本轮用户输入与此前的对话、工具记录', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],

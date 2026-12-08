@@ -5,6 +5,8 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnStart
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { recordTaskActivity } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
+import { memoryInstructions } from '../agent-memory/memory-store';
+import { makeMemoryTools } from '../agent-memory/memory-tools';
 import { readChatModels, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { GatewayService } from '../model-providers/gateway.service';
@@ -144,6 +146,8 @@ export class CoderService {
                 // Replaced per execution by onTurnStart, which knows the parent task.
                 execute: async () => { throw new Error('run_sub_agent is not bound to a task.'); },
               });
+              // Only the parent Agent owns memory; sub-Agents report conclusions back to it.
+              for (const tool of makeMemoryTools(agent)) addTool(assembly, tool);
             },
           },
         ],
@@ -165,6 +169,12 @@ export class CoderService {
               ...tool,
               execute: (input, { signal }) => this.runSubAgent(context, input, signal),
             });
+          },
+        }, {
+          name: '记忆注入',
+          run: async (context) => {
+            const block = await memoryInstructions(agent);
+            if (block) context.instructions += `\n\n${block}`;
           },
         }],
         beforeToolCall: [{
