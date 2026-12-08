@@ -4,7 +4,7 @@
 
 1. 在 Web「模型提供商」配置供应商、认证和模型。公开模型 ID 通常形如 `供应商名/模型名`。
 2. 在主机的 `~/.worklite/agents/chat-agent/model.json` 填写公开模型 ID。单个值和字符串数组都支持。
-3. 在 Chat 问「当前配置了哪些候选模型？Gateway 状态怎样？」核对读取结果。发一轮短问题，在[用量、请求记录与回放](/guide?section=records)检查实际请求。
+3. 在 Chat 问「当前配置了哪些提供商和候选模型？Gateway 状态怎样？」核对读取结果。发一轮短问题，在[用量、请求记录与回放](/guide?section=records)检查实际请求。
 
 ```json
 {

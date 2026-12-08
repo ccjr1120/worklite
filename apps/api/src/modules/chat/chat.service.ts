@@ -388,10 +388,13 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         }));
       }
       case 'models': {
-        const [chatModels, gateway] = await Promise.all([
-          readChatModels({ required: false }), this.gateway.status(),
+        const [chatModels, gateway, providers] = await Promise.all([
+          readChatModels({ required: false }), this.gateway.status(), this.gateway.providers(),
         ]);
-        return { chatModels, gatewayStatus: gateway.status };
+        return {
+          chatModels, gatewayStatus: gateway.status,
+          providers: providers.map(({ name, protocol, status, models }) => ({ name, protocol, status, models })),
+        };
       }
       case 'channels':
         return { conversationChannel: this.conversations.get(conversationId).channel };

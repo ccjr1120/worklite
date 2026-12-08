@@ -175,7 +175,7 @@ function backgroundAgentInstance(config) {
     register: [
       textMount(config.name + '系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', 'WorkLite 注册委派与记忆工具。', '在当前 Agent 注册的子 Agent 中选择执行者，并维护本 Agent 的独立记忆。', [delegate, rememberMemoryTool, forgetMemoryTool], '挂载'),
+      part('Tools', 'WorkLite 注册委派与记忆工具。', '在当前 Agent 注册的子 Agent 中选择执行者，小改动一次委派完成，并维护本 Agent 的独立记忆。', [delegate, rememberMemoryTool, forgetMemoryTool], '挂载'),
       part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
       memoryNode(directory),
     ],
@@ -226,7 +226,7 @@ function chatInstance(config) {
       memoryNode(directory),
     ],
     start: [
-      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
+      mount('动态提示词', '装配本轮提示词和工具约束。find、grep 由随应用发布的 fd、ripgrep 执行，write 每轮限一次配置写入。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询，模型配置含提供商名称、协议、状态和模型。派发时忠实转述用户要求，不扩大范围。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
       memoryInjection,
       mount('会话消息', '本轮用户输入与此前的对话、工具记录', '服务端按会话先进先出执行。开始回合时读取模型上下文并追加本轮输入。'),
     ],

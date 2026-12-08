@@ -17,7 +17,7 @@ export const workliteGuideTool = {
       query: { type: 'string', minLength: 1, maxLength: 500, description: '用问题原文或精确关键词搜索。返回命中的正文和章节链接。' },
       includeCurrent: {
         type: 'boolean',
-        description: '与 topic 同用。agents 查询 Agent 配置，models 查询模型与 Gateway 状态，channels 查询当前会话渠道。',
+        description: '与 topic 同用。agents 查询 Agent 配置，models 查询提供商、模型与 Gateway 状态，channels 查询当前会话渠道。',
       },
     },
     additionalProperties: false,
