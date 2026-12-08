@@ -427,11 +427,17 @@ export class OpenTuiTerminal extends ChatPane {
     this.layout = new BoxRenderable(renderer, { flexDirection: 'row', width: '100%', height: '100%' });
     this.sidebar = new BoxRenderable(renderer, {
       height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
-      border: ['right'], borderColor: c.border, overflow: 'hidden',
+      border: ['left'], borderColor: c.border, overflow: 'hidden',
     });
-    this.runningTaskList = this.createTaskList(this.sidebar, 'Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
-    this.taskDetails = new BoxRenderable(renderer, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 2 });
-    this.sidebar.add(this.taskDetails);
+    this.activeTasks = new BoxRenderable(renderer, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 2 });
+    this.sidebar.add(this.activeTasks);
+    this.runningTasks = new BoxRenderable(renderer, { flexDirection: 'column', flexShrink: 0 });
+    this.activeTasks.add(this.runningTasks);
+    this.runningTaskList = this.createTaskList(this.runningTasks, 'Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
+    this.taskDetails = new BoxRenderable(renderer, {
+      flexDirection: 'column', flexShrink: 0, border: ['left'], borderColor: c.border, paddingLeft: 1,
+    });
+    this.activeTasks.add(this.taskDetails);
     this.taskActivityList = this.createTaskList(this.taskDetails, 'Execution Records', { flexGrow: 1, flexBasis: 0, minHeight: 1, stickyScroll: true, stickyStart: 'bottom' }, 'word');
     this.completedTaskList = this.createTaskList(this.sidebar, 'Completed Tasks', { flexShrink: 0 });
     for (const list of [this.runningTaskList, this.completedTaskList]) {
@@ -450,8 +456,8 @@ export class OpenTuiTerminal extends ChatPane {
     });
     this.chatColumn.add(this.chat);
     this.focusOnClick(this);
-    this.layout.add(this.sidebar);
     this.layout.add(this.chatColumn);
+    this.layout.add(this.sidebar);
     renderer.root.add(this.layout);
     this.keyListener = (key) => this.keypress(key);
     this.resizeListener = () => this.applyLayout();
@@ -531,7 +537,7 @@ export class OpenTuiTerminal extends ChatPane {
   layoutTaskPanel() {
     const { width, height } = this.renderer;
     const visible = width >= 72 && height >= 10;
-    const sidebarWidth = visible ? Math.floor(width * 0.3) : 0;
+    const sidebarWidth = visible ? Math.max(this.selectedTaskId ? 44 : 0, Math.floor(width * 0.3)) : 0;
     this.sidebar.width = sidebarWidth;
     this.sidebar.visible = visible;
     this.chatWidth = width - sidebarWidth;
@@ -559,7 +565,7 @@ export class OpenTuiTerminal extends ChatPane {
     if (taskId === this.selectedTaskId) return;
     this.selectedTaskId = taskId;
     this.taskDetail = undefined;
-    this.renderTaskLists();
+    this.layoutTaskPanel();
   }
 
   setBackgroundTaskDetail(detail) {
@@ -573,11 +579,16 @@ export class OpenTuiTerminal extends ChatPane {
     if (!this.sidebar.visible) return;
     const { width, height } = this.renderer;
     const selected = Boolean(this.selectedTaskId);
-    const listWidth = Math.max(1, width - this.chatWidth - 3);
+    const contentWidth = Math.max(1, width - this.chatWidth - 3);
+    const runningWidth = selected ? Math.floor(contentWidth * 0.45) : contentWidth;
+    this.runningTasks.width = runningWidth;
+    this.activeTasks.gap = selected ? 1 : 0;
+    this.taskDetails.width = contentWidth - runningWidth - this.activeTasks.gap;
     this.sidebar.gap = selected && height < 16 ? 0 : 1;
     this.taskDetails.visible = selected;
 
     const lines = (list, tasks, empty) => {
+      const listWidth = list === this.runningTaskList ? runningWidth : contentWidth;
       const rows = [];
       const ids = [];
       for (const task of tasks ?? []) {

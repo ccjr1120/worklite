@@ -54,7 +54,7 @@ test('shows per-conversation usage and keeps token totals visible on a narrow te
   }
 });
 
-test('shows the global running and completed lists on the left across chat resets', async () => {
+test('shows the global running and completed lists on the right across chat resets', async () => {
   const setup = await createTestRenderer({ width: 112, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
   try {
@@ -65,7 +65,7 @@ test('shows the global running and completed lists on the left across chat reset
     await setup.flush();
     const frame = setup.captureCharFrame().split('\n');
     expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
-    expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeLessThan(terminal.chatWidth);
+    expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeGreaterThanOrEqual(terminal.chatWidth);
     expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('● Web job · 12.5 s');
     expect(frame.join('\n')).toContain('Checking files');
     expect(frame.join('\n')).toContain('CLI job · Failed');
@@ -305,7 +305,7 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     await setup.flush();
     const row = setup.captureCharFrame().split('\n').findIndex((line) => line.includes(label));
     expect(row).toBeGreaterThan(-1);
-    await setup.mockMouse.click(3, row);
+    await setup.mockMouse.click(terminal.chatWidth + 2, row);
   };
   try {
     terminal.start();
@@ -376,7 +376,7 @@ test('selects scrolled running task title and progress rows and moves the bold h
     list.scroll.scrollTo(14);
     for (const [label, id] of [['Step #8', '8'], ['● Job #9', '9']]) {
       await setup.flush();
-      const row = setup.captureCharFrame().split('\n').findIndex((line) => line.trimStart().startsWith(label));
+      const row = setup.captureCharFrame().split('\n').findIndex((line) => line.slice(list.text.screenX).trimStart().startsWith(label));
       expect(row).toBeGreaterThan(-1);
       await setup.mockMouse.click(list.text.screenX, row);
       expect(terminal.selectedTaskId).toBe(id);
@@ -388,7 +388,7 @@ test('selects scrolled running task title and progress rows and moves the bold h
   }
 });
 
-test('defaults to a running task and stacks running tasks, records, and completed tasks in one column', async () => {
+test('defaults to a running task and places running tasks and records side by side above completed tasks', async () => {
   const setup = await createTestRenderer({ width: 156, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
   const running = { id: 'first', title: 'First job', status: 'running' };
@@ -409,15 +409,16 @@ test('defaults to a running task and stacks running tasks, records, and complete
     const runningRow = wide.findIndex((row) => row.includes('Running Tasks'));
     const recordsRow = wide.findIndex((row) => row.includes('Execution Records'));
     const completedRow = wide.findIndex((row) => row.includes('Completed Tasks'));
-    expect(recordsRow).toBeGreaterThan(runningRow);
+    expect(recordsRow).toBe(runningRow);
     expect(completedRow).toBeGreaterThan(recordsRow);
-    expect(wide[recordsRow].indexOf('Execution Records')).toBe(wide[runningRow].indexOf('Running Tasks'));
+    expect(wide[recordsRow].indexOf('Execution Records')).toBeGreaterThan(wide[runningRow].indexOf('Running Tasks'));
     expect(wide[completedRow].indexOf('Completed Tasks')).toBe(wide[runningRow].indexOf('Running Tasks'));
     expect(wide.join('\n')).toContain('✓ Read');
 
     setup.resize(112, 24);
     await setup.flush();
     const narrow = setup.captureCharFrame().split('\n');
+    expect(narrow.some((row) => row.includes('Running Tasks') && row.includes('Execution Records'))).toBe(true);
     expect(narrow.findIndex((row) => row.includes('Completed Tasks'))).toBeGreaterThan(narrow.findIndex((row) => row.includes('Execution Records')));
 
     terminal.setBackgroundTasks({ running: [second], completed: [{ ...running, status: 'completed' }, completed] });
@@ -442,7 +443,7 @@ test('clears cancelled task details and ignores clicks on cancelled history rows
     await setup.flush();
     const row = setup.captureCharFrame().split('\n').findIndex((line) => line.includes(label));
     expect(row).toBeGreaterThan(-1);
-    await setup.mockMouse.click(3, row);
+    await setup.mockMouse.click(terminal.chatWidth + 2, row);
   };
   try {
     terminal.start();
