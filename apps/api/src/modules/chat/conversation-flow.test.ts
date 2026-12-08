@@ -523,7 +523,7 @@ it('lists tasks across channels with the latest seven terminal results', async (
 });
 
 
-it('lets Chat retrieve recent background tasks without a task id', async () => {
+it('lets Chat find a task from another conversation and read its result', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-task-search-'));
   vi.stubEnv('WORKLITE_AGENTS_DIR', join(directory, 'agents'));
   const db = createDb(':memory:');
@@ -534,9 +534,10 @@ it('lets Chat retrieve recent background tasks without a task id', async () => {
     await initializeDatabase(db);
     chat.onModuleInit();
     const { id } = conversations.create('cli');
+    const origin = conversations.create('web');
     const time = new Date('2025-05-01T00:00:00Z');
     db.insert(bgTasks).values({
-      id: 'bgt_previous', conversationId: id, agent: 'coder', mode: 'call_back', title: '上一个任务',
+      id: 'bgt_previous', conversationId: origin.id, agent: 'coder', mode: 'call_back', title: '上一个任务',
       requirement: '修改登录', workingDirectory: directory, directory: join(directory, 'bgt_previous'),
       status: 'completed', result: { summary: '改好了', artifacts: [] }, createdAt: time, updatedAt: time,
     }).run();
@@ -544,18 +545,26 @@ it('lets Chat retrieve recent background tasks without a task id', async () => {
       const last = messages.at(-1)!;
       if (last.role === 'user') return toolCall('list_background_tasks', { workingDirectory: directory });
       if (last.role !== 'tool') throw new Error('Expected a tool result');
+      if (last.toolName === 'read_background_progress') {
+        expect(last.isError).toBe(false);
+        expect(JSON.parse(last.content)).toMatchObject({ status: 'completed', result: { summary: '改好了' } });
+        return reply('上一个任务是「上一个任务」，已完成。');
+      }
       expect(last).toMatchObject({ toolName: 'list_background_tasks', isError: false });
       expect(JSON.parse(last.content)).toEqual([{
-        taskId: 'bgt_previous', title: '上一个任务', status: 'completed', agent: 'coder',
+        taskId: 'bgt_previous', conversationId: origin.id, title: '上一个任务', status: 'completed', agent: 'coder',
         workingDirectory: directory, createdAt: time.toISOString(), updatedAt: time.toISOString(),
       }]);
-      return reply('上一个任务是「上一个任务」，已完成。');
+      return toolCall('read_background_progress', { taskId: 'bgt_previous' });
     });
 
     chat.send(id, '上一个 Coder 做的任务是什么？');
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
     expect(conversations.messages(id).flatMap(({ kind, payload }) => kind === 'tool' ? [[payload.name, payload.status]] : []))
-      .toEqual([['list_background_tasks', 'completed']]);
+      .toEqual([['list_background_tasks', 'completed'], ['read_background_progress', 'completed']]);
+    expect(() => tasks.cancel(id, 'bgt_previous')).toThrow('当前会话中没有任务');
+    await expect(tasks.dispatch(id, { agent: 'coder', mode: 'silent', taskId: 'bgt_previous', requirement: '继续' }))
+      .rejects.toThrow('当前会话中没有任务');
     expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '上一个任务是「上一个任务」，已完成。' });
   } finally {
     await chat.onModuleDestroy();
@@ -746,7 +755,7 @@ it('dispatches a platform task to the mini-program Agent with its private skills
     });
     expect(run).toHaveBeenCalledOnce();
     const [task] = tasks.list(id);
-    expect(tasks.search(id, { agent: 'coder' })).toEqual([]);
+    expect(tasks.search({ agent: 'coder' })).toEqual([]);
     await expect(tasks.dispatch(id, {
       agent: 'coder', mode: 'silent', taskId: task.id, requirement: '续办',
     })).rejects.toThrow('续办任务须使用原执行 Agent');

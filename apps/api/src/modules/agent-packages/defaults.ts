@@ -51,12 +51,12 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
       limit: { type: 'integer', minimum: 1, maximum: CHAT_READ_LIMITS.lines, description: '最多读取的行数。' },
     }, ['path']),
-    'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询状态、最近进展和执行结果。', {
+    'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询任意会话派发的后台任务状态、最近进展和执行结果。', {
       taskId: { type: 'string', description: '后台任务标识。' },
     }, ['taskId']),
     'tools/list_background_tasks.json': tool(
       'list_background_tasks',
-      '列出当前会话最近的后台任务，含任务 ID、标题、状态、时间、项目目录和执行 Agent；可按项目目录、时间或执行 Agent 筛选，用于定位“上一个 Coder 任务”等没有任务 ID 的追问。',
+      '列出最近的后台任务（含其他会话派发的），含任务 ID、所属会话 conversationId、标题、状态、时间、项目目录和执行 Agent；可按项目目录、时间或执行 Agent 筛选，用于定位“上一个 Coder 任务”等没有任务 ID 的追问。',
       {
         workingDirectory: { type: 'string', description: '按项目工作目录（绝对路径）筛选。' },
         agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: '按执行 Agent 筛选。' },

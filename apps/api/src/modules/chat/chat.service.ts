@@ -273,8 +273,8 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                   turn.taskAccepted = true;
                   return receipt;
                 },
-                read_background_progress: async (input, _context, turn) => this.tasks.read(turn.conversationId, String(input.taskId ?? '')),
-                list_background_tasks: async (input, _context, turn) => this.tasks.search(turn.conversationId, input as TaskSearchInput),
+                read_background_progress: async (input) => this.tasks.read(String(input.taskId ?? '')),
+                list_background_tasks: async (input) => this.tasks.search(input as TaskSearchInput),
                 write: async (input, { signal }, turn) => {
                   reserveWrite(turn);
                   return writeChatFile(input, agentsRoot(), signal);
@@ -305,7 +305,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
-                '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 silent；用户明确要求任务结束后把结果投递到消息渠道供用户查看时选择 call_back。用户追问任务时，有任务 ID 用 read_background_progress；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间检索后再查询进度。',
+                '后台任务独立执行。派发前用普通回复询问缺少的必要信息。默认选择 silent；用户明确要求任务结束后把结果投递到消息渠道供用户查看时选择 call_back。用户追问任务时，有任务 ID 用 read_background_progress 跨会话查询；没有任务 ID（如“上一个 Coder 任务”）时，用 list_background_tasks 按项目目录或时间跨会话检索，再按任务 ID 查询进度。',
                 guideInstructions,
                 `read 用于简单查看已知路径的普通文件，每轮最多 ${CHAT_READ_LIMITS.calls} 次，每次最多 ${CHAT_READ_LIMITS.lines} 行、${CHAT_READ_LIMITS.bytes} 字节。一般项目的源码调查、修改和 Git 操作交给代码助手。`,
                 '微信小程序和小游戏的开发、平台查询、备案、提审或发布交给小程序助手（agent: miniprogram）。有项目就提供目标主机上的绝对路径，纯平台或账号任务可省略工作目录。',
