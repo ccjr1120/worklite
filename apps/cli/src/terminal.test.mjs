@@ -66,7 +66,7 @@ test('shows the global running and completed lists on the left across chat reset
     const frame = setup.captureCharFrame().split('\n');
     expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
     expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeLessThan(terminal.chatWidth);
-    expect(frame.join('\n')).toContain('● Web job · 12.5 s');
+    expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('Web job · 12.5 s ●');
     expect(frame.join('\n')).toContain('Checking files');
     expect(frame.join('\n')).toContain('CLI job · Failed');
 
@@ -318,7 +318,7 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     expect(terminal.selectedTaskId).toBe('running');
     terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ kind: 'tool', tool: 'Read', status: 'completed' }, { kind: 'tool', tool: 'Edit', status: 'failed' }] });
     await setup.flush();
-    expect(setup.captureCharFrame()).toContain('› ● Active job');
+    expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('Active job ●');
     expect(setup.captureCharFrame()).toContain('✓ Read');
     expect(setup.captureCharFrame()).toContain('✗ Edit');
 
@@ -332,16 +332,19 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ kind: 'tool', tool: 'StaleTool', status: 'completed' }] });
     terminal.setBackgroundTaskDetail({ id: 'done', activity: [
       { kind: 'message', text: 'Checking the build' },
-      { kind: 'tool', tool: 'Bash', status: 'running' },
+      { kind: 'tool', tool: 'Bash', status: 'running', input: 'pnpm test' },
     ] });
     await setup.flush();
     const activeFrame = setup.captureCharFrame();
     expect(activeFrame.indexOf('Checking the build')).toBeGreaterThan(-1);
     expect(activeFrame.indexOf('● Bash · Running')).toBeGreaterThan(activeFrame.indexOf('Checking the build'));
-    terminal.setBackgroundTaskDetail({ id: 'done', activity: [{ kind: 'tool', tool: 'Bash', status: 'completed' }], result: 'Build verified' });
+    expect(activeFrame).toContain('Input: pnpm test');
+    terminal.setBackgroundTaskDetail({ id: 'done', activity: [
+      { kind: 'tool', tool: 'Bash', status: 'completed', output: 'passed\n' + 'x'.repeat(250) },
+    ], result: 'Build verified' });
     await setup.flush();
     expect(setup.captureCharFrame()).toContain('› ✓ Finished job');
-    expect(setup.captureCharFrame()).toContain('✓ Bash');
+    expect(terminal.taskActivityList.text.plainText).toBe('✓ Bash\n  Output: passed ' + 'x'.repeat(232) + '…\nResult\nBuild verified');
     expect(setup.captureCharFrame()).not.toContain('StaleTool');
     expect(setup.captureCharFrame()).toContain('Build verified');
     terminal.setBackgroundTaskDetail({ id: 'done', activity: [], error: 'Build failed' });
@@ -353,6 +356,32 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     expect(terminal.selectedTaskId).toBe('running');
     terminal.setBackgroundTasks({ running: [], completed: [completed] });
     expect(terminal.selectedTaskId).toBeUndefined();
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});
+
+test('selects scrolled running task title and progress rows and moves the bold highlight', async () => {
+  const setup = await createTestRenderer({ width: 112, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  try {
+    terminal.start();
+    const running = Array.from({ length: 14 }, (_, i) => ({
+      id: String(i), title: `Job #${i}`, status: 'running', progress: `Step #${i}`,
+    }));
+    terminal.setBackgroundTasks({ running, completed: [] });
+    await setup.flush();
+    const list = terminal.runningTaskList;
+    list.scroll.scrollTo(14);
+    for (const [label, id] of [['Step #8', '8'], ['Job #9', '9']]) {
+      await setup.flush();
+      const row = setup.captureCharFrame().split('\n').findIndex((line) => line.trimStart().startsWith(label));
+      expect(row).toBeGreaterThan(-1);
+      await setup.mockMouse.click(list.text.screenX, row);
+      expect(terminal.selectedTaskId).toBe(id);
+      expect(list.text.chunks.filter((chunk) => chunk.attributes).map((chunk) => chunk.text)).toEqual([`Job #${id} ●`]);
+    }
   } finally {
     terminal.close();
     await terminal.whenClosed;

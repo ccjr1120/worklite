@@ -60,7 +60,7 @@ const replyFormats = [
   part('result', '结果正文，可附 Agent 名称、完成情况、结论摘要和附件。', '渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
-const cliTaskList = part('CLI 后台任务列表', '消费消息渠道的 bg-task-list 和 bg-task-detail 消息', '终端至少 72 列、10 行时显示侧栏，宽度为终端宽度的 30%，向下取整。执行中任务首行显示标题和本次耗时，进展另占一行。已结束区最多同时显示 3 项，可浏览最近 7 项。默认选中第一条运行中任务。无运行中任务且未手动选中时不显示详情。鼠标可选中任务。已取消任务留在列表但不显示详情，取消选中任务后切到首个运行任务或收起详情。详情按顺序显示工具步骤状态、Agent 消息和任务结果或错误。工具原始输入输出不进入消息渠道。宽终端将列表和记录左右并排。');
+const cliTaskList = part('CLI 后台任务列表', '消费消息渠道的 bg-task-list 和 bg-task-detail 消息', '终端至少 72 列、10 行时显示侧栏，宽度为终端宽度的 30%，向下取整。执行中任务首行以标题开头，选中行加粗，耗时和状态符号在行尾，进展另占一行。已结束区最多同时显示 3 项，可浏览最近 7 项。默认选中第一条运行中任务。无运行中任务且未手动选中时不显示详情。鼠标可选中任务。已取消任务留在列表但不显示详情，取消选中任务后切到首个运行任务或收起详情。详情按事件顺序显示 Agent 文本、工具开始及输入摘要、完成状态及输出摘要，最后显示任务结果或错误。宽终端将列表和记录左右并排。');
 const channels = part('消息渠道', '封装会话消息和后台任务状态', '后台任务消息由 GET /api/message-channels/messages/bg-tasks 输出。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
@@ -185,12 +185,12 @@ function backgroundAgentInstance(config) {
       memoryInjection,
     ],
     beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于父任务目录内。')],
-    afterTool: [mount('变更与验证', '将工具完成事件写入 activity.jsonl，与开始事件配对更新步骤状态。', '输入与结果各截取前 2000 字符。')],
+    afterTool: [mount('变更与验证', '将工具输入、输出摘要随开始、结束事件依次写入 activity.jsonl，与模型文本共用时间线。', '文本与输入、输出摘要各折叠空白，最多 240 个 UTF-16 码元，含截断省略号。')],
     end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。已有长期记忆或本次读写记忆时可不委派，否则未委派按失败处理。')],
   });
 }
 const taskAgent = part('Agent 任务', '代码助手、小程序助手', '按 Agent 标识派发，续办沿用原执行 Agent。');
-const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '消息渠道封装列表摘要为 bg-task-list，按选中任务将安全的步骤、Agent 消息和任务结果或错误封装为 bg-task-detail。');
+const taskSnapshot = part('任务状态快照', '待执行、执行中和最近结束的任务', '消息渠道封装列表摘要为 bg-task-list，按选中任务将 Agent 消息、工具状态与输入输出摘要、任务结果或错误封装为 bg-task-detail。');
 const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
 const taskCallback = part('call_back', '用户明确要求完成后把结果投递到消息渠道供用户查看时选用。', '完成或失败时与 silent 相同，向消息渠道投递 result 消息，不写入 Chat 模型上下文。');
 const silentTask = part('silent', '默认模式，不向 Chat 模型上下文注入任务通知。', '完成或失败时仍向消息渠道投递 result 消息，状态快照供消息渠道读取。');

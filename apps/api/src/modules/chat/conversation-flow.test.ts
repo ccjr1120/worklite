@@ -306,6 +306,9 @@ it('delegates through the configured Claude and Codex agents, returns the callba
         }));
         if (investigating) {
           expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(['read']);
+          await request.onActivity?.({ phase: 'message', text: 'Opening fixture' });
+          await request.onActivity?.({ phase: 'tool-started', itemId: 'cmd', tool: 'commandExecution', input: 'pwd' });
+          await request.onActivity?.({ phase: 'tool-completed', itemId: 'cmd', tool: 'commandExecution', output: directory });
           const result = await client.callTool({ name: 'read', arguments: { path: file } });
           expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining('fixture report') }]);
           await taskGate;
@@ -331,11 +334,13 @@ it('delegates through the configured Claude and Codex agents, returns the callba
         const task = request.messages[0];
         const continued = String(task.content).includes('上次结果：Report ready.');
         if (last.role !== 'tool') {
-          return toolCall('run_sub_agent', {
+          const delegation = toolCall('run_sub_agent', {
             agent: continued ? 'im-codex' : 'im-cc',
             goal: continued ? 'Continue the implementation' : 'Read the fixture report',
             workingDirectory: directory,
           });
+          delegation.message.content.unshift({ type: 'text', text: 'Delegating the task' });
+          return delegation;
         }
         expect(last.isError).toBe(false);
         if (last.content === 'Found the fixture.') {
@@ -397,6 +402,16 @@ it('delegates through the configured Claude and Codex agents, returns the callba
         }),
         expect.objectContaining({ tool: 'read', input: JSON.stringify({ path: file }), output: expect.stringContaining('fixture report') }),
       ]));
+      const detail = await taskList.backgroundTaskDetail(task.id);
+      const activityRows = detail.payload.activity;
+      expect(activityRows.slice(0, 5)).toMatchObject([
+        { kind: 'message', text: 'Delegating the task' },
+        { kind: 'tool', tool: 'run_sub_agent', status: 'running', input: expect.stringContaining('im-cc') },
+        { kind: 'message', text: 'Opening fixture' },
+        { kind: 'tool', tool: 'commandExecution', status: 'running', input: 'pwd' },
+        { kind: 'tool', tool: 'commandExecution', status: 'completed', output: directory },
+      ]);
+      expect(activityRows.at(-1)).toMatchObject({ kind: 'message', text: expect.stringContaining('Report ready.') });
       api.send(id, { text: 'Continue silently' });
       await vi.waitFor(() => {
         expect(tasks.list(id)).toMatchObject([{ id: task.id, mode: 'silent', status: 'completed', result: { summary: 'Continued with a new delegation.' } }]);
@@ -819,7 +834,7 @@ it('records Chat memory and injects it into the next turn', async () => {
   }
 });
 
-it('returns only display-safe execution records for the selected background task', async () => {
+it('returns bounded execution records in event order for the selected background task', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-task-activity-'));
   const db = createDb(':memory:');
   try {
@@ -840,17 +855,18 @@ it('returns only display-safe execution records for the selected background task
 
     const at = '2026-12-08T06:00:00.000Z';
     await writeFile(join(directory, 'activity.jsonl'), [
-      JSON.stringify({ at, id: 'read', tool: 'Read', status: 'running' }),
-      JSON.stringify({ at, kind: 'message', text: 'Reviewing changes' }),
-      JSON.stringify({ at, id: 'read', tool: 'Read', isError: false, input: 'private input', output: 'private output' }),
+      JSON.stringify({ at, id: 'read', tool: 'Read', status: 'running', input: 'report.txt' }),
+      JSON.stringify({ at, kind: 'message', text: 'Reviewing\n  changes' }),
+      JSON.stringify({ at, id: 'read', tool: 'Read', isError: false, input: 'report.txt', output: 'x'.repeat(300) }),
       '{incomplete',
-      JSON.stringify({ at, tool: 'Edit', isError: true, output: 'private error' }),
+      JSON.stringify({ at, tool: 'Edit', isError: true, output: 'Permission denied' }),
       JSON.stringify({ at, id: 'bash', tool: 'Bash', status: 'running' }),
     ].join('\n'));
     const entries = [
-      { at, kind: 'tool', tool: 'Read', status: 'completed' },
+      { at, kind: 'tool', tool: 'Read', status: 'running', input: 'report.txt' },
       { at, kind: 'message', text: 'Reviewing changes' },
-      { at, kind: 'tool', tool: 'Edit', status: 'failed' },
+      { at, kind: 'tool', tool: 'Read', status: 'completed', output: 'x'.repeat(239) + '…' },
+      { at, kind: 'tool', tool: 'Edit', status: 'failed', output: 'Permission denied' },
     ];
     await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
       type: 'bg-task-detail',

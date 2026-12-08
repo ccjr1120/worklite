@@ -17,7 +17,14 @@ export type BgTaskListMessage = {
   payload: BgTaskList;
 };
 
-export type BgTaskStep = { kind: 'tool'; tool: string; status: 'running' | 'completed' | 'failed' | 'interrupted'; at: string };
+export type BgTaskStep = {
+  kind: 'tool';
+  tool: string;
+  status: 'running' | 'completed' | 'failed' | 'interrupted';
+  at: string;
+  input?: string;
+  output?: string;
+};
 
 export type BgTaskActivity = BgTaskStep | { kind: 'message'; text: string; at: string };
 

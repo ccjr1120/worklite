@@ -1,16 +1,22 @@
 import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { ModelAdapter, ToolCall, ToolMessage } from '@worklite/agent-runtime';
 import type { BgTaskActivity, BgTaskStep } from '@worklite/contracts';
 
-const LIMIT = 2000;
-const clip = (text: string) => text.length > LIMIT ? `${text.slice(0, LIMIT)}…` : text;
+const LIMIT = 240;
+function summary(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  const raw = typeof value === 'string' ? value : JSON.stringify(value);
+  const text = stripVTControlCharacters(raw).replace(/\s+/g, ' ').trim();
+  return text.length > LIMIT ? `${text.slice(0, LIMIT - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : text || undefined;
+}
 
-/** Records tool calls from coder and its sub-agents, with their input and result, in the same task log. */
-export async function recordTaskActivity(directory: string, call: Pick<ToolCall, 'id' | 'name' | 'input'>, message: ToolMessage): Promise<void> {
-  const { content, isError } = message;
-  const input = clip(typeof call.input === 'string' ? call.input : JSON.stringify(call.input ?? null));
-  await appendActivity(directory, { id: call.id, tool: call.name, input, isError, output: clip(content) });
+/** Records tool calls from coder and its sub-agents in the same task log. */
+export async function recordTaskActivity(directory: string, call: ToolCall, message: ToolMessage): Promise<void> {
+  await appendActivity(directory, {
+    id: call.id, tool: call.name, input: summary(call.input), isError: message.isError, output: summary(message.content),
+  });
 }
 
 function appendActivity(directory: string, entry: Record<string, unknown>): Promise<void> {
@@ -21,23 +27,22 @@ export function recordTaskRun(directory: string): Promise<void> {
   return appendActivity(directory, { kind: 'run' });
 }
 
-export function recordTaskStep(directory: string, call: Pick<ToolCall, 'id' | 'name'>): Promise<void> {
-  return appendActivity(directory, { id: call.id, tool: call.name, status: 'running' });
+export function recordTaskStep(directory: string, call: ToolCall): Promise<void> {
+  return appendActivity(directory, { id: call.id, tool: call.name, status: 'running', input: summary(call.input) });
 }
 
 export async function recordTaskMessage(directory: string, text: string): Promise<void> {
-  if (text.trim()) await appendActivity(directory, { kind: 'message', text });
+  const message = summary(text);
+  if (message) await appendActivity(directory, { kind: 'message', text: message });
 }
 
-/** Record the assistant text accompanying tool calls. The caller publishes the final reply. */
+/** Record assistant text once per model step, before its tools execute. */
 export function recordTaskModelMessages(model: ModelAdapter, directory: string): ModelAdapter {
   return {
     async step(input) {
       const step = await model.step(input);
-      if (step.toolCalls.length) {
-        const text = step.message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
-        await recordTaskMessage(directory, text);
-      }
+      const text = step.message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
+      await recordTaskMessage(directory, text);
       return step;
     },
   };
@@ -67,20 +72,21 @@ export async function readTaskActivity(directory: string, running: boolean): Pro
     if (entry.kind === 'run') {
       interruptSteps();
     } else if (entry.kind === 'message' && typeof entry.text === 'string') {
-      activity.push({ kind: 'message', text: entry.text, at: entry.at });
+      const text = summary(entry.text);
+      if (text) activity.push({ kind: 'message', text, at: entry.at });
     } else if (typeof entry.tool === 'string' && entry.status === 'running' && typeof entry.id === 'string') {
-      const step: BgTaskStep = { kind: 'tool', tool: entry.tool, status: 'running', at: entry.at };
+      const step: BgTaskStep = { kind: 'tool', tool: entry.tool, status: 'running', at: entry.at, input: summary(entry.input) };
       inFlight.set(entry.id, step);
       activity.push(step);
     } else if (typeof entry.tool === 'string' && typeof entry.isError === 'boolean') {
       const status = entry.isError ? 'failed' : 'completed';
       const step = inFlight.get(entry.id);
-      if (step) {
-        step.status = status;
-        inFlight.delete(entry.id);
-      } else {
-        activity.push({ kind: 'tool', tool: entry.tool, status, at: entry.at });
-      }
+      // Append the result at completion, after any messages or nested calls emitted in the meantime.
+      activity.push({
+        kind: 'tool', tool: entry.tool, status, at: entry.at,
+        input: step?.input ? undefined : summary(entry.input), output: summary(entry.output),
+      });
+      inFlight.delete(entry.id);
     }
   }
   if (!running) interruptSteps();

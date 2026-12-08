@@ -1,6 +1,6 @@
 import {
   BoxRenderable, MarkdownRenderable, RGBA, ScrollBoxRenderable, SelectRenderable, SyntaxStyle, TextAttributes,
-  TextareaRenderable, TextRenderable, createCliRenderer,
+  TextareaRenderable, TextRenderable, bold, createCliRenderer, t,
 } from '@opentui/core';
 import { commandOptions, durationText, terminalText, toolGroupText } from '../../../scripts/cli/terminal.mjs';
 
@@ -16,6 +16,11 @@ const tokens = (value) => tokenCount.format(value).toLowerCase();
 const taskMarkers = { pending: '○', running: '●', completed: '✓', failed: '×', cancelled: '–' };
 const taskLabels = { pending: 'Pending', failed: 'Failed', cancelled: 'Cancelled' };
 const singleLine = (text) => terminalText(text).split('\n').find((line) => line.trim())?.trim() ?? '';
+
+function activityText(value) {
+  const text = terminalText(value).replace(/\s+/g, ' ').trim();
+  return text.length > 240 ? text.slice(0, 239).replace(/[\uD800-\uDBFF]$/u, '') + '…' : text;
+}
 
 function fit(text, width) {
   if (width <= 0) return '';
@@ -588,10 +593,13 @@ export class OpenTuiTerminal extends ChatPane {
       for (const task of tasks ?? []) {
         const detail = taskLabels[task.status] || (Number.isFinite(task.elapsedMs) ? durationText(task.elapsedMs) : '');
         const label = detail ? ` · ${detail}` : '';
-        const marker = task.id === this.selectedTaskId ? `› ${taskMarkers[task.status]}` : taskMarkers[task.status];
-        const title = fit(singleLine(task.title), listWidth - cellWidth(marker) - 1 - cellWidth(label));
+        const running = list === this.runningTaskList;
+        const marker = taskMarkers[task.status];
+        const prefix = running ? '' : `${task.id === this.selectedTaskId ? '› ' : ''}${marker} `;
+        const suffix = running ? `${label} ${marker}` : label;
+        const title = fit(singleLine(task.title), listWidth - cellWidth(prefix) - cellWidth(suffix));
         const taskId = task.status === 'cancelled' ? undefined : task.id;
-        rows.push(`${marker} ${title}${label}`);
+        rows.push(`${prefix}${title}${suffix}`);
         ids.push(taskId);
         const progress = singleLine(task.progress);
         if (progress) {
@@ -610,20 +618,36 @@ export class OpenTuiTerminal extends ChatPane {
     if (selected) {
       const detail = this.taskDetail;
       const steps = detail?.activity.map((entry) => {
-        if (entry.kind === 'message') return terminalText(entry.text);
-        const tool = singleLine(entry.tool);
-        if (entry.status === 'running') return `● ${tool} · Running`;
-        if (entry.status === 'interrupted') return `○ ${tool} · Interrupted`;
-        return `${entry.status === 'completed' ? '✓' : '✗'} ${tool}`;
+        if (entry.kind === 'message') return activityText(entry.text);
+        const tool = activityText(entry.tool);
+        const heading = {
+          running: `● ${tool} · Running`, interrupted: `○ ${tool} · Interrupted`,
+          completed: `✓ ${tool}`, failed: `✗ ${tool}`,
+        }[entry.status];
+        return [heading, entry.input && `  Input: ${activityText(entry.input)}`,
+          entry.output && `  Output: ${activityText(entry.output)}`].filter(Boolean).join('\n');
       }) ?? [];
-      if (detail?.result) steps.push(`Result\n${terminalText(detail.result)}`);
+      if (detail?.result) {
+        if (detail.activity.at(-1)?.kind === 'message' && steps.at(-1) === activityText(detail.result)) steps.pop();
+        steps.push(`Result\n${terminalText(detail.result)}`);
+      }
       if (detail?.error) steps.push(`Error\n${terminalText(detail.error)}`);
       const activity = steps.length ? steps.join('\n') : detail ? 'No execution records' : 'Loading execution records…';
       if (activity !== this.taskActivityList.text.plainText) this.taskActivityList.text.content = activity;
     }
     const text = running.join('\n');
     const history = completed.join('\n');
-    if (text !== this.runningTaskList.text.plainText) this.runningTaskList.text.content = text;
+    const list = this.runningTaskList;
+    const selectedRow = selected ? list.taskIdsByRow.indexOf(this.selectedTaskId) : -1;
+    if (text !== list.text.plainText || selectedRow !== list.selectedRow) {
+      list.selectedRow = selectedRow;
+      if (selectedRow < 0) list.text.content = text;
+      else {
+        const before = running.slice(0, selectedRow).map((row) => row + '\n').join('');
+        const after = running.slice(selectedRow + 1).map((row) => '\n' + row).join('');
+        list.text.content = t`${before}${bold(running[selectedRow])}${after}`;
+      }
+    }
     if (history !== this.completedTaskList.text.plainText) this.completedTaskList.text.content = history;
   }
 

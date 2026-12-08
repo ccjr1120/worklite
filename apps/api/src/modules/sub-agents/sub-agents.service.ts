@@ -28,7 +28,7 @@ export type RegisteredSubAgent = {
   run(task: SubAgentTask, options: TurnOptions): Promise<string>;
 };
 
-type SubAgentInput = SubAgentTask & { report(conclusion: string): void };
+type SubAgentInput = SubAgentTask & { lastEngineMessage?: string; report(conclusion: string): void };
 type SubAgentState = { skills: SkillEntry[] };
 
 @Injectable()
@@ -64,10 +64,13 @@ export class SubAgentsService {
       onActivity: async (activity) => {
         const directory = input.parentTask.directory;
         if (activity.phase === 'tool-started' && activity.tool) {
-          if (activity.itemId) await recordTaskStep(directory, { id: activity.itemId, name: activity.tool });
+          if (activity.itemId) await recordTaskStep(directory, { id: activity.itemId, name: activity.tool, input: activity.input ?? activity.summary });
           await input.onProgress(activity.tool);
         }
-        if (activity.phase === 'message' && activity.text) await recordTaskMessage(directory, activity.text);
+        if (activity.phase === 'message' && activity.text) {
+          await recordTaskMessage(directory, activity.text);
+          input.lastEngineMessage = activity.text;
+        }
       },
       onQuestion: (question, options) => input.onQuestion(question, options),
     }));
@@ -151,7 +154,9 @@ export class SubAgentsService {
         onTurnEnd: [{
           name: '子任务回报',
           run: async ({ input, outcome }) => {
-            if (definition.engine === 'native') await recordTaskMessage(input.parentTask.directory, outcome.reply);
+            if (definition.engine !== 'native' && input.lastEngineMessage !== outcome.reply) {
+              await recordTaskMessage(input.parentTask.directory, outcome.reply);
+            }
             input.report(outcome.reply);
           },
         }],
