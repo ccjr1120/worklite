@@ -427,7 +427,7 @@ export class OpenTuiTerminal extends ChatPane {
     this.layout = new BoxRenderable(renderer, { flexDirection: 'row', width: '100%', height: '100%' });
     this.sidebar = new BoxRenderable(renderer, {
       height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
-      border: ['left'], borderColor: c.border, overflow: 'hidden',
+      border: ['right'], borderColor: c.border, overflow: 'hidden',
     });
     this.activeTasks = new BoxRenderable(renderer, { flexDirection: 'row', flexGrow: 1, flexBasis: 0, minHeight: 2 });
     this.sidebar.add(this.activeTasks);
@@ -456,8 +456,8 @@ export class OpenTuiTerminal extends ChatPane {
     });
     this.chatColumn.add(this.chat);
     this.focusOnClick(this);
-    this.layout.add(this.chatColumn);
     this.layout.add(this.sidebar);
+    this.layout.add(this.chatColumn);
     renderer.root.add(this.layout);
     this.keyListener = (key) => this.keypress(key);
     this.resizeListener = () => this.applyLayout();

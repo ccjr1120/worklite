@@ -54,7 +54,7 @@ test('shows per-conversation usage and keeps token totals visible on a narrow te
   }
 });
 
-test('shows the global running and completed lists on the right across chat resets', async () => {
+test('shows the global running and completed lists on the left across chat resets', async () => {
   const setup = await createTestRenderer({ width: 112, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
   try {
@@ -65,7 +65,7 @@ test('shows the global running and completed lists on the right across chat rese
     await setup.flush();
     const frame = setup.captureCharFrame().split('\n');
     expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
-    expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeGreaterThanOrEqual(terminal.chatWidth);
+    expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeLessThan(terminal.chatColumn.screenX);
     expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('● Web job · 12.5 s');
     expect(frame.join('\n')).toContain('Checking files');
     expect(frame.join('\n')).toContain('CLI job · Failed');
@@ -305,7 +305,7 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     await setup.flush();
     const row = setup.captureCharFrame().split('\n').findIndex((line) => line.includes(label));
     expect(row).toBeGreaterThan(-1);
-    await setup.mockMouse.click(terminal.chatWidth + 2, row);
+    await setup.mockMouse.click(terminal.runningTaskList.text.screenX, row);
   };
   try {
     terminal.start();
@@ -443,7 +443,7 @@ test('clears cancelled task details and ignores clicks on cancelled history rows
     await setup.flush();
     const row = setup.captureCharFrame().split('\n').findIndex((line) => line.includes(label));
     expect(row).toBeGreaterThan(-1);
-    await setup.mockMouse.click(terminal.chatWidth + 2, row);
+    await setup.mockMouse.click(terminal.runningTaskList.text.screenX, row);
   };
   try {
     terminal.start();
