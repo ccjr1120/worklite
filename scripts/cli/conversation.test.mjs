@@ -241,3 +241,74 @@ test('renders a result as a titled card, and unknown kinds fall back to plain te
   assert.deepEqual(card, { title: '代码助手 · 修复登录', body: 'completed\n\n好了' });
   assert.equal(messageCard('http://x', { ...base, kind: 'future-kind', payload: {} }), undefined);
 });
+
+test('formats the /model list with the current model marked and explains empty states', async () => {
+  const { formatModels } = await import('../worklite-chat.mjs');
+  const text = formatModels({ current: ['a/x'], available: ['a/x', 'b/y'] });
+  assert.match(text, /^\* a\/x\n {2}b\/y\nCurrent: a\/x\n/);
+  assert.match(text, /next turn/);
+  assert.match(formatModels({ current: [], available: ['a/x'] }), /No model configured/);
+  assert.match(formatModels({ current: ['a/x'], available: [] }), /No models available/);
+});
+
+test('/model lists via GET, switches via PUT, and rejects malformed ids with Usage', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'worklite-cli-model-'));
+  const id = 'conv_model';
+  const requests = [];
+  const printed = [];
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const path = `/api/conversations/${id}`;
+    if (url.pathname === path) {
+      return response.end(JSON.stringify({ conversation: { id, channel: 'cli', busy: false }, messages: [], queuedMessages: [] }));
+    }
+    if (url.pathname === `${path}/events`) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return response.write('data: {"type":"busy","busy":false}\n\n');
+    }
+    let body = '';
+    for await (const data of request) body += data;
+    requests.push([request.method, url.pathname, body ? JSON.parse(body) : undefined]);
+    if (url.pathname === '/api/chat-model') {
+      return response.end(JSON.stringify({ current: ['a/x'], available: ['a/x', 'b/y'] }));
+    }
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  let close;
+  const terminal = {
+    start() {}, reset() {}, setBusy() {}, setDelta() {}, setQueue() {}, tool() {},
+    print(text) { printed.push(text); },
+    restoreDraft() {},
+    close() { close(); },
+    whenClosed: new Promise((resolve) => { close = resolve; }),
+  };
+  t.after(() => terminal.close());
+  const chat = run({ resume: id, apiUrl: `http://127.0.0.1:${server.address().port}/api` }, {
+    input: { isTTY: true }, env: { WORKLITE_CLI_HOME: directory }, terminalFactory: () => terminal,
+  });
+  while (!terminal.onLine) await new Promise((resolve) => setTimeout(resolve, 5));
+
+  await terminal.onLine('/model');
+  assert.match(printed.at(-1), /^\* a\/x\n {2}b\/y\nCurrent: a\/x/);
+  await terminal.onLine('/model b/y');
+  assert.match(printed.at(-1), /Switched Chat model to b\/y/);
+  const before = requests.length;
+  for (const bad of ['/model nope', '/model a/', '/model /y', '/model a b/c']) {
+    await terminal.onLine(bad);
+    assert.match(printed.at(-1), /Usage: \/model/);
+  }
+  assert.equal(requests.length, before, 'invalid ids must not call the API');
+  assert.deepEqual(requests.filter(([, path]) => path === '/api/chat-model'), [
+    ['GET', '/api/chat-model', undefined],
+    ['PUT', '/api/chat-model', { model: 'b/y' }],
+  ]);
+  await terminal.onLine('exit');
+  assert.equal(await chat, 0);
+});

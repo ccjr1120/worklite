@@ -5,6 +5,7 @@ export const COMMANDS = {
   '/new': ['Start a conversation'],
   '/clear': ['Start a conversation'],
   '/resume': ['Resume a CLI conversation', 'ID'],
+  '/model': ['List or switch the Chat model', '[provider/model]'],
   '/split': ['Open the lower chat pane'],
   '/unsplit': ['Hide the lower chat pane'],
   '/reload': ['Reload the CLI'],

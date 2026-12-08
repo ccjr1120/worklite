@@ -25,6 +25,14 @@ export function formatSessions({ items }) {
   return items.length ? items.map((item) => terminalText(`${item.id}  ${item.title || 'New conversation'}`)).join('\n') : 'No CLI conversations.';
 }
 
+export function formatModels({ current, available }) {
+  if (!available.length) return 'No models available. Connect a model provider first.';
+  const active = current[0];
+  const lines = available.map((id) => `${id === active ? '*' : ' '} ${terminalText(id)}`);
+  const note = active ? `Current: ${terminalText(active)}` : 'No model configured.';
+  return `${lines.join('\n')}\n${note}\nSwitch with /model <provider>/<model> (global, next turn).`;
+}
+
 function post(client, path, body, signal) {
   return client.request(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), signal });
 }
@@ -247,6 +255,17 @@ async function interactive(client, store, history, detail, prompt, { input, outp
             const next = await loadConversation(client, arg, signal);
             store.save(arg);
             attach(next);
+            break;
+          }
+          case '/model': {
+            const id = arg.trim();
+            if (!id) {
+              terminal.print(formatModels(await client.request('/chat-model', { signal })));
+              break;
+            }
+            if (!/^[^\s/]+\/\S+$/.test(id)) throw new CliError('Usage: /model [<provider>/<model>]', 2);
+            await client.request('/chat-model', { method: 'PUT', body: JSON.stringify({ model: id }), signal });
+            terminal.print(`Switched Chat model to ${terminalText(id)} (global). Takes effect next turn.`);
             break;
           }
           case '/split': {

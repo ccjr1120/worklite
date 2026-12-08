@@ -130,6 +130,14 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     return this.gatewayJson<ModelProviderView[]>('/worklite/providers');
   }
 
+  /** Public ids of connected providers whose protocol Agent execution supports. */
+  async agentModelIds(): Promise<string[]> {
+    const providers = await this.providers();
+    return providers
+      .filter((provider) => provider.status === 'connected' && provider.protocol !== 'typesafe/systemone')
+      .flatMap((provider) => provider.models.map((model) => `${provider.name}/${model}`));
+  }
+
   async publicModelCandidates(ids: readonly string[]): Promise<ModelCandidate[]> {
     const providers = await this.providers();
     return ids.map((id) => {

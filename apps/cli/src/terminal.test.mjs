@@ -225,6 +225,13 @@ test('uses slash completion and closes menus before passing Escape to the conver
     await flush();
     expect(lines).toEqual(['/resume conv_example']);
 
+    terminal.editor.setText('');
+    await mockInput.typeText('/mo');
+    await flush();
+    expect(terminal.menu.options.map(({ name }) => name)).toEqual(['/model [provider/model]']);
+    terminal.editor.setText('');
+    await flush();
+
     await mockInput.typeText('/re');
     mockInput.pressEscape();
     await flush();
