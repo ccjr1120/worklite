@@ -17,11 +17,13 @@ export type BgTaskListMessage = {
   payload: BgTaskList;
 };
 
-export type BgTaskActivity = { tool: string; ok: boolean; at: string };
+export type BgTaskStep = { kind: 'tool'; tool: string; status: 'running' | 'completed' | 'failed' | 'interrupted'; at: string };
+
+export type BgTaskActivity = BgTaskStep | { kind: 'message'; text: string; at: string };
 
 export type BgTaskDetailMessage = {
   type: 'bg-task-detail';
-  payload: { id: string; activity: BgTaskActivity[] };
+  payload: { id: string; activity: BgTaskActivity[]; result?: string; error?: string };
 };
 
 export type ChatUsageMessage = {

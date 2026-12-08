@@ -430,7 +430,7 @@ export class OpenTuiTerminal extends ChatPane {
     this.sidebar.add(this.taskDetails);
     this.runningTaskList = this.createTaskList(this.taskLists, 'Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
     this.completedTaskList = this.createTaskList(this.taskLists, 'Completed Tasks', { flexShrink: 0 });
-    this.taskActivityList = this.createTaskList(this.taskDetails, 'Execution Records', { flexGrow: 1, flexBasis: 0, minHeight: 1, stickyScroll: true, stickyStart: 'bottom' });
+    this.taskActivityList = this.createTaskList(this.taskDetails, 'Execution Records', { flexGrow: 1, flexBasis: 0, minHeight: 1, stickyScroll: true, stickyStart: 'bottom' }, 'word');
     for (const list of [this.runningTaskList, this.completedTaskList]) {
       list.text.onMouseDown = (event) => {
         if (event.button !== 0) return;
@@ -509,7 +509,7 @@ export class OpenTuiTerminal extends ChatPane {
     }
   }
 
-  createTaskList(parent, title, scrollOptions) {
+  createTaskList(parent, title, scrollOptions, wrapMode = 'none') {
     const r = this.renderer;
     const heading = new TextRenderable(r, {
       content: title, fg: this.colors.accent, height: 1, flexShrink: 0, attributes: TextAttributes.BOLD, selectable: false,
@@ -518,7 +518,7 @@ export class OpenTuiTerminal extends ChatPane {
     const scroll = new ScrollBoxRenderable(r, {
       width: '100%', scrollX: false, scrollbarOptions: { visible: false }, ...scrollOptions,
     });
-    const text = new TextRenderable(r, { width: '100%', fg: this.colors.text, wrapMode: 'none', flexShrink: 0 });
+    const text = new TextRenderable(r, { width: '100%', fg: this.colors.text, wrapMode, flexShrink: 0 });
     scroll.add(text);
     scroll.focusable = false;
     parent.add(scroll);
@@ -554,13 +554,13 @@ export class OpenTuiTerminal extends ChatPane {
   selectBackgroundTask(taskId) {
     if (taskId === this.selectedTaskId) return;
     this.selectedTaskId = taskId;
-    this.taskActivity = undefined;
+    this.taskDetail = undefined;
     this.renderTaskLists();
   }
 
   setBackgroundTaskDetail(detail) {
     if (detail.id !== this.selectedTaskId) return;
-    this.taskActivity = detail.activity;
+    this.taskDetail = detail;
     this.renderTaskLists();
   }
 
@@ -606,10 +606,17 @@ export class OpenTuiTerminal extends ChatPane {
     const available = this.renderer.height - 7 - Math.min(2, running.length);
     this.completedTaskList.scroll.height = Math.max(1, Math.min(3, available, completed.length));
     if (selected) {
-      const records = this.taskActivity;
-      const activity = records?.length
-        ? records.map(({ tool, ok }) => fit(`${ok ? '✓' : '✗'} ${singleLine(tool)}`, detailsWidth)).join('\n')
-        : records ? 'No execution records' : 'Loading execution records…';
+      const detail = this.taskDetail;
+      const steps = detail?.activity.map((entry) => {
+        if (entry.kind === 'message') return terminalText(entry.text);
+        const tool = singleLine(entry.tool);
+        if (entry.status === 'running') return `● ${tool} · Running`;
+        if (entry.status === 'interrupted') return `○ ${tool} · Interrupted`;
+        return `${entry.status === 'completed' ? '✓' : '✗'} ${tool}`;
+      }) ?? [];
+      if (detail?.result) steps.push(`Result\n${terminalText(detail.result)}`);
+      if (detail?.error) steps.push(`Error\n${terminalText(detail.error)}`);
+      const activity = steps.length ? steps.join('\n') : detail ? 'No execution records' : 'Loading execution records…';
       if (activity !== this.taskActivityList.text.plainText) this.taskActivityList.text.content = activity;
     }
     const text = running.join('\n');

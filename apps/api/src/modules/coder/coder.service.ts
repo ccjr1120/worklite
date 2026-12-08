@@ -3,7 +3,7 @@ import { BACKGROUND_AGENTS, type BackgroundAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
-import { recordTaskActivity } from '../../infrastructure/task-activity';
+import { recordTaskActivity, recordTaskModelMessages, recordTaskStep } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
 import { memoryInstructions, readMemory } from '../agent-memory/memory-store';
 import { makeMemoryTools } from '../agent-memory/memory-tools';
@@ -107,7 +107,7 @@ export class CoderService {
         const model = gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
           surface: agent, conversationId: input.task.conversationId,
         });
-        return agentLoop(model)(turn, turn.context);
+        return agentLoop(recordTaskModelMessages(model, input.task.directory))(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [
@@ -180,6 +180,9 @@ export class CoderService {
           },
         }],
         beforeToolCall: [{
+          name: '记录工具开始',
+          run: ({ turn, call }) => recordTaskStep(turn.input.task.directory, call),
+        }, {
           name: '调用校验',
           run: (context) => {
             const { workingDirectory } = context.turn.input.task;

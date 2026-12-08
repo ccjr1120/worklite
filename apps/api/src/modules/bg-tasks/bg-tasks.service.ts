@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
-import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskActivity, type BgTaskList } from '@worklite/contracts';
+import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskDetailMessage, type BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
+import { readTaskActivity, recordTaskRun } from '../../infrastructure/task-activity';
 import { workliteReleaseRoot } from '../../infrastructure/release-root';
 import { agentPackageDirectory, guideDataDirectory, seedAgentPackage } from '../agent-packages/agent-packages';
 import { completeGuideInvestigation, guideLink, guideTaskRequirement, type GuideInvestigation } from '../agent-packages/guide-library';
@@ -184,26 +185,15 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
       }));
   }
 
-  async activity(taskId: string): Promise<BgTaskActivity[]> {
+  async detail(taskId: string): Promise<BgTaskDetailMessage['payload']> {
     const task = this.get(taskId);
     if (!task) throw new NotFoundException('后台任务不存在。');
-    const log = await readFile(join(task.directory, 'activity.jsonl'), 'utf8').catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return '';
-      throw error;
-    });
-    const activity: BgTaskActivity[] = [];
-    for (const line of log.split('\n')) {
-      if (!line) continue;
-      try {
-        const entry = JSON.parse(line);
-        if (typeof entry?.tool === 'string' && typeof entry.isError === 'boolean' && typeof entry.at === 'string') {
-          activity.push({ tool: entry.tool, ok: !entry.isError, at: entry.at });
-        }
-      } catch {
-        // A malformed or partially written log line does not hide the other records.
-      }
-    }
-    return activity;
+    const activity = await readTaskActivity(task.directory, task.status === 'running');
+    return {
+      id: taskId, activity,
+      ...(task.result?.summary ? { result: task.result.summary } : {}),
+      ...(task.error ? { error: task.error } : {}),
+    };
   }
 
   overview(): BgTaskList {
@@ -249,6 +239,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
   private async execute(task: BgTask, signal: AbortSignal, { previousRun, investigation }: RunOptions): Promise<void> {
     try {
       signal.throwIfAborted();
+      await recordTaskRun(task.directory);
       this.update(task.id, { status: 'running' });
       await this.coder.run({
         agent: task.agent, id: task.id, conversationId: task.conversationId, directory: task.directory, title: task.title, requirement: task.requirement,

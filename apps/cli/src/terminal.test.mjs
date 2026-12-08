@@ -316,7 +316,7 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
 
     await click('Reading project');
     expect(terminal.selectedTaskId).toBe('running');
-    terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ tool: 'Read', ok: true }, { tool: 'Edit', ok: false }] });
+    terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ kind: 'tool', tool: 'Read', status: 'completed' }, { kind: 'tool', tool: 'Edit', status: 'failed' }] });
     await setup.flush();
     expect(setup.captureCharFrame()).toContain('› ● Active job');
     expect(setup.captureCharFrame()).toContain('✓ Read');
@@ -329,12 +329,24 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     terminal.completedTaskList.scroll.scrollTo(0);
     await click('Finished job');
     expect(terminal.selectedTaskId).toBe('done');
-    terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ tool: 'StaleTool', ok: true }] });
-    terminal.setBackgroundTaskDetail({ id: 'done', activity: [{ tool: 'Bash', ok: true }] });
+    terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ kind: 'tool', tool: 'StaleTool', status: 'completed' }] });
+    terminal.setBackgroundTaskDetail({ id: 'done', activity: [
+      { kind: 'message', text: 'Checking the build' },
+      { kind: 'tool', tool: 'Bash', status: 'running' },
+    ] });
+    await setup.flush();
+    const activeFrame = setup.captureCharFrame();
+    expect(activeFrame.indexOf('Checking the build')).toBeGreaterThan(-1);
+    expect(activeFrame.indexOf('● Bash · Running')).toBeGreaterThan(activeFrame.indexOf('Checking the build'));
+    terminal.setBackgroundTaskDetail({ id: 'done', activity: [{ kind: 'tool', tool: 'Bash', status: 'completed' }], result: 'Build verified' });
     await setup.flush();
     expect(setup.captureCharFrame()).toContain('› ✓ Finished job');
     expect(setup.captureCharFrame()).toContain('✓ Bash');
     expect(setup.captureCharFrame()).not.toContain('StaleTool');
+    expect(setup.captureCharFrame()).toContain('Build verified');
+    terminal.setBackgroundTaskDetail({ id: 'done', activity: [], error: 'Build failed' });
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain('Build failed');
 
     await click('Active job');
     terminal.setBackgroundTasks({ running: [], completed: [{ ...running, status: 'completed' }, completed] });
@@ -362,7 +374,7 @@ test('defaults to a running task and shows records beside the lists at wide widt
 
     terminal.setBackgroundTasks({ running: [running, second], completed: [completed] });
     expect(terminal.selectedTaskId).toBe('first');
-    terminal.setBackgroundTaskDetail({ id: 'first', activity: [{ tool: 'Read', ok: true }] });
+    terminal.setBackgroundTaskDetail({ id: 'first', activity: [{ kind: 'tool', tool: 'Read', status: 'completed' }] });
     await setup.flush();
     const wide = setup.captureCharFrame().split('\n');
     const heading = wide.find((row) => row.includes('Running Tasks'));

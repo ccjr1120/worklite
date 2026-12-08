@@ -19,7 +19,7 @@ export class MessageChannelsService {
   }
 
   async backgroundTaskDetail(taskId: string): Promise<BgTaskDetailMessage> {
-    return { type: 'bg-task-detail', payload: { id: taskId, activity: await this.tasks.activity(taskId) } };
+    return { type: 'bg-task-detail', payload: await this.tasks.detail(taskId) };
   }
 
   async chatUsage(conversationId: string): Promise<ChatUsageMessage> {

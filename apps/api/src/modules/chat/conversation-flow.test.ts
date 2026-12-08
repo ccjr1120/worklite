@@ -819,7 +819,7 @@ it('returns only display-safe execution records for the selected background task
     const { id } = conversations.create('cli');
     db.insert(bgTasks).values({
       id: 'task-with-activity', conversationId: id, agent: 'coder', mode: 'silent',
-      title: 'Task', requirement: 'Investigate', workingDirectory: directory, directory,
+      title: 'Task', requirement: 'Investigate', workingDirectory: directory, directory, status: 'running',
     }).run();
     const tasks = new BgTasksService(db, {} as CoderService);
     const gateway = new GatewayService();
@@ -831,14 +831,29 @@ it('returns only display-safe execution records for the selected background task
 
     const at = '2026-12-08T06:00:00.000Z';
     await writeFile(join(directory, 'activity.jsonl'), [
-      JSON.stringify({ at, tool: 'Read', isError: false, input: 'private input', output: 'private output' }),
+      JSON.stringify({ at, id: 'read', tool: 'Read', status: 'running' }),
+      JSON.stringify({ at, kind: 'message', text: 'Reviewing changes' }),
+      JSON.stringify({ at, id: 'read', tool: 'Read', isError: false, input: 'private input', output: 'private output' }),
       '{incomplete',
       JSON.stringify({ at, tool: 'Edit', isError: true, output: 'private error' }),
+      JSON.stringify({ at, id: 'bash', tool: 'Bash', status: 'running' }),
     ].join('\n'));
+    const entries = [
+      { at, kind: 'tool', tool: 'Read', status: 'completed' },
+      { at, kind: 'message', text: 'Reviewing changes' },
+      { at, kind: 'tool', tool: 'Edit', status: 'failed' },
+    ];
     await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
       type: 'bg-task-detail',
-      payload: { id: 'task-with-activity', activity: [{ at, tool: 'Read', ok: true }, { at, tool: 'Edit', ok: false }] },
+      payload: { id: 'task-with-activity', activity: [...entries, { at, kind: 'tool', tool: 'Bash', status: 'running' }] },
     });
+    db.update(bgTasks).set({ status: 'failed', error: 'Build stopped' }).run();
+    await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
+      type: 'bg-task-detail',
+      payload: { id: 'task-with-activity', error: 'Build stopped', activity: [...entries, { at, kind: 'tool', tool: 'Bash', status: 'interrupted' }] },
+    });
+    db.update(bgTasks).set({ status: 'completed', error: null, result: { summary: 'Done', artifacts: [] } }).run();
+    await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toMatchObject({ payload: { result: 'Done' } });
   } finally {
     db.$client.close();
     await rm(directory, { recursive: true, force: true });

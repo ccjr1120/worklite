@@ -229,7 +229,8 @@ class CodexSession {
       if (typeof item?.id === 'string') this.items.set(item.id, item);
       if (message.method === 'item/completed' && item?.type === 'agentMessage' && item.phase !== 'commentary'
         && typeof item.text === 'string' && item.text.trim()) this.text = item.text;
-      if (item) this.queue(() => this.emit(itemActivity(message.method === 'item/completed', item)));
+      const completed = message.method === 'item/completed';
+      if (item && (completed || item.type !== 'agentMessage')) this.queue(() => this.emit(itemActivity(completed, item)));
     }
     if (message.method === 'turn/completed') {
       if (params.turn?.status === 'completed') this.finish(this.text);

@@ -3,7 +3,7 @@ import type { BackgroundAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnOptions } from '@worklite/agent-runtime';
 import { toolInputIssues } from '@worklite/model-gateway';
-import { recordTaskActivity } from '../../infrastructure/task-activity';
+import { recordTaskActivity, recordTaskMessage, recordTaskModelMessages, recordTaskStep } from '../../infrastructure/task-activity';
 import { insideDirectory } from '../../infrastructure/working-directory';
 import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
 import { FILE_TOOL_DEFINITIONS, FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
@@ -61,8 +61,13 @@ export class SubAgentsService {
       onSession: () => {}, // A child starts its own session for each delegation.
       skills: assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
       correlation: { surface: input.parentTask.agent, conversationId: input.parentTask.conversationId },
-      onActivity: (activity) => {
-        if (activity.phase === 'tool-started' && activity.tool) return input.onProgress(activity.tool);
+      onActivity: async (activity) => {
+        const directory = input.parentTask.directory;
+        if (activity.phase === 'tool-started' && activity.tool) {
+          if (activity.itemId) await recordTaskStep(directory, { id: activity.itemId, name: activity.tool });
+          await input.onProgress(activity.tool);
+        }
+        if (activity.phase === 'message' && activity.text) await recordTaskMessage(directory, activity.text);
       },
       onQuestion: (question, options) => input.onQuestion(question, options),
     }));
@@ -71,7 +76,7 @@ export class SubAgentsService {
       const adapter = gatewayModel(async () => this.gateway.publicModelCandidates(model ? [model] : await readChatModels()), {
         surface: input.parentTask.agent, conversationId: input.parentTask.conversationId,
       });
-      return agentLoop(adapter)(turn, turn.context);
+      return agentLoop(recordTaskModelMessages(adapter, input.parentTask.directory))(turn, turn.context);
     };
   }
 
@@ -115,6 +120,11 @@ export class SubAgentsService {
           },
         }],
         beforeToolCall: [{
+          name: '记录工具开始',
+          run: ({ turn, call, tool }) => {
+            if (tool) return recordTaskStep(turn.input.parentTask.directory, call);
+          },
+        }, {
           name: '调用校验',
           run: ({ call, tool, turn, reject }) => {
             const { workingDirectory } = turn.input;
@@ -140,7 +150,10 @@ export class SubAgentsService {
         }],
         onTurnEnd: [{
           name: '子任务回报',
-          run: ({ input, outcome }) => { input.report(outcome.reply); },
+          run: async ({ input, outcome }) => {
+            if (definition.engine === 'native') await recordTaskMessage(input.parentTask.directory, outcome.reply);
+            input.report(outcome.reply);
+          },
         }],
       },
     };

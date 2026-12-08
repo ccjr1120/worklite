@@ -80,6 +80,7 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
     const tool = { itemId: `${request.engine}-tool`, tool: 'fixture-tool' };
     await request.onActivity?.({ ...tool, phase: 'tool-started', input: `${request.engine} input` });
     await request.onActivity?.({ ...tool, phase: 'tool-completed', status: 'completed', output: `${request.engine} output` });
+    await request.onActivity?.({ phase: 'message', text: `${request.engine} update` });
     return `${request.engine} child report`;
   };
   const codexRun = vi.spyOn(codex, 'run').mockImplementation(async (request, skills) => {
@@ -108,11 +109,17 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
   expect(onQuestion.mock.calls).toEqual([['Continue?', ['Continue']]]);
   const log = await readFile(join(taskDirectory, 'activity.jsonl'), 'utf8');
   const entries = log.trim().split('\n').map((line) => JSON.parse(line));
-  expect(entries.filter((entry) => entry.tool === 'fixture-tool')).toMatchObject([
+  expect(entries.filter((entry) => entry.tool === 'fixture-tool' && entry.status === 'running')).toMatchObject([
+    { id: 'codex-tool' }, { id: 'claude-tool' },
+  ]);
+  expect(entries.filter((entry) => entry.kind === 'message')).toMatchObject([
+    { text: 'codex update' }, { text: 'claude update' },
+  ]);
+  expect(entries.filter((entry) => entry.tool === 'fixture-tool' && entry.status !== 'running')).toMatchObject([
     { id: 'codex-tool', input: 'codex input', output: 'codex output', isError: false },
     { id: 'claude-tool', input: 'claude input', output: 'claude output', isError: false },
   ]);
-  expect(entries.filter((entry) => entry.tool === 'read')).toMatchObject([
+  expect(entries.filter((entry) => entry.tool === 'read' && entry.status !== 'running')).toMatchObject([
     { input: JSON.stringify({ path: join(workingDirectory, 'README.md') }) },
     { input: JSON.stringify({ path: join(workingDirectory, 'README.md') }) },
   ]);
