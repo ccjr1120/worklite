@@ -429,13 +429,11 @@ export class OpenTuiTerminal extends ChatPane {
       height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
       border: ['right'], borderColor: c.border, overflow: 'hidden',
     });
-    this.taskLists = new BoxRenderable(renderer, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 0, gap: 1 });
-    this.taskDetails = new BoxRenderable(renderer, { flexDirection: 'column', flexShrink: 0, minHeight: 0 });
-    this.sidebar.add(this.taskLists);
+    this.runningTaskList = this.createTaskList(this.sidebar, 'Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
+    this.taskDetails = new BoxRenderable(renderer, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 2 });
     this.sidebar.add(this.taskDetails);
-    this.runningTaskList = this.createTaskList(this.taskLists, 'Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
-    this.completedTaskList = this.createTaskList(this.taskLists, 'Completed Tasks', { flexShrink: 0 });
     this.taskActivityList = this.createTaskList(this.taskDetails, 'Execution Records', { flexGrow: 1, flexBasis: 0, minHeight: 1, stickyScroll: true, stickyStart: 'bottom' }, 'word');
+    this.completedTaskList = this.createTaskList(this.sidebar, 'Completed Tasks', { flexShrink: 0 });
     for (const list of [this.runningTaskList, this.completedTaskList]) {
       list.text.onMouseDown = (event) => {
         if (event.button !== 0) return;
@@ -575,17 +573,9 @@ export class OpenTuiTerminal extends ChatPane {
     if (!this.sidebar.visible) return;
     const { width, height } = this.renderer;
     const selected = Boolean(this.selectedTaskId);
-    const wide = selected && width >= 140 && height >= 12;
-    const contentWidth = Math.max(1, width - this.chatWidth - 3);
-    const detailsWidth = wide ? contentWidth - Math.min(31, Math.floor(contentWidth / 2)) - 1 : contentWidth;
-    const listWidth = wide ? contentWidth - detailsWidth - 1 : contentWidth;
-    const compact = selected && !wide && height < 16;
-    this.sidebar.flexDirection = wide ? 'row' : 'column';
-    this.sidebar.gap = compact ? 0 : 1;
-    this.taskLists.gap = compact ? 0 : 1;
+    const listWidth = Math.max(1, width - this.chatWidth - 3);
+    this.sidebar.gap = selected && height < 16 ? 0 : 1;
     this.taskDetails.visible = selected;
-    this.taskDetails.width = detailsWidth;
-    this.taskDetails.height = wide ? '100%' : Math.max(2, 1 + Math.floor((height - 8) / 3));
 
     const lines = (list, tasks, empty) => {
       const rows = [];
@@ -595,11 +585,10 @@ export class OpenTuiTerminal extends ChatPane {
         const label = detail ? ` · ${detail}` : '';
         const running = list === this.runningTaskList;
         const marker = taskMarkers[task.status];
-        const prefix = running ? '' : `${task.id === this.selectedTaskId ? '› ' : ''}${marker} `;
-        const suffix = running ? `${label} ${marker}` : label;
-        const title = fit(singleLine(task.title), listWidth - cellWidth(prefix) - cellWidth(suffix));
+        const prefix = `${!running && task.id === this.selectedTaskId ? '› ' : ''}${marker} `;
+        const title = fit(singleLine(task.title), listWidth - cellWidth(prefix) - cellWidth(label));
         const taskId = task.status === 'cancelled' ? undefined : task.id;
-        rows.push(`${prefix}${title}${suffix}`);
+        rows.push(`${prefix}${title}${label}`);
         ids.push(taskId);
         const progress = singleLine(task.progress);
         if (progress) {

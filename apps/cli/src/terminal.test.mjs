@@ -66,7 +66,7 @@ test('shows the global running and completed lists on the left across chat reset
     const frame = setup.captureCharFrame().split('\n');
     expect(frame.findIndex((row) => row.includes('Running Tasks'))).toBeLessThan(frame.findIndex((row) => row.includes('Completed Tasks')));
     expect(frame.find((row) => row.includes('Running Tasks'))?.indexOf('Running Tasks')).toBeLessThan(terminal.chatWidth);
-    expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('Web job · 12.5 s ●');
+    expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('● Web job · 12.5 s');
     expect(frame.join('\n')).toContain('Checking files');
     expect(frame.join('\n')).toContain('CLI job · Failed');
 
@@ -318,7 +318,7 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     expect(terminal.selectedTaskId).toBe('running');
     terminal.setBackgroundTaskDetail({ id: 'running', activity: [{ kind: 'tool', tool: 'Read', status: 'completed' }, { kind: 'tool', tool: 'Edit', status: 'failed' }] });
     await setup.flush();
-    expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('Active job ●');
+    expect(terminal.runningTaskList.text.plainText.split('\n')[0]).toBe('● Active job');
     expect(setup.captureCharFrame()).toContain('✓ Read');
     expect(setup.captureCharFrame()).toContain('✗ Edit');
 
@@ -374,13 +374,13 @@ test('selects scrolled running task title and progress rows and moves the bold h
     await setup.flush();
     const list = terminal.runningTaskList;
     list.scroll.scrollTo(14);
-    for (const [label, id] of [['Step #8', '8'], ['Job #9', '9']]) {
+    for (const [label, id] of [['Step #8', '8'], ['● Job #9', '9']]) {
       await setup.flush();
       const row = setup.captureCharFrame().split('\n').findIndex((line) => line.trimStart().startsWith(label));
       expect(row).toBeGreaterThan(-1);
       await setup.mockMouse.click(list.text.screenX, row);
       expect(terminal.selectedTaskId).toBe(id);
-      expect(list.text.chunks.filter((chunk) => chunk.attributes).map((chunk) => chunk.text)).toEqual([`Job #${id} ●`]);
+      expect(list.text.chunks.filter((chunk) => chunk.attributes).map((chunk) => chunk.text)).toEqual([`● Job #${id}`]);
     }
   } finally {
     terminal.close();
@@ -388,7 +388,7 @@ test('selects scrolled running task title and progress rows and moves the bold h
   }
 });
 
-test('defaults to a running task and shows records beside the lists at wide widths', async () => {
+test('defaults to a running task and stacks running tasks, records, and completed tasks in one column', async () => {
   const setup = await createTestRenderer({ width: 156, height: 24 });
   const terminal = new OpenTuiTerminal(setup.renderer);
   const running = { id: 'first', title: 'First job', status: 'running' };
@@ -406,14 +406,19 @@ test('defaults to a running task and shows records beside the lists at wide widt
     terminal.setBackgroundTaskDetail({ id: 'first', activity: [{ kind: 'tool', tool: 'Read', status: 'completed' }] });
     await setup.flush();
     const wide = setup.captureCharFrame().split('\n');
-    const heading = wide.find((row) => row.includes('Running Tasks'));
-    expect(heading.indexOf('Execution Records')).toBeGreaterThan(heading.indexOf('Running Tasks'));
+    const runningRow = wide.findIndex((row) => row.includes('Running Tasks'));
+    const recordsRow = wide.findIndex((row) => row.includes('Execution Records'));
+    const completedRow = wide.findIndex((row) => row.includes('Completed Tasks'));
+    expect(recordsRow).toBeGreaterThan(runningRow);
+    expect(completedRow).toBeGreaterThan(recordsRow);
+    expect(wide[recordsRow].indexOf('Execution Records')).toBe(wide[runningRow].indexOf('Running Tasks'));
+    expect(wide[completedRow].indexOf('Completed Tasks')).toBe(wide[runningRow].indexOf('Running Tasks'));
     expect(wide.join('\n')).toContain('✓ Read');
 
     setup.resize(112, 24);
     await setup.flush();
     const narrow = setup.captureCharFrame().split('\n');
-    expect(narrow.findIndex((row) => row.includes('Execution Records'))).toBeGreaterThan(narrow.findIndex((row) => row.includes('Completed Tasks')));
+    expect(narrow.findIndex((row) => row.includes('Completed Tasks'))).toBeGreaterThan(narrow.findIndex((row) => row.includes('Execution Records')));
 
     terminal.setBackgroundTasks({ running: [second], completed: [{ ...running, status: 'completed' }, completed] });
     expect(terminal.selectedTaskId).toBe('second');
