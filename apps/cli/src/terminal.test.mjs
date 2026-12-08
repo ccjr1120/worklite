@@ -346,3 +346,42 @@ test('selects visible task rows by mouse after scrolling and ignores stale recor
     await terminal.whenClosed;
   }
 });
+
+test('defaults to a running task and shows records beside the lists at wide widths', async () => {
+  const setup = await createTestRenderer({ width: 156, height: 24 });
+  const terminal = new OpenTuiTerminal(setup.renderer);
+  const running = { id: 'first', title: 'First job', status: 'running' };
+  const second = { id: 'second', title: 'Next job', status: 'running' };
+  const completed = { id: 'done', title: 'Finished job', status: 'completed' };
+  try {
+    terminal.start();
+    terminal.setBackgroundTasks({ running: [], completed: [completed] });
+    await setup.flush();
+    expect(terminal.selectedTaskId).toBeUndefined();
+    expect(setup.captureCharFrame()).not.toContain('Execution Records');
+
+    terminal.setBackgroundTasks({ running: [running, second], completed: [completed] });
+    expect(terminal.selectedTaskId).toBe('first');
+    terminal.setBackgroundTaskDetail({ id: 'first', activity: [{ tool: 'Read', ok: true }] });
+    await setup.flush();
+    const wide = setup.captureCharFrame().split('\n');
+    const heading = wide.find((row) => row.includes('Running Tasks'));
+    expect(heading.indexOf('Execution Records')).toBeGreaterThan(heading.indexOf('Running Tasks'));
+    expect(wide.join('\n')).toContain('✓ Read');
+
+    setup.resize(112, 24);
+    await setup.flush();
+    const narrow = setup.captureCharFrame().split('\n');
+    expect(narrow.findIndex((row) => row.includes('Execution Records'))).toBeGreaterThan(narrow.findIndex((row) => row.includes('Completed Tasks')));
+
+    terminal.setBackgroundTasks({ running: [second], completed: [{ ...running, status: 'completed' }, completed] });
+    expect(terminal.selectedTaskId).toBe('second');
+    terminal.setBackgroundTasks({ running: [], completed: [completed] });
+    await setup.flush();
+    expect(terminal.selectedTaskId).toBeUndefined();
+    expect(setup.captureCharFrame()).not.toContain('Execution Records');
+  } finally {
+    terminal.close();
+    await terminal.whenClosed;
+  }
+});

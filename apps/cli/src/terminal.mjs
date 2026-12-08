@@ -424,9 +424,13 @@ export class OpenTuiTerminal extends ChatPane {
       height: '100%', flexDirection: 'column', flexShrink: 0, padding: 1, gap: 1,
       border: ['right'], borderColor: c.border, overflow: 'hidden',
     });
-    this.runningTaskList = this.createTaskList('Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
-    this.completedTaskList = this.createTaskList('Completed Tasks', { flexShrink: 0 });
-    this.taskActivityList = this.createTaskList('Execution Records', { flexShrink: 0, stickyScroll: true, stickyStart: 'bottom' });
+    this.taskLists = new BoxRenderable(renderer, { flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 0, gap: 1 });
+    this.taskDetails = new BoxRenderable(renderer, { flexDirection: 'column', flexShrink: 0, minHeight: 0 });
+    this.sidebar.add(this.taskLists);
+    this.sidebar.add(this.taskDetails);
+    this.runningTaskList = this.createTaskList(this.taskLists, 'Running Tasks', { flexGrow: 1, flexBasis: 0, minHeight: 1 });
+    this.completedTaskList = this.createTaskList(this.taskLists, 'Completed Tasks', { flexShrink: 0 });
+    this.taskActivityList = this.createTaskList(this.taskDetails, 'Execution Records', { flexGrow: 1, flexBasis: 0, minHeight: 1, stickyScroll: true, stickyStart: 'bottom' });
     for (const list of [this.runningTaskList, this.completedTaskList]) {
       list.text.onMouseDown = (event) => {
         if (event.button !== 0) return;
@@ -434,6 +438,7 @@ export class OpenTuiTerminal extends ChatPane {
         if (!taskId) return;
         event.preventDefault();
         event.stopPropagation();
+        this.clickedTaskId = taskId;
         this.selectBackgroundTask(taskId);
       };
     }
@@ -504,19 +509,19 @@ export class OpenTuiTerminal extends ChatPane {
     }
   }
 
-  createTaskList(title, scrollOptions) {
+  createTaskList(parent, title, scrollOptions) {
     const r = this.renderer;
     const heading = new TextRenderable(r, {
       content: title, fg: this.colors.accent, height: 1, flexShrink: 0, attributes: TextAttributes.BOLD, selectable: false,
     });
-    this.sidebar.add(heading);
+    parent.add(heading);
     const scroll = new ScrollBoxRenderable(r, {
       width: '100%', scrollX: false, scrollbarOptions: { visible: false }, ...scrollOptions,
     });
     const text = new TextRenderable(r, { width: '100%', fg: this.colors.text, wrapMode: 'none', flexShrink: 0 });
     scroll.add(text);
     scroll.focusable = false;
-    this.sidebar.add(scroll);
+    parent.add(scroll);
     return { heading, scroll, text };
   }
 
@@ -532,15 +537,18 @@ export class OpenTuiTerminal extends ChatPane {
 
   setBackgroundTasks(snapshot) {
     this.backgroundTasks = snapshot;
-    if (snapshot && !this.backgroundTaskEntries().some((task) => task.id === this.selectedTaskId)) {
-      this.selectedTaskId = undefined;
-      this.taskActivity = undefined;
+    if (snapshot) {
+      const clicked = this.clickedTaskId;
+      if (clicked && !snapshot.running.some((task) => task.id === clicked) && !snapshot.completed.some((task) => task.id === clicked)) {
+        this.clickedTaskId = undefined;
+      }
+      const taskId = this.clickedTaskId ?? snapshot.running[0]?.id;
+      if (taskId !== this.selectedTaskId) {
+        this.selectBackgroundTask(taskId);
+        return;
+      }
     }
     this.renderTaskLists();
-  }
-
-  backgroundTaskEntries() {
-    return [...(this.backgroundTasks?.running ?? []), ...(this.backgroundTasks?.completed ?? [])];
   }
 
   selectBackgroundTask(taskId) {
@@ -559,7 +567,20 @@ export class OpenTuiTerminal extends ChatPane {
   renderTaskLists() {
     const view = this.backgroundTasks;
     if (!this.sidebar.visible) return;
-    const width = Math.max(1, this.renderer.width - this.chatWidth - 3);
+    const { width, height } = this.renderer;
+    const selected = Boolean(this.selectedTaskId);
+    const wide = selected && width >= 140 && height >= 12;
+    const contentWidth = Math.max(1, width - this.chatWidth - 3);
+    const detailsWidth = wide ? contentWidth - Math.min(31, Math.floor(contentWidth / 2)) - 1 : contentWidth;
+    const listWidth = wide ? contentWidth - detailsWidth - 1 : contentWidth;
+    const compact = selected && !wide && height < 16;
+    this.sidebar.flexDirection = wide ? 'row' : 'column';
+    this.sidebar.gap = compact ? 0 : 1;
+    this.taskLists.gap = compact ? 0 : 1;
+    this.taskDetails.visible = selected;
+    this.taskDetails.width = detailsWidth;
+    this.taskDetails.height = wide ? '100%' : Math.max(2, 1 + Math.floor((height - 8) / 3));
+
     const lines = (list, tasks, empty) => {
       const rows = [];
       const ids = [];
@@ -567,32 +588,27 @@ export class OpenTuiTerminal extends ChatPane {
         const detail = taskLabels[task.status] || (Number.isFinite(task.elapsedMs) ? durationText(task.elapsedMs) : '');
         const label = detail ? ` · ${detail}` : '';
         const marker = task.id === this.selectedTaskId ? `› ${taskMarkers[task.status]}` : taskMarkers[task.status];
-        const title = fit(singleLine(task.title), width - cellWidth(marker) - 1 - cellWidth(label));
+        const title = fit(singleLine(task.title), listWidth - cellWidth(marker) - 1 - cellWidth(label));
         rows.push(`${marker} ${title}${label}`);
         ids.push(task.id);
         const progress = singleLine(task.progress);
         if (progress) {
-          rows.push(`  ${fit(progress, width - 2)}`);
+          rows.push(`  ${fit(progress, listWidth - 2)}`);
           ids.push(task.id);
         }
       }
       list.taskIdsByRow = ids;
-      return rows.length ? rows : [fit(empty, width)];
+      return rows.length ? rows : [fit(empty, listWidth)];
     };
     const running = lines(this.runningTaskList, view?.running, view === undefined ? 'Loading tasks…' : view === null ? 'Tasks unavailable' : 'No running tasks');
     const completed = lines(this.completedTaskList, view?.completed, view ? 'No completed tasks' : '—');
     // Keep room for the first active task and its progress on short terminals.
     const available = this.renderer.height - 7 - Math.min(2, running.length);
     this.completedTaskList.scroll.height = Math.max(1, Math.min(3, available, completed.length));
-    const selected = Boolean(this.selectedTaskId);
-    this.sidebar.gap = selected && this.renderer.height < 16 ? 0 : 1;
-    this.taskActivityList.heading.visible = selected;
-    this.taskActivityList.scroll.visible = selected;
-    this.taskActivityList.scroll.height = Math.max(1, Math.floor((this.renderer.height - 8) / 3));
     if (selected) {
       const records = this.taskActivity;
       const activity = records?.length
-        ? records.map(({ tool, ok }) => fit(`${ok ? '✓' : '✗'} ${singleLine(tool)}`, width)).join('\n')
+        ? records.map(({ tool, ok }) => fit(`${ok ? '✓' : '✗'} ${singleLine(tool)}`, detailsWidth)).join('\n')
         : records ? 'No execution records' : 'Loading execution records…';
       if (activity !== this.taskActivityList.text.plainText) this.taskActivityList.text.content = activity;
     }
