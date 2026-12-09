@@ -54,11 +54,12 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
     configFile('chat-agent/tools/read.json', JSON.stringify({
       name: 'read', description: '读取项目说明',
       inputSchema: { type: 'object', required: ['path'], properties: { path: { type: 'string', description: '绝对路径' } } },
+      executor: { builtin: 'read' },
     })),
-    configFile('chat-agent/tools/unknown.json', JSON.stringify({ name: 'unknown', description: '无执行器', inputSchema: {} })),
     configFile('chat-agent/tools/bash.json', JSON.stringify({
       name: 'bash', description: '运行命令',
       inputSchema: { type: 'object', required: ['command'], properties: { command: { type: 'string' } } },
+      executor: { builtin: 'bash' },
     })),
     configFile('chat-agent/mcps.json', JSON.stringify({
       servers: { docs: { url: 'https://example.test', headers: { Authorization: 'secret-value' } } },
@@ -72,7 +73,7 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.prompts).toEqual(['本地 Chat 指令']);
   expect(chat.models).toEqual(['provider/fast', 'provider/fallback']);
-  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'bash', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
+  expect(chat.tools.map(({ name }) => name)).toEqual(['bash', 'find', 'forget_memory', 'grep', 'investigate', 'list_background_tasks', 'read', 'read_background_progress', 'remember_memory', 'write', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
   expect(chat.tools.find(({ name }) => name === 'read')).toEqual({
     name: 'read', description: '读取项目说明',
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],
@@ -91,4 +92,11 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   await rm(join(directory, '代码助手/subagents/reviewer'), { recursive: true });
   const afterRemoval = await architecture.configuration();
   expect(afterRemoval.agents.find(agent => agent.id === 'coder')?.subAgents.map(({ name }) => name)).toEqual(['scout']);
+});
+
+it('rejects a chat tool definition without a known built-in executor', async () => {
+  await configFile('chat-agent/tools/custom.json', JSON.stringify({ name: 'custom', description: '未知', inputSchema: {}, executor: { builtin: 'missing' } }));
+  await expect(architecture.configuration()).rejects.toThrow();
+  await configFile('chat-agent/tools/custom.json', JSON.stringify({ name: 'custom', description: '缺执行器', inputSchema: {} }));
+  await expect(architecture.configuration()).rejects.toThrow();
 });

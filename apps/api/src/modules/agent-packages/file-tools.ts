@@ -54,7 +54,7 @@ function clip(text: string): string {
 }
 
 /** Runs an unrestricted shell command; no confirmation step. */
-export function runBash(input: Record<string, unknown>, signal: AbortSignal | undefined, defaultCwd: string): Promise<unknown> {
+export async function runBash(input: Record<string, unknown>, signal: AbortSignal | undefined, defaultCwd: string): Promise<unknown> {
   const command = requireString(input, 'command');
   const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) ? input.cwd : defaultCwd;
   const timeoutSeconds = typeof input.timeoutSeconds === 'number' ? Math.min(600, Math.max(1, input.timeoutSeconds)) : 120;

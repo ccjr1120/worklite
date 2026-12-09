@@ -1,14 +1,15 @@
 import { BACKGROUND_AGENTS } from '@worklite/contracts';
 import { FORGET_MEMORY_TOOL, REMEMBER_MEMORY_TOOL } from '../agent-memory/memory-definitions';
-import type { AgentPackageName, ToolFile } from './agent-packages';
+import type { AgentPackageName, ChatBuiltinTool, ToolFile } from './agent-packages';
 import { CHAT_READ_LIMITS } from './chat-read';
 import { writeTool } from './chat-write';
 import { findTool, grepTool } from './file-search';
 import { guideTopicSchema } from './guide-library';
 
-const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]) =>
-  `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }, null, 2)}\n`;
+const tool = (name: ChatBuiltinTool, description: string, properties: Record<string, unknown>, required: string[]) =>
+  `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, executor: { builtin: name } }, null, 2)}\n`;
 
+const toolJson = (definition: ToolFile, builtin: ChatBuiltinTool) => json({ ...definition, executor: { builtin } });
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const backgroundCancelTool = {
@@ -72,16 +73,16 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       question: { type: 'string', description: '要调查的具体问题。' },
       workingDirectory: { type: 'string', description: '调查范围的绝对目录。' },
     }, ['question', 'workingDirectory']),
-    'tools/write.json': json(writeTool),
-    'tools/find.json': json({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }),
-    'tools/grep.json': json({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }),
+    'tools/write.json': toolJson(writeTool, 'write'),
+    'tools/find.json': toolJson({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }, 'find'),
+    'tools/grep.json': toolJson({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }, 'grep'),
     'tools/bash.json': tool('bash', '运行 shell 命令，取得输出和退出状态。', {
       command: { type: 'string', description: '要运行的命令。' },
       cwd: { type: 'string', description: '工作目录的绝对路径，默认为 Chat 工作目录。' },
       timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600, description: '超时秒数，默认 120。' },
     }, ['command']),
-    'tools/remember_memory.json': json({ ...REMEMBER_MEMORY_TOOL, description: '保存可复用的用户偏好，跳过一次性信息。同 key 更新。' }),
-    'tools/forget_memory.json': json(FORGET_MEMORY_TOOL),
+    'tools/remember_memory.json': toolJson({ ...REMEMBER_MEMORY_TOOL, description: '保存可复用的用户偏好，跳过一次性信息。同 key 更新。' }, 'remember_memory'),
+    'tools/forget_memory.json': toolJson(FORGET_MEMORY_TOOL, 'forget_memory'),
   },
   coder: {
     'prompts/00-identity.md': [

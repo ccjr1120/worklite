@@ -66,10 +66,10 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     await initializeDatabase(db);
     const tools = join(chatDirectory, 'tools');
     await mkdir(tools, { recursive: true });
-    await Promise.all(['bash', 'edit', 'write'].map((name) => writeFile(join(tools, `${name}.json`), JSON.stringify({
-      name, description: name, inputSchema: {},
+    await Promise.all(['bash', 'write'].map((name) => writeFile(join(tools, `${name}.json`), JSON.stringify({
+      name, description: name, inputSchema: {}, executor: { builtin: name },
     }))));
-    await writeFile(join(tools, 'read.json'), JSON.stringify({ name: 'read', description: '读取文件', inputSchema: { type: 'object' } }));
+    await writeFile(join(tools, 'read.json'), JSON.stringify({ name: 'read', description: '读取文件', inputSchema: { type: 'object' }, executor: { builtin: 'read' } }));
     await mkdir(guide.directory, { recursive: true });
     await writeFile(guide.file, 'previous release');
     await writeFile(join(chatDirectory, 'model.json'), JSON.stringify({ model: ['provider/chat', 'provider/fallback'] }));
@@ -86,7 +86,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     const { id } = conversations.create('cli');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
-      expect(tools.map(({ name }) => name)).toEqual(['read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'bash', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
+      expect(tools.map(({ name }) => name)).toEqual(['bash', 'find', 'forget_memory', 'grep', 'investigate', 'list_background_tasks', 'read', 'read_background_progress', 'remember_memory', 'write', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
       const last = messages.at(-1)!;
       const userMessage = messages.filter(({ role }) => role === 'user').at(-1);
       const guideQuestion = typeof userMessage?.content === 'string' ? guideQuestions.get(userMessage.content) : undefined;
@@ -800,8 +800,8 @@ it('records Chat memory and injects it into the next turn', async () => {
     step.mockImplementation(async ({ instructions, messages, tools }) => {
       instructionsSeen.push(instructions);
       expect(tools.map(({ name }) => name)).toEqual([
-        'read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'bash',
-        'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task',
+        'bash', 'find', 'forget_memory', 'grep', 'investigate', 'list_background_tasks', 'read', 'read_background_progress',
+        'remember_memory', 'write', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task',
       ]);
       const last = messages.at(-1)!;
       if (last.role === 'user' && last.content === '记住我的语言偏好') {

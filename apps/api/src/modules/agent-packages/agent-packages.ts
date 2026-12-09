@@ -7,16 +7,18 @@ import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES } from '../engines/engine.types';
 import { AGENT_PACKAGE_DEFAULTS, backgroundCancelTool, backgroundDispatchTool } from './defaults';
 import { chatGuideEntry, workliteGuideTool } from './chat-guide';
-import { writeTool } from './chat-write';
-import { findTool, grepTool } from './file-search';
 
 export type AgentPackageName = 'chat-agent' | BackgroundAgentId;
 
-const configuredChatToolNames = [
-  'read', 'investigate', 'read_background_progress', 'list_background_tasks', writeTool.name, findTool.name, grepTool.name,
+/** Built-in implementations a chat-agent/tools/<name>.json can bind through its "executor": { "builtin": "<id>" }. */
+export const CHAT_BUILTIN_TOOLS = [
+  'read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep',
   'bash', 'remember_memory', 'forget_memory',
 ] as const;
-export type ChatToolName = (typeof configuredChatToolNames)[number] | typeof backgroundCancelTool.name | typeof backgroundDispatchTool.name | typeof workliteGuideTool.name;
+export type ChatBuiltinTool = (typeof CHAT_BUILTIN_TOOLS)[number];
+/** Tools the runtime always mounts; they are not defined by the tools directory. */
+const fixedChatTools = [workliteGuideTool, backgroundCancelTool, backgroundDispatchTool];
+export type ChatToolName = ChatBuiltinTool | (typeof fixedChatTools)[number]['name'];
 
 export function agentsRoot(): string {
   return process.env.WORKLITE_AGENTS_DIR?.trim() || join(homedir(), '.worklite', 'agents');
@@ -96,21 +98,26 @@ export async function readChatSkills(directory: string): Promise<SkillEntry[]> {
 }
 
 export type ToolFile = { name: string; description: string; inputSchema: Record<string, unknown> };
+/** A mounted Chat tool and the built-in implementation that executes it. */
+export type ChatTool = ToolFile & { executor: ChatToolName };
 
-/** Chat package tools and built-in contracts used by the runtime and architecture view. */
-export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<Array<ToolFile & { name: ChatToolName }>> {
+/** tools/*.json each define one tool: name (the file name), description, inputSchema and executor.builtin. Fixed runtime tools are appended. */
+export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<ChatTool[]> {
   const source = packageSource(directory, defaults);
-  const tools = await Promise.all(configuredChatToolNames.map(async (name) => {
-    const file = `tools/${name}.json`;
-    const content = await source.read(file);
-    if (content === undefined) return undefined;
-    const value = JSON.parse(content) as Partial<ToolFile> | null;
+  const files = (await source.entries('tools')).filter((file) => file.endsWith('.json'));
+  const tools = await Promise.all(files.map(async (file): Promise<ChatTool> => {
+    const name = file.slice(0, -'.json'.length);
+    const path = join(directory, 'tools', file);
+    const value = JSON.parse((await source.read(`tools/${file}`))!) as (Partial<ToolFile> & { executor?: { builtin?: unknown } }) | null;
     if (value?.name !== name || typeof value.description !== 'string' || !isRecord(value.inputSchema)) {
-      throw new Error(`Tool definition ${join(directory, file)} needs name ${name}, description and inputSchema.`);
+      throw new Error(`Tool definition ${path} needs name ${name}, description and inputSchema.`);
     }
-    return { name, description: value.description, inputSchema: value.inputSchema };
+    const builtin = CHAT_BUILTIN_TOOLS.find((id) => id === value.executor?.builtin);
+    if (!builtin) throw new Error(`Tool definition ${path} needs executor.builtin, one of ${CHAT_BUILTIN_TOOLS.join(', ')}.`);
+    if (fixedChatTools.some((tool) => tool.name === name)) throw new Error(`Tool definition ${path} conflicts with the built-in ${name} tool.`);
+    return { name, description: value.description, inputSchema: value.inputSchema, executor: builtin };
   }));
-  return [...tools.filter((tool) => tool !== undefined), workliteGuideTool, backgroundCancelTool, backgroundDispatchTool];
+  return [...tools, ...fixedChatTools.map((tool) => ({ ...tool, executor: tool.name }))];
 }
 
 export type McpServerConfig =

@@ -25,7 +25,7 @@ describe('Chat bash tool', () => {
     expect(await runBash({ command: 'pwd', cwd: '/' }, undefined, directory)).toEqual({ exitCode: 0, output: '/\n' });
   });
 
-  it('rejects a missing command', () => {
-    expect(() => runBash({}, undefined, directory)).toThrow('command');
+  it("rejects a missing command", async () => {
+    await expect(runBash({}, undefined, directory)).rejects.toThrow("command");
   });
 });

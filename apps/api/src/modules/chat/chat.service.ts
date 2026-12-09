@@ -308,8 +308,9 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 forget_memory: async (input) => runForgetMemory('chat', input),
               };
               for (const definition of await readChatTools(assembly.state.directory)) {
-                assembly.state.bound.set(definition.name, bound[definition.name]);
-                addTool(assembly, { ...definition, execute: async () => { throw new Error(`${definition.name} 未绑定到会话。`); } });
+                assembly.state.bound.set(definition.name, bound[definition.executor]);
+                const { executor: _executor, ...tool } = definition;
+                addTool(assembly, { ...tool, execute: async () => { throw new Error(`${definition.name} 未绑定到会话。`); } });
               }
             },
           },
