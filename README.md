@@ -19,7 +19,7 @@ worklite restart
 
 ## Chat 和后台任务 Agent
 
-架构图位于 Web 的「文档」→「技术架构」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、代码助手和小程序助手共用 Agent Runtime。Chat 和两个后台任务 Agent 通过 `agentLoop` 调用 Gateway。后台任务 Agent 选择各自的子 Agent 执行工作并汇总回报。Web、终端和微信消费会话消息，终端另外读取消息渠道封装的后台任务列表。
+架构图位于 Web 的「文档」→「技术架构」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、代码助手和小程序助手共用 Agent Runtime。Chat 和两个后台任务 Agent 通过 `agentLoop` 调用 Gateway。后台任务 Agent 选择各自的子 Agent 执行工作并汇总回报。Web 和微信消费会话消息。
 
 先在「模型提供商」配置可用模型，再为 Chat 写入 `~/.worklite/agents/chat-agent/model.json`：
 
@@ -59,30 +59,11 @@ engine: claude
 
 Chat 接收的代码任务需要项目绝对路径，并在派发前收集必要信息。内置工具 `run_bg_task` 在受理后立即返回任务标识并结束当前 Chat 回合。任务独立执行，缺少必须确认的信息时记为失败。通过原任务 ID 续办时，原 Agent 读取前次要求和已有回报，再派发新的子 Agent 会话。WorkLite 重启时将中断的后台任务记为失败。
 
-派发或续办时需指定 `mode`。默认由 Chat 选择 `silent`；用户明确要求完成后把结果投递到消息渠道供用户查看时选择 `call_back`。两种模式在任务完成或失败后都会把结果作为消息投递到消息渠道，CLI 渲染为卡片，且都不写入 Chat 的模型上下文。两种模式的状态都可在 CLI 后台任务列表查看。
+派发或续办时需指定 `mode`。默认由 Chat 选择 `silent`；用户明确要求完成后把结果投递到消息渠道供用户查看时选择 `call_back`。两种模式在任务完成或失败后都会把结果作为消息投递到消息渠道，Web 渲染为卡片，且都不写入 Chat 的模型上下文。
 
 微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。Chat 和后台任务 Agent 可通过回复末尾的 `产物：<绝对路径>` 交付文件。
 
 `/api/conversations` 用于创建和列出会话。会话详情包含已保存的消息和待执行的消息。客户端以最后处理的消息序号连接 `/api/conversations/:id/events?after=<序号>`，然后接收实时更新。
-
-## CLI Chat
-
-```sh
-worklite
-worklite chat --continue
-worklite chat --resume <会话 ID>
-worklite sessions --search <关键词>
-worklite chat -p "你好"
-worklite chat --json "你好"
-```
-
-输入 `/` 打开 OpenTUI 命令菜单，用方向键选择，Tab 补全，Enter 执行。命令只有 `/new`、`/clear`（两者都开始新会话）、`/resume <会话 ID>`、`/split`、`/unsplit`、`/reload` 和 `/exit`，输入框直接输入 `exit` 也会退出。`/split` 在下方打开第二个独立会话面板，点击或按 F2 切换焦点，`/unsplit` 收起。
-
-生成回复时可以继续发送消息，服务端按提交顺序执行。队列在重连后可见，保存在当前服务进程内。Esc 先关闭菜单。输入框为空时，Esc 撤回最后一条排队消息供编辑，队列为空时停止本轮。交互式 CLI 显示 Chat 工具的名称和状态，已结束的调用可随会话重放。
-
-默认使用 OpenTUI 渲染 Markdown。`--plain` 使用线性终端，`--api-url` 或 `WORKLITE_API_URL` 可指定服务地址。单次模式随当前 Chat 回合结束而退出，派发任务时输出受理回执。`--continue` 按 API 地址恢复最近使用的终端会话。会话入口和输入历史默认保存在 `~/.worklite/cli/`，可用 `WORKLITE_CLI_HOME` 指定其他目录。
-
-消息渠道将后台任务状态封装为 `bg-task-list` 消息，通过 `GET /api/message-channels/messages/bg-tasks` 提供给 OpenTUI。Running Tasks 显示各渠道的待执行和执行中任务。Completed Tasks 显示最近七条已结束的任务，包括完成、失败和取消。
 
 ## 通过 HTTPS 登录远端 WorkLite
 
@@ -99,26 +80,13 @@ worklite chat --json "你好"
 }
 ```
 
-证书必须覆盖 `origin` 中的主机名或 IP。浏览器和 Node.js 都需要信任签发方。使用组织内 CA 时，CLI 可以通过 `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` 加载 CA 证书。文件路径相对于配置文件。密码文件需要权限 `0600` 或更严格，可以用 `(umask 077; openssl rand -hex 24 > ~/.worklite/remote-web.password)` 生成。持有此管理员密码的人可以操作服务器上的 WorkLite。
+证书必须覆盖 `origin` 中的主机名或 IP。浏览器需要信任签发方。文件路径相对于配置文件。密码文件需要权限 `0600` 或更严格，可以用 `(umask 077; openssl rand -hex 24 > ~/.worklite/remote-web.password)` 生成。持有此管理员密码的人可以操作服务器上的 WorkLite。
 
 使用 Caddy 管理局域网 HTTPS 时，将配置中的 `certificateFile` 和 `keyFile` 替换为 `caddyExecutable`，值为安装的 Caddy 2 可执行文件的绝对路径。`listenHost` 填写局域网接口地址，`origin` 可以使用与本机 Web 相同的端口，例如 `https://192.168.1.10:23390`。WorkLite 随应用启动 Caddy。Caddy 通过回环地址将请求转发至 WorkLite 登录入口。经公网服务器中转时，`origin` 填服务器的 HTTPS 地址，`listenHost` 填 `::1`；中转程序以 PROXY 协议传递来源 IP，经 SSH 反向隧道连到该回环地址。Caddy 只接受来自回环地址的 PROXY 协议头。每个来源 IP 在 2 小时内最多尝试登录 3 次，登录成功后清零；全部来源合计每分钟最多 120 次。计数保存在内存中，重启后清空。首次访问前，在客户端信任 Caddy 的公开根证书 `~/.worklite/caddy-data/caddy/pki/authorities/local/root.crt`。
 
-在主机上部署此版本并执行 `worklite restart`。浏览器访问配置的 HTTPS 地址即可登录。客户端必须能直接访问主机的 HTTPS 端口，例如通过同一局域网或 VPN。
+在主机上部署此版本并执行 `worklite restart`。浏览器访问配置的 HTTPS 地址即可登录。浏览器必须能直接访问主机的 HTTPS 端口，例如通过同一局域网或 VPN。
 
-在客户端的项目目录中运行 `pnpm cli:install` 安装终端客户端，然后用服务器地址登录：
-
-```sh
-worklite login https://10.100.10.107:23443
-worklite chat
-worklite status
-worklite logout
-```
-
-如果默认安装路径已有一个 WorkLite 启动脚本，可以用 `WORKLITE_CLI_BIN_DIR="$HOME/.local/worklite-client/bin" pnpm cli:install` 把客户端装到独立目录。把该目录放到当前 shell 的 `PATH` 最前面即可使用客户端。
-
-CLI 默认使用账号 `worklite`，可以通过 `worklite login <地址> --username <账号>` 指定其他账号。登录时会隐藏密码输入。登录后，`chat`、`sessions` 和 `status` 默认连接保存的地址。Chat 的 Agent 和文件操作在远端主机运行，项目路径使用远端主机上的路径。WorkLite 登录会话在服务端没有固定有效期，会话摘要保存在 `~/.worklite/remote-web-sessions.json`，服务器重启后仍有效。退出登录会撤销当前会话，修改管理员密码并重启会撤销此前的登录会话。浏览器 Cookie 在访问时续期，清除 Cookie 后需要重新登录。
-
-在客户端运行 `pnpm cli:install-wlc` 安装 `wlc`。用 `wlc login https://10.100.10.107:23443` 登录一次，之后直接运行 `wlc`。每次进入 Chat 前，`wlc` 都会通过 HTTPS 检查服务端已发布的客户端。版本变化时，它会先验证并安装到 `~/.worklite/cli/client-releases/`，再进入 Chat。服务端运行 `pnpm --filter @worklite/cli build` 即可发布客户端更新。
+WorkLite 登录会话在服务端没有固定有效期，会话摘要保存在 `~/.worklite/remote-web-sessions.json`，服务器重启后仍有效。退出登录会撤销当前会话，修改管理员密码并重启会撤销此前的登录会话。浏览器 Cookie 在访问时续期，清除 Cookie 后需要重新登录。Chat 的 Agent 和文件操作在服务器主机上运行，项目路径使用主机上的路径。
 
 ## 远程 Gateway API Key
 

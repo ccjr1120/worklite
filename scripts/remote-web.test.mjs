@@ -6,7 +6,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createRemoteWeb } from '../remote-web.mjs';
+import { createRemoteWeb } from './remote-web.mjs';
 
 test('remote login allows three attempts per source IP in two hours', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-limit-'));

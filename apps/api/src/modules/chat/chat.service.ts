@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type AgentInstance, type LoopMessage, type Tool, type ToolContext } from '@worklite/agent-runtime';
 import { BACKGROUND_AGENTS, type BackgroundAgentId } from '@worklite/contracts';
-import type { ConversationChannel, ConversationPayloads, ConversationToolCall, QueuedConversationMessage } from '@worklite/contracts';
+import type { QueuedConversationMessage } from '@worklite/contracts';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { memoryInstructions } from '../agent-memory/memory-store';
 import { runForgetMemory, runRememberMemory } from '../agent-memory/memory-tools';
@@ -32,7 +32,6 @@ type TurnQueue = {
   pending: QueuedConversationMessage[];
   completions: BgTaskCompletion[];
   controller: AbortController;
-  activeTool?: ConversationToolCall;
   finished?: Promise<void>;
 };
 
@@ -55,12 +54,6 @@ function dispatchReply(messages: readonly LoopMessage[]): string | undefined {
     return receipt.accepted ? [receipt.taskId] : [];
   });
   return receipts.length ? `后台任务已受理：${receipts.join('、')}。` : undefined;
-}
-
-function toolSummary(name: string, input: unknown): string | undefined {
-  if (name !== 'read' || !input || typeof input !== 'object') return;
-  const value = (input as Record<string, unknown>).path;
-  if (typeof value === 'string') return Array.from(value.trim().replace(/\s+/g, ' ')).slice(0, 200).join('') || undefined;
 }
 
 /** The Chat instance: assembled once by the shared Runtime, one serialized turn queue per conversation. */
@@ -100,15 +93,11 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     return this.queues.get(conversationId)?.pending.slice() ?? [];
   }
 
-  activeTool(conversationId: string): ConversationToolCall | undefined {
-    return this.queues.get(conversationId)?.activeTool;
-  }
-
   /** Admits input in order, adding it to the transcript when its turn starts. */
   send(conversationId: string, text: string): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
-    const { channel } = this.conversations.get(conversationId);
+    this.conversations.get(conversationId);
     const queue = this.queues.get(conversationId);
     if (queue) {
       queue.pending.push({ id: randomUUID(), text });
@@ -118,7 +107,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     this.conversations.append(conversationId, 'input', { text });
     const next: TurnQueue = { pending: [], completions: [], controller: new AbortController() };
     this.queues.set(conversationId, next);
-    next.finished = this.drain(conversationId, channel, next, text);
+    next.finished = this.drain(conversationId, next, text);
   }
 
   interrupt(conversationId: string, queuedMessageId?: string): QueuedConversationMessage | undefined {
@@ -137,12 +126,12 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     this.conversations.publish(conversationId, { type: 'queue', queuedMessages: this.queuedMessages(conversationId) });
   }
 
-  private async drain(conversationId: string, channel: ConversationChannel, queue: TurnQueue, first: string): Promise<void> {
+  private async drain(conversationId: string, queue: TurnQueue, first: string): Promise<void> {
     let text: string | undefined = first;
     try {
       while (text !== undefined && !this.stopping) {
         this.conversations.publish(conversationId, { type: 'busy', busy: true });
-        await this.turn(conversationId, text, channel, queue);
+        await this.turn(conversationId, text, queue);
         for (const task of queue.completions.splice(0)) {
           try { this.deliverResult(task); }
           catch (error) { this.logger.error(error); }
@@ -173,16 +162,9 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     queue.controller.abort(new Error('已取消本轮回复。'));
   }
 
-  private async turn(conversationId: string, text: string, channel: ConversationChannel, queue: TurnQueue): Promise<void> {
+  private async turn(conversationId: string, text: string, queue: TurnQueue): Promise<void> {
     const { signal } = queue.controller;
     const startedAt = performance.now();
-    let toolStartedAt = startedAt;
-    const finishTool = (status: ConversationPayloads['tool']['status']) => {
-      const call = queue.activeTool;
-      if (!call) return;
-      queue.activeTool = undefined;
-      this.conversations.append(conversationId, 'tool', { ...call, status, durationMs: Math.round(performance.now() - toolStartedAt) });
-    };
     try {
       const chat = await (this.instance ??= this.register());
       await chat.turn({ conversationId, text, startedAt, taskAccepted: false, fileReads: 0, fileWrites: 0, guideConsulted: false }, {
@@ -190,20 +172,10 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
         onEvent: (event) => {
           if (event.type === 'text-delta') {
             this.conversations.publish(conversationId, { type: 'delta', text: event.delta });
-          } else if (channel === 'cli' && event.type === 'tool-call') {
-            const { name, input } = event.call;
-            const summary = toolSummary(name, input);
-            const call = { id: randomUUID(), name, ...(summary ? { summary } : {}) };
-            toolStartedAt = performance.now();
-            queue.activeTool = call;
-            this.conversations.publish(conversationId, { type: 'tool', call });
-          } else if (event.type === 'tool-result') {
-            finishTool(signal.aborted ? 'cancelled' : event.message.isError ? 'failed' : 'completed');
           }
         },
       });
     } catch (error) {
-      finishTool(signal.aborted ? 'cancelled' : 'failed');
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       const reason = signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${cause instanceof Error ? cause.message : String(cause)}`;
       if (!signal.aborted) this.logger.warn(`Chat turn in ${conversationId} failed: ${error instanceof Error ? error.stack : String(error)}`);

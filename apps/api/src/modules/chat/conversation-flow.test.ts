@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { bgTasks, createDb, initializeDatabase } from '@worklite/db';
 import type { ModelAdapter, ModelStep } from '@worklite/agent-runtime';
-import type { ConversationStreamEvent, ConversationToolCall, GatewayStats } from '@worklite/contracts';
+import type { ConversationStreamEvent } from '@worklite/contracts';
 import { expect, it, vi } from 'vitest';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { chatGuideEntry } from '../agent-packages/chat-guide';
@@ -15,7 +15,6 @@ import { GuideController } from '../agent-packages/guide.controller';
 import { BgTasksService } from '../bg-tasks/bg-tasks.service';
 import { CoderService } from '../coder/coder.service';
 import { ConversationsController } from '../connections/conversations.controller';
-import { MessageChannelsController } from '../connections/message-channels.controller';
 import { MessageChannelsService } from '../connections/message-channels.service';
 import { EnginesService } from '../engines/engines.service';
 import { GatewayService } from '../model-providers/gateway.service';
@@ -52,14 +51,14 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   const question = '我想知道 Coder Agent 的运行流程';
   const currentQuestion = '它有哪些子agent，它的运行时是什么';
   const clarifyQuestion = '我指的是coder的子agent';
-  const connectionQuestion = 'wlc 连不上远程，该怎么排查？';
+  const connectionQuestion = '远程 HTTPS 访问报证书错误，该怎么排查？';
   const modelQuestion = '当前配置了哪些模型？';
   const answer = 'Chat 派发后台任务，Coder 在项目目录执行，结果回传原会话。';
   const guideQuestions = new Map([
     [question, { topic: 'agents', includeCurrent: false, guide: 'run_sub_agent' }],
     [currentQuestion, { topic: 'agents', includeCurrent: true, guide: '根据任务目标和角色说明选择' }],
     [clarifyQuestion, { topic: 'agents', includeCurrent: true, guide: '根据任务目标和角色说明选择' }],
-    [connectionQuestion, { topic: 'remote_access', includeCurrent: false, guide: 'wlc status' }],
+    [connectionQuestion, { topic: 'remote_access', includeCurrent: false, guide: '证书错误' }],
     [modelQuestion, { topic: 'models', includeCurrent: true, guide: '提供商与模型选择' }],
   ]);
   try {
@@ -84,7 +83,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
     await writeFile(lines, Array.from({ length: 150 }, (_, index) => `line-${index + 1}`).join('\n'));
     await writeFile(large, '界🙂'.repeat(5000));
 
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     const model = vi.fn<ModelAdapter['step']>(async ({ instructions, messages, tools }) => {
       expect(tools.map(({ name }) => name)).toEqual(['bash', 'find', 'forget_memory', 'grep', 'investigate', 'list_background_tasks', 'read', 'read_background_progress', 'remember_memory', 'write', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
       const last = messages.at(-1)!;
@@ -131,7 +130,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
           return reply('Chat 和 Coder 都优先使用 provider/chat。');
         }
         expect(result).not.toHaveProperty('current');
-        return reply(userMessage?.content === connectionQuestion ? '先用 wlc status 确认连接。' : answer);
+        return reply(userMessage?.content === connectionQuestion ? '先核对证书覆盖的域名或 IP。' : answer);
       }
       const [lineRead, largeRead, exhausted] = messages.filter((message) => message.role === 'tool').slice(-3);
       expect(lineRead.isError).toBe(false);
@@ -148,9 +147,6 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
 
     chat.send(id, '查看文件');
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
-    expect(conversations.messages(id).flatMap((message) => message.kind === 'tool' ? [message.payload.status] : [])).toEqual([
-      'completed', 'completed', 'failed',
-    ]);
     expect(conversations.messages(id).at(-1)?.payload).toMatchObject({ text: '已查看文件。' });
     expect(model).toHaveBeenCalledTimes(2);
 
@@ -158,16 +154,15 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
       [question, answer],
       [currentQuestion, 'Coder 使用内置循环，子 Agent 包括 reviewer 和 scout。'],
       [clarifyQuestion, 'Coder 使用内置循环，子 Agent 包括 reviewer 和 scout。'],
-      [connectionQuestion, '先用 wlc status 确认连接。'],
+      [connectionQuestion, '先核对证书覆盖的域名或 IP。'],
       [modelQuestion, 'Chat 和 Coder 都优先使用 provider/chat。'],
     ];
     for (const [input, expected] of replies) {
       chat.send(id, input);
       await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
-      const messages = conversations.messages(id).slice(-3);
-      expect(messages.map(({ kind }) => kind)).toEqual(['input', 'tool', 'note']);
-      expect(messages[1]?.payload).toMatchObject({ name: 'read_worklite_guide', status: 'completed' });
-      expect(messages[2]?.payload).toMatchObject({ text: expected });
+      const messages = conversations.messages(id).slice(-2);
+      expect(messages.map(({ kind }) => kind)).toEqual(['input', 'note']);
+      expect(messages[1]?.payload).toMatchObject({ text: expected });
     }
     expect(await readFile(guide.file, 'utf8')).toContain('read_worklite_guide');
     expect(model).toHaveBeenCalledTimes(12);
@@ -208,7 +203,7 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
 
   try {
     await initializeDatabase(db);
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     const results = () => conversations.messages(id).filter(({ kind }) => kind === 'result');
     step.mockImplementation(async ({ messages, tools }) => {
       if (tools[0]?.name === 'submit_guide_note') {
@@ -235,7 +230,7 @@ it('dispatches a guide gap, validates Coder evidence, and answers from the saved
 
     const guide = new GuideController();
     const pages = await guide.sections();
-    expect(pages).toHaveLength(16);
+    expect(pages).toHaveLength(15);
     expect(new Set(pages.map(({ group }) => group)).size).toBe(6);
     expect(pages.find(({ id: key }) => key === section)?.markdown).toContain('## ' + title + '\n\n' + answer);
 
@@ -286,10 +281,9 @@ it('delegates through the configured Claude and Codex agents, returns the callba
     const conversations = new ConversationsService(db);
     const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
     chat.onModuleInit();
-    const messages = new MessageChannelsService(conversations, tasks, gateway, chat);
-    const taskList = new MessageChannelsController(messages);
+    const messages = new MessageChannelsService(conversations, chat);
     const api = new ConversationsController(conversations, chat, tasks, messages);
-    const { id } = api.create({ channel: 'cli' });
+    const { id } = api.create({ channel: 'web' });
     const calls: string[] = [];
     let finishTask!: () => void;
     const taskGate = new Promise<void>((resolve) => { finishTask = resolve; });
@@ -379,13 +373,8 @@ it('delegates through the configured Claude and Codex agents, returns the callba
         expect(tasks.list(id)[0]?.status).toBe('running');
       });
       const [running] = tasks.list(id);
-      expect(taskList.backgroundTasks()).toMatchObject({
-        type: 'bg-task-list', payload: { running: [{ id: running.id, status: 'running', elapsedMs: expect.any(Number) }], completed: [] },
-      });
+      expect(tasks.overview()).toMatchObject({ running: [{ id: running.id, status: 'running', elapsedMs: expect.any(Number) }], completed: [] });
       expect(results()).toEqual([]);
-      expect(api.detail(id).messages.filter((message) => message.kind === 'tool').map(({ payload }) => [payload.name, payload.status])).toEqual([
-        ['run_bg_task', 'completed'], ['read_background_progress', 'failed'],
-      ]);
       api.send(id, { text: 'Send another message' });
       await vi.waitFor(() => expect(replies()[1]?.payload.text).toBe('I can still reply.'));
       expect(tasks.list(id)[0].status).toBe('running');
@@ -404,8 +393,8 @@ it('delegates through the configured Claude and Codex agents, returns the callba
         }),
         expect.objectContaining({ tool: 'read', input: JSON.stringify({ path: file }), output: expect.stringContaining('fixture report') }),
       ]));
-      const detail = await taskList.backgroundTaskDetail(task.id);
-      const activityRows = detail.payload.activity;
+      const detail = await tasks.detail(task.id);
+      const activityRows = detail.activity;
       expect(activityRows.slice(0, 5)).toMatchObject([
         { kind: 'message', text: 'Delegating the task' },
         { kind: 'tool', tool: 'run_sub_agent', status: 'running', input: expect.stringContaining('im-cc') },
@@ -519,21 +508,14 @@ it('lists tasks across channels with the latest seven terminal results', async (
       { ...fields, id: 'wechat-task', conversationId: wechat.id, title: 'WeChat task', status: 'pending', createdAt: new Date(1700000000001) },
     ]).run();
 
-    const stats = { summary: { totalTokens: 200 } } as GatewayStats;
-    const gateway = { stats: vi.fn().mockResolvedValue(stats) } as unknown as GatewayService;
     const tasks = new BgTasksService(db, {} as CoderService);
-    const service = new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway, {} as EnginesService));
-    const api = new MessageChannelsController(service);
-    const { type, payload: overview } = api.backgroundTasks();
-    expect(type).toBe('bg-task-list');
+    const overview = tasks.overview();
     expect(overview.running).toEqual([
       { id: 'web-task', title: 'Web task', status: 'running', progress: 'Reading project' },
       { id: 'wechat-task', title: 'WeChat task', status: 'pending', progress: '' },
     ]);
     expect(overview.completed.map(({ id }) => id)).toEqual(recent.slice(1).reverse().map(({ id }) => id));
     expect(overview.completed.slice(0, 2).map(({ status }) => status)).toEqual(['cancelled', 'failed']);
-    await expect(api.chatUsage(web.id)).resolves.toEqual({ type: 'chat-usage', payload: stats });
-    expect(gateway.stats).toHaveBeenCalledWith({ conversationId: web.id, surface: 'chat', from: web.createdAt.toISOString() });
   } finally {
     db.$client.close();
   }
@@ -550,7 +532,7 @@ it('lets Chat find a task from another conversation and read its result', async 
   try {
     await initializeDatabase(db);
     chat.onModuleInit();
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     const origin = conversations.create('web');
     const time = new Date('2025-05-01T00:00:00Z');
     db.insert(bgTasks).values({
@@ -577,8 +559,6 @@ it('lets Chat find a task from another conversation and read its result', async 
 
     chat.send(id, '上一个 Coder 做的任务是什么？');
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
-    expect(conversations.messages(id).flatMap(({ kind, payload }) => kind === 'tool' ? [[payload.name, payload.status]] : []))
-      .toEqual([['list_background_tasks', 'completed'], ['read_background_progress', 'completed']]);
     expect(tasks.cancel('bgt_previous')).toMatchObject({ status: 'completed' });
     await expect(tasks.dispatch(id, { agent: 'coder', mode: 'silent', taskId: 'bgt_previous', requirement: '继续' }))
       .rejects.toThrow('当前会话中没有任务');
@@ -591,7 +571,7 @@ it('lets Chat find a task from another conversation and read its result', async 
   }
 });
 
-it('runs queued turns in order, lets CLI edit the latest one, and replays tool outcomes', async () => {
+it('runs queued turns in order, and lets the latest one be withdrawn', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'worklite-queue-'));
   const previous = process.env.WORKLITE_AGENTS_DIR;
   process.env.WORKLITE_AGENTS_DIR = join(directory, 'agents');
@@ -600,17 +580,15 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
   const gateway = new GatewayService();
   const tasks = new BgTasksService(db, {} as CoderService);
   const chat = new ChatService(conversations, tasks, gateway, {} as EnginesService);
-  const messages = new MessageChannelsService(conversations, tasks, gateway, chat);
+  const messages = new MessageChannelsService(conversations, chat);
   const api = new ConversationsController(conversations, chat, tasks, messages);
   try {
     await initializeDatabase(db);
-    const { id } = api.create({ channel: 'cli' });
+    const { id } = api.create({ channel: 'web' });
     const events: ConversationStreamEvent[] = [];
-    const activeCalls: Array<ConversationToolCall | undefined> = [];
     messages.subscribe((target, event) => {
       if (target !== id) return;
       events.push(event);
-      if (event.type === 'tool') activeCalls.push(messages.activeTool(id)?.call);
     });
     const running: string[] = [];
     step.mockImplementation(async ({ messages, signal }) => {
@@ -635,13 +613,6 @@ it('runs queued turns in order, lets CLI edit the latest one, and replays tool o
     expect(api.interrupt(id, { queuedMessageId: queue[2].id })).toEqual({ withdrawn: queue[2] });
     expect(() => api.interrupt(id, { queuedMessageId: queue[2].id })).toThrow('队列已更新');
     await vi.waitFor(() => expect(running).toEqual(['first']));
-    const start = events.find((event) => event.type === 'tool');
-    expect(start?.call).toMatchObject({ name: 'read', summary: 'relative' });
-    expect(activeCalls).toEqual([start?.call]);
-    expect(api.detail(id).messages.find((message) => message.kind === 'tool')?.payload).toEqual({
-      ...start?.call, status: 'failed', durationMs: expect.any(Number),
-    });
-    expect(chat.activeTool(id)).toBeUndefined();
 
     api.cancel(id);
     await vi.waitFor(() => expect(api.detail(id).conversation.busy).toBe(false));
@@ -688,7 +659,7 @@ it('lets Chat write a configuration file once per turn', async () => {
     await initializeDatabase(db);
     await mkdir(packageDirectory, { recursive: true });
     await Promise.all([first, second].map((file) => writeFile(file, '{"enabled":false}')));
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     step.mockImplementation(async ({ instructions, messages, tools }) => {
       expect(instructions).toContain('先用 find 按目录名找项目');
       expect(tools.map(({ name }) => name)).toEqual(expect.arrayContaining(['find', 'grep', 'write']));
@@ -707,11 +678,6 @@ it('lets Chat write a configuration file once per turn', async () => {
 
     chat.send(id, '查找并修改配置');
     await vi.waitFor(() => expect(chat.isBusy(id)).toBe(false));
-    const toolResults = conversations.messages(id).flatMap((message) => message.kind === 'tool' ? [message.payload] : []);
-    expect(toolResults).toMatchObject([
-      { name: 'write', status: 'completed' },
-      { name: 'write', status: 'failed' },
-    ]);
     expect(await readFile(first, 'utf8')).toBe('{"enabled":true}');
     expect(await readFile(second, 'utf8')).toBe('{"enabled":false}');
     chat.send(id, '第二轮修改');
@@ -755,7 +721,7 @@ it('dispatches a platform task to the mini-program Agent with its private skills
       return '小程序查询准备就绪。';
     });
     chat.onModuleInit();
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     step.mockImplementation(async ({ messages, tools }) => {
       if (tools.some(({ name }) => name === 'run_bg_task')) {
         return toolCall('run_bg_task', { agent: 'miniprogram', mode: 'call_back', requirement: '检查小程序查询准备情况' });
@@ -795,7 +761,7 @@ it('records Chat memory and injects it into the next turn', async () => {
   const chat = new ChatService(conversations, tasks, new GatewayService(), {} as EnginesService);
   try {
     await initializeDatabase(db);
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     const instructionsSeen: string[] = [];
     step.mockImplementation(async ({ instructions, messages, tools }) => {
       instructionsSeen.push(instructions);
@@ -842,18 +808,14 @@ it('returns bounded execution records in event order for the selected background
   try {
     await initializeDatabase(db);
     const conversations = new ConversationsService(db);
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     db.insert(bgTasks).values({
       id: 'task-with-activity', conversationId: id, agent: 'coder', mode: 'silent',
       title: 'Task', requirement: 'Investigate', workingDirectory: directory, directory, status: 'running',
     }).run();
     const tasks = new BgTasksService(db, {} as CoderService);
-    const gateway = new GatewayService();
-    const api = new MessageChannelsController(new MessageChannelsService(conversations, tasks, gateway, new ChatService(conversations, tasks, gateway, {} as EnginesService)));
-    await expect(api.backgroundTaskDetail('missing-task')).rejects.toMatchObject({ status: 404 });
-    await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
-      type: 'bg-task-detail', payload: { id: 'task-with-activity', activity: [] },
-    });
+    await expect(tasks.detail('missing-task')).rejects.toMatchObject({ status: 404 });
+    await expect(tasks.detail('task-with-activity')).resolves.toEqual({ id: 'task-with-activity', activity: [] });
 
     const at = '2026-12-08T06:00:00.000Z';
     await writeFile(join(directory, 'activity.jsonl'), [
@@ -870,17 +832,15 @@ it('returns bounded execution records in event order for the selected background
       { at, kind: 'tool', tool: 'Read', status: 'completed', output: 'x'.repeat(239) + '…' },
       { at, kind: 'tool', tool: 'Edit', status: 'failed', output: 'Permission denied' },
     ];
-    await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
-      type: 'bg-task-detail',
-      payload: { id: 'task-with-activity', activity: [...entries, { at, kind: 'tool', tool: 'Bash', status: 'running' }] },
+    await expect(tasks.detail('task-with-activity')).resolves.toEqual({
+      id: 'task-with-activity', activity: [...entries, { at, kind: 'tool', tool: 'Bash', status: 'running' }],
     });
     db.update(bgTasks).set({ status: 'failed', error: 'Build stopped' }).run();
-    await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toEqual({
-      type: 'bg-task-detail',
-      payload: { id: 'task-with-activity', error: 'Build stopped', activity: [...entries, { at, kind: 'tool', tool: 'Bash', status: 'interrupted' }] },
+    await expect(tasks.detail('task-with-activity')).resolves.toEqual({
+      id: 'task-with-activity', error: 'Build stopped', activity: [...entries, { at, kind: 'tool', tool: 'Bash', status: 'interrupted' }],
     });
     db.update(bgTasks).set({ status: 'completed', error: null, result: { summary: 'Done', artifacts: [] } }).run();
-    await expect(api.backgroundTaskDetail('task-with-activity')).resolves.toMatchObject({ payload: { result: 'Done' } });
+    await expect(tasks.detail('task-with-activity')).resolves.toMatchObject({ result: 'Done' });
   } finally {
     db.$client.close();
     await rm(directory, { recursive: true, force: true });
@@ -904,7 +864,7 @@ it('cancels the only active background task from Chat without dispatching anothe
   });
   try {
     await initializeDatabase(db);
-    const { id } = conversations.create('cli');
+    const { id } = conversations.create('web');
     const { taskId } = await tasks.dispatch(id, {
       agent: 'coder', mode: 'silent', requirement: 'Prepare report', workingDirectory: directory,
     });

@@ -4,7 +4,6 @@ import { createServer as createHttpServer, request as httpRequest } from 'node:h
 import { createServer as createHttpsServer } from 'node:https';
 import { isIP } from 'node:net';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { clientReleaseRoute, clientReleaseVersion } from './cli/client-release.mjs';
 import { hash } from './remote-credentials.mjs';
 import { acceptsGatewayKey, isGatewayModelPath, supportsGatewayModelRequest } from './remote-gateway.mjs';
 import { createRemoteSessions } from './remote-web-sessions.mjs';
@@ -172,20 +171,7 @@ function proxy(request, response, webPort, url, signal, modelRequest = false) {
   request.pipe(upstream);
 }
 
-function serveClientRelease(request, response, path) {
-  if (request.method !== 'GET' && request.method !== 'HEAD') return authError(response, 405, 'Method not allowed.');
-  let content;
-  try { if (path) content = readFileSync(path); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (!content) return authError(response, 503, 'This WorkLite server has no published client release.');
-  send(response, 200, request.method === 'HEAD' ? '' : content, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': content.length,
-    ETag: `"${clientReleaseVersion(content)}"`,
-  });
-}
-
-export function createRemoteWeb(config, webPort, clientReleasePath) {
+export function createRemoteWeb(config, webPort) {
   const sessions = createRemoteSessions(config);
   const attempts = new Map();
   let resetTotalAt = 0;
@@ -212,10 +198,8 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
     }
     const readOnly = request.method === 'GET' || request.method === 'HEAD';
     if (!readOnly && request.headers.origin !== config.origin) return authError(response, 403, 'Invalid request origin.');
-    const bearer = request.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1];
     const cookie = request.headers.cookie?.match(/(?:^|;\s*)__Host-worklite=([a-f0-9]{64})(?:;|$)/)?.[1];
-    const token = bearer ?? cookie;
-    const session = sessions.get(token);
+    const session = sessions.get(cookie);
 
     if (url.pathname === loginPath) {
       if (request.method === 'GET') {
@@ -243,44 +227,34 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       attempts.set(peer, entry);
       totalAttempts++;
       const type = request.headers['content-type']?.split(';')[0];
-      const cli = type === 'application/json';
-      if (!cli && type !== 'application/x-www-form-urlencoded') return authError(response, 415, 'Unsupported login format.');
+      if (type !== 'application/x-www-form-urlencoded') return authError(response, 415, 'Unsupported login format.');
       const body = await authBody(request);
       if (body === null) return authError(response, 413, 'Login request is too large.', { Connection: 'close' });
-      let username, password, next = '/';
-      if (cli) {
-        try { ({ username, password } = JSON.parse(body) ?? {}); }
-        catch { return authError(response, 400, 'Invalid login request.'); }
-      } else {
-        const form = new URLSearchParams(body);
-        username = form.get('username');
-        password = form.get('password');
-        next = returnPath(form.get('next'), config.origin);
-      }
+      const form = new URLSearchParams(body);
+      const username = form.get('username');
+      const password = form.get('password');
+      const next = returnPath(form.get('next'), config.origin);
       const validPassword = typeof password === 'string' && timingSafeEqual(hash(password), config.passwordHash);
       if (username !== config.username || !validPassword) {
-        return cli ? authError(response, 401, 'Incorrect WorkLite username or password.') : loginPage(response, next, 401, '账号或密码错误，请重试。');
+        return loginPage(response, next, 401, '账号或密码错误，请重试。');
       }
       attempts.delete(peer);
       let id;
-      try { id = sessions.issue(token); }
+      try { id = sessions.issue(cookie); }
       catch (error) {
         console.error(`WorkLite session write failed: ${error.message}`);
-        return cli ? authError(response, 503, 'Could not save the WorkLite session.')
-          : loginPage(response, next, 503, '暂时无法保存登录状态，请重试。');
+        return loginPage(response, next, 503, '暂时无法保存登录状态，请重试。');
       }
-      if (cli) return json(response, 200, { token: id });
       return redirect(response, next, { 'Set-Cookie': sessionCookie(id) });
     }
 
     if (url.pathname === logoutPath) {
       if (request.method !== 'POST') return authError(response, 405, 'Method not allowed.');
-      try { sessions.revoke(token); }
+      try { sessions.revoke(cookie); }
       catch (error) {
         console.error(`WorkLite session revocation failed: ${error.message}`);
         return authError(response, 503, 'Could not end the WorkLite session.');
       }
-      if (bearer) return send(response, 204);
       return redirect(response, loginPath, { 'Set-Cookie': sessionCookie('', 0) });
     }
     if (!session) {
@@ -290,11 +264,10 @@ export function createRemoteWeb(config, webPort, clientReleasePath) {
       }
       return authError(response, 401, 'Log in to WorkLite first.', { 'X-WorkLite-Auth': 'required' });
     }
-    if (!bearer && cookie) response.setHeader('Set-Cookie', sessionCookie(cookie));
+    if (cookie) response.setHeader('Set-Cookie', sessionCookie(cookie));
     if (url.pathname === sessionPath) {
       return request.method === 'GET' ? send(response, 204) : authError(response, 405, 'Method not allowed.');
     }
-    if (url.pathname === clientReleaseRoute) return serveClientRelease(request, response, clientReleasePath);
     proxy(request, response, webPort, url, session);
   }
 

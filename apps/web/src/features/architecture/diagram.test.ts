@@ -77,9 +77,6 @@ it('renders configured tools and child Agents and treats config text as data', (
   const view = document.querySelector('#fit')!;
   view.dispatchEvent(new MouseEvent('click'));
   expect(view.textContent).toBe('查看概览');
-  expect(canvas.querySelector('[data-from="任务状态快照"][data-to="消息渠道"]')).not.toBeNull();
-  expect(canvas.querySelector('[data-from="消息渠道"][data-to="CLI"]')).not.toBeNull();
-  expect(canvas.querySelector('[data-from="任务状态快照"][data-to="CLI"]')).toBeNull();
   expect(canvas.querySelector('[data-from="派发回执"][data-to="回复投递"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="后台任务（BG Task）"][data-to="result"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="call_back"][data-to="result"]')).toBeNull();
@@ -98,7 +95,6 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(document.querySelector('#detail-body')?.textContent).toBe('provider/review');
   inherited?.dispatchEvent(new MouseEvent('click'));
   expect(document.querySelector('#detail-body')?.textContent).toBe('provider/chat');
-  expect(canvas.textContent).toContain('GET /api/message-channels/messages/bg-tasks');
   expect(canvas.querySelector('[data-from="Gateway API Key"][data-to="Gateway 模型 API"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="WorkLite 登录会话"][data-to="Gateway 密钥管理"]')).not.toBeNull();
   expect(canvas.querySelector('[data-from="Gateway 密钥管理"][data-to="Gateway 密钥 API"]')).not.toBeNull();

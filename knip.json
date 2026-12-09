@@ -47,18 +47,6 @@
       "project": [
         "src/**/*.{ts,tsx}"
       ]
-    },
-    "apps/cli": {
-      "entry": [
-        "src/main.mjs",
-        "src/*.test.mjs"
-      ],
-      "project": [
-        "src/**/*.mjs"
-      ],
-      "ignoreDependencies": [
-        "bun"
-      ]
     }
   },
   "ignoreUnresolved": [

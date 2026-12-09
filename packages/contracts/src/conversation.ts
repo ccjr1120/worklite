@@ -1,7 +1,5 @@
-import type { GatewayStats } from './gateway.ts';
-
 /** The channels a conversation can be bound to. */
-export type ConversationChannel = 'web' | 'cli' | 'wechat';
+export type ConversationChannel = 'web' | 'wechat';
 
 export type BgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -10,11 +8,6 @@ export type BgTaskSummary = { id: string; title: string; status: BgTaskStatus; p
 export type BgTaskList = {
   running: BgTaskSummary[];
   completed: BgTaskSummary[];
-};
-
-export type BgTaskListMessage = {
-  type: 'bg-task-list';
-  payload: BgTaskList;
 };
 
 export type BgTaskStep = {
@@ -28,25 +21,14 @@ export type BgTaskStep = {
 
 export type BgTaskActivity = BgTaskStep | { kind: 'message'; text: string; at: string };
 
-export type BgTaskDetailMessage = {
-  type: 'bg-task-detail';
-  payload: { id: string; activity: BgTaskActivity[]; result?: string; error?: string };
-};
-
-export type ChatUsageMessage = {
-  type: 'chat-usage';
-  payload: GatewayStats;
-};
+export type BgTaskDetail = { id: string; activity: BgTaskActivity[]; result?: string; error?: string };
 
 export type QueuedConversationMessage = { id: string; text: string };
-export type ConversationToolCall = { id: string; name: string; summary?: string };
 
 /** Ordered conversation records and their channel-specific payloads. */
 export type ConversationPayloads = {
   /** The user's own input. */
   input: { text: string };
-  /** Terminal status of a Chat tool invocation in a CLI conversation. */
-  tool: ConversationToolCall & { status: 'completed' | 'failed' | 'cancelled'; durationMs: number };
   /** 说明正文，可含 Markdown。 */
   note: { text: string; replyDurationMs?: number };
   /** 结果正文，可附完成情况、结论摘要和附件。 */
@@ -55,7 +37,7 @@ export type ConversationPayloads = {
   artifact: { path: string; description?: string };
 };
 
-export const conversationMessageKinds = ['input', 'tool', 'note', 'result', 'artifact'] as const satisfies readonly (keyof ConversationPayloads)[];
+export const conversationMessageKinds = ['input', 'note', 'result', 'artifact'] as const satisfies readonly (keyof ConversationPayloads)[];
 export type ConversationMessageKind = (typeof conversationMessageKinds)[number];
 
 export type ConversationMessage = {
@@ -85,5 +67,4 @@ export type ConversationStreamEvent =
   | { type: 'message'; message: ConversationMessage }
   | { type: 'delta'; text: string }
   | { type: 'busy'; busy: boolean }
-  | { type: 'queue'; queuedMessages: QueuedConversationMessage[] }
-  | { type: 'tool'; call: ConversationToolCall };
+  | { type: 'queue'; queuedMessages: QueuedConversationMessage[] };

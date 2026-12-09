@@ -12,7 +12,7 @@ it('searches recent tasks by project directory, time and agent across conversati
     await initializeDatabase(db);
     const conversations = new ConversationsService(db);
     const web = conversations.create('web');
-    const cli = conversations.create('cli');
+    const cli = conversations.create('wechat');
     const base = { agent: 'coder' as const, requirement: '任务要求', directory: '/tasks' };
     db.insert(bgTasks).values([
       { ...base, id: 'a', conversationId: web.id, title: '任务 A', workingDirectory: '/project/one', status: 'completed', createdAt: new Date('2025-01-01T00:00:00Z'), updatedAt: new Date('2025-01-02T00:00:00Z') },

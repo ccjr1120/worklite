@@ -5,7 +5,7 @@ WorkLite 把对话、项目执行和模型接入放在同一个服务上。日�
 ## 打开 WorkLite
 
 1. 在服务主机上打开 `~/Applications/WorkLite.app`，或运行 `worklite start`。默认本机入口是 `http://127.0.0.1:23390/`。
-2. 在另一台设备上访问管理员提供的 WorkLite HTTPS 地址，按页面提示登录。终端用户运行 `wlc login <HTTPS 地址>`，再运行 `wlc status` 检查连接。
+2. 在另一台设备上访问管理员提供的 WorkLite HTTPS 地址，按页面提示登录。
 3. 打开侧栏的「Chat」，新建对话并发送「我的 Coder 现在用什么 Runtime？有哪些子 Agent？」。Chat 应直接读取当前实例并回复。
 
 ## 刚装好时先选模型
@@ -17,5 +17,4 @@ WorkLite 把对话、项目执行和模型接入放在同一个服务上。日�
 ## 选择下一步
 
 - 在浏览器工作，查看 [Web 与会话管理](/guide?section=channels)。
-- 主要用终端，查看 [CLI 连接与命令](/guide?section=cli)。
 - 要让 WorkLite 调查或实现项目，跟着[第一次派发项目任务](/guide?section=first_task)走一遍。

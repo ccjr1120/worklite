@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { and, asc, desc, eq, gte, inArray, type SQL } from 'drizzle-orm';
-import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskDetailMessage, type BgTaskList } from '@worklite/contracts';
+import { BACKGROUND_AGENTS, type BackgroundAgentId, type BgTaskDetail, type BgTaskList } from '@worklite/contracts';
 import { bgTasks, type Database, type StoredBgTaskStatus } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 import { readTaskActivity, recordTaskRun } from '../../infrastructure/task-activity';
@@ -192,7 +192,7 @@ export class BgTasksService implements OnApplicationBootstrap, OnModuleDestroy {
       }));
   }
 
-  async detail(taskId: string): Promise<BgTaskDetailMessage['payload']> {
+  async detail(taskId: string): Promise<BgTaskDetail> {
     const task = this.get(taskId);
     if (!task) throw new NotFoundException('后台任务不存在。');
     const activity = await readTaskActivity(task.directory, task.status === 'running');

@@ -19,8 +19,3 @@ function isLocalGatewayRequest(request: Request): boolean {
 export function requireLocalGatewayRequest(request: Request, message: string): void {
   if (!isLocalGatewayRequest(request)) throw new ForbiddenException(message);
 }
-
-export function isLocalChatRequest(request: Request): boolean {
-  // Server-side Skill requests also use loopback. Check for a local Chat client.
-  return isLocalGatewayRequest(request) && (request.get('origin') !== undefined || request.get('x-chat-channel') === 'cli');
-}

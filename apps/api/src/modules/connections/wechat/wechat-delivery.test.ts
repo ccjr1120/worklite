@@ -31,7 +31,7 @@ it('continues from the last acknowledged text fragment after a reconnect', async
     return new Response(JSON.stringify(sent.length === 2 ? { ret: -1 } : { ret: 0 }));
   };
   function connectService() {
-    const messages = new MessageChannelsService(conversations, {} as never, {} as never, {} as never);
+    const messages = new MessageChannelsService(conversations, {} as never);
     const service = new WechatService(configuration, conversations, {} as never, messages);
     Object.defineProperty(service, 'fetchImpl', { value: fakeFetch });
     return service;
@@ -69,5 +69,4 @@ it('sends lean WeChat text for results and turn failures', async () => {
   expect(wechatText(message('result', { ...result, status: 'completed', text: '已修复。' }))).toEqual(['修复登录\n\n已修复。']);
   expect(wechatText(message('result', { ...result, status: 'failed', text: '任务失败：超时' }))).toEqual(['【失败】修复登录\n\n任务失败：超时']);
   expect(wechatText(message('note', { text: '本轮回复失败：AgentLoopError: The model step failed.' }))).toEqual(['本轮回复失败，请稍后重试。']);
-  expect(wechatText(message('tool', {}))).toEqual([]);
 });

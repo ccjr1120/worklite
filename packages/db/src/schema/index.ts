@@ -70,8 +70,8 @@ export const apiRequestLogs = sqliteTable('api_request_logs', {
   index('api_request_logs_duration_idx').on(table.durationMs),
 ]);
 
-export type StoredChannel = 'web' | 'cli' | 'wechat';
-export type StoredMessageKind = 'input' | 'note' | 'result' | 'artifact' | 'tool';
+export type StoredChannel = 'web' | 'wechat';
+export type StoredMessageKind = 'input' | 'note' | 'result' | 'artifact';
 export type StoredBgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export const conversations = sqliteTable('conversations', {

@@ -62,7 +62,6 @@ export function wechatText(message: ConversationMessage): string[] {
       return formatWechatReply([status === 'failed' ? `【失败】${title}` : title, text.trim()].filter(Boolean).join('\n\n'));
     }
     case 'artifact': return message.payload.description ? formatWechatReply(message.payload.description) : [];
-    case 'tool': return [];
     case 'input': return [];
   }
 }

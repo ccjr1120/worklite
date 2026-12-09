@@ -191,7 +191,6 @@ function Conversation({ id }: { id?: string }) {
 
 function Message({ message }: { message: ConversationMessage }) {
   switch (message.kind) {
-    case 'tool': return null;
     case 'input': return <p className="max-w-[85%] self-end rounded-lg bg-brand-subtle px-3 py-2 text-sm whitespace-pre-wrap break-words">{message.payload.text}</p>;
     case 'note': return <StreamingMarkdown content={message.payload.text} />;
     case 'result': return <article className="space-y-2 rounded-lg border border-border p-3">

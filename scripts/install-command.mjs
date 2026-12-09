@@ -5,8 +5,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const directory = resolve(process.env.WORKLITE_CLI_BIN_DIR || join(homedir(), '.local', 'bin'));
-const command = process.argv[2] || 'worklite';
-if (command !== 'worklite' && command !== 'wlc') throw new Error(`Unknown WorkLite command: ${command}`);
+const command = 'worklite';
 const link = join(directory, command);
 const target = join(dirname(fileURLToPath(import.meta.url)), `${command}.mjs`);
 mkdirSync(directory, { recursive: true });

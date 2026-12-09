@@ -6,7 +6,11 @@ import { createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, chmodSync, rmSync, openSync, closeSync, statSync } from 'node:fs';
-import { refreshCli } from './refresh-cli.mjs';
+
+// Keep the command anchored to the operator checkout, never a prunable release.
+function installCommand(projectRoot, log = 'inherit') {
+  execFileSync(process.execPath, [join(projectRoot, 'scripts/install-command.mjs')], { cwd: projectRoot, env: process.env, stdio: ['ignore', log, log] });
+}
 
 const [command, ...args] = process.argv.slice(2);
 const sleep = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
@@ -407,7 +411,7 @@ async function install(profile) {
       await stopGateway(runtime.gateway);
       throw error;
     }
-    refreshCli(projectRoot, log);
+    installCommand(projectRoot, log);
     process.stdout.write(`Managed WorkLite deployment started on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
   } finally { closeSync(log); pruneRuntimeState(stateDirectory); }
 }
@@ -515,7 +519,7 @@ async function deploy(profile) {
     // a failed attempt leaves a release directory and a deployment log of its own behind.
     pruneRuntimeState(stateDirectory);
   }
-  refreshCli(projectRoot);
+  installCommand(projectRoot);
   process.stdout.write(`Managed WorkLite deployment completed on port ${runtime.ports[0]} at version ${runtime.version}.\n`);
 }
 

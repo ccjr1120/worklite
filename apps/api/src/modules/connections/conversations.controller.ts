@@ -10,7 +10,7 @@ import { ChatService } from '../chat/chat.service';
 import { ConversationsService, type Conversation } from '../chat/conversations.service';
 import { MessageChannelsService } from './message-channels.service';
 
-const CHANNELS: ConversationChannel[] = ['web', 'cli', 'wechat'];
+const CHANNELS: ConversationChannel[] = ['web', 'wechat'];
 
 @Controller('conversations')
 export class ConversationsController implements OnModuleDestroy {
@@ -124,8 +124,6 @@ export class ConversationsController implements OnModuleDestroy {
     for (const message of this.messages.messages(id, cursor)) send({ type: 'message', message });
     send({ type: 'busy', busy: this.chat.isBusy(id) });
     send(this.messages.queue(id));
-    const activeTool = this.messages.activeTool(id);
-    if (activeTool) send(activeTool);
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
     response.on('close', () => {
       clearInterval(heartbeat);

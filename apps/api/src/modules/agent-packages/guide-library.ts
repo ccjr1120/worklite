@@ -15,7 +15,6 @@ export const guideDirectory = [
   ]),
   ...group('对话与会话', [
     ['channels', 'Web 与会话管理'],
-    ['cli', 'CLI 连接与命令'],
     ['wechat', '微信绑定与消息'],
   ]),
   ...group('项目与后台任务', [
