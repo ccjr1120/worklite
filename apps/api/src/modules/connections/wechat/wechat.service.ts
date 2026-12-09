@@ -2,10 +2,10 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
-import type { ConversationMessage, ConversationStreamEvent, WechatLoginView } from '@worklite/contracts';
+import { GROUP_AGENTS, type ConversationMessage, type ConversationStreamEvent, type WechatLoginView } from '@worklite/contracts';
 import { agentPackageDirectory } from '../../agent-packages/agent-packages';
 import { MessageChannelsService } from '../message-channels.service';
-import { ChatService } from '../../chat/chat.service';
+import { GroupTurnService, newRunId } from '../../chat/group-turn.service';
 import { ConversationsService } from '../../chat/conversations.service';
 import { ChatChannelConfigurationService } from '../chat-channel-configuration.service';
 import { encryptSecret } from '../connection-secrets';
@@ -51,25 +51,21 @@ export function isWechatNewConversationCommand(text: string): boolean {
 const TURN_FAILURE_PREFIX = '本轮回复失败：';
 export const WECHAT_TURN_FAILURE_REPLY = '本轮回复失败，请稍后重试。';
 
-/** WeChat text for one unified reply; media is sent separately as native messages. */
+/** WeChat text for one group message. Members other than Chat are named, since the phone talks to Chat only. */
 export function wechatText(message: ConversationMessage): string[] {
+  const prefix = message.author === 'user' || message.author === 'chat' ? '' : `【${GROUP_AGENTS[message.author]}】`;
   switch (message.kind) {
     // Internal error details stay in the server log; the phone only gets the outcome.
-    case 'note': return formatWechatReply(message.payload.text.startsWith(TURN_FAILURE_PREFIX) ? WECHAT_TURN_FAILURE_REPLY : message.payload.text);
-    // A finished task is just its title and result; only a failure needs a marker.
-    case 'result': {
-      const { status, title, text } = message.payload;
-      return formatWechatReply([status === 'failed' ? `【失败】${title}` : title, text.trim()].filter(Boolean).join('\n\n'));
-    }
-    case 'artifact': return message.payload.description ? formatWechatReply(message.payload.description) : [];
+    case 'note': return formatWechatReply(prefix + (message.payload.text.startsWith(TURN_FAILURE_PREFIX) ? WECHAT_TURN_FAILURE_REPLY : message.payload.text));
+    case 'artifact': return message.payload.description ? formatWechatReply(prefix + message.payload.description) : [];
+    // Chat's handoff is its instruction to a member; the phone gets Chat's own reply instead.
+    case 'handoff':
     case 'input': return [];
   }
 }
 
 function mediaPaths(message: ConversationMessage): string[] {
-  if (message.kind === 'artifact') return [message.payload.path];
-  if (message.kind === 'result') return message.payload.attachments;
-  return [];
+  return message.kind === 'artifact' ? [message.payload.path] : [];
 }
 
 /** The WeChat channel: one allowed user, bound to one conversation at a time. */
@@ -97,7 +93,7 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly configuration: ChatChannelConfigurationService,
     private readonly conversations: ConversationsService,
-    private readonly chat: ChatService,
+    private readonly group: GroupTurnService,
     private readonly messages: MessageChannelsService,
   ) {}
 
@@ -309,14 +305,14 @@ export class WechatService implements OnModuleInit, OnModuleDestroy {
     }
     if (isWechatNewConversationCommand(message.text)) {
       await this.bind(this.conversations.create('wechat').id);
-      this.conversations.append(this.conversationId, 'note', { text: WECHAT_NEW_CONVERSATION_REPLY });
+      this.conversations.append(this.conversationId, 'chat', 'note', { text: WECHAT_NEW_CONVERSATION_REPLY, runId: newRunId() });
       this.remember(message.messageId);
       return;
     }
     const text = [message.text, ...await this.saveInboundImages(message)].filter(Boolean).join('\n\n');
     if (!text.trim()) return;
     if (!this.conversationId) await this.bind(this.conversations.create('wechat').id);
-    this.chat.send(this.conversationId, text);
+    this.group.send(this.conversationId, text, []);
     this.remember(message.messageId);
     this.scheduleDelivery();
   }

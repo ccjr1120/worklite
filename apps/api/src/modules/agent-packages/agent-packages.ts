@@ -2,22 +2,22 @@ import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { BACKGROUND_AGENTS, type BackgroundAgentId, type SubAgentEngine } from '@worklite/contracts';
+import { GROUP_AGENTS, type CoderAgentId, type SubAgentEngine } from '@worklite/contracts';
 import { normalizePublicModelList } from '@worklite/model-gateway';
 import { ENGINE_NAMES } from '../engines/engine.types';
-import { AGENT_PACKAGE_DEFAULTS, backgroundCancelTool, backgroundDispatchTool } from './defaults';
+import { AGENT_PACKAGE_DEFAULTS, mentionAgentTool } from './defaults';
 import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 
-export type AgentPackageName = 'chat-agent' | BackgroundAgentId;
+export type AgentPackageName = 'chat-agent' | CoderAgentId;
 
 /** Built-in implementations a chat-agent/tools/<name>.json can bind through its "executor": { "builtin": "<id>" }. */
 export const CHAT_BUILTIN_TOOLS = [
-  'read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep',
+  'read', 'investigate', 'write', 'find', 'grep',
   'bash', 'remember_memory', 'forget_memory',
 ] as const;
 export type ChatBuiltinTool = (typeof CHAT_BUILTIN_TOOLS)[number];
 /** Tools the runtime always mounts; they are not defined by the tools directory. */
-const fixedChatTools = [workliteGuideTool, backgroundCancelTool, backgroundDispatchTool];
+const fixedChatTools = [workliteGuideTool, mentionAgentTool];
 export type ChatToolName = ChatBuiltinTool | (typeof fixedChatTools)[number]['name'];
 
 export function agentsRoot(): string {
@@ -29,7 +29,7 @@ export function guideDataDirectory(): string {
 }
 
 export function agentPackageDirectory(name: AgentPackageName): string {
-  return join(agentsRoot(), name === 'chat-agent' ? name : BACKGROUND_AGENTS[name]);
+  return join(agentsRoot(), name === 'chat-agent' ? name : GROUP_AGENTS[name]);
 }
 
 /** Writes the bundled default files of a package that are missing; existing files are never replaced. */
@@ -154,7 +154,7 @@ export type SubAgentDefinition = {
 };
 
 /** subagents/<name>/AGENT.md: frontmatter (description, engine, model, skills, tools) and the role instructions. */
-export async function readSubAgents(directory: string, defaults?: BackgroundAgentId): Promise<SubAgentDefinition[]> {
+export async function readSubAgents(directory: string, defaults?: CoderAgentId): Promise<SubAgentDefinition[]> {
   const source = packageSource(directory, defaults);
   const agents: SubAgentDefinition[] = [];
   for (const name of await source.entries('subagents')) {

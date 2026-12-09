@@ -50,10 +50,8 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
     write('agents/代码助手/subagents/im-cc/AGENT.md', '---\nengine: claude\ntools: [read]\n---\nClaude instructions.'),
     write('agents/代码助手/skills/verify/SKILL.md', '---\nname: verify\n---\nVerify the change.'),
     write('project/child/README.md', 'Project fixture'),
-    write('task/requirement.md', 'Dispatch both children'),
   ]);
   const workingDirectory = join(directory, 'project', 'child');
-  const taskDirectory = join(directory, 'task');
   const codex = new CodexEngine({} as never);
   const claude = new ClaudeEngine({} as never);
   const engines = new EnginesService(codex, claude);
@@ -61,8 +59,6 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
   const packageDirectory = join(directory, 'agents', '代码助手');
   const agents = await subAgents.register(packageDirectory, await scanSkills(packageDirectory));
   const signal = new AbortController().signal;
-  const onProgress = vi.fn(async () => {});
-  const onQuestion = vi.fn(async () => 'Continue');
   const runChild = async (request: EngineRequest) => {
     expect(request.resumeId).toBeUndefined();
     expect(request.signal).toBe(signal);
@@ -77,13 +73,7 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
       const read = await client.callTool({ name: 'read', arguments: { path: join(workingDirectory, 'README.md') } });
       expect(read.content).toEqual([{ type: 'text', text: expect.stringContaining('Project fixture') }]);
     });
-    const tool = { itemId: `${request.engine}-tool`, tool: 'fixture-tool' };
-    await request.onActivity?.({ ...tool, phase: 'tool-started', input: `${request.engine} input` });
-    await request.onActivity?.({ ...tool, phase: 'tool-completed', status: 'completed', output: `${request.engine} output` });
-    await request.onActivity?.({ phase: 'message', text: `${request.engine} update` });
-    const report = `${request.engine} child report`;
-    if (request.engine === 'codex') await request.onActivity?.({ phase: 'message', text: report });
-    return report;
+    return `${request.engine} child report`;
   };
   const codexRun = vi.spyOn(codex, 'run').mockImplementation(async (request, skills) => {
     expect(request.model).toBe('provider/child');
@@ -94,38 +84,18 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
   const claudeRun = vi.spyOn(claude, 'run').mockImplementation(async (request) => {
     expect(request.model).toBeNull();
     expect(request.instructions).toContain('Claude instructions.');
-    expect(await request.onQuestion?.('Continue?', ['Continue'])).toBe('Continue');
+    expect(request.onQuestion).toBeUndefined();
     return runChild(request);
   });
 
   const task = {
     goal: 'Check the fixture', constraints: 'Keep the project intact', workingDirectory,
-    parentTask: { agent: 'coder' as const, id: 'task', conversationId: 'conversation', directory: taskDirectory },
-    onProgress, onQuestion,
+    parentTask: { agent: 'coder' as const, conversationId: 'conversation' },
   };
   expect(await agents.get('im-codex')!.run(task, { signal })).toBe('codex child report');
   expect(await agents.get('im-cc')!.run(task, { signal })).toBe('claude child report');
   expect(codexRun).toHaveBeenCalledOnce();
   expect(claudeRun).toHaveBeenCalledOnce();
-  expect(onProgress.mock.calls).toEqual([['fixture-tool'], ['fixture-tool']]);
-  expect(onQuestion.mock.calls).toEqual([['Continue?', ['Continue']]]);
-  const log = await readFile(join(taskDirectory, 'activity.jsonl'), 'utf8');
-  const entries = log.trim().split('\n').map((line) => JSON.parse(line));
-  expect(entries.filter((entry) => entry.tool === 'fixture-tool' && entry.status === 'running')).toMatchObject([
-    { id: 'codex-tool', input: 'codex input' }, { id: 'claude-tool', input: 'claude input' },
-  ]);
-  expect(entries.filter((entry) => entry.kind === 'message')).toMatchObject([
-    { text: 'codex update' }, { text: 'codex child report' },
-    { text: 'claude update' }, { text: 'claude child report' },
-  ]);
-  expect(entries.filter((entry) => entry.tool === 'fixture-tool' && entry.status !== 'running')).toMatchObject([
-    { id: 'codex-tool', input: 'codex input', output: 'codex output', isError: false },
-    { id: 'claude-tool', input: 'claude input', output: 'claude output', isError: false },
-  ]);
-  expect(entries.filter((entry) => entry.tool === 'read' && entry.status !== 'running')).toMatchObject([
-    { input: JSON.stringify({ path: join(workingDirectory, 'README.md') }) },
-    { input: JSON.stringify({ path: join(workingDirectory, 'README.md') }) },
-  ]);
 });
 
 it('rejects an unknown sub-agent engine in its configuration file', async () => {

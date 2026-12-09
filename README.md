@@ -17,9 +17,9 @@ worklite restart
 
 命令启动上次成功部署的版本，默认地址为 http://127.0.0.1:23390/，不会重新构建或修改部署版本。更新项目代码后仍需在项目目录运行 `pnpm deploy:local`；重启电脑后可运行 `worklite start`。数据保存在项目的 `.data/deployment` 中。
 
-## Chat 和后台任务 Agent
+## 群聊成员
 
-架构图位于 Web 的「文档」→「技术架构」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、代码助手和小程序助手共用 Agent Runtime。Chat 和两个后台任务 Agent 通过 `agentLoop` 调用 Gateway。后台任务 Agent 选择各自的子 Agent 执行工作并汇总回报。Web 和微信消费会话消息。
+架构图位于 Web 的「文档」→「技术架构」，用 `GET /api/architecture` 返回的当前 Agent 包配置和 `apps/web/src/features/architecture/system.html` 重新生成。缩放比例、画布位置和展开状态保存在当前浏览器中，重新打开时自动恢复。Chat、代码助手和小程序助手共用 Agent Runtime。每个会话是一个群聊，成员固定为 Chat、代码助手和小程序助手。三个成员通过 `agentLoop` 调用 Gateway。代码助手和小程序助手选择各自的子 Agent 执行工作并在群里回复。Web 和微信消费会话消息。
 
 先在「模型提供商」配置可用模型，再为 Chat 写入 `~/.worklite/agents/chat-agent/model.json`：
 
@@ -33,15 +33,14 @@ worklite restart
 | --- | --- |
 | `chat-agent/prompts/*.md` | 按文件名顺序加载系统指令 |
 | `chat-agent/skills/<技能>/SKILL.md` | 加载自定义技能的名称、用途与路径 |
-| `chat-agent/tools/read.json`、`read_background_progress.json` | 定义文件读取与后台任务进度查询的参数 |
+| `chat-agent/tools/read.json`、`investigate.json` | 定义文件读取与只读调查的参数 |
 | `chat-agent/mcps.json` | 将 HTTP 或 stdio MCP 服务的工具注册到 Chat |
-| `代码助手/`、`小程序助手/` | 后台任务 Agent 的独立目录，包内 `prompts/*.md` 和 `skills/` 配置系统指令和技能 |
+| `代码助手/`、`小程序助手/` | 群聊成员的独立目录，包内 `prompts/*.md` 和 `skills/` 配置系统指令和技能 |
 | `代码助手/subagents/<名称>/AGENT.md` | 定义子 Agent 的指令及 `description`、`engine`、`model`、`skills`、`tools` |
-| `chat-agent/bg-tasks/<任务 ID>/` | 各任务的要求、后续要求与工具记录 |
 
 通过 `WORKLITE_AGENTS_DIR` 可指定另一个 Agent 包根目录。MCP 配置形如 `{"servers":{"docs":{"url":"https://example.com/mcp"}}}`。stdio 服务使用 `command`、`args` 和 `env`，HTTP 服务可配置 `headers`。
 
-Web 侧栏的「文档」分组包含「使用指南」与「技术架构」。指南基线在 [docs/guide](docs/guide) 中维护，Web 和 Chat 读取同一套章节。Chat 查不到 WorkLite 产品问题时会派 Coder 只读调查，核验后的补充保存在主机的 WorkLite 数据目录。当前实例状态实时查询，已有后台任务的状态按任务 ID 查询。
+Web 侧栏的「文档」分组包含「使用指南」与「技术架构」。指南基线在 [docs/guide](docs/guide) 中维护，Web 和 Chat 读取同一套章节。Chat 查不到 WorkLite 产品问题时会用 `investigate` 只读调查，核验后的补充保存在主机的 WorkLite 数据目录。当前实例状态实时查询。
 
 代码助手和小程序助手是独立的 Agent 实例，沿用 Chat 的 Gateway 模型顺序。它们通过 `run_sub_agent` 选择各自的子 Agent。小程序助手的 `operator` 使用本 Agent 包中配置的小程序技能。
 
@@ -57,11 +56,10 @@ engine: claude
 按代码助手提供的目标和约束执行，回报变更与验证结果。
 ```
 
-Chat 接收的代码任务需要项目绝对路径，并在派发前收集必要信息。内置工具 `run_bg_task` 在受理后立即返回任务标识并结束当前 Chat 回合。任务独立执行，缺少必须确认的信息时记为失败。通过原任务 ID 续办时，原 Agent 读取前次要求和已有回报，再派发新的子 Agent 会话。WorkLite 重启时将中断的后台任务记为失败。
+用户消息可以 @ 成员，服务端只校验成员 ID。未 @ 的消息交给 Chat，一条消息 @ 多个成员时各成员并行处理。Chat 通过内置工具 `mention_agent` 在群里转交代码助手或小程序助手，并结束当前回合。代码助手和小程序助手不能 @ 任何成员，缺少项目路径等信息时直接在群里提问，用户再次 @ 即可续办。同一成员在同一会话中串行，不同成员并行。每个成员有自己的模型上下文，回合开始时收到上次之后群里其他作者的新消息。WorkLite 重启时将未完成的回合记为中断，并以该成员的名义在群里留一条说明。详见[群聊成员与 @ 调用](docs/guide/group_chat.md)。
 
-派发或续办时需指定 `mode`。默认由 Chat 选择 `silent`；用户明确要求完成后把结果投递到消息渠道供用户查看时选择 `call_back`。两种模式在任务完成或失败后都会把结果作为消息投递到消息渠道，Web 渲染为卡片，且都不写入 Chat 的模型上下文。
 
-微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。Chat 和后台任务 Agent 可通过回复末尾的 `产物：<绝对路径>` 交付文件。
+微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。各成员可通过回复末尾的 `产物：<绝对路径>` 交付文件。
 
 `/api/conversations` 用于创建和列出会话。会话详情包含已保存的消息和待执行的消息。客户端以最后处理的消息序号连接 `/api/conversations/:id/events?after=<序号>`，然后接收实时更新。
 

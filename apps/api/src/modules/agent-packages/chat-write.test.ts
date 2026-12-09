@@ -65,17 +65,14 @@ describe('writeChatFile', () => {
     await expect(writeChatFile({ path: 'linked-directory/new.json', content: '{}' })).rejects.toThrow(/目录/);
   });
 
-  it('rejects work directories, embedded repositories, and hard-linked files', async () => {
-    const task = join(agents, 'chat-agent', 'bg-tasks');
+  it('rejects embedded repositories, and hard-linked files', async () => {
     const project = join(agents, 'repo');
-    await mkdir(task, { recursive: true });
     await mkdir(join(project, '.git'), { recursive: true });
     await writeFile(join(project, 'README.md'), 'Original project');
     const external = join(directory, 'outside.json');
     await writeFile(external, '{}');
     await link(external, join(agents, 'linked.json'));
 
-    await expect(writeChatFile({ path: 'chat-agent/bg-tasks/task.md', content: 'change' })).rejects.toThrow('配置目录');
     await expect(writeChatFile({ path: 'repo/README.md', content: 'change' })).rejects.toThrow('代码工程');
     await expect(writeChatFile({ path: 'linked.json', content: '{"changed":true}' })).rejects.toThrow('硬链接');
     expect(await readFile(join(project, 'README.md'), 'utf8')).toBe('Original project');

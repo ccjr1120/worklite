@@ -8,7 +8,7 @@ import { FILE_TOOL_DEFINITIONS } from './file-tools';
 const CONFIG_EXTENSIONS = new Set(['.json', '.md', '.yaml', '.yml', '.toml', '.txt', '.conf', '.ini']);
 
 /** Directories outside the write allowlist. */
-const SKIP_DIRECTORIES = new Set(['.git', 'node_modules', 'bg-tasks']);
+const SKIP_DIRECTORIES = new Set(['.git', 'node_modules']);
 
 const writeLimits = { maxFileBytes: 1024 * 1024, diffMaxChars: 40_000 } as const;
 

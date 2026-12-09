@@ -680,6 +680,13 @@
       "when": 1795800000016,
       "tag": "0100_remove_bg_task_engine",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1795800000017,
+      "tag": "0101_group_chat",
+      "breakpoints": true
     }
   ]
 }

@@ -16,11 +16,11 @@ describe('apiRequest', () => {
 });
 
 describe('conversation client', () => {
-  it('sends text on the selected conversation', async () => {
+  it('sends text and mentions on the selected conversation', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
     vi.stubGlobal('fetch', fetchMock);
-    await api.sendMessage('conv_abc', 'hello');
+    await api.sendMessage('conv_abc', 'hello', ['coder']);
     expect(fetchMock).toHaveBeenCalledWith('/api/conversations/conv_abc/messages',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ text: 'hello' }) }));
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ text: 'hello', mentions: ['coder'] }) }));
   });
 });

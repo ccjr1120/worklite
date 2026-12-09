@@ -1,39 +1,33 @@
 import { Injectable } from '@nestjs/common';
-import { BACKGROUND_AGENTS, type BackgroundAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, type CoderAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
-import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnStartContext } from '@worklite/agent-runtime';
+import { addTool, agentLoop, registerAgent, type AgentDefinition, type LoopMessage, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
-import { recordTaskActivity, recordTaskModelMessages, recordTaskStep } from '../../infrastructure/task-activity';
-import { insideDirectory } from '../../infrastructure/working-directory';
-import { memoryInstructions, readMemory } from '../agent-memory/memory-store';
+import { insideDirectory, requireDirectory } from '../../infrastructure/working-directory';
+import { memoryInstructions } from '../agent-memory/memory-store';
 import { makeMemoryTools } from '../agent-memory/memory-tools';
 import { readChatModels, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { GatewayService } from '../model-providers/gateway.service';
 import { SubAgentsService, type RegisteredSubAgent } from '../sub-agents/sub-agents.service';
 
+/** One turn of a coding member: the group messages it has not seen, and its own earlier context. */
 export type CoderTask = {
-  agent: BackgroundAgentId;
-  id: string;
+  agent: CoderAgentId;
   conversationId: string;
-  /** The task directory, where the activity log is kept. */
-  directory: string;
-  title: string;
-  requirement: string;
-  constraints: string;
+  input: string;
+  history: readonly LoopMessage[];
+  /** The member's project directory in this conversation; empty until it is set. */
   workingDirectory: string;
-  previousRun?: { requirement: string; status: string; summary?: string; error?: string };
-  readOnly?: boolean;
 };
 
 export type CoderReport = { summary: string; artifacts: string[] };
 
-/** How a coder execution reports back to its background task. */
+/** How a coding member's turn reports back to its group. */
 export type CoderObserver = {
-  onProgress(text: string): Promise<void>;
   onReport(report: CoderReport): Promise<void>;
-  /** Rejects requests for input that the background task cannot obtain. */
-  onQuestion(question: string, options?: string[]): Promise<string | undefined>;
+  /** Persists a working directory the member chose through set_working_directory. */
+  setWorkingDirectory(directory: string): void;
 };
 
 type CoderState = {
@@ -42,7 +36,7 @@ type CoderState = {
   subAgents: Map<string, RegisteredSubAgent>;
 };
 
-type CoderInput = { task: CoderTask; observer: CoderObserver; hasMemory?: boolean };
+type CoderInput = { task: CoderTask; observer: CoderObserver };
 
 const ARTIFACT_LINE = /^产物[:：]\s*(\S.*)$/;
 const guideNoteTool = {
@@ -70,12 +64,12 @@ const guideNoteTool = {
 export class CoderService {
   constructor(private readonly gateway: GatewayService, private readonly subAgents: SubAgentsService) {}
 
-  /** Assembles a coder instance from its package and runs one execution of the task. */
+  /** Assembles a coder instance from its package and runs one turn. */
   async run(task: CoderTask, observer: CoderObserver, signal: AbortSignal): Promise<CoderReport> {
     const coder = await registerAgent(this.definition(task.agent));
     let report: CoderReport | undefined;
     await coder.turn({ task, observer: { ...observer, onReport: async (value) => { report = value; await observer.onReport(value); } } }, { signal });
-    if (!report) throw new Error(`${BACKGROUND_AGENTS[task.agent]} 未提交任务回报。`);
+    if (!report) throw new Error(`${GROUP_AGENTS[task.agent]} 未回复。`);
     return report;
   }
 
@@ -97,8 +91,8 @@ export class CoderService {
     return result.toolCalls.find(({ name, rejection }) => name === guideNoteTool.name && !rejection)?.input;
   }
 
-  private definition(agent: BackgroundAgentId): AgentDefinition<CoderState, CoderInput> {
-    const name = BACKGROUND_AGENTS[agent];
+  private definition(agent: CoderAgentId): AgentDefinition<CoderState, CoderInput> {
+    const name = GROUP_AGENTS[agent];
     return {
       name: agent,
       state: () => ({ directory: '', skills: [], subAgents: new Map() }),
@@ -107,7 +101,7 @@ export class CoderService {
         const model = gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
           surface: agent, conversationId: input.task.conversationId,
         });
-        return agentLoop(recordTaskModelMessages(model, input.task.directory))(turn, turn.context);
+        return agentLoop(model)(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [
@@ -143,8 +137,19 @@ export class CoderService {
                   required: ['agent', 'goal', 'workingDirectory'],
                   additionalProperties: false,
                 },
-                // Replaced per execution by onTurnStart, which knows the parent task.
-                execute: async () => { throw new Error('run_sub_agent is not bound to a task.'); },
+                // Replaced per turn by onTurnStart, which knows the parent task.
+                execute: async () => { throw new Error('run_sub_agent is not bound to a turn.'); },
+              });
+              addTool(assembly, {
+                name: 'set_working_directory',
+                description: '保存本会话中你的项目工作目录。用户给出项目路径后调用；之后的文件、命令和子 Agent 都限制在该目录内。',
+                inputSchema: {
+                  type: 'object',
+                  properties: { path: { type: 'string', description: '项目目录的绝对路径，须已存在。' } },
+                  required: ['path'],
+                  additionalProperties: false,
+                },
+                execute: async () => { throw new Error('set_working_directory is not bound to a turn.'); },
               });
               // Only the parent Agent owns memory; sub-Agents report conclusions back to it.
               for (const tool of makeMemoryTools(agent)) addTool(assembly, tool);
@@ -154,21 +159,31 @@ export class CoderService {
         onTurnStart: [{
           name: '任务上下文',
           run: (context) => {
-            const { task } = context.input;
+            const { task, observer } = context.input;
             context.instructions += [
               '',
-              `工作目录：${task.workingDirectory}`,
-              `后台任务标识：${task.id}`,
+              `工作目录：${task.workingDirectory || '（未设置）'}`,
+              `你是群聊成员「${name}」。群里别人的消息以 [名字] 开头，用户的消息没有前缀。你的最终回复会作为你的发言发到群里，你不能 @ 其他成员。`,
               '你负责编排任务。通过 run_sub_agent 根据任务目标和子 Agent 的职责说明选择执行者。小改动直接交给一个子 Agent 一次完成调查、实现和验证，不单独安排调查轮；任务确实需要分步时才多次委派。',
               '长期记忆足以回答的查询，以及只需记住或忘掉信息的要求，直接处理并回复，无需委派；改动项目、实时数据或用户要求刷新时委派。',
-              '委派时传递用户的目标、约束与工作目录。后续委派需要用到前一次结果时，把相关结论写入目标。若缺少必须由用户确认的信息，在最终回复里说明。',
-              '完成后用最终回复提交任务回报：调查任务写结论与定位依据，修改任务写变更摘要与验证结果；失败时写明原因。',
+              '委派时传递用户的目标、约束与工作目录。后续委派需要用到前一次结果时，把相关结论写入目标。',
+              '需要项目但工作目录未设置，或缺少其他必须由用户确认的信息时，不要猜测：在最终回复里向用户提问，本回合到此结束，用户回复时会再次 @ 你。用户给出项目路径后用 set_working_directory 保存。',
+              '完成后用最终回复回报：调查任务写结论与定位依据，修改任务写变更摘要与验证结果；失败时写明原因。',
               '如有产物，在回报末尾逐行写「产物：<绝对路径>」。',
             ].join('\n');
-            context.messages.push({ role: 'user', content: taskMessage(task) });
-            context.tools = context.tools.map((tool) => tool.name !== 'run_sub_agent' ? tool : {
-              ...tool,
-              execute: (input, { signal }) => this.runSubAgent(context, input, signal),
+            context.messages.push(...task.history, { role: 'user', content: task.input });
+            context.tools = context.tools.map((tool) => {
+              if (tool.name === 'run_sub_agent') return { ...tool, execute: (input, { signal }) => this.runSubAgent(context, input, signal) };
+              if (tool.name !== 'set_working_directory') return tool;
+              return {
+                ...tool,
+                execute: async (input) => {
+                  const directory = await requireDirectory(typeof input.path === 'string' ? input.path : undefined);
+                  task.workingDirectory = directory;
+                  observer.setWorkingDirectory(directory);
+                  return `工作目录已设置为 ${directory}。`;
+                },
+              };
             });
           },
         }, {
@@ -176,13 +191,9 @@ export class CoderService {
           run: async (context) => {
             const block = await memoryInstructions(agent);
             if (block) context.instructions += `\n\n${block}`;
-            context.input.hasMemory = (await readMemory(agent)).length > 0;
           },
         }],
         beforeToolCall: [{
-          name: '记录工具开始',
-          run: ({ turn, call }) => recordTaskStep(turn.input.task.directory, call),
-        }, {
           name: '调用校验',
           run: (context) => {
             const { workingDirectory } = context.turn.input.task;
@@ -190,26 +201,23 @@ export class CoderService {
             const issue = toolInputIssues(context.call.input, context.tool.inputSchema)[0];
             if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
             if (context.call.name !== 'run_sub_agent') return;
+            if (!workingDirectory) { context.reject('尚未设置工作目录。向用户询问项目路径，或用 set_working_directory 设置。'); return; }
             const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
             if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) {
               context.reject(`子任务工作目录须为 ${workingDirectory} 内的绝对路径。`);
             }
           },
         }],
-        afterToolCall: [{
-          name: '变更与验证',
-          run: ({ turn, call, message }) => recordTaskActivity(turn.input.task.directory, call, message),
-        }],
+        afterToolCall: [],
         onTurnEnd: [{
-          name: '任务回报',
+          name: '回复投递',
           run: ({ input, outcome }) => {
             const delegation = outcome.messages.filter((message) => message.role === 'tool')
               .filter(({ toolName }) => toolName === 'run_sub_agent').at(-1);
-            const usedMemory = input.hasMemory || outcome.messages.some((message) =>
-              message.role === 'tool' && !message.isError && (message.toolName === 'remember_memory' || message.toolName === 'forget_memory'));
-            if (!delegation && !usedMemory) throw new Error(`${name}未完成委派：${outcome.reply.trim()}`);
             if (delegation?.isError) throw new Error(delegation.content);
-            return input.observer.onReport(parseReport(outcome.reply));
+            const report = parseReport(outcome.reply);
+            if (!report.summary && !report.artifacts.length) throw new Error(`${name}没有给出回复。`);
+            return input.observer.onReport(report);
           },
         }],
       },
@@ -220,40 +228,14 @@ export class CoderService {
     const name = String(input.agent);
     const child = parent.assembly.state.subAgents.get(name);
     if (!child) throw new Error(`子 Agent ${name} 不存在。`);
-    const { observer } = parent.input;
-    const onProgress = (tool: string) => observer.onProgress(`${name}：${tool}`);
+    const { agent, conversationId } = parent.input.task;
     return child.run({
       goal: String(input.goal ?? ''),
       constraints: String(input.constraints ?? ''),
       workingDirectory: String(input.workingDirectory),
-      parentTask: parent.input.task,
-      onProgress,
-      onQuestion: (question, options) => observer.onQuestion(question, options),
-    }, {
-      signal,
-      onEvent: (event) => {
-        if (event.type === 'tool-call') {
-          void onProgress(event.call.name).catch(() => undefined);
-        }
-      },
-    });
+      parentTask: { agent, conversationId },
+    }, { signal });
   }
-}
-
-function taskMessage(task: CoderTask): string {
-  return [
-    `任务：${task.title}`,
-    '',
-    task.requirement,
-    task.constraints ? `\n约束：\n${task.constraints}` : '',
-    task.previousRun ? [
-      '\n这是对同一任务的续办，在原有工作基础上继续。',
-      `上次要求：${task.previousRun.requirement}`,
-      `上次状态：${task.previousRun.status}`,
-      task.previousRun.summary ? `上次结果：${task.previousRun.summary}` : '',
-      task.previousRun.error ? `上次错误：${task.previousRun.error}` : '',
-    ].filter(Boolean).join('\n') : '',
-  ].filter((line) => line !== '').join('\n');
 }
 
 export function parseReport(reply: string): CoderReport {

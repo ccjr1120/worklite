@@ -41,7 +41,7 @@ it('continues from the last acknowledged text fragment after a reconnect', async
   vi.useFakeTimers();
   try {
     await first.onModuleInit();
-    const message = conversations.append(conversation.id, 'note', { text: '长'.repeat(1700) });
+    const message = conversations.append(conversation.id, 'chat', 'note', { text: '长'.repeat(1700), runId: 'run_1' });
     await vi.advanceTimersByTimeAsync(500);
     expect(sent).toHaveLength(2);
     expect((await load()).wechatDeliveredFragment).toBe(1);
@@ -61,12 +61,10 @@ it('continues from the last acknowledged text fragment after a reconnect', async
   }
 });
 
-it('sends lean WeChat text for results and turn failures', async () => {
+it('sends lean WeChat text for turn failures and names members other than Chat', async () => {
   const { wechatText } = await import('./wechat.service');
-  const base = { id: 'm', sequence: 1, createdAt: 0 } as never;
-  const message = (kind: string, payload: object) => ({ ...(base as object), kind, payload }) as never;
-  const result = { taskId: 't', agent: '代码助手', title: '修复登录', attachments: [] };
-  expect(wechatText(message('result', { ...result, status: 'completed', text: '已修复。' }))).toEqual(['修复登录\n\n已修复。']);
-  expect(wechatText(message('result', { ...result, status: 'failed', text: '任务失败：超时' }))).toEqual(['【失败】修复登录\n\n任务失败：超时']);
-  expect(wechatText(message('note', { text: '本轮回复失败：AgentLoopError: The model step failed.' }))).toEqual(['本轮回复失败，请稍后重试。']);
+  const base = { id: 'm', sequence: 1, createdAt: 0, conversationId: 'c' } as never;
+  const message = (author: string, kind: string, payload: object) => ({ ...(base as object), author, kind, payload }) as never;
+  expect(wechatText(message('chat', 'note', { text: '本轮回复失败：AgentLoopError: The model step failed.', runId: 'r' }))).toEqual(['本轮回复失败，请稍后重试。']);
+  expect(wechatText(message('coder', 'note', { text: '已修复。', runId: 'r' }))).toEqual(['【代码助手】已修复。']);
 });

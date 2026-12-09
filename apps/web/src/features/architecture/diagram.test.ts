@@ -14,7 +14,7 @@ it('renders configured tools and child Agents and treats config text as data', (
       id: 'chat-agent', name: 'Chat',
       directory: '/agents/chat-agent', prompts: [prompt], skills: [], models: ['provider/chat'],
       tools: [{
-        name: 'run_bg_task', description: '按本机配置派发任务',
+        name: 'mention_agent', description: '按本机配置转交任务',
         parameters: [{ name: 'requirement', type: 'string', required: true }],
       }],
       mcpServers: [{ name: 'docs-mcp', transport: 'stdio' }],
@@ -43,11 +43,12 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(coder?.getAttribute('transform')).toBe('translate(992 338)');
   expect(chat?.getAttribute('aria-expanded')).toBe('false');
   expect(coder?.getAttribute('aria-expanded')).toBe('false');
-  expect(canvas.querySelector('[data-from="后台任务（BG Task）"][data-to="代码助手 实例"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="群聊"][data-to="代码助手 实例"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="群聊"][data-to="Chat 实例"]')).not.toBeNull();
   chat?.dispatchEvent(new MouseEvent('click'));
   canvas.querySelector('[aria-label="代码助手 实例"]')?.dispatchEvent(new MouseEvent('click'));
 
-  expect(canvas.textContent).toContain('按本机配置派发任务');
+  expect(canvas.textContent).toContain('按本机配置转交任务');
   expect(canvas.textContent).toContain('docs-mcp');
   expect(canvas.textContent).toContain('/agents/chat-agent/model.json');
   expect(canvas.querySelector('[aria-label="reviewer"]')?.getAttribute('aria-expanded')).toBe('false');
@@ -60,7 +61,7 @@ it('renders configured tools and child Agents and treats config text as data', (
   expect(showModal).toHaveBeenCalledOnce();
   expect(document.querySelector('#detail-body')?.textContent).toBe(prompt);
 
-  canvas.querySelector('[aria-label="run_bg_task"]')!.dispatchEvent(new MouseEvent('click'));
+  canvas.querySelector('[aria-label="mention_agent"]')!.dispatchEvent(new MouseEvent('click'));
   expect(document.querySelector('#detail-body')?.textContent).toContain('requirement · string · 必填');
 
   canvas.querySelector('[aria-label="reviewer"]')!.dispatchEvent(new MouseEvent('click'));
@@ -77,12 +78,10 @@ it('renders configured tools and child Agents and treats config text as data', (
   const view = document.querySelector('#fit')!;
   view.dispatchEvent(new MouseEvent('click'));
   expect(view.textContent).toBe('查看概览');
-  expect(canvas.querySelector('[data-from="派发回执"][data-to="回复投递"]')).not.toBeNull();
-  expect(canvas.querySelector('[data-from="后台任务（BG Task）"][data-to="result"]')).not.toBeNull();
-  expect(canvas.querySelector('[data-from="call_back"][data-to="result"]')).toBeNull();
-  expect(canvas.querySelector('[data-from="silent"][data-to="result"]')).toBeNull();
-  expect(canvas.querySelector('[data-from="通知方式"][data-to="silent"]')).not.toBeNull();
-  for (const kind of ['note', 'artifact']) {
+  expect(canvas.querySelector('[data-from="转交回复"][data-to="回复投递"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="群聊"][data-to="note"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="群聊"][data-to="result"]')).toBeNull();
+  for (const kind of ['note', 'handoff', 'artifact']) {
     expect(canvas.querySelector(`[data-from="回复投递"][data-to="${kind}"]`)).not.toBeNull();
   }
   expect(canvas.querySelector('[data-from="run_sub_agent"][data-to="scout"]')).not.toBeNull();

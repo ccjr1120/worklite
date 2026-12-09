@@ -1,13 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import type { ConversationStreamEvent } from '@worklite/contracts';
-import { ChatService } from '../chat/chat.service';
+import { GroupTurnService } from '../chat/group-turn.service';
 import { ConversationsService } from '../chat/conversations.service';
 
 @Injectable()
 export class MessageChannelsService {
   constructor(
     private readonly conversations: ConversationsService,
-    private readonly chat: ChatService,
+    private readonly group: GroupTurnService,
   ) {}
 
   messages(conversationId: string, after?: number) {
@@ -19,7 +19,7 @@ export class MessageChannelsService {
   }
 
   queue(conversationId: string): Extract<ConversationStreamEvent, { type: 'queue' }> {
-    return { type: 'queue', queuedMessages: this.chat.queuedMessages(conversationId) };
+    return { type: 'queue', queuedMessages: this.group.queuedMessages(conversationId) };
   }
 
   subscribe(listener: (conversationId: string, event: ConversationStreamEvent) => void): () => void {

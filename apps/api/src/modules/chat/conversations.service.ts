@@ -1,20 +1,19 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { LoopMessage } from '@worklite/agent-runtime';
-import { conversationMessageKinds, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent } from '@worklite/contracts';
-import { conversationMessages, conversationModelMessages, conversations, type Database } from '@worklite/db';
+import { conversationMessageKinds, GROUP_AGENTS, type ConversationAuthor, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent, type GroupAgentId } from '@worklite/contracts';
+import { conversationAgentCursors, conversationMessages, conversationModelMessages, conversations, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 
 export type Conversation = typeof conversations.$inferSelect;
 type Listener = (conversationId: string, event: ConversationStreamEvent) => void;
 
-const channelMessage = and(
-  inArray(conversationMessages.kind, conversationMessageKinds),
-  or(ne(conversationMessages.kind, 'result'), inArray(sql`json_extract(${conversationMessages.payload}, '$.status')`, ['completed', 'failed'])),
-);
+const channelMessage = inArray(conversationMessages.kind, conversationMessageKinds);
 
-/** Conversations, the ordered messages every channel shows, and Chat's model context. */
+type AgentCursor = { lastSequence: number; workingDirectory: string; running: boolean };
+
+/** Conversations, the ordered messages every channel shows, and each member's model context. */
 @Injectable()
 export class ConversationsService {
   private readonly logger = new Logger(ConversationsService.name);
@@ -46,7 +45,7 @@ export class ConversationsService {
     return this.db.select().from(conversationMessages)
       .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, afterSequence), channelMessage))
       .orderBy(asc(conversationMessages.sequence)).all()
-      .map((row) => ({ id: row.id, conversationId: row.conversationId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), kind: row.kind, payload: row.payload }) as ConversationMessage);
+      .map((row) => ({ id: row.id, conversationId: row.conversationId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), author: row.author, kind: row.kind, payload: row.payload }) as ConversationMessage);
   }
 
   message(conversationId: string, messageId: string): ConversationMessage {
@@ -56,35 +55,76 @@ export class ConversationsService {
     return { ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage;
   }
 
-  append<K extends ConversationMessageKind>(conversationId: string, kind: K, payload: ConversationPayloads[K], modelMessage?: LoopMessage): ConversationMessage {
+  append<K extends ConversationMessageKind>(conversationId: string, author: ConversationAuthor, kind: K, payload: ConversationPayloads[K]): ConversationMessage {
     const message = this.db.transaction((tx) => {
       const { next } = tx.select({ next: sql<number>`coalesce(max(${conversationMessages.sequence}), 0) + 1` })
         .from(conversationMessages).where(eq(conversationMessages.conversationId, conversationId)).get()!;
       const row = tx.insert(conversationMessages).values({
-        id: `msg_${randomUUID().replaceAll('-', '').slice(0, 20)}`, conversationId, sequence: next, kind, payload: payload as Record<string, unknown>,
+        id: `msg_${randomUUID().replaceAll('-', '').slice(0, 20)}`, conversationId, sequence: next, author, kind, payload: payload as Record<string, unknown>,
       }).returning().get();
       const title = kind === 'input' ? (payload as ConversationPayloads['input']).text.trim().split('\n')[0].slice(0, 60) : '';
       tx.update(conversations).set({ updatedAt: new Date(), ...(title ? { title: sql`case when ${conversations.title} = '' then ${title} else ${conversations.title} end` } : {}) })
         .where(eq(conversations.id, conversationId)).run();
-      if (modelMessage) this.appendModelMessages(conversationId, [modelMessage]);
       return row;
     });
-    const view = { id: message.id, conversationId, sequence: message.sequence, createdAt: message.createdAt.toISOString(), kind, payload } as ConversationMessage;
+    const view = { id: message.id, conversationId, sequence: message.sequence, createdAt: message.createdAt.toISOString(), author, kind, payload } as ConversationMessage;
     this.publish(conversationId, { type: 'message', message: view });
     return view;
   }
 
-  modelMessages(conversationId: string): LoopMessage[] {
-    return this.db.select().from(conversationModelMessages).where(eq(conversationModelMessages.conversationId, conversationId))
+  /**
+   * The group messages `agent` has not been given yet, from every other author, as one user message.
+   * Moves the member's cursor past everything that exists now.
+   */
+  takeUnread(conversationId: string, agent: GroupAgentId): string {
+    return this.db.transaction((tx) => {
+      const { lastSequence } = this.cursor(conversationId, agent);
+      const rows = tx.select().from(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, lastSequence)))
+        .orderBy(asc(conversationMessages.sequence)).all();
+      const last = rows.at(-1)?.sequence;
+      if (last !== undefined) this.updateCursor(conversationId, agent, { lastSequence: last });
+      return rows.flatMap((row) => {
+        if (row.author === agent) return [];
+        const payload = row.payload as { text?: string; target?: GroupAgentId };
+        if (typeof payload.text !== 'string' || (row.kind !== 'input' && row.kind !== 'note' && row.kind !== 'handoff')) return [];
+        if (row.author === 'user') return [payload.text];
+        const name = GROUP_AGENTS[row.author];
+        return [`[${name}${row.kind === 'handoff' && payload.target ? ` 对${GROUP_AGENTS[payload.target]}` : ''}] ${payload.text}`];
+      }).join('\n\n');
+    });
+  }
+
+  cursor(conversationId: string, agent: GroupAgentId): AgentCursor {
+    const row = this.db.select().from(conversationAgentCursors)
+      .where(and(eq(conversationAgentCursors.conversationId, conversationId), eq(conversationAgentCursors.agent, agent))).get();
+    return { lastSequence: row?.lastSequence ?? 0, workingDirectory: row?.workingDirectory ?? '', running: row?.running ?? false };
+  }
+
+  updateCursor(conversationId: string, agent: GroupAgentId, change: Partial<AgentCursor>): void {
+    this.db.insert(conversationAgentCursors).values({ conversationId, agent, ...change })
+      .onConflictDoUpdate({ target: [conversationAgentCursors.conversationId, conversationAgentCursors.agent], set: change }).run();
+  }
+
+  /** Clears every unfinished-turn mark and returns the members that were mid-turn. */
+  takeRunning(): Array<{ conversationId: string; agent: GroupAgentId }> {
+    return this.db.update(conversationAgentCursors).set({ running: false }).where(eq(conversationAgentCursors.running, true))
+      .returning({ conversationId: conversationAgentCursors.conversationId, agent: conversationAgentCursors.agent }).all();
+  }
+
+  modelMessages(conversationId: string, agent: GroupAgentId): LoopMessage[] {
+    return this.db.select().from(conversationModelMessages)
+      .where(and(eq(conversationModelMessages.conversationId, conversationId), eq(conversationModelMessages.agent, agent)))
       .orderBy(asc(conversationModelMessages.sequence)).all().map((row) => row.message as LoopMessage);
   }
 
-  appendModelMessages(conversationId: string, messages: readonly LoopMessage[]): void {
+  appendModelMessages(conversationId: string, agent: GroupAgentId, messages: readonly LoopMessage[]): void {
     if (!messages.length) return;
     this.db.transaction((tx) => {
       const { next } = tx.select({ next: sql<number>`coalesce(max(${conversationModelMessages.sequence}), 0) + 1` })
-        .from(conversationModelMessages).where(eq(conversationModelMessages.conversationId, conversationId)).get()!;
-      tx.insert(conversationModelMessages).values(messages.map((message, index) => ({ conversationId, sequence: next + index, message: message as Record<string, unknown> }))).run();
+        .from(conversationModelMessages)
+        .where(and(eq(conversationModelMessages.conversationId, conversationId), eq(conversationModelMessages.agent, agent))).get()!;
+      tx.insert(conversationModelMessages).values(messages.map((message, index) => ({ conversationId, agent, sequence: next + index, message: message as Record<string, unknown> }))).run();
     });
   }
 

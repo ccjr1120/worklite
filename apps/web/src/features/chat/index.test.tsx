@@ -25,15 +25,14 @@ afterEach(() => {
   MockEventSource.instances.length = 0;
 });
 
-it('replays messages and renders the background callback attachment', async () => {
+it('replays messages and renders a member reply with its author and attachment', async () => {
   vi.stubGlobal('EventSource', MockEventSource);
-  const conversation = { id: 'conv_web', title: 'Plan', channel: 'web' as const, busy: false, createdAt: '', updatedAt: '' };
+  const conversation = { id: 'conv_web', title: 'Plan', channel: 'web' as const, busyAgents: [], createdAt: '', updatedAt: '' };
   const base = { conversationId: conversation.id, createdAt: '' };
-  const initial: ConversationMessage = { ...base, id: 'msg_1', sequence: 1, kind: 'input', payload: { text: 'Prepare a report' } };
-  const result: ConversationMessage = {
-    ...base, id: 'msg_2', sequence: 2, kind: 'result',
-    payload: { agent: '代码助手', taskId: 'task', title: 'Report', status: 'completed', text: 'Report ready.', attachments: ['/tmp/report.pdf'] },
-  };
+  const runId = 'run_1';
+  const initial: ConversationMessage = { ...base, id: 'msg_1', sequence: 1, author: 'user', kind: 'input', payload: { text: 'Prepare a report', mentions: [] } };
+  const note: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'coder', kind: 'note', payload: { text: 'Report ready.', runId } };
+  const result: ConversationMessage = { ...base, id: 'msg_3', sequence: 3, author: 'coder', kind: 'artifact', payload: { path: '/tmp/report.pdf', runId } };
   vi.spyOn(api, 'conversations').mockResolvedValue([conversation]);
   vi.spyOn(api, 'conversation').mockResolvedValue({ conversation, messages: [initial], queuedMessages: [] });
 
@@ -44,9 +43,11 @@ it('replays messages and renders the background callback attachment', async () =
 
   act(() => {
     stream?.emit({ type: 'message', message: initial });
+    stream?.emit({ type: 'message', message: note });
     stream?.emit({ type: 'message', message: result });
   });
   expect(screen.getAllByText('Prepare a report')).toHaveLength(1);
   expect(screen.getByText('Report ready.')).toBeVisible();
-  expect(screen.getByRole('link', { name: 'report.pdf' })).toHaveAttribute('href', '/api/conversations/conv_web/messages/msg_2/files/0');
+  expect(screen.getAllByText('代码助手')).toHaveLength(2);
+  expect(screen.getByRole('link', { name: 'report.pdf' })).toHaveAttribute('href', '/api/conversations/conv_web/messages/msg_3/files/0');
 });

@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { BgTasksModule } from '../bg-tasks/bg-tasks.module';
 import { ChatModule } from '../chat/chat.module';
 import { ModelProvidersModule } from '../model-providers/model-providers.module';
 import { ChatChannelConfigurationController } from './chat-channel-configuration.controller';
@@ -9,7 +8,7 @@ import { MessageChannelsService } from './message-channels.service';
 import { WechatService } from './wechat/wechat.service';
 
 @Module({
-  imports: [ChatModule, BgTasksModule, ModelProvidersModule],
+  imports: [ChatModule, ModelProvidersModule],
   controllers: [ChatChannelConfigurationController, ConversationsController],
   providers: [ChatChannelConfigurationService, MessageChannelsService, WechatService],
 })

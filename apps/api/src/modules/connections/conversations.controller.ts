@@ -2,12 +2,13 @@ import { BadRequestException, Body, ConflictException, Controller, Delete, Get, 
 import { isAbsolute, extname, basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import type { Response } from 'express';
-import type {
-  ConversationChannel, ConversationDetail, ConversationStreamEvent, ConversationSummary, QueuedConversationMessage, SendConversationMessageRequest,
+import {
+  GROUP_AGENTS,
+  type CancelConversationRequest, type ConversationChannel, type ConversationDetail, type ConversationStreamEvent, type ConversationSummary,
+  type GroupAgentId, type InterruptConversationRequest, type QueuedConversationMessage, type SendConversationMessageRequest,
 } from '@worklite/contracts';
-import { BgTasksService } from '../bg-tasks/bg-tasks.service';
-import { ChatService } from '../chat/chat.service';
 import { ConversationsService, type Conversation } from '../chat/conversations.service';
+import { GroupTurnService } from '../chat/group-turn.service';
 import { MessageChannelsService } from './message-channels.service';
 
 const CHANNELS: ConversationChannel[] = ['web', 'wechat'];
@@ -22,8 +23,7 @@ export class ConversationsController implements OnModuleDestroy {
 
   constructor(
     private readonly conversations: ConversationsService,
-    private readonly chat: ChatService,
-    private readonly tasks: BgTasksService,
+    private readonly group: GroupTurnService,
     private readonly messages: MessageChannelsService,
   ) {}
 
@@ -49,8 +49,8 @@ export class ConversationsController implements OnModuleDestroy {
   @HttpCode(204)
   remove(@Param('id') id: string): void {
     const conversation = this.conversations.get(id);
-    if (conversation.channel === 'wechat' || this.chat.isBusy(id) || this.tasks.hasActive(id)) {
-      throw new ConflictException('只能删除空闲的 Web 或终端会话。');
+    if (conversation.channel === 'wechat' || this.group.isBusy(id)) {
+      throw new ConflictException('只能删除空闲的 Web 会话。');
     }
     this.conversations.remove(id);
   }
@@ -59,32 +59,26 @@ export class ConversationsController implements OnModuleDestroy {
   @HttpCode(202)
   send(@Param('id') id: string, @Body() body: SendConversationMessageRequest): void {
     if (typeof body?.text !== 'string') throw new BadRequestException('text 须为字符串。');
-    this.chat.send(id, body.text);
+    this.group.send(id, body.text, body.mentions);
   }
 
   @Post(':id/interrupt')
   @HttpCode(200)
-  interrupt(@Param('id') id: string, @Body() body?: { queuedMessageId?: string }): { withdrawn?: QueuedConversationMessage } {
+  interrupt(@Param('id') id: string, @Body() body: InterruptConversationRequest): { withdrawn?: QueuedConversationMessage } {
     if (body?.queuedMessageId !== undefined && typeof body.queuedMessageId !== 'string') throw new BadRequestException('queuedMessageId 须为字符串。');
-    return { withdrawn: this.chat.interrupt(id, body?.queuedMessageId) };
+    return { withdrawn: this.group.interrupt(id, requireAgent(body?.agent), body.queuedMessageId) };
   }
 
   @Post(':id/cancel')
   @HttpCode(202)
-  cancel(@Param('id') id: string, @Body() body?: { clearQueue?: boolean }): void {
-    this.chat.cancel(id, body?.clearQueue === true);
-  }
-
-  @Post(':id/tasks/:taskId/cancel')
-  @HttpCode(202)
-  cancelTask(@Param('id') id: string, @Param('taskId') taskId: string): void {
-    this.tasks.cancel(taskId);
+  cancel(@Param('id') id: string, @Body() body: CancelConversationRequest): void {
+    this.group.cancel(id, requireAgent(body?.agent), body.clearQueue === true);
   }
 
   @Get(':id/messages/:messageId/files/:index')
   async file(@Param('id') id: string, @Param('messageId') messageId: string, @Param('index') index: string, @Res() response: Response): Promise<void> {
     const message = this.messages.message(id, messageId);
-    const paths = message.kind === 'artifact' ? [message.payload.path] : message.kind === 'result' ? message.payload.attachments : [];
+    const paths = message.kind === 'artifact' ? [message.payload.path] : [];
     const path = /^\d+$/.test(index) ? paths[Number(index)] : undefined;
     if (!path || !isAbsolute(path) || !(await stat(path).catch(() => undefined))?.isFile()) {
       throw new NotFoundException('附件不存在。');
@@ -122,7 +116,8 @@ export class ConversationsController implements OnModuleDestroy {
     };
     const unsubscribe = this.messages.subscribe((conversationId, event) => { if (conversationId === id) send(event); });
     for (const message of this.messages.messages(id, cursor)) send({ type: 'message', message });
-    send({ type: 'busy', busy: this.chat.isBusy(id) });
+    const busy = this.group.busyAgents(id);
+    for (const agent of Object.keys(GROUP_AGENTS) as GroupAgentId[]) send({ type: 'busy', agent, busy: busy.includes(agent) });
     send(this.messages.queue(id));
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 15_000);
     response.on('close', () => {
@@ -134,7 +129,7 @@ export class ConversationsController implements OnModuleDestroy {
 
   private summary(conversation: Conversation): ConversationSummary {
     return {
-      id: conversation.id, channel: conversation.channel, title: conversation.title, busy: this.chat.isBusy(conversation.id),
+      id: conversation.id, channel: conversation.channel, title: conversation.title, busyAgents: this.group.busyAgents(conversation.id),
       createdAt: conversation.createdAt.toISOString(), updatedAt: conversation.updatedAt.toISOString(),
     };
   }
@@ -143,4 +138,9 @@ export class ConversationsController implements OnModuleDestroy {
 function requireChannel(value: string): ConversationChannel {
   if (!CHANNELS.includes(value as ConversationChannel)) throw new BadRequestException(`未知渠道 ${value}。`);
   return value as ConversationChannel;
+}
+
+function requireAgent(value: unknown): GroupAgentId {
+  if (typeof value !== 'string' || !Object.hasOwn(GROUP_AGENTS, value)) throw new BadRequestException('agent 须为群成员 ID。');
+  return value as GroupAgentId;
 }

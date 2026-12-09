@@ -1,4 +1,4 @@
-import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayApiKey, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, GeneratedGatewayApiKey, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkLiteGuideSection, WorkspaceSettingsView } from '@worklite/contracts';
+import type { ApiRequestLogList, ApiRequestLogQuery, ApiRequestLogStats, ArchitectureConfiguration, CancelConversationRequest, ChatChannelConfigurationView, ConversationDetail, ConversationSummary, CreateModelProviderRequest, DiscoverModelProviderRequest, DiscoverModelProviderResult, GatewayApiKey, GatewayAttributionFilters, GatewayRequestLogDetail, GatewayRequestLogList, GatewayRequestLogQuery, GatewayStats, GatewayStatsQuery, GatewayView, GeneratedGatewayApiKey, GroupAgentId, LocalClaudeProxyRequest, LocalClaudeProxyView, ModelProviderTestResult, ModelProviderView, SendConversationMessageRequest, SubscriptionAccount, SubscriptionAction, SubscriptionProvider, SubscriptionSignIn, SystemOneTestInput, TestModelProviderRequest, UpdateChatChannelRequest, UpdateModelProviderRequest, UpdateWorkspaceSettingsRequest, WechatLoginView, WorkLiteGuideSection, WorkspaceSettingsView } from '@worklite/contracts';
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly requestLogId?: string, public readonly testInput?: SystemOneTestInput, public readonly code?: string) {
@@ -92,8 +92,8 @@ export const api = {
   conversations: () => apiGet<ConversationSummary[]>('/api/conversations?channel=web'),
   createConversation: () => apiPost<ConversationSummary>('/api/conversations', { channel: 'web' }),
   conversation: (id: string, signal: AbortSignal) => apiRequest<ConversationDetail>(conversationUrl(id), { signal }),
-  sendMessage: (id: string, text: string) => apiPost<void>(`${conversationUrl(id)}/messages`, { text }),
-  cancelTurn: (id: string) => apiPost<void>(`${conversationUrl(id)}/cancel`),
+  sendMessage: (id: string, text: string, mentions: GroupAgentId[]) => apiPost<void>(`${conversationUrl(id)}/messages`, { text, mentions } satisfies SendConversationMessageRequest),
+  cancelTurn: (id: string, agent: GroupAgentId) => apiPost<void>(`${conversationUrl(id)}/cancel`, { agent } satisfies CancelConversationRequest),
   conversationEvents: (id: string, after: number) => `${conversationUrl(id)}/events?after=${after}`,
   conversationFile: (id: string, messageId: string, index: number) => `${conversationUrl(id)}/messages/${encodeURIComponent(messageId)}/files/${index}`,
   chatChannelConfiguration: (channelId: string) => apiGet<ChatChannelConfigurationView>(`/api/chat/channels/${encodeURIComponent(channelId)}`),

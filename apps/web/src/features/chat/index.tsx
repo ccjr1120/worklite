@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, Link } from '@tanstack/react-router';
-import type { ConversationMessage, ConversationStreamEvent } from '@worklite/contracts';
+import { GROUP_AGENTS, type ConversationMessage, type ConversationStreamEvent, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { MarkdownImage } from '@/components/ai/markdown-image';
 import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
@@ -14,7 +14,6 @@ import { WechatConfiguration } from './wechat-configuration';
 
 const route = getRouteApi('/chat');
 const conversationsKey = ['conversations', 'web'] as const;
-const taskStatus = { completed: '已完成', failed: '失败' };
 
 export function ChatWorkspace() {
   const { view, conversation } = route.useSearch();
@@ -65,7 +64,7 @@ function Conversation({ id }: { id?: string }) {
   const navigate = route.useNavigate();
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [delta, setDelta] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busyAgents, setBusyAgents] = useState<GroupAgentId[]>([]);
   const [ready, setReady] = useState(!id);
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
@@ -83,7 +82,7 @@ function Conversation({ id }: { id?: string }) {
     void api.conversation(id, abort.signal).then((detail) => {
       if (abort.signal.aborted) return;
       setMessages(detail.messages);
-      setBusy(detail.conversation.busy);
+      setBusyAgents(detail.conversation.busyAgents);
       setReady(true);
       let sequence = detail.messages.at(-1)?.sequence ?? 0;
       events = new EventSource(api.conversationEvents(id, sequence));
@@ -92,7 +91,10 @@ function Conversation({ id }: { id?: string }) {
       events.onmessage = (event: MessageEvent<string>) => {
         const update = JSON.parse(event.data) as ConversationStreamEvent;
         switch (update.type) {
-          case 'busy': setBusy(update.busy); setDelta(''); break;
+          case 'busy':
+            setBusyAgents((current) => update.busy ? [...new Set([...current, update.agent])] : current.filter((agent) => agent !== update.agent));
+            setDelta('');
+            break;
           case 'delta': setDelta((text) => text + update.text); break;
           case 'message': {
             const message = update.message;
@@ -132,11 +134,11 @@ function Conversation({ id }: { id?: string }) {
   }
 
   async function send(text: string) {
-    if (!text.trim() || sending || busy) return;
+    if (!text.trim() || sending) return;
     setSending(true);
     await act(async () => {
       const target = id ?? (await api.createConversation()).id;
-      await api.sendMessage(target, text);
+      await api.sendMessage(target, text, []);
       recordInputHistory(text);
       recall.current = null;
       changeDraft('');
@@ -182,23 +184,23 @@ function Conversation({ id }: { id?: string }) {
             event.preventDefault();
             void send(draft);
           }} />
-        {busy && id ? <Button type="button" variant="secondary" onClick={() => void act(() => api.cancelTurn(id))}>停止</Button> : null}
-        <Button type="submit" disabled={!ready || sending || !draft.trim() || busy}>发送</Button>
+        {id ? busyAgents.map((agent) => <Button key={agent} type="button" variant="secondary" onClick={() => void act(() => api.cancelTurn(id, agent))}>停止 {GROUP_AGENTS[agent]}</Button>) : null}
+        <Button type="submit" disabled={!ready || sending || !draft.trim()}>发送</Button>
       </div>
     </form>
   </section>;
 }
 
 function Message({ message }: { message: ConversationMessage }) {
+  const author = message.author === 'user' ? null : <p className="text-xs text-muted-foreground">{GROUP_AGENTS[message.author]}</p>;
   switch (message.kind) {
     case 'input': return <p className="max-w-[85%] self-end rounded-lg bg-brand-subtle px-3 py-2 text-sm whitespace-pre-wrap break-words">{message.payload.text}</p>;
-    case 'note': return <StreamingMarkdown content={message.payload.text} />;
-    case 'result': return <article className="space-y-2 rounded-lg border border-border p-3">
-      <p className="flex flex-wrap gap-2 text-sm"><strong>{message.payload.title}</strong><span className="text-muted-foreground">{taskStatus[message.payload.status]}</span></p>
-      {message.payload.text ? <StreamingMarkdown content={message.payload.text} /> : null}
-      {message.payload.attachments.map((path, index) => <Attachment key={index} message={message} path={path} index={index} />)}
-    </article>;
+    case 'note': return <div className="space-y-1">{author}<StreamingMarkdown content={message.payload.text} /></div>;
+    case 'handoff': return <div className="space-y-1">{author}
+      <p className="text-sm whitespace-pre-wrap break-words"><span className="text-brand">@{GROUP_AGENTS[message.payload.target]}</span> {message.payload.text}</p>
+    </div>;
     case 'artifact': return <article className="space-y-2">
+      {author}
       {message.payload.description ? <StreamingMarkdown content={message.payload.description} /> : null}
       <Attachment message={message} path={message.payload.path} index={0} />
     </article>;

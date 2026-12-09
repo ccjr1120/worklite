@@ -1,6 +1,6 @@
-import type { BackgroundAgentId } from '@worklite/contracts';
+import type { GroupAgentId } from '@worklite/contracts';
 import { sql } from 'drizzle-orm';
-import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' }).notNull().default(sql`(unixepoch() * 1000)`);
 
@@ -71,8 +71,8 @@ export const apiRequestLogs = sqliteTable('api_request_logs', {
 ]);
 
 export type StoredChannel = 'web' | 'wechat';
-export type StoredMessageKind = 'input' | 'note' | 'result' | 'artifact';
-export type StoredBgTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type StoredMessageKind = 'input' | 'note' | 'handoff' | 'artifact';
+export type StoredAuthor = 'user' | GroupAgentId;
 
 export const conversations = sqliteTable('conversations', {
   id: text('id').primaryKey(),
@@ -82,40 +82,30 @@ export const conversations = sqliteTable('conversations', {
   updatedAt: timestamp('updated_at'),
 }, (table) => [index('conversations_updated_idx').on(table.updatedAt)]);
 
-/** Everything a channel shows: user input and the Agent's typed replies, in one ordered stream. */
+/** Everything a channel shows: the group's messages from the user and each member, in one ordered stream. */
 export const conversationMessages = sqliteTable('conversation_messages', {
   id: text('id').primaryKey(),
   conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
   sequence: integer('sequence').notNull(),
+  author: text('author').$type<StoredAuthor>().notNull().default('chat'),
   kind: text('kind').$type<StoredMessageKind>().notNull(),
   payload: text('payload', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
   createdAt: timestamp('created_at'),
 }, (table) => [uniqueIndex('conversation_messages_sequence_idx').on(table.conversationId, table.sequence)]);
 
-/** The Chat Agent Loop's model context: user input, assistant steps and tool results. */
+/** A member's own Agent Loop context: the group messages it received, its steps and replies. */
 export const conversationModelMessages = sqliteTable('conversation_model_messages', {
   conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  agent: text('agent').$type<GroupAgentId>().notNull(),
   sequence: integer('sequence').notNull(),
   message: text('message', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
-}, (table) => [primaryKey({ columns: [table.conversationId, table.sequence] })]);
+}, (table) => [primaryKey({ columns: [table.conversationId, table.agent, table.sequence] })]);
 
-export const bgTasks = sqliteTable('bg_tasks', {
-  id: text('id').primaryKey(),
+/** Per member and conversation: the last group message the member has been given, its working directory and whether a turn is unfinished. */
+export const conversationAgentCursors = sqliteTable('conversation_agent_cursors', {
   conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
-  agent: text('agent').$type<BackgroundAgentId>().notNull(),
-  title: text('title').notNull(),
-  requirement: text('requirement').notNull(),
-  constraints: text('constraints').notNull().default(''),
-  workingDirectory: text('working_directory').notNull(),
-  directory: text('directory').notNull(),
-  status: text('status').$type<StoredBgTaskStatus>().notNull().default('pending'),
-  mode: text('mode', { enum: ['call_back', 'silent'] }).notNull().default('silent'),
-  progress: text('progress').notNull().default(''),
-  result: text('result', { mode: 'json' }).$type<{ summary: string; artifacts: string[] }>(),
-  error: text('error'),
-  createdAt: timestamp('created_at'),
-  updatedAt: timestamp('updated_at'),
-}, (table) => [
-  index('bg_tasks_conversation_idx').on(table.conversationId),
-  check('bg_tasks_mode_check', sql`${table.mode} in ('call_back', 'silent')`),
-]);
+  agent: text('agent').$type<GroupAgentId>().notNull(),
+  lastSequence: integer('last_sequence').notNull().default(0),
+  workingDirectory: text('working_directory').notNull().default(''),
+  running: integer('running', { mode: 'boolean' }).notNull().default(false),
+}, (table) => [primaryKey({ columns: [table.conversationId, table.agent] })]);

@@ -1,4 +1,4 @@
-import { BACKGROUND_AGENTS } from '@worklite/contracts';
+import { CODER_AGENT_IDS } from '@worklite/contracts';
 import { FORGET_MEMORY_TOOL, REMEMBER_MEMORY_TOOL } from '../agent-memory/memory-definitions';
 import type { AgentPackageName, ChatBuiltinTool, ToolFile } from './agent-packages';
 import { CHAT_READ_LIMITS } from './chat-read';
@@ -12,32 +12,17 @@ const tool = (name: ChatBuiltinTool, description: string, properties: Record<str
 const toolJson = (definition: ToolFile, builtin: ChatBuiltinTool) => json({ ...definition, executor: { builtin } });
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-export const backgroundCancelTool = {
-  name: 'cancel_bg_task' as const,
-  description: '取消任意会话的后台任务。指代当前会话任务但未知 ID 时省略 taskId。',
-  inputSchema: {
-    type: 'object',
-    properties: { taskId: { type: 'string', description: '要取消的后台任务标识。' } },
-    additionalProperties: false,
-  },
-} satisfies ToolFile;
-
-export const backgroundDispatchTool = {
-  name: 'run_bg_task' as const,
-  description: '异步派发或续办 Agent 任务。受理后本轮回复结束。',
+export const mentionAgentTool = {
+  name: 'mention_agent' as const,
+  description: '在群里 @ 代码助手或小程序助手，把已确认的需求转交给对方。对方在群里直接回复；调用后本轮回复结束。',
   inputSchema: {
     type: 'object',
     properties: {
-      agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: 'coder 为代码助手，miniprogram 为小程序助手。' },
-      mode: { type: 'string', enum: ['call_back', 'silent'], description: '默认 silent，明确要求完成后通知时用 call_back。' },
-      title: { type: 'string', description: '任务的简短标题。' },
-      requirement: { type: 'string', description: '完整转述已确认需求，不擅自加项。' },
-      constraints: { type: 'string', description: '用户给出的约束。' },
-      workingDirectory: { type: 'string', description: '项目工作目录的绝对路径。小程序账号和平台任务无项目目录时可省略。' },
-      taskId: { type: 'string', description: '续办已有任务时传入原任务标识。' },
-      guideTopic: { ...guideTopicSchema, description: '仅用于查过指南后仍缺答案的 WorkLite 产品问题。指定要补写的章节。' + guideTopicSchema.description },
+      agent: { type: 'string', enum: CODER_AGENT_IDS, description: 'coder 为代码助手，miniprogram 为小程序助手。' },
+      text: { type: 'string', description: '完整转述已确认需求，含用户给出的约束，不擅自加项。' },
+      workingDirectory: { type: 'string', description: '项目工作目录的绝对路径，会保存为该成员在本会话的工作目录。小程序账号和平台任务无项目目录时可省略。' },
     },
-    required: ['agent', 'mode', 'requirement'],
+    required: ['agent', 'text'],
     additionalProperties: false,
   },
 } satisfies ToolFile;
@@ -55,24 +40,11 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
       limit: { type: 'integer', minimum: 1, maximum: CHAT_READ_LIMITS.lines, description: '最多读取的行数。' },
     }, ['path']),
-    'tools/read_background_progress.json': tool('read_background_progress', '用户主动询问时，按任务标识查询任意会话派发的后台任务状态、进展步数和结果摘要（不含完整过程）。', {
-      taskId: { type: 'string', description: '后台任务标识。' },
-    }, ['taskId']),
-    'tools/list_background_tasks.json': tool(
-      'list_background_tasks',
-      '跨会话筛选最近的后台任务，找到任务 ID。',
-      {
-        workingDirectory: { type: 'string', description: '绝对项目路径。' },
-        agent: { type: 'string', enum: Object.keys(BACKGROUND_AGENTS), description: '执行 Agent。' },
-        since: { type: 'string', description: '创建时间下限（含），ISO 8601。' },
-        limit: { type: 'integer', minimum: 1, maximum: 20, description: '默认 10。' },
-      },
-      [],
-    ),
     'tools/investigate.json': tool('investigate', '派只读调查员在独立上下文里查找并核实信息，只返回简短结论。需要读多个文件或大量内容时用它，不要自己读。', {
       question: { type: 'string', description: '要调查的具体问题。' },
-      workingDirectory: { type: 'string', description: '调查范围的绝对目录。' },
-    }, ['question', 'workingDirectory']),
+      workingDirectory: { type: 'string', description: '调查范围的绝对目录。带 guideTopic 时由系统指定为 WorkLite 源码目录。' },
+      guideTopic: { ...guideTopicSchema, description: '仅用于查过指南后仍缺答案的 WorkLite 产品问题。指定要补写的章节。' + guideTopicSchema.description },
+    }, ['question']),
     'tools/write.json': toolJson(writeTool, 'write'),
     'tools/find.json': toolJson({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }, 'find'),
     'tools/grep.json': toolJson({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }, 'grep'),

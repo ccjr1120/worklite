@@ -17,9 +17,9 @@ export const guideDirectory = [
     ['channels', 'Web 与会话管理'],
     ['wechat', '微信绑定与消息'],
   ]),
-  ...group('项目与后台任务', [
+  ...group('项目与群聊', [
     ['projects', '定位项目与安排工作'],
-    ['background_tasks', '进度、回传、取消与续办'],
+    ['group_chat', '群聊成员与 @ 调用'],
   ]),
   ...group('Agent 与工具', [
     ['agents', 'Chat、Coder 与子 Agent'],
@@ -45,7 +45,7 @@ export const guideTopicSchema = {
   description: guideDirectory.map(({ id, title }) => id + '（' + title + '）').join('、'),
 } as const;
 
-export type GuideInvestigation = { topic: WorkliteGuideTopic; question: string };
+type GuideInvestigation = { topic: WorkliteGuideTopic; question: string };
 type Source = { path: string; line: number };
 type GuideNote = { title: string; markdown: string; sources: Source[] };
 type StoredNote = GuideNote & { queryHash: string };

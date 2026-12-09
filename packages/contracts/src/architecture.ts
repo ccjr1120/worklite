@@ -1,9 +1,9 @@
-export const BACKGROUND_AGENTS = {
-  coder: '代码助手',
-  miniprogram: '小程序助手',
-} as const;
-
-export type BackgroundAgentId = keyof typeof BACKGROUND_AGENTS;
+/** The fixed members of every conversation; each maps to one Agent package. */
+export const GROUP_AGENTS = { chat: 'Chat', coder: '代码助手', miniprogram: '小程序助手' } as const;
+export type GroupAgentId = keyof typeof GROUP_AGENTS;
+/** Members that run as coding Agents. They cannot mention other members. */
+export type CoderAgentId = Exclude<GroupAgentId, 'chat'>;
+export const CODER_AGENT_IDS = ['coder', 'miniprogram'] as const satisfies readonly CoderAgentId[];
 
 export type ArchitectureSkill = { name: string; description: string };
 export type SubAgentEngine = 'native' | 'codex' | 'claude';
@@ -28,7 +28,7 @@ export type ArchitectureAgent = AgentPackageConfiguration & (
     tools: ArchitectureTool[];
     mcpServers: Array<{ name: string; transport: 'http' | 'stdio' }>;
   }
-  | { [Id in BackgroundAgentId]: {
+  | { [Id in CoderAgentId]: {
     id: Id;
     name: string;
     subAgents: Array<{
@@ -40,7 +40,7 @@ export type ArchitectureAgent = AgentPackageConfiguration & (
       skills: ArchitectureSkill[];
       tools: string[];
     }>;
-  } }[BackgroundAgentId]
+  } }[CoderAgentId]
 );
 
 export type ArchitectureConfiguration = {

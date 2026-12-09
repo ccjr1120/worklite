@@ -56,24 +56,24 @@ const hook = (name, scope, mounts) =>
   part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '绑定');
 
 const replyFormats = [
-  part('note', '说明正文，可含 Markdown。', ''),
-  part('result', '结果正文，可附 Agent 名称、完成情况、结论摘要和附件。', '渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
+  part('note', '说明正文，可含 Markdown，作者见 author。', '渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
+  part('handoff', 'Chat 在群里 @ 其他成员的转交说明。', ''),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
 const channels = part('消息渠道', '封装会话消息', '业务模块的状态、事件和结果由消息渠道封装后传给 Channel。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
-    part('note', '把正文渲染为 Markdown，保留列表、链接与代码。', ''),
-    part('result', '显示结论与正文，并呈现随结果交付的附件。', ''),
+    part('note', '把正文渲染为 Markdown，保留列表、链接与代码，作者名显示在回复上方。', ''),
+    part('handoff', '显示为一行「@ 成员 正文」。', ''),
     part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
   ]),
   part('微信', '绑定一个用户和一个当前会话。', '按消息序号读取会话消息，按已确认的分片续传。', [
-    part('note', '表格转逐行键值，链接显示标签和完整网址。', '回合失败只发送简短提示，不带内部错误。'),
-    part('result', '正文按 3500 UTF-8 字节分片，附件单独发送。', '完成时只发任务标题和结果，失败时标题前加「失败」。工具调用不发送。'),
+    part('note', '表格转逐行键值，链接显示标签和完整网址，正文按 3500 UTF-8 字节分片。', '回合失败只发送简短提示，不带内部错误。Chat 以外的成员回复前加【代码助手】或【小程序助手】。'),
+    part('handoff', '不发送。', 'Chat 的转交说明已经是它自己的回复。运行步骤不发送。'),
     part('artifact', '已登记图片发原生图片，其他附件发原生文件。', ''),
   ]),
 ], '输出至');
-const replyDelivery = part('回复投递', '保存 Chat 的模型历史和本轮回复。', '回合结束后模型历史只保存用户输入、截断的工具记录和最终回复；正文和产物引用写入会话。', replyFormats, '挂载');
+const replyDelivery = part('回复投递', '保存 Chat 的模型历史和本轮回复。', '回合结束后 Chat 的模型历史保存本轮收到的群消息、截断的工具记录和最终回复；正文和产物引用以 Chat 为作者写入会话。', replyFormats, '挂载');
 const gatewayLoopDescription = 'agentLoop 经 Gateway 调用模型并回传工具结果。';
 
 function agentInstance(name, role, purpose, mounts) {
@@ -112,11 +112,10 @@ function toolNode(tool) {
 }
 
 const chatTools = (chatConfig?.tools ?? []).map(toolNode);
-const dispatchTask = chatTools.find(tool => tool.name === 'run_bg_task');
-const cancelTask = chatTools.find(tool => tool.name === 'cancel_bg_task');
-const queryTasks = chatTools.filter(tool => tool.name === 'read_background_progress' || tool.name === 'list_background_tasks');
+const mentionAgent = chatTools.find(tool => tool.name === 'mention_agent');
 
 const rememberMemoryTool = part('remember_memory', '记录值得长期保留的信息，按 key 去重或更新。', '仅在获得偏好、项目路径、常用命令或平台缓存等长期信息时调用。');
+const setWorkingDirectoryTool = part('set_working_directory', '保存本会话中该成员的项目工作目录。', '写入 conversation_agent_cursors；文件、命令和子 Agent 都限制在该目录内。');
 const forgetMemoryTool = part('forget_memory', '按 key 删除记忆条目。', '用户要求忘掉某项信息时调用。');
 const memoryInjection = mount('记忆注入', '读取当前 Agent 的 memory.json 并追加到本轮指令。', '每轮 onTurnStart 执行；文件缺失或读取失败时跳过，不影响本轮回复。');
 function memoryNode(directory) {
@@ -146,55 +145,44 @@ function childAgent(agent, parent) {
     ],
     start: [mount('子任务上下文', '载入代码助手给出的目标、约束和工作目录。', '将本次调用关联到所属代码助手执行。')],
     beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎的工具授权沿用工作目录检查。' : '')],
-    afterTool: [mount('工具结果', '把工具输入和结果写入所属后台任务的活动记录。', engine ? '以调用标识关联引擎的输入和结果事件。' : 'agentLoop 将同一结果交回模型。')],
-    end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎提问和进展通过所属代码助手任务传回。' : '')],
+    afterTool: [mount('工具结果', '把工具结果交回模型。', engine ? '以调用标识关联引擎的输入和结果事件。' : 'agentLoop 将同一结果交回模型。')],
+    end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎不向用户提问，由子 Agent 自行决定；需要用户确认的信息由所属成员在群里提问。' : '')],
   });
   return { ...instance, parentAgentId: parent.id, collapsed: true };
 }
 
-function backgroundAgentInstance(config) {
+function coderAgentInstance(config) {
   const directory = config.directory;
   const subAgents = config.subAgents.map(agent => childAgent(agent, config));
   const delegate = { ...part('run_sub_agent', '接收子 Agent 名称、目标、约束和工作目录。', '返回当前 Agent 的子任务结果。'), delegatesFor: config.id };
-  return agentInstance(config.name + ' 实例', '后台任务 Agent', '按任务目标选择子 Agent，并汇总回报。', {
+  return agentInstance(config.name + ' 实例', '群聊成员', '按任务目标选择子 Agent，并在群里回复。', {
     loopDescription: gatewayLoopDescription,
     loopMounts: [withDetails(mount('模型绑定', (chatConfig?.directory ?? 'chat-agent') + '/model.json', '沿用 Chat 的模型顺序。'),
       (chatConfig?.models ?? []).join('\n'))],
     register: [
       textMount(config.name + '系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
-      part('Tools', 'WorkLite 注册委派与记忆工具。', '在当前 Agent 注册的子 Agent 中选择执行者，小改动一次委派完成，并维护本 Agent 的独立记忆。', [delegate, rememberMemoryTool, forgetMemoryTool], '挂载'),
+      part('Tools', 'WorkLite 注册委派、工作目录与记忆工具。', '在当前 Agent 注册的子 Agent 中选择执行者，小改动一次委派完成，set_working_directory 保存本会话的项目目录，并维护本 Agent 的独立记忆。不能 @ 其他成员。', [delegate, setWorkingDirectoryTool, rememberMemoryTool, forgetMemoryTool], '挂载'),
       part('子 Agent 装配', directory + '/subagents/', subAgents.length ? '供 run_sub_agent 按任务选择。' : '未配置子 Agent', subAgents, '挂载'),
       memoryNode(directory),
     ],
     start: [
-      mount('任务上下文', '载入用户需求、约束、项目目录与后台任务标识。', '续办时载入前次要求和已有回报。'),
+      mount('群聊上下文', '载入上次回合之后群里其他作者的新消息，格式如 [代码助手] ……。', '连同本成员此前收到的消息和自己的最终回复、该会话保存的工作目录一起载入；工具步骤不保留。'),
       memoryInjection,
     ],
-    beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于父任务目录内。')],
-    afterTool: [mount('变更与验证', '将工具输入、输出摘要随开始、结束事件依次写入 activity.jsonl，与模型文本共用时间线。', '文本与输入、输出摘要各折叠空白，最多 240 个 UTF-16 码元，含截断省略号。')],
-    end: [mount('任务回报', '按后台任务标识提交调查结论或变更摘要。', '附验证结果、失败原因或产物引用。已有长期记忆或本次读写记忆时可不委派，否则未委派按失败处理。')],
+    beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于成员的工作目录内；未设置工作目录时拒绝委派。')],
+    afterTool: [mount('工具结果', '把工具结果交回模型。', 'agentLoop 将同一结果交回模型。')],
+    end: [mount('群回复', '把最终回复作为该成员的 note 写入群，产物引用写为 artifact。', '回复可以是调查结论、变更摘要、验证结果，或缺少项目路径等信息时的提问。委派失败时回合失败，群里留下失败原因。')],
   });
 }
-const taskAgent = part('Agent 任务', '代码助手、小程序助手', '按 Agent 标识派发，续办沿用原执行 Agent。');
-const dispatchReceipt = part('派发回执', '后台任务受理后立即返回任务标识。', 'Chat 在本轮输出回执并释放会话队列。');
-const taskCallback = part('call_back', '用户明确要求完成后把结果投递到消息渠道供用户查看时选用。', '完成或失败时与 silent 相同，向消息渠道投递 result 消息，不写入 Chat 模型上下文。');
-const silentTask = part('silent', '默认模式，不向 Chat 模型上下文注入任务通知。', '完成或失败时仍向消息渠道投递 result 消息。');
-const background = part('后台任务（BG Task）', '独立管理任务对象与任务状态', '任务结果经消息渠道投递。', [
-  dispatchReceipt,
-  part('通知方式', '派发或续办时选定模式。', '模式保存在任务对象上。', [taskCallback, silentTask]),
-  part('任务对象', '每项任务有独立标识，关联发起它的 Chat 会话。', '保存任务要求、通知模式、执行状态、最近进展和最终结果。', [
-    ...(chatConfig ? [part('任务目录', chatConfig.directory + '/bg-tasks/<任务 ID>', '保存任务要求、续办要求以及工具输入和结果。')] : []),
-    taskAgent,
-  ]),
-  part('取消', 'Chat 通过 cancel_bg_task 取消任意会话的后台任务。', '按任务标识定位，或在当前会话只有一项待执行或执行中的任务时直接取消。'),
-  part('任务生命周期', '一次任务执行可跨越多个 Chat 回合。', '按任务标识记录状态变化。', [
-    part('待执行', '任务对象已建立，等待开始执行。', '派发回执携带任务标识。'),
-    part('执行中', 'Agent 开展工作并更新进展。', '按执行结果记录完成、失败或取消；缺少必须确认的信息时任务失败。'),
-    part('已完成', '执行结束并产出任务结果。', '保存结论与产物引用。'),
-    part('失败', '执行因错误结束。', '保存错误原因和最后进展，启动时将中断任务记为失败。'),
-    part('已取消', '本次执行已被取消。', '保留取消状态与已有记录。'),
-  ]),
+const memberRouting = part('成员路由', '用户消息的 mentions 为空时交给 Chat，否则各被 @ 的成员各收到一次。', '服务端只校验成员 ID，不从正文解析 @。微信消息不带 mentions。');
+const handoffReply = part('转交回复', 'mention_agent 受理后立即返回。', 'Chat 在本轮输出转交说明并结束回合，目标成员随即开始。');
+const groupChat = part('群聊', '会话是 Chat、代码助手和小程序助手三个固定成员的群聊', '成员回复经消息渠道投递。', [
+  handoffReply,
+  memberRouting,
+  part('回合队列', '按（会话，成员）分队列。', '同一成员串行，不同成员并行；停止和撤回按成员进行。'),
+  part('成员上下文', 'conversation_model_messages 按成员保存模型上下文。', 'conversation_agent_cursors 记录已读位置和工作目录；回合开始时把其他作者的新消息合并为一条用户消息。Chat 保留完整上下文，代码助手和小程序助手只保留收到的消息和最终回复。'),
+  part('重启中断', '启动时把未完成的回合记为中断。', '以该成员的名义在群里追加一条中断说明。'),
 ]);
 function chatInstance(config) {
   const directory = config.directory;
@@ -204,7 +192,7 @@ function chatInstance(config) {
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例注册时载入包内指令。每轮追加精简的工具调用时机、指南流程、技能索引和记忆，工具参数约束由 schema 传递。'),
       skillMount('随版本发布的 WorkLite 使用指南与 ' + directory + '/skills/', config.skills),
-      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、派发后台任务、跨会话检索任务并按任务 ID 读取进度步数和结果摘要、读取普通文件。investigate 由 Chat 调用共享 Runtime 的 Claude 引擎，在独立上下文中只读调查并仅返回不超过 1500 字的结论。read 接受绝对路径，每轮最多读取两次。tools 目录中每个 json 定义一个工具，并用 executor.builtin 绑定内置实现，目录里有哪些文件就挂载哪些工具；WorkLite 指南、取消任务和派发任务为固定内置工具。', chatTools, '挂载'),
+      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、用 mention_agent 在群里 @ 代码助手或小程序助手、读取普通文件。investigate 由 Chat 调用共享 Runtime 的 Claude 引擎，在独立上下文中只读调查并仅返回不超过 1500 字的结论；带 guideTopic 时调查 WorkLite 源码并把核验结论补写到指南。read 接受绝对路径，每轮最多读取两次。tools 目录中每个 json 定义一个工具，并用 executor.builtin 绑定内置实现，目录里有哪些文件就挂载哪些工具；WorkLite 指南和 mention_agent 为固定内置工具。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
         config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
         config.mcpServers.map(({ name, transport }) =>
@@ -213,23 +201,23 @@ function chatInstance(config) {
       memoryNode(directory),
     ],
     start: [
-      mount('动态提示词', '拼接固定指令、任务规则、自定义技能清单与工作目录。每轮最多 12 步模型调用，最后一步不提供工具、直接作答。工具定义随模型请求单独传递。find、grep 由随应用发布的 fd、ripgrep 执行，bash 直接在本机 zsh 执行命令（不限命令、无需确认，默认工作目录为 Chat 工作目录），write 每轮限一次配置写入；写入 model.json 或子 Agent AGENT.md 时，模型 ID 须在 Gateway 可用列表中，否则拒绝并提示完整公开 ID。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询，模型配置含提供商名称、协议、状态和完整公开模型 ID。派发时忠实转述用户要求，不扩大范围。指南缺口在本轮查过指南后，通过 run_bg_task 的 guideTopic 派 Coder 只读调查，默认回传原会话。'),
+      mount('动态提示词', '拼接固定指令、群聊转交规则、自定义技能清单与工作目录。每轮最多 12 步模型调用，最后一步不提供工具、直接作答。工具定义随模型请求单独传递。find、grep 由随应用发布的 fd、ripgrep 执行，bash 直接在本机 zsh 执行命令（不限命令、无需确认，默认工作目录为 Chat 工作目录），write 每轮限一次配置写入；写入 model.json 或子 Agent AGENT.md 时，模型 ID 须在 Gateway 可用列表中，否则拒绝并提示完整公开 ID。', 'worklite-guide 先搜索使用指南，命中后直接回答并返回章节链接。实例配置实时查询，模型配置含提供商名称、协议、状态和完整公开模型 ID。转交时忠实转述用户要求，不扩大范围；用户已 @ 的成员自己处理。指南缺口在本轮查过指南后，通过 investigate 的 guideTopic 只读调查。'),
       memoryInjection,
-      mount('会话消息', '本轮用户输入与此前的对话、工具记录', '服务端按会话先进先出执行。开始回合时读取模型上下文的最近 12 到 20 轮（窗口起点每 8 轮移动一次以保持缓存前缀稳定，总长不超过 40000 字符），再追加本轮输入。'),
+      mount('会话消息', '上次回合之后群里其他作者的新消息，与此前的对话、工具记录', '同一成员在同一会话中先进先出执行。开始回合时读取该成员模型上下文的最近 12 到 20 轮（窗口起点每 8 轮移动一次以保持缓存前缀稳定，总长不超过 40000 字符），再追加本轮收到的群消息。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],
-    afterTool: [mount('工具消息', '记录工具结果和派发回执。', 'read 结果每次最多 100 行、4 KiB。派发受理后本轮输出回执。')],
+    afterTool: [mount('工具消息', '记录工具结果和转交回执。', 'read 结果每次最多 100 行、4 KiB。mention_agent 受理后本轮输出转交说明。')],
     end: [replyDelivery],
   });
 }
 const agents = new Map(configuredAgents.map(config => [config.id,
-  config.id === 'chat-agent' ? chatInstance(config) : backgroundAgentInstance(config),
+  config.id === 'chat-agent' ? chatInstance(config) : coderAgentInstance(config),
 ]));
-const backgroundAgents = configuredAgents.filter(config => config.id !== 'chat-agent');
-const roots = [...(chatConfig ? [agents.get('chat-agent')] : []), background, ...backgroundAgents.map(({ id }) => agents.get(id))];
+const coderAgents = configuredAgents.filter(config => config.id !== 'chat-agent');
+const roots = [...(chatConfig ? [agents.get('chat-agent')] : []), groupChat, ...coderAgents.map(({ id }) => agents.get(id))];
 const documentation = part('Web 文档', '侧栏的文档分组包含使用指南与技术架构。', '', [
   part('使用指南', 'Web 通过 GET /api/guide 读取两级目录与 Markdown，Chat 搜索同一份指南。', '发布包提供 docs/guide/ 基线，主机的 WorkLite 数据目录保存核验补充。', [
-    part('调查与补写', 'Coder 将调查回报整理成结构化正文、专题和源码行号。', '核验依据后原子更新对应章节的专题，再由消息渠道投递结果。失败或缺证据时保留原指南。', [], '写入'),
+    part('调查与补写', 'Chat 的 investigate 将调查结论整理成结构化正文、专题和源码行号。', '核验依据后原子更新对应章节的专题，Chat 再回复到会话。失败或缺证据时保留原指南。', [], '写入'),
   ]),
   part('技术架构', 'GET /api/architecture 返回配置，Web 重新生成架构图。', '沙箱画布经 postMessage 回传视图，Web 用 localStorage 保存。'),
 ]);
@@ -303,28 +291,26 @@ function render(focusNode) {
     rootPositions.set(node, place(node, nextColumn));
     nextColumn = 1 + Math.max(...positions.slice(start).map(p => p.x / column));
   }
-  const callers = positions.filter(p => p.node === dispatchTask || p.node === cancelTask || queryTasks.includes(p.node));
-  const taskModule = rootPositions.get(background);
+  const callers = positions.filter(p => p.node === mentionAgent);
+  const groupModule = rootPositions.get(groupChat);
   const chatRoot = rootPositions.get(agents.get('chat-agent'));
-  if (chatRoot && taskModule && dispatchTask && !callers.some(p => p.node === dispatchTask)) {
-    edges.push([chatRoot, taskModule, '派发 / 续办']);
-  }
+  if (chatRoot && groupModule && mentionAgent && !callers.length) edges.push([chatRoot, groupModule, '@ 成员']);
   for (const caller of callers) {
-    if (taskModule) edges.push([caller, taskModule, caller.node === dispatchTask ? '派发 / 续办' : caller.node === cancelTask ? '取消' : '检索 / 查询进展']);
+    if (groupModule) edges.push([caller, groupModule, '@ 成员']);
   }
-  const task = positions.find(p => p.node === taskAgent) ?? taskModule;
-  for (const { id } of backgroundAgents) {
+  const routing = positions.find(p => p.node === memberRouting) ?? groupModule;
+  for (const { id } of configuredAgents) {
     const agentRoot = rootPositions.get(agents.get(id));
-    if (task && agentRoot) edges.push([task, agentRoot, '调度执行']);
+    if (routing && agentRoot) edges.push([routing, agentRoot, '调度执行']);
     const delegate = positions.find(position => position.node.delegatesFor === id);
     if (delegate) {
       for (const child of positions.filter(position => position.node.parentAgentId === id)) edges.push([delegate, child, '按名称委派']);
     }
   }
   const delivery = positions.find(position => position.node === replyDelivery);
-  if (taskModule && chatRoot) {
-    const receipt = positions.find(position => position.node === dispatchReceipt) ?? taskModule;
-    edges.push([receipt, delivery ?? chatRoot, '回执结束回合']);
+  if (groupModule && chatRoot) {
+    const receipt = positions.find(position => position.node === handoffReply) ?? groupModule;
+    edges.push([receipt, delivery ?? chatRoot, '转交说明结束回合']);
   }
   const verticalEdges = [], formatEdges = [];
   function placeBelow(parent, node, x, connect = true) {
@@ -335,11 +321,9 @@ function render(focusNode) {
     return child;
   }
   if (delivery && expanded.has(replyDelivery)) {
-    const eventSource = taskModule;
     const formats = replyDelivery.children.map((format, i, siblings) => {
-      const fromTask = format.name === 'result';
-      const card = placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column, !fromTask);
-      if (fromTask && eventSource) edges.push([eventSource, card, '完成或失败回调']);
+      const card = placeBelow(delivery, format, delivery.x + (i - (siblings.length - 1) / 2) * column);
+      if (format.name === 'note' && groupModule) edges.push([groupModule, card, '成员回复']);
       return card;
     });
     const hubY = Math.max(...formats.map(item => item.y + height)) + 90;
@@ -433,7 +417,7 @@ function render(focusNode) {
   let focusedGroup;
   for (const { node, x, y } of positions) {
     const group = svg('g', { transform: 'translate('+x+' '+y+')' }, paper);
-    const core = node.agent || node.name === 'Runtime 钩子装配' || node.name === 'Agent Loop' || node === channels || node === background;
+    const core = node.agent || node.name === 'Runtime 钩子装配' || node.name === 'Agent Loop' || node === channels || node === groupChat;
     const fill = core ? moduleFill : '#fffef9';
     svg('rect', { width, height, rx: 8, fill, stroke: core ? moduleFill : '#90aa9d' }, group);
     const expandable = node.children.length > 0;
