@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
-import { usesOpenTui, launchChat, RELOAD_EXIT_CODE } from './launch.mjs';
+import { usesOpenTui, launchChat, RELOAD_EXIT_CODE, RELOAD_BY_PARENT_ENV } from './launch.mjs';
 
 test('OpenTUI is the default only for an interactive capable terminal', () => {
   const tty = { input: { isTTY: true }, output: { isTTY: true }, env: { TERM: 'xterm' } };
@@ -64,6 +64,16 @@ test('plain reload uses fresh Node processes and drops new/continue flags', asyn
       assert.deepEqual(call.options, { command: 'chat', plain: true, prompt: '' });
     }
   }
+});
+
+test('reload is handed to the parent launcher when it owns client updates', async () => {
+  const env = { ...tty.env, [RELOAD_BY_PARENT_ENV]: '1' };
+  const { calls, spawnChild } = children([RELOAD_EXIT_CODE]);
+  assert.equal(await launchChat({ command: 'chat' }, () => assert.fail('unexpected plain mode'), { ...tty, env, spawnChild }), RELOAD_EXIT_CODE);
+  assert.equal(calls.length, 1);
+  let plainRuns = 0;
+  assert.equal(await launchChat({ command: 'chat', plain: true }, () => { plainRuns++; return RELOAD_EXIT_CODE; }, { ...tty, env, spawnChild }), RELOAD_EXIT_CODE);
+  assert.equal(plainRuns, 1);
 });
 
 test('launcher propagates child errors and signals without restarting or leaking handlers', async () => {

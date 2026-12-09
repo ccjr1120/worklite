@@ -6,6 +6,7 @@ import { CliError } from './options.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 export const RELOAD_EXIT_CODE = 75;
+export const RELOAD_BY_PARENT_ENV = 'WORKLITE_RELOAD_BY_PARENT';
 
 export function usesOpenTui(options, { input = process.stdin, output = process.stdout, env = process.env } = {}) {
   return Boolean(input.isTTY && output.isTTY && !options.print && !options.json && !options.noInput && !options.plain && env.TERM !== 'dumb');
@@ -14,7 +15,7 @@ export function usesOpenTui(options, { input = process.stdin, output = process.s
 export async function launchChat(options, runPlain, settings = {}) {
   if (!usesOpenTui(options, settings)) {
     const code = await runPlain(options);
-    if (code !== RELOAD_EXIT_CODE) return code;
+    if (code !== RELOAD_EXIT_CODE || reloadsByParent(settings)) return code;
     options = reloadOptions(options);
   }
   for (;;) {
@@ -24,9 +25,13 @@ export async function launchChat(options, runPlain, settings = {}) {
     const built = join(root, 'apps/cli/dist/main.mjs');
     const entry = tui ? (existsSync(built) ? built : join(root, 'apps/cli/src/main.mjs')) : join(root, 'scripts/cli/main.mjs');
     const code = await runChild(runtime, entry, options, settings.spawnChild || spawn);
-    if (code !== RELOAD_EXIT_CODE) return code;
+    if (code !== RELOAD_EXIT_CODE || reloadsByParent(settings)) return code;
     options = reloadOptions(options);
   }
+}
+
+function reloadsByParent({ env = process.env } = {}) {
+  return env[RELOAD_BY_PARENT_ENV] === '1';
 }
 
 function reloadOptions(options) {

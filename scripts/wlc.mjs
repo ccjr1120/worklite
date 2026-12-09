@@ -9,6 +9,7 @@ import { readRemoteSession, loginRemote, logoutRemote } from './cli/remote-sessi
 import { readableError } from './cli/client.mjs';
 import { CliError, HELP, parseArgs } from './cli/options.mjs';
 import { terminalText } from './cli/terminal.mjs';
+import { RELOAD_BY_PARENT_ENV, RELOAD_EXIT_CODE } from './cli/launch.mjs';
 
 function httpsOrigin(address) {
   const url = address ? URL.parse(address) : null;
@@ -145,10 +146,20 @@ async function main(args) {
   }
   const origin = httpsOrigin(server);
   const directory = process.env.WORKLITE_CLI_HOME || join(homedir(), '.worklite/cli');
-  const release = await checkRelease(origin, username, join(directory, 'client-releases'));
-  return run(process.execPath, [join(release, entryPoint), ...args], {
-    env: { ...process.env, WORKLITE_API_URL: `${origin}/api` },
-  });
+  const versions = join(directory, 'client-releases');
+  const env = { ...process.env, WORKLITE_API_URL: `${origin}/api`, [RELOAD_BY_PARENT_ENV]: '1' };
+  let launchArgs = args;
+  for (;;) {
+    const release = await checkRelease(origin, username, versions);
+    const code = await run(process.execPath, [join(release, entryPoint), ...launchArgs], { env });
+    if (code !== RELOAD_EXIT_CODE) return code;
+    launchArgs = reloadArgs(options);
+  }
+}
+
+function reloadArgs(options) {
+  return ['chat', ...(options.plain ? ['--plain'] : []), ...(options.noColor ? ['--no-color'] : []),
+    ...(options.timeout === 300 ? [] : ['--timeout', String(options.timeout)])];
 }
 
 try {
