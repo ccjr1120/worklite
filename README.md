@@ -59,7 +59,7 @@ engine: claude
 用户消息可以 @ 成员，服务端只校验成员 ID。未 @ 的消息交给 Chat，一条消息 @ 多个成员时各成员并行处理。Chat 通过内置工具 `mention_agent` 在群里转交代码助手或小程序助手，并结束当前回合。代码助手和小程序助手不能 @ 任何成员，缺少项目路径等信息时直接在群里提问，用户再次 @ 即可续办。同一成员在同一会话中串行，不同成员并行。每个成员有自己的模型上下文，回合开始时收到上次之后群里其他作者的新消息。每个回合记为一次运行，写入 `agent_runs`，步骤（模型说明文字、工具调用、子 Agent 及其嵌套步骤）写入 `agent_run_steps`，可用 `GET /api/conversations/:id/runs` 和 `/runs/:runId` 读取，会话 SSE 同时推送 `run` 与 `run-step` 事件。WorkLite 重启时将仍在运行的记录标为 `interrupted`，并以该成员的名义在群里留一条说明。详见[群聊成员与 @ 调用](docs/guide/group_chat.md)。
 
 
-微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。各成员可通过回复末尾的 `产物：<绝对路径>` 交付文件。
+微信在 Chat 的「微信设置」扫码绑定，发送「新对话」切换当前对话。微信消息全部交给 Chat，不解析 @。Chat 用 `mention_agent` 派出的成员，其回复和产物也投递到微信，正文前加 `【代码助手】` 或 `【小程序助手】`，不发送转交消息和运行步骤。微信正文每片最多 3,500 UTF-8 字节，确认后记录分片位置，附件通过微信原生图片或文件发送。各成员可通过回复末尾的 `产物：<绝对路径>` 交付文件。
 
 `/api/conversations` 用于创建和列出会话。会话详情包含已保存的消息和待执行的消息。客户端以最后处理的消息序号连接 `/api/conversations/:id/events?after=<序号>`，然后接收实时更新。
 
@@ -130,7 +130,7 @@ curl -fsS -G 'http://127.0.0.1:23392/worklite/request-logs/replay' \
 | Gateway 请求日志（含已开启采集的正文） | 12 小时 | `GATEWAY_REQUEST_LOG_RETENTION_HOURS` |
 | Gateway 请求统计 | 90 天 | `GATEWAY_STATS_RETENTION_DAYS` |
 
-所有保留期设为 `0` 均可关闭对应清理。清除频率由 `SQLITE_MAINTENANCE_INTERVAL_MINUTES` 设置，积压重试间隔由 `SQLITE_MAINTENANCE_CATCH_UP_SECONDS` 设置，批量大小由 `SQLITE_MAINTENANCE_BATCH_ROWS` 设置。完整默认值见 `.env.example`。过期的回放和请求明细不等于没有发生过请求；已保存的对话、任务结果和产物引用独立保留。
+所有保留期设为 `0` 均可关闭对应清理。清除频率由 `SQLITE_MAINTENANCE_INTERVAL_MINUTES` 设置，积压重试间隔由 `SQLITE_MAINTENANCE_CATCH_UP_SECONDS` 设置，批量大小由 `SQLITE_MAINTENANCE_BATCH_ROWS` 设置。完整默认值见 `.env.example`。过期的回放和请求明细不等于没有发生过请求；已保存的群聊消息、运行记录和产物引用独立保留。
 
 新安装在建表前启用增量空间回收；`auto_vacuum=NONE` 的数据库不会在线执行全库 `VACUUM`，需要安排停机转换；`INCREMENTAL` 数据库会自动归还空闲页。
 

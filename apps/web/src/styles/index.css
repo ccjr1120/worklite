@@ -567,7 +567,7 @@
 .wl-terminal .wl-term-md a { color: var(--term-accent); text-decoration: underline; }
 .wl-terminal .wl-term-md :not(pre) > code { color: var(--term-code); background: transparent; padding: 0; font-size: inherit; }
 .wl-terminal .wl-term-md pre { background: transparent; border: 0; padding: 0; font-size: inherit; }
-/* Code renders like the CLI's code panel: one cell of padding, no card, toolbar or line numbers. */
+/* Code renders as plain text: one cell of padding, no card, toolbar or line numbers. */
 .wl-terminal .wl-term-md [data-streamdown="code-block"] { margin: 0; padding: 1ch; gap: 0; border: 0; border-radius: 0; background: transparent; }
 .wl-terminal .wl-term-md [data-streamdown="code-block"] > :not([data-streamdown="code-block-body"]) { display: none; }
 .wl-terminal .wl-term-md [data-streamdown="code-block-body"] { max-height: none !important; padding: 0; border: 0; border-radius: 0; background: transparent; }

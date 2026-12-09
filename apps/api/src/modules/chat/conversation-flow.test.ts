@@ -490,7 +490,7 @@ it('prefixes member notes and artifact descriptions for WeChat, and leaves Chat 
       t.conversations.append(id, 'coder', 'artifact', { path: '/tmp/other.txt', runId }),
     ];
     expect(all.map(wechatText)).toEqual([
-      [], ['chat reply'], [], ['【小程序助手】mini reply'], ['【小程序助手】本轮回复失败，请稍后重试。'], ['【代码助手】the report'], [],
+      [], ['chat reply'], [], ['【小程序助手】mini reply'], ['【小程序助手】本轮回复失败，请稍后重试。'], ['【代码助手】the report'], ['【代码助手】'],
     ]);
   } finally {
     await t.close();
