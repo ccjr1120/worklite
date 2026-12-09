@@ -1,0 +1,190 @@
+# 设计：移除 CLI 渠道，会话改为 Agent 群聊
+
+状态：草案，待确认。
+
+## 1. 目标
+
+1. 移除 CLI 渠道（`worklite chat`、`wlc` 远程终端及其服务端支撑）。
+2. Web 会话改为群聊。成员固定为 Chat、代码助手、小程序助手。用户在输入框 `@` 成员即直接调用该 Agent。
+3. Web 对话页改为三栏：会话列表 | 运行面板 | 群聊。运行面板实时显示当前会话中各 Agent 的运行步骤。
+
+已确认的决定：
+
+| 问题 | 决定 |
+| --- | --- |
+| 未 @ 的消息 | 交给 Chat |
+| @代码助手 的语义 | 代码助手作为群成员直接执行并在群里回复，不经过 `run_bg_task` |
+| 左侧区域 | 三栏，运行面板显示实时步骤 |
+| 微信 | 只对 Chat，不解析 @，不显示运行面板 |
+
+## 2. 现状（与本设计相关的部分）
+
+- `conversations.channel` 取值 `web | cli | wechat`。每个会话一个 Chat 回合队列（`ChatService.queues`）。
+- Chat 通过 `run_bg_task` 把任务派给代码助手或小程序助手，任务记在 `bg_tasks` 表和 `chat-agent/bg-tasks/<任务 ID>/`。结果以 `result` 消息投递，不进入 Chat 模型上下文。续办靠任务 ID 和 `previousRun` 摘要。
+- 任务步骤写在任务目录的 `activity.jsonl`（`infrastructure/task-activity.ts`），只有 CLI 通过 `/api/message-channels/messages/bg-tasks*` 读取。
+- Chat 自身的工具调用只在 `channel === 'cli'` 时以 `tool` 事件和 `tool` 消息发布（`chat.service.ts:193`）。
+- Chat 模型上下文存在 `conversation_model_messages`，只属于 Chat。
+
+## 3. 移除 CLI
+
+### 3.1 删除
+
+| 位置 | 内容 |
+| --- | --- |
+| `apps/cli/` | OpenTUI 终端整个包 |
+| `scripts/cli/` | 除 `worklite start/restart` 仍需要的参数解析与错误输出外全部删除 |
+| `scripts/wlc.mjs`、`scripts/worklite-chat.mjs`、`scripts/refresh-cli.mjs` | 删除 |
+| `scripts/install-command.mjs` | 删除 `wlc` 安装分支 |
+| `scripts/remote-web.mjs`、`scripts/managed-runtime.mjs` | 删除客户端发布物路由和 JSON 登录（仅供 `wlc login`），保留浏览器登录 |
+| `scripts/worklite.mjs` | 只保留 `start`、`restart`（`chat`、`sessions`、`login`、`logout`、`status` 删除，见待确认 Q1） |
+| `package.json` | 删除 `cli:install`、`cli:install-wlc`、`test:cli` |
+| `ConversationChannel` | 去掉 `'cli'`；`conversations.controller.ts` 的 `CHANNELS` 同步 |
+| `ConversationPayloads.tool`、流事件 `tool`、`ChatService` 中的 `activeTool`/`toolSummary` | 删除。Chat 工具调用改由运行面板展示（第 5 节） |
+| `/api/message-channels/messages/*`（`bg-tasks`、`bg-tasks/:id`、`chat-usage/:id`）及 `BgTaskList*`、`BgTaskDetailMessage`、`ChatUsageMessage` | 仅 CLI 使用，删除 |
+| 文档 | `docs/guide/cli.md` 删除；`README.md` CLI 段落、`quick_start.md`、`remote_access.md` 的 `wlc` 部分、`guide-library.ts` 章节清单、架构图 `system.html` 更新 |
+
+不受影响：Gateway 的 `cli/responses` 提供商协议（Codex 订阅），名字相同但与 CLI 渠道无关。
+
+### 3.2 数据
+
+drizzle 迁移只改结构。已有 `channel = 'cli'` 的会话行如何处理见 Q2。
+
+## 4. 群聊模型
+
+### 4.1 成员
+
+在 `contracts` 中定义成员表，替代 `BACKGROUND_AGENTS`：
+
+```ts
+export const GROUP_AGENTS = { chat: 'Chat', coder: '代码助手', miniprogram: '小程序助手' } as const;
+export type GroupAgentId = keyof typeof GROUP_AGENTS;
+```
+
+成员固定，不支持增删（与 Agent 包目录一一对应）。
+
+### 4.2 消息
+
+`conversation_messages` 增加 `author` 列：`'user'` 或 `GroupAgentId`。载荷调整：
+
+| kind | 载荷 | 说明 |
+| --- | --- | --- |
+| `input` | `{ text, mentions: GroupAgentId[] }` | 用户消息。`mentions` 为空表示交给 Chat |
+| `note` | `{ text, replyDurationMs?, runId }` | Agent 回复，作者见 `author` |
+| `handoff` | `{ text, target: GroupAgentId, runId }` | Chat 在群里 @ 其他成员（替代 `run_bg_task`） |
+| `artifact` | `{ path, description?, runId }` | 产物 |
+
+`result` 删除。代码助手完成后的回报就是它自己的一条 `note`，失败时是一条说明失败原因的 `note`。
+
+### 4.3 路由规则
+
+1. 用户消息：`mentions` 中的每个成员各收到一次；`mentions` 为空时只给 Chat。
+2. Chat 可调用新工具 `mention_agent({ agent, text, workingDirectory? })`，在群里追加一条 `handoff` 消息并触发目标成员，然后 Chat 本回合照常结束（沿用 `dispatchReply` 的回合结束逻辑）。
+3. 代码助手和小程序助手的回复不触发任何成员，也不能 @ 别人。这样不会出现 Agent 之间互相触发的循环。
+4. Web 发送请求改为 `{ text, mentions }`。`mentions` 由输入框的 @ 选择器产生，服务端只校验成员 ID 合法，不从正文解析。
+
+### 4.4 并发与队列
+
+`ChatService.queues` 的键从 `conversationId` 改为 `(conversationId, agent)`，抽成通用的 `GroupTurnService`：
+
+- 同一成员在同一会话中串行，新消息排队（现有队列行为）。
+- 不同成员并行。用户 @代码助手 后可以继续和 Chat 对话。
+- `busy` 流事件改为 `{ type: 'busy', agent, busy }`。停止按钮按成员停止，放在运行面板里该次运行上。
+
+### 4.5 各成员看到的上下文
+
+`conversation_model_messages` 主键加 `agent`，每个成员一份模型上下文。
+
+- 每次回合开始时，把该成员上次回合之后群里其他作者的新消息（用户、其他 Agent 的 `note`/`handoff`）合并为一条用户消息注入，格式如 `[代码助手] ……`。成员表 `conversation_agent_cursors(conversation_id, agent, last_sequence)` 记录已读位置。
+- Chat 保存完整上下文（现状）。
+- 代码助手、小程序助手只保存"收到的消息 + 自己的最终回复"，工具步骤只写运行记录。原因：编码运行通常有几十到上百步工具调用，全部留在上下文会很快撑爆窗口。续办因此不再需要任务 ID，用户直接再次 @ 即可。
+
+### 4.6 工作目录
+
+代码任务仍需要项目绝对路径。代码助手可以在群里直接提问，本回合结束，用户回复时再 @ 它，这样替代了原来"缺信息就记为失败"的处理。
+
+路径保存在 `conversation_agent_cursors` 同一行的 `working_directory` 列，由代码助手的工具 `set_working_directory` 设置，`mention_agent` 带了 `workingDirectory` 时直接写入。文件和 bash 工具继续用 `insideDirectory` 约束在该目录内。
+
+### 4.7 删除的后台任务机制
+
+- `bg_tasks` 表、`BgTasksService`、`chat-agent/bg-tasks/` 目录。
+- Chat 工具 `run_bg_task`、`cancel_bg_task`、`read_background_progress`、`list_background_tasks`，以及 `silent`/`call_back` 模式。
+- `CoderObserver.onQuestion` 抛错的约定。
+
+`investigate`（Chat 派 Coder 只读调查产品问题）保留为 Chat 内部工具，不在群里显示为成员发言，其步骤作为 Chat 运行的子步骤显示在运行面板。
+
+### 4.8 重启
+
+WorkLite 重启时，未完成的运行记为 `interrupted`，并以该成员名义在群里追加一条中断说明。
+
+## 5. 运行记录与运行面板
+
+### 5.1 数据
+
+新增两张表，替代 `activity.jsonl`：
+
+```
+agent_runs(id, conversation_id, agent, trigger_message_id, status, started_at, finished_at, error)
+  status: running | completed | failed | cancelled | interrupted
+
+agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, output, at)
+  kind: message | tool | sub_agent
+```
+
+- `task-activity.ts` 改为 `RunRecorder` 接口，DB 实现。Chat、代码助手、小程序助手、子 Agent（native/codex/claude 引擎）都通过它记录。
+- 子 Agent 的步骤以 `parent_step_id` 指向派发它的 `run_sub_agent` 步骤，面板据此嵌套显示。
+- `input`/`output` 沿用现有 240 字符摘要，不存完整内容。
+
+### 5.2 接口
+
+- `GET /api/conversations/:id/runs`：该会话的运行列表。
+- `GET /api/conversations/:id/runs/:runId`：该次运行的步骤。
+- 会话事件流增加 `{ type: 'run', run }`（运行开始、状态变化）和 `{ type: 'run-step', runId, step }`（新增或更新步骤）。断线重连沿用 `after=<序号>`，运行和步骤通过重新拉取上面两个接口补齐。
+
+### 5.3 展示
+
+按 AGENTS.md「产品 UI 展示」规则，只展示运行逻辑本身：
+
+- 运行列表：成员名、状态、耗时。最新在上，运行中的自动展开。
+- 展开后按时间顺序显示步骤：模型说明文字、工具名 + 状态（可展开看输入/输出摘要）、子 Agent 嵌套块。
+- 运行中的条目带"停止"按钮。
+- 点击群里某条 Agent 回复，运行面板定位到对应 `runId`。
+
+窄屏（`md` 以下）运行面板折叠为群聊上方的一个按钮，点开为抽屉。
+
+## 6. 群聊 UI
+
+- 每条 Agent 消息上方显示作者名。用户消息里的 @ 显示为标签。
+- 输入框输入 `@` 弹出成员菜单（方向键选择、Enter 确认），选中后插入标签并写入 `mentions`。
+- 输入框上方显示当前忙碌的成员（如"代码助手 运行中"），点击跳到运行面板对应条目。
+- 发送按钮不再因为 Chat 忙碌而禁用，消息进入目标成员的队列。
+
+## 7. 微信
+
+- 收到的消息全部交给 Chat，不解析 @。
+- Chat 通过 `mention_agent` 派出的成员，其回复和产物仍投递到微信，正文前加 `【代码助手】`。不投递就收不到结果，这是现在 `result` 投递的对应行为。
+- 不发送运行步骤。
+
+## 8. 架构图和文档
+
+同一提交更新 `apps/web/src/features/architecture/system.html`、`diagram.test.ts`，以及 `docs/guide` 中的 `agents.md`、`background_tasks.md`（改写为群聊说明或删除）、`channels.md`、`records.md`。
+
+## 9. 实施拆分
+
+| 步骤 | 内容 | 验证 |
+| --- | --- | --- |
+| 1 | 移除 CLI（第 3 节） | `pnpm typecheck`、`lint`、`knip`、`test`，`worklite start/restart` 正常 |
+| 2 | 群聊数据与路由：成员表、`author`、`mentions`、按成员的队列与上下文、`mention_agent`、删除 bg-task | `conversation-flow.test.ts` 改写为群聊场景：未 @、@单个、@多个、Chat 转交、并行、停止、重启中断 |
+| 3 | 运行记录：`agent_runs`、`agent_run_steps`、`RunRecorder`、接口与事件 | 服务测试覆盖子 Agent 嵌套和断线补齐 |
+| 4 | Web 三栏、@ 选择器、运行面板 | 组件测试，本地部署后手动检查 |
+| 5 | 微信投递调整、文档、架构图 | 微信投递测试、`diagram.test.ts` |
+
+每步一个分支和 worktree，合并后再开下一步。
+
+## 10. 已定事项
+
+- **Q1** `worklite` 命令只保留 `start`、`restart`，`status` 一并删除。
+- **Q2** 已有的 `cli` 会话不做数据转换（遵循 AGENTS.md「不保留兼容性」），Web 列表只列 `web` 会话，旧行不再显示。
+- **Q3** 代码助手、小程序助手只保留"收到的消息 + 最终回复"，工具步骤只写运行记录。
+- **Q4** 代码助手和小程序助手不能 @ 任何成员。
+- **Q5** 一条消息同时 @ 多个成员时，各成员并行处理。
+- **Q6** Chat 不查询其他成员的进度，只能看到群里已发出的消息；进度只在运行面板显示。
