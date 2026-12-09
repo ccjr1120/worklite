@@ -117,7 +117,6 @@ async function build(root, log) {
     for (const argv of [
       ['install', '--frozen-lockfile'],
       ['search:prepare'],
-      ['--filter', '@worklite/cli', 'build'],
       ['--filter', '@worklite/gateway', 'build'],
       ['--filter', '@worklite/api', 'exec', 'nest', 'build', '--builder', 'webpack', '--webpackPath', 'webpack.config.js'],
       ['--filter', '@worklite/web', 'exec', 'vite', 'build'],
