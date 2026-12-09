@@ -68,3 +68,29 @@ it('sends lean WeChat text for turn failures and names members other than Chat',
   expect(wechatText(message('chat', 'note', { text: '本轮回复失败：AgentLoopError: The model step failed.', runId: 'r' }))).toEqual(['本轮回复失败，请稍后重试。']);
   expect(wechatText(message('coder', 'note', { text: '已修复。', runId: 'r' }))).toEqual(['【代码助手】已修复。']);
 });
+
+it('delivers only replies and artifacts, never mentions, handoffs or run steps', async () => {
+  const { wechatText } = await import('./wechat.service');
+  const base = { id: 'm', sequence: 1, createdAt: 0, conversationId: 'c' };
+  const message = (author: string, kind: string, payload: object) => ({ ...base, author, kind, payload }) as never;
+  expect(wechatText(message('user', 'input', { text: '@代码助手 修一下', mentions: ['coder'] }))).toEqual([]);
+  expect(wechatText(message('chat', 'handoff', { text: '请修复', target: 'coder', runId: 'r' }))).toEqual([]);
+  expect(wechatText(message('miniprogram', 'artifact', { path: '/tmp/a.zip', description: '成品', runId: 'r' }))).toEqual(['【小程序助手】成品']);
+  expect(wechatText(message('coder', 'artifact', { path: '/tmp/a.zip', runId: 'r' }))).toEqual(['【代码助手】']);
+  expect(wechatText(message('chat', 'artifact', { path: '/tmp/a.zip', runId: 'r' }))).toEqual([]);
+});
+
+it('sends every incoming WeChat message to Chat without parsing @', async () => {
+  const db = createDb(':memory:');
+  await initializeDatabase(db);
+  const conversations = new ConversationsService(db);
+  const conversation = conversations.create('wechat');
+  const group = { send: vi.fn() };
+  const service = new WechatService({} as never, conversations, group as never, {} as never);
+  Object.assign(service as object, { allowedUserId: 'u', conversationId: conversation.id, contextToken: 'c' });
+  await (service as unknown as { receive(raw: object): Promise<void> }).receive({
+    message_type: 1, message_id: 'w1', from_user_id: 'u', context_token: 'c', item_list: [{ type: 1, text_item: { text: '@代码助手 修一下' } }],
+  });
+  expect(group.send).toHaveBeenCalledWith(conversation.id, '@代码助手 修一下', []);
+  db.$client.close();
+});

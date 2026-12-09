@@ -57,7 +57,8 @@ export function wechatText(message: ConversationMessage): string[] {
   switch (message.kind) {
     // Internal error details stay in the server log; the phone only gets the outcome.
     case 'note': return formatWechatReply(prefix + (message.payload.text.startsWith(TURN_FAILURE_PREFIX) ? WECHAT_TURN_FAILURE_REPLY : message.payload.text));
-    case 'artifact': return message.payload.description ? formatWechatReply(prefix + message.payload.description) : [];
+    // A member's file always carries its name tag, so the phone knows who sent it.
+    case 'artifact': return message.payload.description || prefix ? formatWechatReply(prefix + (message.payload.description ?? '')) : [];
     // Chat's handoff is its instruction to a member; the phone gets Chat's own reply instead.
     case 'handoff':
     case 'input': return [];
