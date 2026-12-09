@@ -1,0 +1,14 @@
+{
+  "name": "WorkLite",
+  "short_name": "WorkLite",
+  "display": "standalone",
+  "start_url": "/chat",
+  "scope": "/",
+  "theme_color": "#f3f5fb",
+  "background_color": "#f3f5fb",
+  "icons": [
+    { "src": "/brand/worklite-logo-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/brand/worklite-logo-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/brand/worklite-logo.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
