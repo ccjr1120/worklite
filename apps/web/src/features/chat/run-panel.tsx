@@ -1,0 +1,114 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronRight } from 'lucide-react';
+import { GROUP_AGENTS, type AgentRun, type AgentRunStatus, type AgentRunStep, type GroupAgentId } from '@worklite/contracts';
+import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { formatDuration } from '@/lib/format';
+import { cn } from '@/lib/utils';
+
+export type RunFocus = { runId: string; nonce: number };
+
+const statusText: Record<AgentRunStatus, string> = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
+const statusVariant = { running: 'info', completed: 'success', failed: 'danger', cancelled: 'neutral', interrupted: 'warning' } as const;
+
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+function duration(run: AgentRun, now: number): string {
+  const end = run.finishedAt ? Date.parse(run.finishedAt) : now;
+  return formatDuration(Math.max(0, end - Date.parse(run.startedAt)));
+}
+
+export function RunPanel({ runs, steps, generation, focus, loadSteps, onStop }: {
+  runs: AgentRun[];
+  steps: Record<string, AgentRunStep[]>;
+  generation: number;
+  focus: RunFocus | null;
+  loadSteps: (runId: string) => void;
+  onStop: (agent: GroupAgentId) => void;
+}) {
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState<string | null>(null);
+  const now = useNow(runs.some((run) => run.status === 'running'));
+
+  // A run that is running opens by itself and stays open after it ends, unless the reader closed it.
+  useEffect(() => {
+    const started = runs.filter((run) => run.status === 'running');
+    if (started.length) setOpen((current) => ({ ...Object.fromEntries(started.map((run) => [run.id, true])), ...current }));
+  }, [runs]);
+
+  useEffect(() => {
+    if (!focus) return;
+    setOpen((current) => ({ ...current, [focus.runId]: true }));
+    setSelected(focus.runId);
+    document.getElementById(`run-${focus.runId}`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [focus]);
+
+  return <div aria-label="运行面板" role="region" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+    {runs.length ? runs.map((run) => <RunItem key={run.id} run={run} steps={steps[run.id] ?? []} generation={generation}
+      expanded={open[run.id] ?? false} selected={selected === run.id} now={now}
+      onToggle={(value) => setOpen((current) => ({ ...current, [run.id]: value }))}
+      loadSteps={loadSteps} onStop={onStop} />)
+      : <p role="status" className="text-sm text-muted-foreground">暂无运行</p>}
+  </div>;
+}
+
+function RunItem({ run, steps, generation, expanded, selected, now, onToggle, loadSteps, onStop }: {
+  run: AgentRun; steps: AgentRunStep[]; generation: number; expanded: boolean; selected: boolean; now: number;
+  onToggle: (expanded: boolean) => void; loadSteps: (runId: string) => void; onStop: (agent: GroupAgentId) => void;
+}) {
+  useEffect(() => { if (expanded) loadSteps(run.id); }, [expanded, generation, run.id, loadSteps]);
+  const name = GROUP_AGENTS[run.agent];
+  return <article id={`run-${run.id}`} aria-label={`${name} 运行`} data-selected={selected || undefined}
+    className={cn('rounded-md border border-border', selected && 'border-brand')}>
+    <div className="flex items-center gap-2 px-2 py-1.5">
+      <button type="button" aria-expanded={expanded} onClick={() => onToggle(!expanded)}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded text-left text-sm focus-visible:outline-2 focus-visible:outline-ring">
+        <ChevronRight aria-hidden className={cn('size-4 shrink-0 transition-transform', expanded && 'rotate-90')} />
+        <span className="truncate font-medium">{name}</span>
+        <Badge variant={statusVariant[run.status]}><span>{statusText[run.status]}</span></Badge>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{duration(run, now)}</span>
+      </button>
+      {run.status === 'running' ? <Button type="button" size="sm" variant="secondary" aria-label={`停止 ${name}`} onClick={() => onStop(run.agent)}>停止</Button> : null}
+    </div>
+    {expanded ? <div className="flex flex-col gap-2 border-t border-border px-3 py-2">
+      <StepList steps={steps} parent={null} />
+    </div> : null}
+  </article>;
+}
+
+function StepList({ steps, parent }: { steps: AgentRunStep[]; parent: string | null }) {
+  const level = steps.filter((step) => step.parentStepId === parent);
+  return <>{level.map((step) => <Step key={step.id} step={step}>
+    {step.kind === 'sub_agent' ? <div className="ml-2 flex flex-col gap-2 border-l border-border pl-3"><StepList steps={steps} parent={step.id} /></div> : null}
+  </Step>)}</>;
+}
+
+function Step({ step, children }: { step: AgentRunStep; children?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (step.kind === 'message') return <div className="text-sm">{step.output ? <StreamingMarkdown content={step.output} /> : null}</div>;
+  const detail = step.input || step.output;
+  return <div className="flex flex-col gap-2">
+    <div className="text-sm">
+      <button type="button" aria-expanded={detail ? open : undefined} disabled={!detail} onClick={() => setOpen(!open)}
+        className="flex w-full min-w-0 items-center gap-2 rounded text-left focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default">
+        <span className="truncate font-mono text-xs">{step.name}</span>
+        <Badge variant={statusVariant[step.status]}><span>{statusText[step.status]}</span></Badge>
+      </button>
+      {open ? <dl className="mt-1 space-y-1 text-xs text-muted-foreground">
+        {step.input ? <div><dt className="font-medium">输入</dt><dd className="break-words whitespace-pre-wrap">{step.input}</dd></div> : null}
+        {step.output ? <div><dt className="font-medium">输出</dt><dd className="break-words whitespace-pre-wrap">{step.output}</dd></div> : null}
+      </dl> : null}
+    </div>
+    {children}
+  </div>;
+}
