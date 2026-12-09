@@ -172,8 +172,8 @@ export function SubscriptionAccounts() {
         )}
       </div>
       {waiting && current.url ? (
-        <Button asChild size="compact" variant="secondary">
-          <a href={current.url} target="_blank" rel="noopener noreferrer">打开官方授权页面<ExternalLink aria-hidden="true" /></a>
+        <Button render={(props) => <a {...props} href={current.url} target="_blank" rel="noopener noreferrer">{props.children}</a>} size="compact" variant="secondary">
+          打开官方授权页面<ExternalLink aria-hidden="true" />
         </Button>
       ) : null}
       {waiting && current.paste ? (

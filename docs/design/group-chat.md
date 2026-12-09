@@ -149,7 +149,7 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 - 运行中的条目带"停止"按钮。
 - 点击群里某条 Agent 回复，运行面板定位到对应 `runId`。
 
-窄屏（`md` 以下）运行面板折叠为群聊上方的一个按钮，点开为抽屉。
+窄屏（`md` 以下）运行面板放在群聊信息页，见 `mobile-group-chat-ui.md`。
 
 ## 6. 群聊 UI
 

@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TooltipProvider } from '@/components/ui/tooltip';
 import { reloadPage } from '@/lib/reload';
 import { Sidebar } from './sidebar';
 
@@ -47,13 +46,11 @@ function renderSidebar(
   onNavigate?: () => void,
 ) {
   return render(
-    <TooltipProvider>
-      <Sidebar
+    <Sidebar
         collapsed={collapsed}
         onToggleCollapsed={onToggleCollapsed}
         onNavigate={onNavigate}
-      />
-    </TooltipProvider>,
+      />,
   );
 }
 

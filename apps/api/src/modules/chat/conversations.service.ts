@@ -48,6 +48,14 @@ export class ConversationsService {
       .map((row) => ({ id: row.id, conversationId: row.conversationId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), author: row.author, kind: row.kind, payload: row.payload }) as ConversationMessage);
   }
 
+  /** The newest channel message of a conversation, or undefined when it has none. */
+  latestMessage(conversationId: string): ConversationMessage | undefined {
+    const row = this.db.select().from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), channelMessage))
+      .orderBy(desc(conversationMessages.sequence)).limit(1).get();
+    return row && ({ ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage);
+  }
+
   message(conversationId: string, messageId: string): ConversationMessage {
     const row = this.db.select().from(conversationMessages)
       .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId), channelMessage)).get();

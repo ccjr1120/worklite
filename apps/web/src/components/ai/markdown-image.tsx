@@ -1,6 +1,5 @@
 import { useState, type ComponentProps } from 'react';
 import { ImageOff } from 'lucide-react';
-import { DialogTrigger } from '@radix-ui/react-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { focusRing } from '@/components/ui/interaction';
 
@@ -29,37 +28,35 @@ function MarkdownImage({ node: _node, src, alt, className: _className, ...props 
 
   return (
     <Dialog open={previewSource === source} onOpenChange={(open) => setPreviewSource(open ? source : null)}>
-      <DialogTrigger asChild>
-        <span
-          role="button"
-          tabIndex={0}
-          aria-label={alt ? `放大查看图片：${alt}` : '放大查看图片'}
-          className={`my-2 block max-w-full cursor-zoom-in rounded-md ${focusRing}`}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              event.stopPropagation();
-              event.currentTarget.click();
-            }
-          }}
-          onClick={(event) => {
-            // Markdown images can be wrapped in links. Preview without navigating away.
+      <span
+        role="button"
+        tabIndex={0}
+        aria-label={alt ? `放大查看图片：${alt}` : '放大查看图片'}
+        className={`my-2 block max-w-full cursor-zoom-in rounded-md ${focusRing}`}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             event.stopPropagation();
-            setPreviewSource(source);
-          }}
-        >
-          <img
-            {...props}
-            src={source}
-            alt={alt ?? ''}
-            loading="lazy"
-            decoding="async"
-            onError={() => setFailedSource(source)}
-            className="block h-auto max-h-96 max-w-full rounded-md border border-border object-contain"
-          />
-        </span>
-      </DialogTrigger>
+            event.currentTarget.click();
+          }
+        }}
+        onClick={(event) => {
+          // Markdown images can be wrapped in links. Preview without navigating away.
+          event.preventDefault();
+          event.stopPropagation();
+          setPreviewSource(source);
+        }}
+      >
+        <img
+          {...props}
+          src={source}
+          alt={alt ?? ''}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSource(source)}
+          className="block h-auto max-h-96 max-w-full rounded-md border border-border object-contain"
+        />
+      </span>
       <DialogContent
         aria-describedby={undefined}
         className="w-fit max-w-[calc(100vw-32px)] gap-0 p-12"

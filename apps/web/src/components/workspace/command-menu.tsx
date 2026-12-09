@@ -23,11 +23,11 @@ function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (ope
       <CommandList>
         <CommandEmpty>没有匹配的目标。</CommandEmpty>
         <CommandGroup heading="导航">
-          <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/chat' }))}><MessageSquareText className="size-4" />Chat</CommandItem>
-          <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/model-providers' }))}>
+          <CommandItem label="Chat" onSelect={() => closeAndGo(() => void navigate({ to: '/chat' }))}><MessageSquareText className="size-4" />Chat</CommandItem>
+          <CommandItem label="模型提供商" onSelect={() => closeAndGo(() => void navigate({ to: '/model-providers' }))}>
             <KeyRound className="size-4" /> 模型提供商
           </CommandItem>
-          <CommandItem onSelect={() => closeAndGo(() => void navigate({ to: '/logs', search: { tab: 'statistics', range: '24h' } }))}>
+          <CommandItem label="日志" onSelect={() => closeAndGo(() => void navigate({ to: '/logs', search: { tab: 'statistics', range: '24h' } }))}>
             <ScrollText className="size-4" /> 日志
           </CommandItem>
         </CommandGroup>

@@ -1,0 +1,62 @@
+import type { ReactNode } from 'react';
+import { GROUP_AGENTS, type ConversationMessage, type GroupAgentId } from '@worklite/contracts';
+import { api } from '@/api/client';
+import { MarkdownImage } from '@/components/ai/markdown-image';
+import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
+import { cn } from '@/lib/utils';
+import { MemberAvatar } from './member-avatar';
+import { splitMentions } from './mention';
+
+const bubble = 'min-w-0 max-w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm break-words';
+
+/** A member's row: avatar, name above the bubble. Tapping it selects the run the message came from. */
+function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupAgentId; runId?: string; onSelectRun: (runId: string) => void; children: ReactNode }) {
+  const select = (event: React.MouseEvent) => { if (runId && !(event.target as HTMLElement).closest('a, button')) onSelectRun(runId); };
+  return <div role="presentation" onClick={select} className={cn('flex max-w-[85%] items-start gap-2 self-start md:max-w-[70%]', runId && 'cursor-pointer')}>
+    {runId ? <button type="button" aria-label={`查看 ${GROUP_AGENTS[agent]} 的运行`} onClick={() => onSelectRun(runId)} className="rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+      <MemberAvatar agent={agent} />
+    </button> : <MemberAvatar agent={agent} />}
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-xs text-muted-foreground">{GROUP_AGENTS[agent]}</span>
+      {children}
+    </div>
+  </div>;
+}
+
+export function MessageBubble({ message, onSelectRun }: { message: ConversationMessage; onSelectRun: (runId: string) => void }) {
+  if (message.kind === 'input') {
+    return <p className="max-w-[85%] self-end rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground md:max-w-[70%]">
+      {splitMentions(message.payload.text, message.payload.mentions).map((part, index) => part.agent
+        ? <span key={index} className="rounded bg-brand-foreground/15 px-1 font-medium">{part.text}</span> : part.text)}
+    </p>;
+  }
+  const { author } = message;
+  if (author === 'user') return null;
+  return <MemberRow agent={author} runId={message.payload.runId} onSelectRun={onSelectRun}>
+    <div className={bubble}>
+      {message.kind === 'note' ? <StreamingMarkdown content={message.payload.text} /> : null}
+      {message.kind === 'handoff' ? <p className="whitespace-pre-wrap">
+        <span className="rounded bg-surface-subtle px-1 font-medium">@{GROUP_AGENTS[message.payload.target]}</span> {message.payload.text}
+      </p> : null}
+      {message.kind === 'artifact' ? <article className="space-y-2">
+        {message.payload.description ? <StreamingMarkdown content={message.payload.description} /> : null}
+        <Attachment message={message} path={message.payload.path} index={0} />
+      </article> : null}
+    </div>
+  </MemberRow>;
+}
+
+/** The reply a member is writing right now. */
+export function StreamingBubble({ agent, content, runId, onSelectRun }: { agent: GroupAgentId; content: string; runId?: string; onSelectRun: (runId: string) => void }) {
+  return <MemberRow agent={agent} runId={runId} onSelectRun={onSelectRun}>
+    <div className={bubble}><StreamingMarkdown content={content} streaming /></div>
+  </MemberRow>;
+}
+
+function Attachment({ message, path, index }: { message: ConversationMessage; path: string; index: number }) {
+  const url = api.conversationFile(message.conversationId, message.id, index);
+  const name = path.split('/').at(-1) || path;
+  return /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)
+    ? <MarkdownImage src={url} alt={name} />
+    : <a className="block w-fit max-w-full break-all rounded-md border border-border bg-surface-subtle px-3 py-2 text-sm underline" href={url} download={name}>{name}</a>;
+}

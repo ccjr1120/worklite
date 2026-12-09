@@ -497,6 +497,32 @@ it('prefixes member notes and artifact descriptions for WeChat, and leaves Chat 
   }
 });
 
+it('previews the newest message in the conversation summary', async () => {
+  const t = await setupGroup('worklite-group-preview-');
+  try {
+    const { id } = t.conversations.create('web');
+    const preview = () => t.api.detail(id).conversation.lastMessage;
+    expect(preview()).toBeNull();
+    expect(t.api.list('web')[0]!.lastMessage).toBeNull();
+    const runId = 'run_1';
+    t.conversations.append(id, 'user', 'input', { text: 'hello\n  there', mentions: [] });
+    expect(preview()).toMatchObject({ author: 'user', text: 'hello there' });
+    t.conversations.append(id, 'chat', 'note', { text: 'a reply', runId });
+    expect(preview()).toMatchObject({ author: 'chat', text: 'a reply' });
+    t.conversations.append(id, 'chat', 'handoff', { text: 'do it', target: 'coder', runId });
+    expect(preview()).toMatchObject({ author: 'chat', text: '@代码助手 do it' });
+    t.conversations.append(id, 'coder', 'artifact', { path: '/tmp/dir/report.txt', runId });
+    expect(preview()!.text).toBe('report.txt');
+    t.conversations.append(id, 'coder', 'artifact', { path: '/tmp/dir/report.txt', description: 'the report', runId });
+    expect(preview()!.text).toBe('the report');
+    const last = t.conversations.append(id, 'chat', 'note', { text: 'x'.repeat(200), runId });
+    expect(preview()).toEqual({ author: 'chat', text: 'x'.repeat(80), createdAt: last.createdAt });
+    expect(t.api.list('web')[0]!.lastMessage!.text).toBe('x'.repeat(80));
+  } finally {
+    await t.close();
+  }
+});
+
 it('sends WeChat input to Chat even when it contains an @', async () => {
   const t = await setupGroup('worklite-group-wechat-input-');
   try {

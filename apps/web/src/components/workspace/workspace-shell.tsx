@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useRouterState } from '@tanstack/react-router';
-import { Menu } from 'lucide-react';
 import { Sidebar } from '@/components/workspace/sidebar';
 import { ContextBar } from '@/components/workspace/context-bar';
 import { CommandMenu } from '@/components/workspace/command-menu';
@@ -10,7 +9,7 @@ import {
   readSidebarCollapsedPreference,
   storeSidebarCollapsedPreference,
 } from '@/components/workspace/sidebar-preference';
-import { Button } from '@/components/ui/button';
+import { MobileNavigationButton, MobileNavigationContext } from '@/components/workspace/mobile-navigation';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { cn } from '@/lib/utils';
@@ -45,16 +44,13 @@ function WorkspaceShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const mobileNavigation = isMobile ? (
-    <Button type="button" variant="ghost" size="icon-compact" aria-label="打开导航" onClick={() => setMobileNavOpen(true)}>
-      <Menu className="size-4" />
-    </Button>
-  ) : null;
+  const openNavigation = isMobile ? () => setMobileNavOpen(true) : null;
 
   return (
     <div className="wl-workspace flex flex-col bg-background">
       <a href="#workspace-main" className="wl-skip-link">跳转到主要内容</a>
       <OfflineBanner />
+      <MobileNavigationContext.Provider value={openNavigation}>
       <div className="flex min-h-0 flex-1">
         {isMobile ? (
           <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
@@ -69,11 +65,9 @@ function WorkspaceShell() {
           <Sidebar collapsed={collapsed} onToggleCollapsed={toggleSidebar} />
         )}
         <div className="wl-workspace-panel flex min-h-0 min-w-0 flex-1 flex-col">
-          {isChat ? (
-            mobileNavigation && <div className="shrink-0 px-3 py-1">{mobileNavigation}</div>
-          ) : (
+          {isChat ? null : (
             <ContextBar
-              navigation={mobileNavigation}
+              navigation={<MobileNavigationButton />}
               breadcrumbs={<div id={workspaceSlots.crumbs} className="min-w-0" />}
               status={<div id={workspaceSlots.status} className="flex items-center" />}
               primaryAction={<div id={workspaceSlots.actions} className="flex items-center gap-2" />}
@@ -92,6 +86,7 @@ function WorkspaceShell() {
           </main>
         </div>
       </div>
+      </MobileNavigationContext.Provider>
       <CommandMenu open={commandOpen} onOpenChange={setCommandOpen} />
     </div>
   );

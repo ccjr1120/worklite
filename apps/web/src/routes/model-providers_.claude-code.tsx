@@ -2,7 +2,7 @@ import { LOCAL_CLAUDE_MODEL_ROLES, type LocalClaudeProxyModels } from '@worklite
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { useState } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/components/ui/toast';
 import { api } from '@/api/client';
 import { useModelProvidersQuery } from '@/api/queries';
 import { ErrorState } from '@/components/error-state';

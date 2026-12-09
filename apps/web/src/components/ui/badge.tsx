@@ -2,18 +2,18 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import type { HTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
 
-// Badges never wrap: a long label truncates inside the pill instead of breaking lines.
+// Badges are pastel pills and never wrap: a long label truncates inside the pill.
 const badgeVariants = cva(
-  'inline-flex h-6 min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs font-medium transition-[background-color,color,border-color] duration-[200ms] ease-[var(--ease-out)] [&>span]:truncate [&_svg]:shrink-0',
+  'inline-flex h-6 min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-[background-color,color] duration-[200ms] ease-[var(--ease-out)] [&>span]:truncate [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        neutral: 'border-border bg-surface-subtle text-muted-foreground',
-        brand: 'border-transparent bg-brand-subtle text-brand-text',
-        success: 'border-transparent bg-success-subtle text-success',
-        warning: 'border-transparent bg-warning-subtle text-warning',
-        danger: 'border-transparent bg-danger-subtle text-danger',
-        info: 'border-transparent bg-info-subtle text-info',
+        neutral: 'bg-surface-subtle text-body',
+        brand: 'bg-brand text-brand-foreground',
+        success: 'bg-success-subtle text-success',
+        warning: 'bg-warning-subtle text-warning',
+        danger: 'bg-danger-subtle text-danger',
+        info: 'bg-info-subtle text-info',
       },
     },
     defaultVariants: {

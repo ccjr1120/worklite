@@ -16,6 +16,10 @@ export class MessageChannelsService {
     return this.conversations.messages(conversationId, after);
   }
 
+  latestMessage(conversationId: string) {
+    return this.conversations.latestMessage(conversationId);
+  }
+
   message(conversationId: string, messageId: string) {
     return this.conversations.message(conversationId, messageId);
   }

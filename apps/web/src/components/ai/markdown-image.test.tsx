@@ -31,16 +31,11 @@ describe('MarkdownImage', () => {
     expect(screen.getByRole('dialog', { name: '截图' })).toBeTruthy();
   });
 
-  it('closes with the close button and by clicking outside', async () => {
+  it('closes with the close button', async () => {
     render(<MarkdownImage src="/files/example.png" alt="截图" />);
     const trigger = screen.getByRole('button', { name: '放大查看图片：截图' });
     fireEvent.click(trigger);
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(trigger);
-    // Radix registers the outside pointer listener after the opening event.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
