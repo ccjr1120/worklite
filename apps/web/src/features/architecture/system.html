@@ -62,6 +62,7 @@ const replyFormats = [
 ];
 const channels = part('消息渠道', '封装会话消息', '业务模块的状态、事件和结果由消息渠道封装后传给 Channel。', [
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
+    part('运行记录', '读取会话的运行列表和单次运行的步骤。', '/api/conversations/:id/runs 与 /runs/:runId；SSE 推送 run（开始、状态变化）和 run-step（步骤新增、更新），重连后重新读取接口补齐。'),
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码，作者名显示在回复上方。', ''),
     part('handoff', '显示为一行「@ 成员 正文」。', ''),
@@ -145,7 +146,7 @@ function childAgent(agent, parent) {
     ],
     start: [mount('子任务上下文', '载入代码助手给出的目标、约束和工作目录。', '将本次调用关联到所属代码助手执行。')],
     beforeTool: [mount('调用校验', '检查 WorkLite 工具参数与工作目录。', engine ? '引擎的工具授权沿用工作目录检查。' : '')],
-    afterTool: [mount('工具结果', '把工具结果交回模型。', engine ? '以调用标识关联引擎的输入和结果事件。' : 'agentLoop 将同一结果交回模型。')],
+    afterTool: [mount('工具结果', '把工具结果交回模型。', engine ? '以调用标识关联引擎的输入和结果事件。' : 'agentLoop 将同一结果交回模型。'), mount('运行记录', '把工具调用和模型说明文字记为运行步骤，挂在发起它的 run_sub_agent 步骤下。', engine ? '步骤来自引擎自己的活动事件，以引擎的调用标识关联开始和结束。' : '调用前写入 running 步骤，结果交回后更新为 completed 或 failed。')],
     end: [mount('子任务回报', '将最终文本或错误作为 run_sub_agent 的工具结果。', engine ? '引擎不向用户提问，由子 Agent 自行决定；需要用户确认的信息由所属成员在群里提问。' : '')],
   });
   return { ...instance, parentAgentId: parent.id, collapsed: true };
@@ -171,7 +172,7 @@ function coderAgentInstance(config) {
       memoryInjection,
     ],
     beforeTool: [mount('调用校验', '检查委派参数和子任务工作目录。', '子任务目录须位于成员的工作目录内；未设置工作目录时拒绝委派。')],
-    afterTool: [mount('工具结果', '把工具结果交回模型。', 'agentLoop 将同一结果交回模型。')],
+    afterTool: [mount('工具结果', '把工具结果交回模型。', 'agentLoop 将同一结果交回模型。'), mount('运行记录', '把工具调用和模型说明文字记为本次运行的步骤。', 'run_sub_agent 记为子 Agent 步骤，其子 Agent 的步骤以 parent_step_id 指向它。input/output 只存 240 字符摘要。')],
     end: [mount('群回复', '把最终回复作为该成员的 note 写入群，产物引用写为 artifact。', '回复可以是调查结论、变更摘要、验证结果，或缺少项目路径等信息时的提问。委派失败时回合失败，群里留下失败原因。')],
   });
 }
@@ -182,7 +183,8 @@ const groupChat = part('群聊', '会话是 Chat、代码助手和小程序助�
   memberRouting,
   part('回合队列', '按（会话，成员）分队列。', '同一成员串行，不同成员并行；停止和撤回按成员进行。'),
   part('成员上下文', 'conversation_model_messages 按成员保存模型上下文。', 'conversation_agent_cursors 记录已读位置和工作目录；回合开始时把其他作者的新消息合并为一条用户消息。Chat 保留完整上下文，代码助手和小程序助手只保留收到的消息和最终回复。'),
-  part('重启中断', '启动时把未完成的回合记为中断。', '以该成员的名义在群里追加一条中断说明。'),
+  part('运行记录', '每个回合写入 agent_runs，步骤写入 agent_run_steps。', 'RunRecorder 的数据库实现；状态为 running、completed、failed、cancelled 或 interrupted，run 的 id 即消息上的 runId。每次开始、状态变化和步骤变化经消息渠道以 run、run-step 事件推送。'),
+  part('重启中断', '启动时把仍为 running 的运行记为 interrupted。', '以该成员的名义在群里追加一条中断说明，runId 为被中断的运行。'),
 ]);
 function chatInstance(config) {
   const directory = config.directory;
@@ -206,7 +208,7 @@ function chatInstance(config) {
       mount('会话消息', '上次回合之后群里其他作者的新消息，与此前的对话、工具记录', '同一成员在同一会话中先进先出执行。开始回合时读取该成员模型上下文的最近 12 到 20 轮（窗口起点每 8 轮移动一次以保持缓存前缀稳定，总长不超过 40000 字符），再追加本轮收到的群消息。'),
     ],
     beforeTool: [mount('调用校验', '核对工具参数', '按工具参数契约校验待执行的调用。')],
-    afterTool: [mount('工具消息', '记录工具结果和转交回执。', 'read 结果每次最多 100 行、4 KiB。mention_agent 受理后本轮输出转交说明。')],
+    afterTool: [mount('工具消息', '记录工具结果和转交回执。', 'read 结果每次最多 100 行、4 KiB。mention_agent 受理后本轮输出转交说明。'), mount('运行记录', '把工具调用和模型说明文字记为本次运行的步骤。', 'investigate 记为子 Agent 步骤，调查员的步骤挂在它下面。input/output 只存 240 字符摘要。')],
     end: [replyDelivery],
   });
 }

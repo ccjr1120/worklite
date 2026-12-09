@@ -85,6 +85,9 @@ it('renders configured tools and child Agents and treats config text as data', (
     expect(canvas.querySelector(`[data-from="回复投递"][data-to="${kind}"]`)).not.toBeNull();
   }
   expect(canvas.querySelector('[data-from="run_sub_agent"][data-to="scout"]')).not.toBeNull();
+  expect(canvas.querySelector('[data-from="群聊"][data-to="运行记录"]')).not.toBeNull();
+  expect(canvas.textContent).toContain('agent_run_steps');
+  expect(canvas.textContent).toContain('run-step');
   const bindings = Array.from(canvas.querySelectorAll('[aria-label="模型绑定"]'));
   const explicit = bindings.find((node) => node.textContent?.includes('reviewer/AGENT.md'));
   const inherited = bindings.find((node) => node.textContent?.includes('沿用 Chat 的模型顺序'));

@@ -11,7 +11,7 @@ type Listener = (conversationId: string, event: ConversationStreamEvent) => void
 
 const channelMessage = inArray(conversationMessages.kind, conversationMessageKinds);
 
-type AgentCursor = { lastSequence: number; workingDirectory: string; running: boolean };
+type AgentCursor = { lastSequence: number; workingDirectory: string };
 
 /** Conversations, the ordered messages every channel shows, and each member's model context. */
 @Injectable()
@@ -98,18 +98,12 @@ export class ConversationsService {
   cursor(conversationId: string, agent: GroupAgentId): AgentCursor {
     const row = this.db.select().from(conversationAgentCursors)
       .where(and(eq(conversationAgentCursors.conversationId, conversationId), eq(conversationAgentCursors.agent, agent))).get();
-    return { lastSequence: row?.lastSequence ?? 0, workingDirectory: row?.workingDirectory ?? '', running: row?.running ?? false };
+    return { lastSequence: row?.lastSequence ?? 0, workingDirectory: row?.workingDirectory ?? '' };
   }
 
   updateCursor(conversationId: string, agent: GroupAgentId, change: Partial<AgentCursor>): void {
     this.db.insert(conversationAgentCursors).values({ conversationId, agent, ...change })
       .onConflictDoUpdate({ target: [conversationAgentCursors.conversationId, conversationAgentCursors.agent], set: change }).run();
-  }
-
-  /** Clears every unfinished-turn mark and returns the members that were mid-turn. */
-  takeRunning(): Array<{ conversationId: string; agent: GroupAgentId }> {
-    return this.db.update(conversationAgentCursors).set({ running: false }).where(eq(conversationAgentCursors.running, true))
-      .returning({ conversationId: conversationAgentCursors.conversationId, agent: conversationAgentCursors.agent }).all();
   }
 
   modelMessages(conversationId: string, agent: GroupAgentId): LoopMessage[] {

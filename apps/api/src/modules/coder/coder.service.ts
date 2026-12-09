@@ -3,6 +3,7 @@ import { GROUP_AGENTS, type CoderAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type LoopMessage, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
+import { toolTraceMounts, type RunTrace } from '../../infrastructure/run-recorder';
 import { insideDirectory, requireDirectory } from '../../infrastructure/working-directory';
 import { memoryInstructions } from '../agent-memory/memory-store';
 import { makeMemoryTools } from '../agent-memory/memory-tools';
@@ -19,6 +20,8 @@ export type CoderTask = {
   history: readonly LoopMessage[];
   /** The member's project directory in this conversation; empty until it is set. */
   workingDirectory: string;
+  /** Records this turn's steps; sub-Agents record under the step that launched them. */
+  trace: RunTrace;
 };
 
 export type CoderReport = { summary: string; artifacts: string[] };
@@ -93,14 +96,15 @@ export class CoderService {
 
   private definition(agent: CoderAgentId): AgentDefinition<CoderState, CoderInput> {
     const name = GROUP_AGENTS[agent];
+    const trace = toolTraceMounts<CoderState, CoderInput>(({ task }) => task.trace);
     return {
       name: agent,
       state: () => ({ directory: '', skills: [], subAgents: new Map() }),
       loop: (turn, { input }) => {
         let candidates: Promise<ModelCandidate[]> | undefined;
-        const model = gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
+        const model = input.task.trace.model(gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
           surface: agent, conversationId: input.task.conversationId,
-        });
+        }));
         return agentLoop(model)(turn, turn.context);
       },
       hooks: {
@@ -173,7 +177,7 @@ export class CoderService {
             ].join('\n');
             context.messages.push(...task.history, { role: 'user', content: task.input });
             context.tools = context.tools.map((tool) => {
-              if (tool.name === 'run_sub_agent') return { ...tool, execute: (input, { signal }) => this.runSubAgent(context, input, signal) };
+              if (tool.name === 'run_sub_agent') return { ...tool, execute: (input, { signal, callId }) => this.runSubAgent(context, input, signal, callId) };
               if (tool.name !== 'set_working_directory') return tool;
               return {
                 ...tool,
@@ -193,7 +197,7 @@ export class CoderService {
             if (block) context.instructions += `\n\n${block}`;
           },
         }],
-        beforeToolCall: [{
+        beforeToolCall: [trace.before, {
           name: '调用校验',
           run: (context) => {
             const { workingDirectory } = context.turn.input.task;
@@ -208,7 +212,7 @@ export class CoderService {
             }
           },
         }],
-        afterToolCall: [],
+        afterToolCall: [trace.after],
         onTurnEnd: [{
           name: '回复投递',
           run: ({ input, outcome }) => {
@@ -224,16 +228,17 @@ export class CoderService {
     };
   }
 
-  private async runSubAgent(parent: TurnStartContext<CoderState, CoderInput>, input: Record<string, unknown>, signal: AbortSignal): Promise<string> {
+  private async runSubAgent(parent: TurnStartContext<CoderState, CoderInput>, input: Record<string, unknown>, signal: AbortSignal, callId: string): Promise<string> {
     const name = String(input.agent);
     const child = parent.assembly.state.subAgents.get(name);
     if (!child) throw new Error(`子 Agent ${name} 不存在。`);
-    const { agent, conversationId } = parent.input.task;
+    const { agent, conversationId, trace } = parent.input.task;
     return child.run({
       goal: String(input.goal ?? ''),
       constraints: String(input.constraints ?? ''),
       workingDirectory: String(input.workingDirectory),
       parentTask: { agent, conversationId },
+      trace: trace.child(callId),
     }, { signal });
   }
 }

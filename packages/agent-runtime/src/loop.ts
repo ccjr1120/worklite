@@ -96,7 +96,7 @@ export async function runToolCall(call: ToolCall, tool: Tool | undefined, turn: 
     result = { ok: false, error: rejection ?? 'Tool is not available.' };
   } else {
     try {
-      result = { ok: true, output: await tool.execute(call.input as Record<string, unknown>, { signal: turn.signal }) };
+      result = { ok: true, output: await tool.execute(call.input as Record<string, unknown>, { signal: turn.signal, callId: call.id }) };
     } catch (error) {
       turn.signal.throwIfAborted();
       result = { ok: false, error: error instanceof Error ? error.message : String(error) };

@@ -2,13 +2,17 @@ import { BadRequestException, ConflictException, Injectable, Logger, type OnAppl
 import { randomUUID } from 'node:crypto';
 import type { LoopMessage } from '@worklite/agent-runtime';
 import { GROUP_AGENTS, type GroupAgentId, type QueuedConversationMessage } from '@worklite/contracts';
+import { RunTrace, type FinalRunStatus } from '../../infrastructure/run-recorder';
 import { ConversationsService } from './conversations.service';
+import { DbRunRecorder } from './run-recorder.service';
 
 /** One member turn: the group messages the member has not seen, as a single user message. */
 export type MemberTurn = {
   conversationId: string;
   agent: GroupAgentId;
   runId: string;
+  /** Records the run's steps; hand it to everything the member launches. */
+  trace: RunTrace;
   input: string;
   startedAt: number;
   signal: AbortSignal;
@@ -18,7 +22,7 @@ export type MemberTurn = {
 export type MemberRunner = { run(turn: MemberTurn): Promise<LoopMessage[]> };
 
 /** A user message addressed to one or more members; it enters the group once, when the first of them starts. */
-type Delivery = { appended: boolean; text: string; mentions: GroupAgentId[] };
+type Delivery = { appended: boolean; messageId?: string; text: string; mentions: GroupAgentId[] };
 type Entry = QueuedConversationMessage & { delivery: Delivery };
 type Queue = { conversationId: string; agent: GroupAgentId; pending: Entry[]; controller: AbortController; finished?: Promise<void> };
 
@@ -38,7 +42,7 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
   private readonly runners = new Map<GroupAgentId, MemberRunner>();
   private stopping = false;
 
-  constructor(private readonly conversations: ConversationsService) {}
+  constructor(private readonly conversations: ConversationsService, private readonly runs: DbRunRecorder) {}
 
   register(agent: GroupAgentId, runner: MemberRunner): void {
     this.runners.set(agent, runner);
@@ -46,8 +50,8 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
 
   onApplicationBootstrap(): void {
     if (process.env.WORKLITE_PREFLIGHT === '1') return;
-    for (const { conversationId, agent } of this.conversations.takeRunning()) {
-      this.conversations.append(conversationId, agent, 'note', { text: INTERRUPTED_NOTE, runId: newRunId() });
+    for (const { id, conversationId, agent } of this.runs.interruptRunning()) {
+      this.conversations.append(conversationId, agent, 'note', { text: INTERRUPTED_NOTE, runId: id });
     }
   }
 
@@ -84,9 +88,9 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   /** Wakes a member for a message already in the group, such as a handoff. */
-  wake(conversationId: string, agent: GroupAgentId, text: string): void {
+  wake(conversationId: string, agent: GroupAgentId, messageId: string, text: string): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
-    this.enqueue(conversationId, agent, { appended: true, text, mentions: [] });
+    this.enqueue(conversationId, agent, { appended: true, messageId, text, mentions: [] });
   }
 
   /** Withdraws the member's newest queued message; with none queued, cancels its running turn. */
@@ -160,23 +164,29 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     const runId = newRunId();
     if (!delivery.appended) {
       delivery.appended = true;
-      this.conversations.append(conversationId, 'user', 'input', { text: delivery.text, mentions: delivery.mentions });
+      delivery.messageId = this.conversations.append(conversationId, 'user', 'input', { text: delivery.text, mentions: delivery.mentions }).id;
     }
     const input = this.conversations.takeUnread(conversationId, agent);
-    this.conversations.updateCursor(conversationId, agent, { running: true });
+    this.runs.startRun({ id: runId, conversationId, agent, triggerMessageId: delivery.messageId! });
+    let status: FinalRunStatus = 'completed';
+    let failure: string | undefined;
     try {
       const runner = this.runners.get(agent);
       if (!runner) throw new Error(`${GROUP_AGENTS[agent]} 未就绪。`);
-      this.conversations.appendModelMessages(conversationId, agent, await runner.run({ conversationId, agent, runId, input, startedAt, signal }));
+      const trace = new RunTrace(this.runs, runId);
+      this.conversations.appendModelMessages(conversationId, agent, await runner.run({ conversationId, agent, runId, trace, input, startedAt, signal }));
     } catch (error) {
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      // Shutting down aborts every turn; those are left interrupted, not cancelled by the user.
+      status = signal.aborted ? (this.stopping ? 'interrupted' : 'cancelled') : 'failed';
+      failure = cause instanceof Error ? cause.message : String(cause);
       const reason = signal.aborted ? '本轮回复已取消。' : `本轮回复失败：${cause instanceof Error ? cause.message : String(cause)}`;
       if (!signal.aborted) this.logger.warn(`${agent} turn in ${conversationId} failed: ${error instanceof Error ? error.stack : String(error)}`);
       // The member still keeps what it was told, so the next turn does not lose the group's messages.
       if (input) this.conversations.appendModelMessages(conversationId, agent, [{ role: 'user', content: input }, { role: 'assistant', content: [{ type: 'text', text: reason }] }]);
       this.conversations.append(conversationId, agent, 'note', { text: reason, runId });
     } finally {
-      this.conversations.updateCursor(conversationId, agent, { running: false });
+      this.runs.finishRun(runId, status, status === 'failed' ? failure : undefined);
     }
   }
 }

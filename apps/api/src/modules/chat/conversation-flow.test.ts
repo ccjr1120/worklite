@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, initializeDatabase } from '@worklite/db';
 import type { ModelAdapter, ModelStep } from '@worklite/agent-runtime';
-import type { ConversationStreamEvent, GroupAgentId } from '@worklite/contracts';
+import type { AgentRunStep, ConversationStreamEvent, GroupAgentId } from '@worklite/contracts';
 import { expect, it, vi } from 'vitest';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { chatGuideEntry } from '../agent-packages/chat-guide';
@@ -21,6 +21,7 @@ import { ChatService } from './chat.service';
 import { CoderMemberService } from './coder-member.service';
 import { ConversationsService } from './conversations.service';
 import { GroupTurnService, INTERRUPTED_NOTE } from './group-turn.service';
+import { DbRunRecorder } from './run-recorder.service';
 import { workliteReleaseRoot } from '../../infrastructure/release-root';
 
 const { step } = vi.hoisted(() => ({ step: vi.fn<ModelAdapter['step']>() }));
@@ -48,7 +49,8 @@ async function setupGroup(prefix: string) {
   const db = createDb(':memory:');
   await initializeDatabase(db);
   const conversations = new ConversationsService(db);
-  const group = new GroupTurnService(conversations);
+  const runs = new DbRunRecorder(db, conversations);
+  const group = new GroupTurnService(conversations, runs);
   const gateway = new GatewayService();
   const engines = new EnginesService({} as never, {} as never);
   const coder = new CoderService(gateway, new SubAgentsService(gateway, engines));
@@ -56,11 +58,11 @@ async function setupGroup(prefix: string) {
   const members = new CoderMemberService(conversations, group, coder);
   chat.onModuleInit();
   members.onModuleInit();
-  const messages = new MessageChannelsService(conversations, group);
+  const messages = new MessageChannelsService(conversations, group, runs);
   const api = new ConversationsController(conversations, group, messages);
   const idle = (id: string) => vi.waitFor(() => expect(group.isBusy(id)).toBe(false));
   return {
-    directory, db, conversations, group, coder, engines, chat, api, idle,
+    directory, db, conversations, runs, group, coder, engines, chat, api, idle,
     async close() {
       await group.onModuleDestroy();
       await chat.onModuleDestroy();
@@ -82,6 +84,12 @@ function stubCoder(coder: CoderService, run: CoderRun) {
   });
 }
 
+/** A step without its identifiers, so a run's steps compare as a list. */
+const shape = (step: AgentRunStep) => ({
+  kind: step.kind, name: step.name, status: step.status, ...(step.input ? { input: step.input } : {}), ...(step.output ? { output: step.output } : {}),
+  ...(step.parentStepId ? { parent: step.parentStepId } : {}),
+});
+
 const authors = (api: ConversationsController, id: string, author: GroupAgentId | 'user') =>
   api.detail(id).messages.filter((message) => message.author === author);
 const notes = (api: ConversationsController, id: string, author: GroupAgentId) =>
@@ -95,7 +103,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   vi.stubEnv('WORKLITE_AGENTS_DIR', agentsDirectory);
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
-  const group = new GroupTurnService(conversations);
+  const group = new GroupTurnService(conversations, new DbRunRecorder(db, conversations));
   const chat = new ChatService(conversations, group, {} as CoderService, new GatewayService(), {} as EnginesService);
   chat.onModuleInit();
   const question = '我想知道 Coder Agent 的运行流程';
@@ -432,24 +440,35 @@ it('cancels one member without touching the others', async () => {
     releaseChat();
     await t.idle(id);
     expect(notes(t.api, id, 'chat')).toEqual(['chat finished']);
-    expect(t.conversations.cursor(id, 'coder').running).toBe(false);
+    expect(t.api.listRuns(id).map(({ agent, status }) => `${agent}:${status}`).sort()).toEqual(['chat:completed', 'coder:cancelled']);
   } finally {
     await t.close();
   }
 });
 
-it('marks unfinished turns interrupted on restart and posts a note in the member\'s name', async () => {
+it('marks unfinished runs interrupted on restart and posts a note in the member\'s name', async () => {
   const t = await setupGroup('worklite-group-restart-');
   try {
     const { id } = t.conversations.create('web');
-    t.conversations.append(id, 'user', 'input', { text: 'long job', mentions: ['coder'] });
-    t.conversations.updateCursor(id, 'coder', { running: true });
-    new GroupTurnService(t.conversations).onApplicationBootstrap();
+    const input = t.conversations.append(id, 'user', 'input', { text: 'long job', mentions: ['coder'] });
+    t.runs.startRun({ id: 'run_stale', conversationId: id, agent: 'coder', triggerMessageId: input.id });
+    const open = t.runs.startStep('run_stale', { kind: 'tool', name: 'bash' });
+    t.runs.startRun({ id: 'run_done', conversationId: id, agent: 'chat', triggerMessageId: input.id });
+    t.runs.finishRun('run_done', 'completed');
+    const events: ConversationStreamEvent[] = [];
+    t.conversations.subscribe((target, event) => { if (target === id) events.push(event); });
+
+    new GroupTurnService(t.conversations, t.runs).onApplicationBootstrap();
     const messages = t.conversations.messages(id);
-    expect(messages.at(-1)).toMatchObject({ author: 'coder', kind: 'note', payload: { text: INTERRUPTED_NOTE, runId: expect.any(String) } });
+    expect(messages.at(-1)).toMatchObject({ author: 'coder', kind: 'note', payload: { text: INTERRUPTED_NOTE, runId: 'run_stale' } });
     expect(wechatText(messages.at(-1)!)).toEqual([`【代码助手】${INTERRUPTED_NOTE}`]);
-    expect(t.conversations.cursor(id, 'coder').running).toBe(false);
-    new GroupTurnService(t.conversations).onApplicationBootstrap();
+    const detail = t.api.run(id, 'run_stale');
+    expect(detail.run).toMatchObject({ status: 'interrupted', finishedAt: expect.any(String) });
+    expect(detail.steps).toMatchObject([{ id: open.id, status: 'interrupted' }]);
+    expect(t.api.run(id, 'run_done').run.status).toBe('completed');
+    expect(events).toContainEqual({ type: 'run', run: detail.run });
+
+    new GroupTurnService(t.conversations, t.runs).onApplicationBootstrap();
     expect(t.conversations.messages(id)).toHaveLength(2);
   } finally {
     await t.close();
@@ -506,6 +525,9 @@ it('runs the coding member for real: asks for a directory, saves it, delegates i
     const runs = vi.spyOn(t.engines, 'run').mockImplementation(async (request) => {
       expect(request.workingDirectory).toBe(project);
       expect(request.onQuestion).toBeUndefined();
+      await request.onActivity?.({ phase: 'message', text: 'Looking at the fixture' });
+      await request.onActivity?.({ phase: 'tool-started', itemId: 'e1', tool: 'Read', input: '{"file_path":"fixture.txt"}' });
+      await request.onActivity?.({ phase: 'tool-completed', itemId: 'e1', tool: 'Read', status: 'completed', output: 'fixture' });
       return 'Found the fixture.';
     });
     const { id } = t.api.create({ channel: 'web' });
@@ -550,6 +572,23 @@ it('runs the coding member for real: asks for a directory, saves it, delegates i
     expect(t.conversations.modelMessages(id, 'coder').map(({ role }) => role)).toEqual(['user', 'assistant', 'user', 'assistant']);
     expect(JSON.stringify(t.conversations.modelMessages(id, 'coder'))).not.toContain('run_sub_agent');
     expect(results.filter((line) => line.startsWith('run_sub_agent:false'))).toHaveLength(1);
+
+    // The engine sub-agent's own steps nest under the run_sub_agent step that launched it.
+    const [latest, first] = t.api.listRuns(id).filter(({ agent }) => agent === 'coder');
+    expect(artifact?.payload).toMatchObject({ runId: latest.id });
+    expect(t.api.run(id, first.id).steps.map(shape)).toEqual([
+      { kind: 'message', name: 'message', status: 'completed', output: '请告诉我项目的绝对路径。' },
+    ]);
+    const { steps } = t.api.run(id, latest.id);
+    const delegation = steps.find(({ kind }) => kind === 'sub_agent')!;
+    expect(steps.map(shape)).toEqual([
+      { kind: 'tool', name: 'set_working_directory', status: 'completed', output: `工作目录已设置为 ${project}。`, input: `{"path":"${project}"}` },
+      { kind: 'sub_agent', name: 'im-cc', status: 'completed', output: 'Found the fixture.', input: expect.stringContaining('"goal":"Read it"') },
+      { kind: 'message', name: 'message', status: 'completed', output: 'Looking at the fixture', parent: delegation.id },
+      { kind: 'tool', name: 'Read', status: 'completed', output: 'fixture', input: '{"file_path":"fixture.txt"}', parent: delegation.id },
+      { kind: 'message', name: 'message', status: 'completed', output: expect.stringContaining('Report ready.') },
+    ]);
+    expect(steps.map(({ sequence }) => sequence)).toEqual([1, 2, 3, 4, 5]);
   } finally {
     await t.close();
   }
@@ -623,6 +662,8 @@ it('investigates a guide gap, validates the evidence, and answers from the saved
     const run = vi.spyOn(t.engines, 'run').mockImplementation(async (request) => {
       expect(request.workingDirectory).toBe(workliteReleaseRoot());
       expect(request.input).toContain('实际读取的仓库相对路径和行号');
+      await request.onActivity?.({ phase: 'tool-started', itemId: 'g1', tool: 'Read', input: 'README.md' });
+      await request.onActivity?.({ phase: 'tool-completed', itemId: 'g1', tool: 'Read', status: 'failed', output: 'no such file' });
       return answer;
     });
     const prepareGuideNote = vi.spyOn(t.coder, 'prepareGuideNote');
@@ -653,6 +694,15 @@ it('investigates a guide gap, validates the evidence, and answers from the saved
     t.group.send(id, question, []);
     await t.idle(id);
     expect(lastNote()).toMatchObject({ text: answer + '\n\n已补充到[使用指南](/guide?section=records)。' });
+    // Chat's investigate is a sub-step of the Chat run, and the investigator's own steps hang under it.
+    const [chatRun] = t.api.listRuns(id);
+    const steps = t.api.run(id, chatRun.id).steps;
+    const investigation = steps.find(({ name }) => name === 'investigate')!;
+    expect(investigation).toMatchObject({ kind: 'sub_agent', status: 'completed' });
+    expect(steps.filter(({ parentStepId }) => parentStepId === investigation.id).map(shape)).toEqual([
+      { kind: 'tool', name: 'Read', status: 'failed', input: 'README.md', output: 'no such file', parent: investigation.id },
+    ]);
+    expect(steps.filter(({ parentStepId }) => !parentStepId).map(({ name }) => name)).toEqual(['read_worklite_guide', 'investigate', 'message']);
 
     const guide = new GuideController();
     const pages = await guide.sections();
@@ -681,10 +731,10 @@ it('runs a member\'s queued turns in order, and lets the latest one be withdrawn
   process.env.WORKLITE_AGENTS_DIR = join(directory, 'agents');
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
-  const group = new GroupTurnService(conversations);
+  const group = new GroupTurnService(conversations, new DbRunRecorder(db, conversations));
   const chat = new ChatService(conversations, group, {} as CoderService, new GatewayService(), {} as EnginesService);
   chat.onModuleInit();
-  const messages = new MessageChannelsService(conversations, group);
+  const messages = new MessageChannelsService(conversations, group, new DbRunRecorder(db, conversations));
   const api = new ConversationsController(conversations, group, messages);
   try {
     await initializeDatabase(db);
@@ -758,7 +808,7 @@ it('lets Chat write a configuration file once per turn', async () => {
   vi.stubEnv('WORKLITE_AGENTS_DIR', agents);
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
-  const group = new GroupTurnService(conversations);
+  const group = new GroupTurnService(conversations, new DbRunRecorder(db, conversations));
   const chat = new ChatService(conversations, group, {} as CoderService, new GatewayService(), {} as EnginesService);
   chat.onModuleInit();
   try {
@@ -804,7 +854,7 @@ it('records Chat memory and injects it into the next turn', async () => {
   vi.stubEnv('WORKLITE_AGENTS_DIR', agents);
   const db = createDb(':memory:');
   const conversations = new ConversationsService(db);
-  const group = new GroupTurnService(conversations);
+  const group = new GroupTurnService(conversations, new DbRunRecorder(db, conversations));
   const chat = new ChatService(conversations, group, {} as CoderService, new GatewayService(), {} as EnginesService);
   chat.onModuleInit();
   try {
@@ -845,5 +895,98 @@ it('records Chat memory and injects it into the next turn', async () => {
     db.$client.close();
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('nests a native sub-agent\'s steps under run_sub_agent and streams runs and steps', async () => {
+  const t = await setupGroup('worklite-run-native-');
+  try {
+    const project = join(t.directory, 'project');
+    const file = join(project, 'a.txt');
+    await mkdir(project);
+    await writeFile(file, 'alpha');
+    const scout = join(t.directory, 'agents', '代码助手', 'subagents', 'scout');
+    await mkdir(scout, { recursive: true });
+    await writeFile(join(scout, 'AGENT.md'), '---\ndescription: 调查\ntools: [read]\n---\n调查。');
+    const { id } = t.conversations.create('web');
+    t.conversations.updateCursor(id, 'coder', { workingDirectory: project });
+    step.mockImplementation(async ({ messages, tools }) => {
+      const last = messages.at(-1)!;
+      if (tools.some(({ name }) => name === 'run_sub_agent')) {
+        return last.role === 'tool' ? reply('done') : toolCall('run_sub_agent', { agent: 'scout', goal: 'Read a.txt', workingDirectory: project });
+      }
+      return last.role === 'tool' ? reply('alpha was found') : toolCall('read', { path: file });
+    });
+    const events: ConversationStreamEvent[] = [];
+    t.conversations.subscribe((target, event) => { if (target === id) events.push(event); });
+
+    t.api.send(id, { text: 'check it', mentions: ['coder'] });
+    await t.idle(id);
+
+    const [run] = t.api.listRuns(id);
+    const trigger = t.conversations.messages(id).find(({ kind }) => kind === 'input')!;
+    expect(run).toMatchObject({ agent: 'coder', status: 'completed', triggerMessageId: trigger.id, error: null, finishedAt: expect.any(String) });
+    expect(notes(t.api, id, 'coder')).toEqual(['done']);
+    expect(authors(t.api, id, 'coder')[0].payload).toMatchObject({ runId: run.id });
+    const { steps } = t.api.run(id, run.id);
+    const delegation = steps[0];
+    expect(steps.map(shape)).toEqual([
+      { kind: 'sub_agent', name: 'scout', status: 'completed', input: expect.stringContaining('Read a.txt'), output: 'alpha was found' },
+      { kind: 'tool', name: 'read', status: 'completed', input: expect.stringContaining('a.txt'), output: expect.stringContaining('alpha'), parent: delegation.id },
+      { kind: 'message', name: 'message', status: 'completed', output: 'alpha was found', parent: delegation.id },
+      { kind: 'message', name: 'message', status: 'completed', output: 'done' },
+    ]);
+
+    // The stream carries the run when it starts and when it ends, and each step when it opens and when it closes.
+    expect(events.filter((event) => event.type === 'run').map((event) => event.type === 'run' && event.run.status)).toEqual(['running', 'completed']);
+    const delegationEvents = events.flatMap((event) => event.type === 'run-step' && event.step.id === delegation.id ? [event.step.status] : []);
+    expect(delegationEvents).toEqual(['running', 'completed']);
+    expect(events.filter((event) => event.type === 'run-step').every((event) => event.type === 'run-step' && event.runId === run.id)).toBe(true);
+    const last = events.filter((event) => event.type === 'run').at(-1);
+    expect(last).toEqual({ type: 'run', run: t.api.run(id, run.id).run });
+  } finally {
+    await t.close();
+  }
+});
+
+it('records a failed run with its reason and closes the steps left open', async () => {
+  const t = await setupGroup('worklite-run-failed-');
+  try {
+    const { id } = t.conversations.create('web');
+    step.mockRejectedValue(new Error('model offline'));
+    t.api.send(id, { text: 'hi', mentions: [] });
+    await t.idle(id);
+    const [run] = t.api.listRuns(id);
+    expect(run).toMatchObject({ agent: 'chat', status: 'failed', error: 'model offline' });
+
+    const open = t.runs.startRun({ id: 'run_open', conversationId: id, agent: 'chat', triggerMessageId: run.triggerMessageId });
+    t.runs.startStep(open.id, { kind: 'tool', name: 'bash', input: 'x'.repeat(500) });
+    t.runs.finishRun(open.id, 'cancelled');
+    const detail = t.api.run(id, open.id);
+    expect(detail.run.status).toBe('cancelled');
+    expect(detail.steps).toMatchObject([{ name: 'bash', status: 'cancelled' }]);
+    expect(detail.steps[0].input).toHaveLength(240);
+  } finally {
+    await t.close();
+  }
+});
+
+it('lists a conversation\'s runs newest first and rejects unknown conversations and runs', async () => {
+  const t = await setupGroup('worklite-run-endpoints-');
+  try {
+    const a = t.conversations.create('web').id;
+    const b = t.conversations.create('web').id;
+    const input = t.conversations.append(a, 'user', 'input', { text: 'x', mentions: [] });
+    for (const runId of ['run_1', 'run_2', 'run_3']) {
+      t.runs.startRun({ id: runId, conversationId: a, agent: 'chat', triggerMessageId: input.id });
+      t.runs.finishRun(runId, 'completed');
+    }
+    expect(t.api.listRuns(a).map(({ id }) => id)).toEqual(['run_3', 'run_2', 'run_1']);
+    expect(t.api.listRuns(b)).toEqual([]);
+    expect(() => t.api.listRuns('conv_missing')).toThrow('不存在');
+    expect(() => t.api.run(a, 'run_missing')).toThrow('不存在');
+    expect(() => t.api.run(b, 'run_1')).toThrow('不存在');
+  } finally {
+    await t.close();
   }
 });

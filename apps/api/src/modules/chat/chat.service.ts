@@ -19,6 +19,7 @@ import { findFiles, grepFiles } from '../agent-packages/file-search';
 import { CoderService, parseReport } from '../coder/coder.service';
 import { EnginesService } from '../engines/engines.service';
 import { GatewayService } from '../model-providers/gateway.service';
+import { toolTraceMounts } from '../../infrastructure/run-recorder';
 import { requireDirectory } from '../../infrastructure/working-directory';
 import { workliteReleaseRoot } from '../../infrastructure/release-root';
 import { investigate } from './investigate';
@@ -72,9 +73,9 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
     await instance?.assembly.state.mcp?.close();
   }
 
-  async run({ conversationId, runId, input, startedAt, signal }: MemberTurn): Promise<LoopMessage[]> {
+  async run({ conversationId, runId, trace, input, startedAt, signal }: MemberTurn): Promise<LoopMessage[]> {
     const chat = await (this.instance ??= this.register());
-    const turn: ChatInput = { conversationId, agent: 'chat', runId, input, startedAt, signal, fileReads: 0, fileWrites: 0, guideConsulted: false, history: [] };
+    const turn: ChatInput = { conversationId, agent: 'chat', runId, trace, input, startedAt, signal, fileReads: 0, fileWrites: 0, guideConsulted: false, history: [] };
     await chat.turn(turn, {
       signal,
       onEvent: (event) => {
@@ -94,12 +95,13 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
   }
 
   private definition(): AgentDefinition<ChatState, ChatInput> {
+    const trace = toolTraceMounts<ChatState, ChatInput>((turn) => turn.trace);
     return {
       name: 'chat',
       state: () => ({ directory: '', skills: [], bound: new Map() }),
       loop: (turn, { input }) => {
         let candidates: Promise<ModelCandidate[]> | undefined;
-        const model = gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId });
+        const model = input.trace.model(gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId }));
         // Every step resends the whole context; heavy reading belongs to investigate or a coding member.
         return agentLoop(model, { maxSteps: CHAT_MAX_STEPS, replyAfterTools: handoffReply })(turn, turn.context);
       },
@@ -130,19 +132,20 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
                   turn.fileReads++;
                   return readChatFile(input, signal);
                 },
-                investigate: async ({ question, workingDirectory, guideTopic }, { signal }, turn) => {
+                investigate: async ({ question, workingDirectory, guideTopic }, { signal, callId }, turn) => {
+                  const trace = turn.trace.child(callId);
                   if (typeof question !== 'string' || !question.trim()) throw new Error('需要 question。');
                   const [model] = await readChatModels();
                   const topic = guideTopic as WorkliteGuideTopic | undefined;
                   if (!topic) {
                     if (typeof workingDirectory !== 'string') throw new Error('需要 question 和 workingDirectory。');
-                    return investigate(this.engines, { question, workingDirectory, model, conversationId: turn.conversationId, signal });
+                    return investigate(this.engines, { question, workingDirectory, model, conversationId: turn.conversationId, signal, trace });
                   }
                   if (!turn.guideConsulted) throw new BadRequestException('本轮还没查过指南。先调用 read_worklite_guide（传 topic 或 query），再带 guideTopic 调查。');
                   const investigation = { topic, question: question.trim() };
                   const source = workliteReleaseRoot();
                   const { conclusion } = await investigate(this.engines, {
-                    question: guideTaskRequirement(investigation), workingDirectory: source, model, conversationId: turn.conversationId, signal,
+                    question: guideTaskRequirement(investigation), workingDirectory: source, model, conversationId: turn.conversationId, signal, trace,
                   });
                   return { conclusion, guide: await this.publishGuideNote(turn.conversationId, source, investigation, conclusion, signal) };
                 },
@@ -167,8 +170,8 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
                     if (typeof workingDirectory !== 'string') throw new Error('workingDirectory 须为字符串。');
                     this.conversations.updateCursor(turn.conversationId, target, { workingDirectory: await requireDirectory(workingDirectory) });
                   }
-                  this.conversations.append(turn.conversationId, 'chat', 'handoff', { text: text.trim(), target, runId: turn.runId });
-                  this.group.wake(turn.conversationId, target, text.trim());
+                  const handoff = this.conversations.append(turn.conversationId, 'chat', 'handoff', { text: text.trim(), target, runId: turn.runId });
+                  this.group.wake(turn.conversationId, target, handoff.id, text.trim());
                   return { accepted: true, agent: target };
                 },
                 write: async (input, { signal }, turn) => {
@@ -238,7 +241,7 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
             },
           },
         ],
-        beforeToolCall: [{
+        beforeToolCall: [trace.before, {
           name: '调用校验',
           run: (context) => {
             const input = context.call.input;
@@ -257,7 +260,7 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
               context.message.content = `${context.message.content.slice(0, MAX_TOOL_MESSAGE)}\n…（已截断）`;
             }
           },
-        }],
+        }, trace.after],
         onTurnEnd: [{
           name: '回复投递',
           run: ({ input, outcome }) => {
