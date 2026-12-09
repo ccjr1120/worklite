@@ -9,6 +9,10 @@ import { acceptsGatewayKey, isGatewayModelPath, supportsGatewayModelRequest } fr
 import { createRemoteSessions } from './remote-web-sessions.mjs';
 
 const loginPath = '/worklite/login';
+// The home-screen install fetches these without a session cookie: the manifest and the icons it and index.html reference.
+const installAssetPaths = new Set([
+  '/manifest.webmanifest', '/brand/worklite-logo-180.png', '/brand/worklite-logo-192.png', '/brand/worklite-logo.png',
+]);
 const sessionPath = '/worklite/session';
 const logoutPath = '/worklite/logout';
 const gatewayKeysPath = '/api/gateway/api-keys';
@@ -257,6 +261,7 @@ export function createRemoteWeb(config, webPort) {
       }
       return redirect(response, loginPath, { 'Set-Cookie': sessionCookie('', 0) });
     }
+    if (!session && readOnly && installAssetPaths.has(url.pathname)) return proxy(request, response, webPort, url);
     if (!session) {
       if (request.method === 'GET' && (request.headers['sec-fetch-mode'] === 'navigate'
         || (!url.pathname.startsWith('/api/') && request.headers.accept?.includes('text/html')))) {

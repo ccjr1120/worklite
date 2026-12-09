@@ -64,7 +64,7 @@ const channels = part('消息渠道', '封装会话消息', '业务模块的状�
   part('Web', '浏览器对话', '读取会话详情，按消息序号订阅会话 SSE。', [
     part('对话页', '会话列表、运行面板、群聊三栏；md 以下为单栏，会话列表和运行面板各为一个抽屉。', '输入框 @ 打开成员菜单（桌面方向键加 Enter，触屏点按），选中后插入标签，发送时 mentions 随正文提交；Chat 忙碌不禁用发送。输入框上方显示运行中的成员，点击定位到其运行。'),
     part('运行面板', '读取会话的运行列表和单次运行的步骤，实时显示。', '/api/conversations/:id/runs 与 /runs/:runId；SSE 推送 run（开始、状态变化）和 run-step（步骤新增、更新）。运行按最新在前，运行中的自动展开，步骤按时间排列，子 Agent 按 parent_step_id 嵌套，停止按钮调用该成员的取消接口。点击群里的成员回复定位到对应 runId。断线重连或页面回到前台（visibilitychange）时按最后序号重建 SSE 并重新读取 runs 补齐。'),
-    part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。'),
+    part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。未登录时只放行 manifest.webmanifest 和其引用的三个图标（添加到主屏幕需要），其余路径仍跳转登录。主屏幕应用与 Safari 不共享 Cookie，需单独登录。'),
     part('note', '把正文渲染为 Markdown，保留列表、链接与代码，作者名显示在回复上方；用户消息里的 @ 显示为标签。', ''),
     part('handoff', '显示为一行「Chat @代码助手 正文」。', ''),
     part('artifact', '图片可预览，文件通过附件引用打开或下载。', ''),
