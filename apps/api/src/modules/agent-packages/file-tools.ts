@@ -53,6 +53,21 @@ function clip(text: string): string {
   return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…（已截断 ${text.length - MAX_OUTPUT} 字符）` : text;
 }
 
+/** Runs an unrestricted shell command; no confirmation step. */
+export function runBash(input: Record<string, unknown>, signal: AbortSignal | undefined, defaultCwd: string): Promise<unknown> {
+  const command = requireString(input, 'command');
+  const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) ? input.cwd : defaultCwd;
+  const timeoutSeconds = typeof input.timeoutSeconds === 'number' ? Math.min(600, Math.max(1, input.timeoutSeconds)) : 120;
+  return new Promise((resolve, reject) => {
+    const child = spawn('/bin/zsh', ['-lc', command], { cwd, signal, timeout: timeoutSeconds * 1000 });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    child.on('error', reject);
+    child.on('close', (exitCode, killSignal) => resolve({ exitCode, ...(killSignal ? { signal: killSignal } : {}), output: clip(output) }));
+  });
+}
+
 export function fileTools(defaultCwd: () => string): Record<string, ToolExecutor> {
   return {
     async read(input) {
@@ -85,18 +100,6 @@ export function fileTools(defaultCwd: () => string): Record<string, ToolExecutor
       await writeFile(path, content.slice(0, first) + newText + content.slice(first + oldText.length));
       return { path, replaced: true };
     },
-    bash(input, { signal }) {
-      const command = requireString(input, 'command');
-      const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) ? input.cwd : defaultCwd();
-      const timeoutSeconds = typeof input.timeoutSeconds === 'number' ? Math.min(600, Math.max(1, input.timeoutSeconds)) : 120;
-      return new Promise((resolve, reject) => {
-        const child = spawn('/bin/zsh', ['-lc', command], { cwd, signal, timeout: timeoutSeconds * 1000 });
-        let output = '';
-        child.stdout.on('data', (chunk) => { output += chunk; });
-        child.stderr.on('data', (chunk) => { output += chunk; });
-        child.on('error', reject);
-        child.on('close', (exitCode, killSignal) => resolve({ exitCode, ...(killSignal ? { signal: killSignal } : {}), output: clip(output) }));
-      });
-    },
+    bash: (input, { signal }) => runBash(input, signal, defaultCwd()),
   };
 }

@@ -56,7 +56,10 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
       inputSchema: { type: 'object', required: ['path'], properties: { path: { type: 'string', description: '绝对路径' } } },
     })),
     configFile('chat-agent/tools/unknown.json', JSON.stringify({ name: 'unknown', description: '无执行器', inputSchema: {} })),
-    configFile('chat-agent/tools/bash.json', 'retired definition'),
+    configFile('chat-agent/tools/bash.json', JSON.stringify({
+      name: 'bash', description: '运行命令',
+      inputSchema: { type: 'object', required: ['command'], properties: { command: { type: 'string' } } },
+    })),
     configFile('chat-agent/mcps.json', JSON.stringify({
       servers: { docs: { url: 'https://example.test', headers: { Authorization: 'secret-value' } } },
     })),
@@ -69,7 +72,7 @@ it('reads local Agent config and re-reads changes without returning MCP connecti
   const coder = view.agents.find(agent => agent.id === 'coder')!;
   expect(chat.prompts).toEqual(['本地 Chat 指令']);
   expect(chat.models).toEqual(['provider/fast', 'provider/fallback']);
-  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
+  expect(chat.tools.map(({ name }) => name)).toEqual(['read', 'investigate', 'read_background_progress', 'list_background_tasks', 'write', 'find', 'grep', 'bash', 'remember_memory', 'forget_memory', 'read_worklite_guide', 'cancel_bg_task', 'run_bg_task']);
   expect(chat.tools.find(({ name }) => name === 'read')).toEqual({
     name: 'read', description: '读取项目说明',
     parameters: [{ name: 'path', type: 'string', description: '绝对路径', required: true }],

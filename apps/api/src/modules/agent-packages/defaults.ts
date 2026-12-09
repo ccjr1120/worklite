@@ -75,6 +75,11 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
     'tools/write.json': json(writeTool),
     'tools/find.json': json({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }),
     'tools/grep.json': json({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }),
+    'tools/bash.json': tool('bash', '运行 shell 命令，取得输出和退出状态。', {
+      command: { type: 'string', description: '要运行的命令。' },
+      cwd: { type: 'string', description: '工作目录的绝对路径，默认为 Chat 工作目录。' },
+      timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600, description: '超时秒数，默认 120。' },
+    }, ['command']),
     'tools/remember_memory.json': json({ ...REMEMBER_MEMORY_TOOL, description: '保存可复用的用户偏好，跳过一次性信息。同 key 更新。' }),
     'tools/forget_memory.json': json(FORGET_MEMORY_TOOL),
   },

@@ -11,6 +11,7 @@ import {
   agentPackageDirectory, agentsRoot, guideDataDirectory, readChatModels, readChatSkills, readChatTools, readSubAgents,
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
 } from '../agent-packages/agent-packages';
+import { runBash } from '../agent-packages/file-tools';
 import { chatGuideEntry, guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
 import { lookupGuide, normalizeGuideLinks, type WorkliteGuideTopic } from '../agent-packages/guide-library';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
@@ -302,6 +303,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
                 },
                 find: async (input, { signal }) => findFiles(input, signal),
                 grep: async (input, { signal }) => grepFiles(input, signal),
+                bash: async (input, { signal }) => runBash(input, signal, chatWorkingDirectory()),
                 remember_memory: async (input) => runRememberMemory('chat', input),
                 forget_memory: async (input) => runForgetMemory('chat', input),
               };
