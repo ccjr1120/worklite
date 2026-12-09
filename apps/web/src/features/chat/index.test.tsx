@@ -5,10 +5,24 @@ import type { AgentRun, AgentRunStep, ConversationMessage, ConversationStreamEve
 import { api } from '@/api/client';
 import { ChatWorkspace } from './index';
 
-vi.mock('@tanstack/react-router', () => ({
-  getRouteApi: () => ({ useSearch: () => ({ conversation: 'conv_web' }), useNavigate: () => vi.fn() }),
-  Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
-}));
+type Search = { conversation?: string; view?: 'channels' | 'info' };
+const router = vi.hoisted(() => ({ search: {} as Search, listeners: new Set<() => void>() }));
+
+vi.mock('@tanstack/react-router', async () => {
+  const react = await import('react');
+  const go = (search: Search) => { router.search = search; router.listeners.forEach((listener) => listener()); };
+  return {
+    getRouteApi: () => ({
+      useSearch: () => react.useSyncExternalStore((listener) => { router.listeners.add(listener); return () => router.listeners.delete(listener); }, () => router.search),
+      useNavigate: () => ({ search }: { search: Search }) => { go(search); return Promise.resolve(); },
+    }),
+    Link: ({ children, search, render, ...props }: { children?: React.ReactNode; search: Search; render?: React.ReactElement } & Record<string, unknown>) => {
+      const { to: _to, ...rest } = props;
+      const target = render ? (render.props as { search: Search }).search : search;
+      return react.createElement('a', { ...rest, href: '#', onClick: (event: React.MouseEvent) => { event.preventDefault(); go(target); } }, children);
+    },
+  };
+});
 
 class MockEventSource {
   static readonly instances: MockEventSource[] = [];
@@ -20,7 +34,7 @@ class MockEventSource {
   emit(event: ConversationStreamEvent) { this.onmessage?.({ data: JSON.stringify(event) }); }
 }
 
-const conversation: ConversationSummary = { id: 'conv_web', title: 'Plan', channel: 'web', busyAgents: [], createdAt: '', updatedAt: '' };
+const conversation: ConversationSummary = { id: 'conv_web', title: 'Plan', channel: 'web', busyAgents: [], lastMessage: null, createdAt: '', updatedAt: '' };
 const base = { conversationId: conversation.id, createdAt: '' };
 const input = (sequence: number, text: string, mentions: Array<'chat' | 'coder' | 'miniprogram'> = []): ConversationMessage => ({ ...base, id: `msg_${sequence}`, sequence, author: 'user', kind: 'input', payload: { text, mentions } });
 const run = (id: string, agent: AgentRun['agent'], status: AgentRun['status'], startedAt: string, finishedAt: string | null = null): AgentRun =>
@@ -28,11 +42,12 @@ const run = (id: string, agent: AgentRun['agent'], status: AgentRun['status'], s
 const step = (id: string, runId: string, sequence: number, values: Partial<AgentRunStep>): AgentRunStep =>
   ({ id, runId, sequence, parentStepId: null, kind: 'tool', name: 'read', status: 'completed', input: null, output: null, at: '', ...values });
 
-function setup({ wide = true, messages = [] as ConversationMessage[], runs = [] as AgentRun[], steps = {} as Record<string, AgentRunStep[]>, busyAgents = [] as ConversationSummary['busyAgents'] } = {}) {
+function setup({ wide = true, search = { conversation: 'conv_web' } as Search, groups = [conversation] as ConversationSummary[], messages = [] as ConversationMessage[], runs = [] as AgentRun[], steps = {} as Record<string, AgentRunStep[]>, busyAgents = [] as ConversationSummary['busyAgents'] } = {}) {
+  router.search = search;
   vi.stubGlobal('EventSource', MockEventSource);
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide && query === '(min-width: 768px)', addEventListener() {}, removeEventListener() {} }));
   const detail = { conversation: { ...conversation, busyAgents }, messages, queuedMessages: [] };
-  vi.spyOn(api, 'conversations').mockResolvedValue([conversation]);
+  vi.spyOn(api, 'conversations').mockResolvedValue(groups);
   vi.spyOn(api, 'conversation').mockResolvedValue(detail);
   const listRuns = vi.spyOn(api, 'conversationRuns').mockResolvedValue(runs);
   vi.spyOn(api, 'conversationRun').mockImplementation(async (_id, runId) => ({ run: runs.find((item) => item.id === runId)!, steps: steps[runId] ?? [] }));
@@ -76,12 +91,13 @@ it('replays messages and renders a member reply with its author and attachment',
   expect(screen.getByRole('link', { name: 'report.pdf' })).toHaveAttribute('href', '/api/conversations/conv_web/messages/msg_3/files/0');
 });
 
-it('shows user mentions as tags and a handoff as "Chat @代码助手 …"', async () => {
+it('shows user mentions as tags and a handoff as "@代码助手 …" from Chat', async () => {
   const handoff: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'chat', kind: 'handoff', payload: { text: '请修复登录', target: 'coder', runId: 'run_1' } };
   setup({ messages: [input(1, '@小程序助手 发布', ['miniprogram']), handoff] });
   expect(await screen.findByText('@小程序助手')).toHaveClass('rounded');
   const line = screen.getByText('请修复登录', { exact: false });
-  expect(line.textContent?.replace(/\s+/g, ' ').trim()).toBe('Chat @代码助手 请修复登录');
+  expect(line.textContent?.replace(/\s+/g, ' ').trim()).toBe('@代码助手 请修复登录');
+  expect(screen.getByRole('button', { name: '查看 Chat 的运行' })).toBeVisible();
 });
 
 it('picks a member from the @ menu by keyboard and sends it as a mention while Chat is busy', async () => {
@@ -193,31 +209,73 @@ it('refetches runs and resumes the stream from the last sequence when the page b
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('below md shows a top bar with the conversation and run drawers and opens a run from a reply', async () => {
+it('shows the three columns on a wide screen with the group list rows', async () => {
+  const last = { author: 'coder' as const, text: '已完成', createdAt: new Date().toISOString() };
+  setup({ groups: [{ ...conversation, lastMessage: last, busyAgents: ['coder'] }, { ...conversation, id: 'conv_2', title: '', updatedAt: '' }] });
+  const list = await screen.findByRole('navigation', { name: '群聊' });
+  expect(await within(list).findByText('代码助手: 已完成')).toBeVisible();
+  expect(within(list).getByText('新群聊')).toBeVisible();
+  expect(within(list).getAllByRole('img', { name: '运行中' })).toHaveLength(1);
+  expect(within(list).getByRole('link', { name: /Plan/ })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('region', { name: '运行面板' })).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '消息' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Plan (3)' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '群聊信息' })).toBeNull();
+});
+
+it('narrow: lists groups, opens a group, then its info page and back', async () => {
   const note: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'coder', kind: 'note', payload: { text: '完成了', runId: 'run_1' } };
-  setup({ wide: false, messages: [note], runs: [run('run_1', 'coder', 'running', '2026-01-01T00:00:00Z')], busyAgents: ['coder'] });
+  const last = { author: 'user' as const, text: '你好', createdAt: new Date().toISOString() };
+  setup({ wide: false, search: {}, groups: [{ ...conversation, lastMessage: last }], messages: [note], runs: [run('run_1', 'coder', 'running', '2026-01-01T00:00:00Z')], busyAgents: ['coder'] });
+  expect(await screen.findByRole('heading', { name: '群聊' })).toBeVisible();
+  expect(await screen.findByText('我: 你好')).toBeVisible();
+  expect(screen.getByRole('link', { name: '微信设置' })).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('link', { name: /Plan/ }));
+  expect(await screen.findByRole('heading', { name: 'Plan (3)' })).toBeVisible();
   await screen.findByText('完成了');
   expect(screen.queryByRole('region', { name: '运行面板' })).toBeNull();
-  expect(screen.queryByRole('navigation', { name: '会话' })).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: '会话列表' }));
-  expect(await screen.findByRole('navigation', { name: '会话' })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
-  await waitFor(() => expect(screen.queryByRole('navigation', { name: '会话' })).toBeNull());
-
-  fireEvent.click(screen.getByRole('button', { name: '运行面板，1 个成员运行中' }));
+  fireEvent.click(screen.getByRole('button', { name: '群聊信息' }));
+  expect(await screen.findByRole('heading', { name: '群聊信息' })).toBeVisible();
+  const members = screen.getByRole('list', { name: '群成员' });
+  expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['CChat', '代代码助手运行中', '小小程序助手']);
   expect(await screen.findByRole('region', { name: '运行面板' })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
-  await waitFor(() => expect(screen.queryByRole('region', { name: '运行面板' })).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: '返回群聊' }));
+  expect(await screen.findByRole('heading', { name: 'Plan (3)' })).toBeVisible();
 
   fireEvent.click(screen.getByText('完成了'));
   expect(await screen.findByRole('article', { name: '代码助手 运行' })).toHaveAttribute('data-selected', 'true');
+  fireEvent.click(screen.getByRole('button', { name: '返回群聊' }));
+  fireEvent.click(await screen.findByRole('button', { name: '返回群聊列表' }));
+  expect(await screen.findByRole('heading', { name: '群聊' })).toBeVisible();
 });
 
-it('lets a tap pick a member from the @ menu on a narrow screen', async () => {
+it('narrow: the settings link opens the WeChat settings page with a back button', async () => {
+  setup({ wide: false, search: {} });
+  fireEvent.click(await screen.findByRole('link', { name: '微信设置' }));
+  expect(await screen.findByRole('heading', { name: '微信设置' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '返回群聊列表' }));
+  expect(await screen.findByRole('heading', { name: '群聊' })).toBeVisible();
+});
+
+it('narrow: shows an empty state with a create button that opens the new group', async () => {
+  setup({ wide: false, search: {}, groups: [] });
+  const create = vi.spyOn(api, 'createConversation').mockResolvedValue({ ...conversation, id: 'conv_new' });
+  expect(await screen.findByText('还没有群聊')).toBeVisible();
+  fireEvent.click(screen.getAllByRole('button', { name: '新建群聊' })[1]);
+  await waitFor(() => expect(create).toHaveBeenCalled());
+  await waitFor(() => expect(router.search).toEqual({ conversation: 'conv_new' }));
+});
+
+it('opens the mention menu from the @ button, picks by tap and shows send only for a non-empty draft', async () => {
   setup({ wide: false });
   const box = await screen.findByRole('textbox', { name: '消息' });
-  fireEvent.change(box, { target: { value: '@', selectionStart: 1 } });
-  fireEvent.click(screen.getByRole('option', { name: '小程序助手' }));
+  expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '提及成员' }));
+  expect(box).toHaveValue('@');
+  fireEvent.click(await screen.findByRole('option', { name: '小程序助手' }));
   expect(box).toHaveValue('@小程序助手 ');
+  expect(screen.getByRole('button', { name: '发送' })).toBeVisible();
 });

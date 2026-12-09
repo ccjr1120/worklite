@@ -15,18 +15,20 @@ function CopyableId({ value, className }: { value: string; className?: string })
 
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className={cn('h-auto max-w-full gap-1 px-1 font-mono text-xs text-muted-foreground', className)}
-          onClick={copy}
-          aria-label={`复制 ${value}`}
-        >
-          <span className="truncate">{value}</span>
-          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-        </Button>
+      <TooltipTrigger
+        render={(
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cn('h-auto max-w-full gap-1 px-1 font-mono text-xs text-muted-foreground', className)}
+            onClick={copy}
+            aria-label={`复制 ${value}`}
+          />
+        )}
+      >
+        <span className="truncate">{value}</span>
+        {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
       </TooltipTrigger>
       <TooltipContent>{copied ? '已复制' : '复制标识符'}</TooltipContent>
     </Tooltip>

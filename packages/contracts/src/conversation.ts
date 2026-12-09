@@ -36,6 +36,8 @@ export type ConversationSummary = {
   title: string;
   /** Members with a turn running. */
   busyAgents: GroupAgentId[];
+  /** The newest message in the group, for the list preview. */
+  lastMessage: { author: ConversationMessage['author']; text: string; createdAt: string } | null;
   createdAt: string;
   updatedAt: string;
 };

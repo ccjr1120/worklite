@@ -1,43 +1,45 @@
-import * as DialogPrimitive from '@radix-ui/react-dialog';
+import {
+  Dialog as Sheet,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+} from '@ui-sdk/react/dialog';
 import { X } from 'lucide-react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
-import { focusRing } from '@/components/ui/interaction';
+import { focusRing, subtleHover } from '@/components/ui/interaction';
 
-function Sheet({ ...props }: ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root {...props} />;
-}
+type SheetSide = 'right' | 'left' | 'bottom';
 
-function SheetOverlay({ className, ...props }: ComponentProps<typeof DialogPrimitive.Overlay>) {
-  return <DialogPrimitive.Overlay className={cn('wl-backdrop fixed inset-0 z-50', className)} {...props} />;
-}
-
+// A modal dialog pinned to one edge that slides in from it.
 function SheetContent({
   className,
   children,
   side = 'right',
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content> & { side?: 'right' | 'left' | 'bottom' }) {
+}: Omit<ComponentProps<typeof DialogContent>, 'className' | 'children'> & { className?: string; children?: ReactNode; side?: SheetSide }) {
   return (
-    <DialogPrimitive.Portal>
-      <SheetOverlay />
-      <DialogPrimitive.Content
+    <>
+      <DialogBackdrop className="wl-popup-fade fixed inset-0 bg-overlay" />
+      <DialogContent
+        data-edge={side}
         className={cn(
-          'fixed z-50 flex flex-col bg-surface-raised shadow-lg outline-none',
-          side === 'right' && 'wl-sheet-right inset-y-0 right-0 h-full w-full border-l border-border sm:max-w-md',
-          side === 'left' && 'wl-sheet-left inset-y-0 left-0 h-full w-full border-r border-border sm:max-w-[240px]',
-          side === 'bottom' && 'wl-sheet-bottom inset-x-0 bottom-0 h-[70vh] rounded-t-2xl border-t border-border',
+          'wl-popup-edge fixed flex flex-col bg-surface-raised shadow-lg outline-none',
+          side === 'right' && 'inset-y-0 right-0 h-full w-full sm:max-w-md',
+          side === 'left' && 'inset-y-0 left-0 h-full w-full border-r border-border sm:max-w-[240px]',
+          side === 'bottom' && 'inset-x-0 bottom-0 h-[70vh] rounded-t-lg',
           className,
         )}
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className={cn('wl-press absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-subtle hover:text-foreground active:bg-border', focusRing)}>
+        <DialogClose className={cn('wl-press absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground', subtleHover, focusRing)}>
           <X className="size-4" />
           <span className="sr-only">关闭</span>
-        </DialogPrimitive.Close>
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
+        </DialogClose>
+      </DialogContent>
+    </>
   );
 }
 
@@ -45,8 +47,8 @@ function SheetHeader({ className, ...props }: ComponentProps<'div'>) {
   return <div className={cn('flex flex-col gap-1.5 p-5 pr-12', className)} {...props} />;
 }
 
-function SheetTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {
-  return <DialogPrimitive.Title className={cn('text-base font-semibold', className)} {...props} />;
+function SheetTitle({ className, ...props }: Omit<ComponentProps<typeof DialogTitle>, 'className'> & { className?: string }) {
+  return <DialogTitle className={cn('text-base font-semibold', className)} {...props} />;
 }
 
 export { Sheet, SheetContent, SheetHeader, SheetTitle };

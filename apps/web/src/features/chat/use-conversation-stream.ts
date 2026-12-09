@@ -70,6 +70,7 @@ export function useConversationStream(id: string | undefined) {
           case 'busy':
             setBusyAgents((current) => update.busy ? [...new Set([...current, update.agent])] : current.filter((agent) => agent !== update.agent));
             clearDelta(update.agent);
+            void queryClient.invalidateQueries({ queryKey: conversationsKey });
             break;
           case 'delta': setDeltas((current) => ({ ...current, [update.agent]: (current[update.agent] ?? '') + update.text })); break;
           case 'message': {
@@ -78,7 +79,7 @@ export function useConversationStream(id: string | undefined) {
             sequence = message.sequence;
             setMessages((current) => [...current, message]);
             if (message.kind === 'note' && message.author !== 'user') clearDelta(message.author);
-            if (message.kind === 'input') void queryClient.invalidateQueries({ queryKey: conversationsKey });
+            void queryClient.invalidateQueries({ queryKey: conversationsKey });
             break;
           }
           case 'run': setRuns((current) => upsertRun(current, update.run)); break;

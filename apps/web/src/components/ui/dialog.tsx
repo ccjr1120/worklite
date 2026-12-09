@@ -1,41 +1,39 @@
-import * as DialogPrimitive from '@radix-ui/react-dialog';
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent as SdkDialogContent,
+  DialogDescription as SdkDialogDescription,
+  DialogTitle as SdkDialogTitle,
+} from '@ui-sdk/react/dialog';
 import { X } from 'lucide-react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
-import { focusRing } from '@/components/ui/interaction';
+import { focusRing, subtleHover } from '@/components/ui/interaction';
 
-function Dialog({ ...props }: ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root {...props} />;
-}
+type PartClassName<T> = Omit<T, 'className' | 'children'> & { className?: string; children?: ReactNode };
 
-function DialogPortal({ ...props }: ComponentProps<typeof DialogPrimitive.Portal>) {
-  return <DialogPrimitive.Portal {...props} />;
-}
-
-function DialogOverlay({ className, ...props }: ComponentProps<typeof DialogPrimitive.Overlay>) {
-  return <DialogPrimitive.Overlay className={cn('wl-backdrop fixed inset-0 z-50', className)} {...props} />;
-}
-
-// The positioning transform lives in the wl-dialog keyframes, so the dialog rises
-// and scales in from its centered position and reverses on close.
-function DialogContent({ className, children, ...props }: ComponentProps<typeof DialogPrimitive.Content>) {
+// The backdrop and content portal to the top layer; the content centres itself and rises in.
+function DialogContent({ className, children, hideClose = false, ...props }: PartClassName<ComponentProps<typeof SdkDialogContent>> & { hideClose?: boolean }) {
   return (
-    <DialogPortal>
-      <DialogOverlay />
-      <DialogPrimitive.Content
+    <>
+      <DialogBackdrop className="wl-popup-fade fixed inset-0 bg-overlay" />
+      <SdkDialogContent
         className={cn(
-          'wl-dialog fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-5 overflow-y-auto rounded-2xl border border-border bg-surface-raised p-6 shadow-lg outline-none',
+          'wl-popup fixed inset-0 m-auto grid h-fit max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] max-w-lg gap-5 overflow-y-auto rounded-lg bg-surface-raised p-6 shadow-lg outline-none',
           className,
         )}
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className={cn('wl-press absolute right-3.5 top-3.5 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-subtle hover:text-foreground active:bg-border', focusRing)}>
-          <X className="size-4" />
-          <span className="sr-only">关闭</span>
-        </DialogPrimitive.Close>
-      </DialogPrimitive.Content>
-    </DialogPortal>
+        {hideClose ? null : (
+          <DialogClose className={cn('wl-press absolute right-3.5 top-3.5 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground', subtleHover, focusRing)}>
+            <X className="size-4" />
+            <span className="sr-only">关闭</span>
+          </DialogClose>
+        )}
+      </SdkDialogContent>
+    </>
   );
 }
 
@@ -47,12 +45,12 @@ function DialogFooter({ className, ...props }: ComponentProps<'div'>) {
   return <div className={cn('flex flex-col-reverse gap-2 sm:flex-row sm:justify-end', className)} {...props} />;
 }
 
-function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {
-  return <DialogPrimitive.Title className={cn('text-lg font-semibold tracking-[-0.01em]', className)} {...props} />;
+function DialogTitle({ className, ...props }: PartClassName<ComponentProps<typeof SdkDialogTitle>>) {
+  return <SdkDialogTitle className={cn('text-lg font-semibold tracking-[-0.4px]', className)} {...props} />;
 }
 
-function DialogDescription({ className, ...props }: ComponentProps<typeof DialogPrimitive.Description>) {
-  return <DialogPrimitive.Description className={cn('text-[13px] leading-5 text-muted-foreground', className)} {...props} />;
+function DialogDescription({ className, ...props }: PartClassName<ComponentProps<typeof SdkDialogDescription>>) {
+  return <SdkDialogDescription className={cn('text-[13px] leading-5 text-muted-foreground', className)} {...props} />;
 }
 
 export {

@@ -36,7 +36,7 @@ function AppearanceSettingsPage() {
   const themeOptions: { value: Appearance; label: string; description: string; icon: typeof Sun }[] = [
     { value: 'system', label: '跟随系统', description: '跟随操作系统设置。', icon: Monitor },
     { value: 'light', label: '浅色', description: '清晰、开阔的表面。', icon: Sun },
-    { value: 'dark', label: '深色', description: '专注的蓝灰色表面。', icon: Moon },
+    { value: 'dark', label: '深色', description: '专注的深色表面。', icon: Moon },
   ];
 
   return (

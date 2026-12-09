@@ -11,7 +11,7 @@ function Textarea({ className, 'aria-describedby': describedBy, ref, ...props }:
       ref={ref}
       aria-describedby={fieldDescription}
       className={cn(
-        'flex min-h-24 w-full rounded-md border border-input bg-surface px-3 py-2.5 text-sm leading-6 text-foreground shadow-xs [field-sizing:content] placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-muted-foreground disabled:opacity-70 disabled:shadow-none',
+        'flex min-h-24 w-full rounded-sm border border-input bg-surface px-3 py-2.5 text-sm leading-6 text-foreground [field-sizing:content] placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-muted-foreground disabled:opacity-70',
         controlInteraction,
         focusRing,
         className,

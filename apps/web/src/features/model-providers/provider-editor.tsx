@@ -1,7 +1,7 @@
 import type { ModelProviderProtocol, ModelProviderView } from '@worklite/contracts';
 import { ChevronDown, GripVertical, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/components/ui/toast';
 import { api } from '@/api/client';
 import { PasswordInput } from '@/components/password-input';
 import { Button } from '@/components/ui/button';

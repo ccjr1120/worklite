@@ -17,7 +17,7 @@ function Field({ label, htmlFor, hint, error, children, className }: FieldProps)
 
   return (
     <div className={cn('flex w-full min-w-0 flex-col gap-2', className)}>
-      <label htmlFor={htmlFor} className="text-xs font-medium text-foreground">
+      <label htmlFor={htmlFor} className="text-[13px] font-medium text-foreground">
         {label}
       </label>
       <FieldDescriptionContext.Provider value={describedBy}>{children}</FieldDescriptionContext.Provider>

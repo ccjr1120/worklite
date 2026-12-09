@@ -28,17 +28,19 @@ function Conversation({ className, children, scrollToEndLabel, scrollToBottomKey
         {isAtBottom ? null : (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
             <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon-compact"
-                  aria-label={scrollToEndLabel}
-                  className="pointer-events-auto rounded-full shadow-md"
-                  onClick={() => void scrollToBottom()}
-                >
-                  <ArrowDown className="size-4" aria-hidden="true" />
-                </Button>
+              <TooltipTrigger
+                render={(
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="icon-compact"
+                    aria-label={scrollToEndLabel}
+                    className="pointer-events-auto rounded-full shadow-md"
+                    onClick={() => void scrollToBottom()}
+                  />
+                )}
+              >
+                <ArrowDown className="size-4" aria-hidden="true" />
               </TooltipTrigger>
               <TooltipContent>{scrollToEndLabel}</TooltipContent>
             </Tooltip>

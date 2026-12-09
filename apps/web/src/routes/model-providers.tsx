@@ -3,7 +3,7 @@ import { type ModelParameters } from '@worklite/contracts';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { BarChart3, Bot, ChevronDown, Copy, KeyRound, LoaderCircle, Plus, ScrollText } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/components/ui/toast';
 import type { ModelProviderTestResult, ModelProviderView, SystemOneTestInput } from '@worklite/contracts';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { CollectionTable, CollectionHeader, CollectionRow } from '@/components/collection-table';
@@ -388,8 +388,8 @@ function GatewayPanel({ providers }: { providers: ModelProviderView[] }) {
         <h2 id="gateway-title" className="text-sm font-semibold">WorkLite Gateway</h2>
         <StatusBadge status={running ? 'gateway_running' : status} />
       </div>
-      <Button asChild variant="secondary" size="compact">
-        <Link to="/model-providers/claude-code">本机 Claude Code 代理</Link>
+      <Button render={<Link to="/model-providers/claude-code" />} variant="secondary" size="compact">
+        本机 Claude Code 代理
       </Button>
     </div>
     <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">

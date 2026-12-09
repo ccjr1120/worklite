@@ -1,7 +1,7 @@
+import { MobileNavigationButton } from '@/components/workspace/mobile-navigation';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { TooltipProvider } from '@/components/ui/tooltip';
 import { WorkspaceChrome } from './workspace-chrome';
 import { WorkspaceShell } from './workspace-shell';
 
@@ -25,7 +25,7 @@ function renderWorkspace(path: '/chat' | '/model-providers', mobile: boolean) {
   });
 
   const root = createRootRoute({ component: WorkspaceShell });
-  const chat = createRoute({ getParentRoute: () => root, path: '/chat', component: () => <div>Chat content</div> });
+  const chat = createRoute({ getParentRoute: () => root, path: '/chat', component: () => <div>Chat content<MobileNavigationButton /></div> });
   const providers = createRoute({
     getParentRoute: () => root,
     path: '/model-providers',
@@ -35,7 +35,7 @@ function renderWorkspace(path: '/chat' | '/model-providers', mobile: boolean) {
     routeTree: root.addChildren([chat, providers]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
-  render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>);
+  render(<RouterProvider router={router} />);
 }
 
 it('removes the workspace header in Chat and restores it when leaving Chat', async () => {
@@ -52,7 +52,7 @@ it('removes the workspace header in Chat and restores it when leaving Chat', asy
   expect(within(header).getByText('搜索')).toBeVisible();
 });
 
-it('keeps the mobile navigation accessible in Chat without a workspace header', async () => {
+it('lets the Chat page host the mobile navigation button without a workspace header', async () => {
   renderWorkspace('/chat', true);
   expect(await screen.findByText('Chat content')).toBeVisible();
   expect(screen.queryByRole('banner')).not.toBeInTheDocument();

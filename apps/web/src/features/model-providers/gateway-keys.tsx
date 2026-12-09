@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { GatewayApiKey } from '@worklite/contracts';
 import { useState, type FormEvent } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/components/ui/toast';
 import { api } from '@/api/client';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button } from '@/components/ui/button';

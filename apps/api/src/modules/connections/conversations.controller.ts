@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises';
 import type { Response } from 'express';
 import {
   GROUP_AGENTS,
-  type AgentRun, type AgentRunDetail, type CancelConversationRequest, type ConversationChannel, type ConversationDetail, type ConversationStreamEvent, type ConversationSummary,
+  type AgentRun, type AgentRunDetail, type CancelConversationRequest, type ConversationChannel, type ConversationDetail, type ConversationMessage, type ConversationStreamEvent, type ConversationSummary,
   type GroupAgentId, type InterruptConversationRequest, type QueuedConversationMessage, type SendConversationMessageRequest,
 } from '@worklite/contracts';
 import { ConversationsService, type Conversation } from '../chat/conversations.service';
@@ -140,9 +140,20 @@ export class ConversationsController implements OnModuleDestroy {
   private summary(conversation: Conversation): ConversationSummary {
     return {
       id: conversation.id, channel: conversation.channel, title: conversation.title, busyAgents: this.group.busyAgents(conversation.id),
+      lastMessage: previewOf(this.messages.latestMessage(conversation.id)),
       createdAt: conversation.createdAt.toISOString(), updatedAt: conversation.updatedAt.toISOString(),
     };
   }
+}
+
+const PREVIEW_LENGTH = 80;
+
+function previewOf(message: ConversationMessage | undefined): ConversationSummary['lastMessage'] {
+  if (!message) return null;
+  const text = message.kind === 'handoff' ? `@${GROUP_AGENTS[message.payload.target]} ${message.payload.text}`
+    : message.kind === 'artifact' ? message.payload.description || basename(message.payload.path)
+    : message.payload.text;
+  return { author: message.author, text: text.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_LENGTH), createdAt: message.createdAt };
 }
 
 function requireChannel(value: string): ConversationChannel {

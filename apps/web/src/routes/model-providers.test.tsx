@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GatewayApiKey, LocalClaudeProxyRequest, ModelProviderView, SubscriptionAccount, SubscriptionSignIn } from '@worklite/contracts';
-import { TooltipProvider } from '@/components/ui/tooltip';
 import { GatewayKeys } from '@/features/model-providers/gateway-keys';
 import { Route } from './model-providers';
 import { Route as LocalClaudeRoute } from './model-providers_.claude-code';
@@ -83,7 +82,7 @@ function page(route: unknown) {
 function renderPage() {
   const ModelProvidersPage = page(Route);
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={cache}><TooltipProvider><ModelProvidersPage /></TooltipProvider></QueryClientProvider>);
+  return render(<QueryClientProvider client={cache}><ModelProvidersPage /></QueryClientProvider>);
 }
 
 function rowOf(providerName: string): HTMLElement {
