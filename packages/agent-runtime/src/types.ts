@@ -15,7 +15,8 @@ export type LoopMessage = UserMessage | AssistantMessage | ToolMessage;
 /** `rejection` is set when the model adapter already found the call unusable (e.g. arguments off-schema). */
 export type ToolCall = { id: string; name: string; input: unknown; rejection?: string };
 export type ToolDefinition = { name: string; description: string; inputSchema: Record<string, unknown> };
-export type ToolContext = { signal: AbortSignal };
+/** `callId` is the id of the call being executed, so a tool can attach what it starts to that call. */
+export type ToolContext = { signal: AbortSignal; callId: string };
 export type Tool = ToolDefinition & {
   execute(input: Record<string, unknown>, context: ToolContext): Promise<unknown>;
 };

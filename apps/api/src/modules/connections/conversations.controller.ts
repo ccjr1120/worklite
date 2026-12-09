@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises';
 import type { Response } from 'express';
 import {
   GROUP_AGENTS,
-  type CancelConversationRequest, type ConversationChannel, type ConversationDetail, type ConversationStreamEvent, type ConversationSummary,
+  type AgentRun, type AgentRunDetail, type CancelConversationRequest, type ConversationChannel, type ConversationDetail, type ConversationStreamEvent, type ConversationSummary,
   type GroupAgentId, type InterruptConversationRequest, type QueuedConversationMessage, type SendConversationMessageRequest,
 } from '@worklite/contracts';
 import { ConversationsService, type Conversation } from '../chat/conversations.service';
@@ -73,6 +73,16 @@ export class ConversationsController implements OnModuleDestroy {
   @HttpCode(202)
   cancel(@Param('id') id: string, @Body() body: CancelConversationRequest): void {
     this.group.cancel(id, requireAgent(body?.agent), body.clearQueue === true);
+  }
+
+  @Get(':id/runs')
+  listRuns(@Param('id') id: string): AgentRun[] {
+    return this.messages.runs(id);
+  }
+
+  @Get(':id/runs/:runId')
+  run(@Param('id') id: string, @Param('runId') runId: string): AgentRunDetail {
+    return this.messages.run(id, runId);
   }
 
   @Get(':id/messages/:messageId/files/:index')

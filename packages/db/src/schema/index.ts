@@ -1,4 +1,4 @@
-import type { GroupAgentId } from '@worklite/contracts';
+import type { AgentRunStatus, AgentRunStepKind, GroupAgentId } from '@worklite/contracts';
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
@@ -101,11 +101,36 @@ export const conversationModelMessages = sqliteTable('conversation_model_message
   message: text('message', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
 }, (table) => [primaryKey({ columns: [table.conversationId, table.agent, table.sequence] })]);
 
-/** Per member and conversation: the last group message the member has been given, its working directory and whether a turn is unfinished. */
+/** Per member and conversation: the last group message the member has been given and its working directory. */
 export const conversationAgentCursors = sqliteTable('conversation_agent_cursors', {
   conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
   agent: text('agent').$type<GroupAgentId>().notNull(),
   lastSequence: integer('last_sequence').notNull().default(0),
   workingDirectory: text('working_directory').notNull().default(''),
-  running: integer('running', { mode: 'boolean' }).notNull().default(false),
 }, (table) => [primaryKey({ columns: [table.conversationId, table.agent] })]);
+
+/** One member turn. Its id is the `runId` carried by the member's messages. */
+export const agentRuns = sqliteTable('agent_runs', {
+  id: text('id').primaryKey(),
+  conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  agent: text('agent').$type<GroupAgentId>().notNull(),
+  triggerMessageId: text('trigger_message_id').notNull().references(() => conversationMessages.id, { onDelete: 'cascade' }),
+  status: text('status').$type<AgentRunStatus>().notNull(),
+  startedAt: timestamp('started_at'),
+  finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
+  error: text('error'),
+}, (table) => [index('agent_runs_conversation_idx').on(table.conversationId, table.startedAt), index('agent_runs_status_idx').on(table.status)]);
+
+/** What a run did, in order. A sub-Agent's steps point at the step that launched it through `parentStepId`. */
+export const agentRunSteps = sqliteTable('agent_run_steps', {
+  id: text('id').primaryKey(),
+  runId: text('run_id').notNull().references(() => agentRuns.id, { onDelete: 'cascade' }),
+  sequence: integer('sequence').notNull(),
+  parentStepId: text('parent_step_id'),
+  kind: text('kind').$type<AgentRunStepKind>().notNull(),
+  name: text('name').notNull(),
+  status: text('status').$type<AgentRunStatus>().notNull(),
+  input: text('input'),
+  output: text('output'),
+  at: timestamp('at'),
+}, (table) => [uniqueIndex('agent_run_steps_sequence_idx').on(table.runId, table.sequence)]);

@@ -52,9 +52,46 @@ export type InterruptConversationRequest = { agent: GroupAgentId; queuedMessageI
 
 export type CancelConversationRequest = { agent: GroupAgentId; clearQueue?: boolean };
 
-/** Server-sent stream of a conversation, resumable by sequence. */
+export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+
+/** One turn of a member: from the message that woke it until it replied, failed or was stopped. Its id is the `runId` on the member's messages. */
+export type AgentRun = {
+  id: string;
+  conversationId: string;
+  agent: GroupAgentId;
+  /** The group message that started the run: the user's input or Chat's handoff. */
+  triggerMessageId: string;
+  status: AgentRunStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  error: string | null;
+};
+
+/** `sub_agent` is a launched sub-Agent (or Chat's investigate); the steps it performed point back at it through `parentStepId`. */
+export type AgentRunStepKind = 'message' | 'tool' | 'sub_agent';
+
+export type AgentRunStep = {
+  id: string;
+  runId: string;
+  /** Order inside the run. */
+  sequence: number;
+  parentStepId: string | null;
+  kind: AgentRunStepKind;
+  name: string;
+  status: AgentRunStatus;
+  /** Summaries of at most 240 characters, never the full content. */
+  input: string | null;
+  output: string | null;
+  at: string;
+};
+
+export type AgentRunDetail = { run: AgentRun; steps: AgentRunStep[] };
+
+/** Server-sent stream of a conversation, resumable by sequence. Runs and steps are not replayed: fetch them from the runs endpoints. */
 export type ConversationStreamEvent =
   | { type: 'message'; message: ConversationMessage }
+  | { type: 'run'; run: AgentRun }
+  | { type: 'run-step'; runId: string; step: AgentRunStep }
   | { type: 'delta'; agent: GroupAgentId; text: string }
   | { type: 'busy'; agent: GroupAgentId; busy: boolean }
   | { type: 'queue'; queuedMessages: QueuedConversationMessage[] };

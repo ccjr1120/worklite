@@ -6,10 +6,11 @@ import { ChatService } from './chat.service';
 import { CoderMemberService } from './coder-member.service';
 import { ConversationsService } from './conversations.service';
 import { GroupTurnService } from './group-turn.service';
+import { DbRunRecorder } from './run-recorder.service';
 
 @Module({
   imports: [CoderModule, EnginesModule, ModelProvidersModule],
-  providers: [ConversationsService, GroupTurnService, ChatService, CoderMemberService],
-  exports: [ConversationsService, GroupTurnService],
+  providers: [ConversationsService, DbRunRecorder, GroupTurnService, ChatService, CoderMemberService],
+  exports: [ConversationsService, DbRunRecorder, GroupTurnService],
 })
 export class ChatModule {}

@@ -5,8 +5,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createDb, initializeDatabase } from '@worklite/db';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { RunTrace } from '../../infrastructure/run-recorder';
 import { readSubAgents, scanSkills } from '../agent-packages/agent-packages';
+import { ConversationsService } from '../chat/conversations.service';
+import { DbRunRecorder } from '../chat/run-recorder.service';
 import { ClaudeEngine } from '../engines/claude-engine';
 import { CodexEngine } from '../engines/codex-engine';
 import type { EngineMcpServer, EngineRequest } from '../engines/engine.types';
@@ -73,6 +77,8 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
       const read = await client.callTool({ name: 'read', arguments: { path: join(workingDirectory, 'README.md') } });
       expect(read.content).toEqual([{ type: 'text', text: expect.stringContaining('Project fixture') }]);
     });
+    await request.onActivity?.({ phase: 'tool-started', itemId: 'native-1', tool: 'Read', input: 'README.md' });
+    await request.onActivity?.({ phase: 'tool-completed', itemId: 'native-1', tool: 'Read', status: 'completed', output: 'Project fixture' });
     return `${request.engine} child report`;
   };
   const codexRun = vi.spyOn(codex, 'run').mockImplementation(async (request, skills) => {
@@ -88,12 +94,31 @@ it('delegates to the configured Codex and Claude adapters with independent sessi
     return runChild(request);
   });
 
-  const task = {
+  const db = createDb(':memory:');
+  await initializeDatabase(db);
+  const conversations = new ConversationsService(db);
+  const recorder = new DbRunRecorder(db, conversations);
+  const { id: conversationId } = conversations.create('web');
+  const trigger = conversations.append(conversationId, 'user', 'input', { text: 'go', mentions: ['coder'] });
+  recorder.startRun({ id: 'run_1', conversationId, agent: 'coder', triggerMessageId: trigger.id });
+  const parent = new RunTrace(recorder, 'run_1');
+  parent.toolStarted('call-codex', 'run_sub_agent', { agent: 'im-codex' });
+  parent.toolStarted('call-claude', 'run_sub_agent', { agent: 'im-cc' });
+  const task = (call: string) => ({
     goal: 'Check the fixture', constraints: 'Keep the project intact', workingDirectory,
-    parentTask: { agent: 'coder' as const, conversationId: 'conversation' },
-  };
-  expect(await agents.get('im-codex')!.run(task, { signal })).toBe('codex child report');
-  expect(await agents.get('im-cc')!.run(task, { signal })).toBe('claude child report');
+    parentTask: { agent: 'coder' as const, conversationId: 'conversation' }, trace: parent.child(call),
+  });
+  expect(await agents.get('im-codex')!.run(task('call-codex'), { signal })).toBe('codex child report');
+  expect(await agents.get('im-cc')!.run(task('call-claude'), { signal })).toBe('claude child report');
+  // Engine tool uses are recorded from the engine's own activity; the MCP read above adds no second step.
+  const { steps } = recorder.getRun(conversationId, 'run_1');
+  const [codexStep, claudeStep] = steps.filter(({ kind }) => kind === 'sub_agent');
+  expect([codexStep.name, claudeStep.name]).toEqual(['im-codex', 'im-cc']);
+  expect(steps.filter(({ parentStepId }) => parentStepId)).toMatchObject([
+    { parentStepId: codexStep.id, name: 'Read', status: 'completed', input: 'README.md', output: 'Project fixture' },
+    { parentStepId: claudeStep.id, name: 'Read', status: 'completed', input: 'README.md', output: 'Project fixture' },
+  ]);
+  db.$client.close();
   expect(codexRun).toHaveBeenCalledOnce();
   expect(claudeRun).toHaveBeenCalledOnce();
 });

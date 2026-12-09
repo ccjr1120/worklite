@@ -3,6 +3,7 @@ import type { CoderAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnOptions } from '@worklite/agent-runtime';
 import { toolInputIssues } from '@worklite/model-gateway';
+import { toolTraceMounts, type RunTrace } from '../../infrastructure/run-recorder';
 import { insideDirectory } from '../../infrastructure/working-directory';
 import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
 import { FILE_TOOL_DEFINITIONS, FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
@@ -17,6 +18,8 @@ type SubAgentTask = {
   constraints: string;
   workingDirectory: string;
   parentTask: { agent: CoderAgentId; conversationId: string };
+  /** Records this sub-Agent's steps under the step that launched it. */
+  trace: RunTrace;
 };
 
 export type RegisteredSubAgent = {
@@ -54,19 +57,22 @@ export class SubAgentsService {
       model,
       workingDirectory: input.workingDirectory,
       onSession: () => {}, // A child starts its own session for each delegation.
+      onActivity: (activity) => input.trace.engineActivity(activity),
       skills: assembly.state.skills.map(({ name, directory }) => ({ name, directory })),
       correlation: { surface: input.parentTask.agent, conversationId: input.parentTask.conversationId },
     }));
 
     return (turn, { input }) => {
-      const adapter = gatewayModel(async () => this.gateway.publicModelCandidates(model ? [model] : await readChatModels()), {
+      const adapter = input.trace.model(gatewayModel(async () => this.gateway.publicModelCandidates(model ? [model] : await readChatModels()), {
         surface: input.parentTask.agent, conversationId: input.parentTask.conversationId,
-      });
+      }));
       return agentLoop(adapter)(turn, turn.context);
     };
   }
 
   private definition(definition: SubAgentDefinition, packageSkills: readonly SkillEntry[]): AgentDefinition<SubAgentState, SubAgentInput> {
+    // Engine-driven loops report their own tool uses through onActivity; recording hooks here would count them twice.
+    const trace = definition.engine === 'native' ? toolTraceMounts<SubAgentState, SubAgentInput>((input) => input.trace) : undefined;
     return {
       name: definition.name,
       state: () => ({ skills: [] }),
@@ -97,7 +103,7 @@ export class SubAgentsService {
             context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
           },
         }],
-        beforeToolCall: [{
+        beforeToolCall: [...(trace ? [trace.before] : []), {
           name: '调用校验',
           run: ({ call, tool, turn, reject }) => {
             const { workingDirectory } = turn.input;
@@ -116,7 +122,7 @@ export class SubAgentsService {
             }
           },
         }],
-        afterToolCall: [],
+        afterToolCall: trace ? [trace.after] : [],
         onTurnEnd: [{
           name: '子任务回报',
           run: ({ input, outcome }) => input.report(outcome.reply),
