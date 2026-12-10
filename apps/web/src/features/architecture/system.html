@@ -57,7 +57,7 @@ const hook = (name, scope, mounts) =>
 
 const replyFormats = [
   part('note', '说明正文，可含 Markdown，作者见 author。', '渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
-  part('handoff', 'Chat 或 Fast Router 在群里 @ 成员的转交消息。', 'Fast Router 的 handoff 没有正文和 runId。'),
+  part('handoff', 'Chat 或 Fast Router 在群里 @ 成员的转交消息。', 'Fast Router 的 handoff 没有正文和 runId，带 confidence（0–1，决策命中的判断值）。'),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
 const channels = part('消息渠道', '封装会话消息', '业务模块的状态、事件和结果由消息渠道封装后传给 Channel。', [
@@ -66,7 +66,7 @@ const channels = part('消息渠道', '封装会话消息', '业务模块的状�
     part('运行面板', '读取会话的运行列表和单次运行的步骤，实时显示。', '/api/conversations/:id/runs 与 /runs/:runId；SSE 推送 run（开始、状态变化）和 run-step（步骤新增、更新）。运行按最新在前，运行中的自动展开，步骤按时间排列，子 Agent 按 parent_step_id 嵌套，停止按钮调用该成员的取消接口。点击群里的成员回复定位到对应 runId。断线重连或页面回到前台（visibilitychange）时按最后序号重建 SSE 并重新读取 runs 补齐。'),
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。未登录时只放行 manifest.webmanifest 和其引用的三个图标（添加到主屏幕需要），其余路径仍跳转登录。主屏幕应用与 Safari 不共享 Cookie，需单独登录。'),
     part('note', '成员回复为左侧气泡：头像、作者名在上，正文渲染为 Markdown；用户消息为右侧墨色气泡，@ 显示为标签。', ''),
-    part('handoff', '在 Chat 的气泡里显示为「@代码助手 正文」；Fast Router 的显示为「@代码助手」，它的失败说明是 Fast Router 名下的 note。', ''),
+    part('handoff', '在 Chat 的气泡里显示为「@代码助手 正文」；Fast Router 的显示为「@代码助手 置信度 N%」，它的失败说明是 Fast Router 名下的 note。', ''),
     part('artifact', '在成员气泡里：图片可预览，其他文件显示为可下载的文件卡片。', ''),
   ]),
   part('微信', '绑定一个用户和一个当前会话，收到的消息全部交给 Chat，不解析 @。', '按消息序号读取会话消息，按已确认的分片续传。', [

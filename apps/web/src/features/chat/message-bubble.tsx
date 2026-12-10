@@ -37,6 +37,7 @@ export function MessageBubble({ message, onSelectRun }: { message: ConversationM
       {message.kind === 'note' ? <StreamingMarkdown content={message.payload.text} /> : null}
       {message.kind === 'handoff' ? <p className="whitespace-pre-wrap">
         <span className="rounded bg-surface-subtle px-1 font-medium">@{GROUP_AGENTS[message.payload.target]}</span> {message.payload.text}
+        {message.payload.confidence === undefined ? null : <span className="ml-2 text-xs text-muted-foreground">置信度 {Math.round(message.payload.confidence * 100)}%</span>}
       </p> : null}
       {message.kind === 'artifact' ? <article className="space-y-2">
         {message.payload.description ? <StreamingMarkdown content={message.payload.description} /> : null}

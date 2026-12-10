@@ -15,8 +15,8 @@ export type ConversationPayloads = {
   input: { text: string; mentions: GroupAgentId[] };
   /** 说明正文，可含 Markdown。作者见 `author`。 */
   note: { text: string; replyDurationMs?: number; /** Absent on Fast Router's notes: it has no run. */ runId?: string };
-  /** Chat 或 Fast Router 在群里 @ 成员。Fast Router 的 `text` 为空，没有 `runId`。 */
-  handoff: { text: string; target: GroupAgentId; runId?: string };
+  /** Chat 或 Fast Router 在群里 @ 成员。Fast Router 的 `text` 为空，没有 `runId`，带 `confidence`。 */
+  handoff: { text: string; target: GroupAgentId; runId?: string; /** Fast Router only: how sure the deciding judgment was, 0 to 1. */ confidence?: number };
   /** 产物标识或文件路径，可附说明。 */
   artifact: { path: string; description?: string; runId: string };
 };

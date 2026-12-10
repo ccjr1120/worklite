@@ -38,8 +38,8 @@ export class FastRouterService implements OnModuleDestroy {
   private async dispatch(conversationId: string, text: string, recent: ReturnType<ConversationsService['recentTexts']>, signal: AbortSignal): Promise<void> {
     try {
       const answers = await this.gateway.systemOne(FAST_ROUTER_MODEL, { state: routerState(recent, text), questions: FAST_ROUTER_QUESTIONS }, conversationId, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
-      const target = decide(readJudgments(answers), recent.at(-1)?.from);
-      const handoff = this.conversations.append(conversationId, 'router', 'handoff', { text: '', target });
+      const { target, confidence } = decide(readJudgments(answers), recent.at(-1)?.from);
+      const handoff = this.conversations.append(conversationId, 'router', 'handoff', { text: '', target, confidence });
       this.group.wake(conversationId, target, handoff.id, text);
     } catch (error) {
       if (error instanceof ConflictException) return;
