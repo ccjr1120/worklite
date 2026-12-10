@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, Ellipsis } from 'lucide-react';
+import { ChevronLeft, Ellipsis, Plus } from 'lucide-react';
 import { GROUP_AGENTS, GROUP_MEMBERS, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,9 @@ type Props = {
   wide: boolean;
   /** Narrow screens only: which full-screen page is shown. Wide screens show the run panel and the group together. */
   page: ConversationPage;
+  onCreate: () => void;
+  creating: boolean;
+  createError: string;
   onBack: () => void;
   onOpenInfo: () => void;
   onCloseInfo: () => void;
@@ -35,7 +38,7 @@ type Props = {
 const agents = Object.keys(GROUP_AGENTS) as GroupAgentId[];
 
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
-export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
+export function Conversation({ id, title, wide, page, onCreate, creating, createError, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
   const stream = useConversationStream(id, onMissing);
   const { messages, deltas, busyAgents, queuedMessages, runs, ready, connectionError } = stream;
   const [error, setError] = useState('');
@@ -71,7 +74,9 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
   }
 
   const heading = `${title || '新群聊'} (${Object.keys(GROUP_MEMBERS).length})`;
+  const createButton = <Button type="button" variant="ghost" size="icon-compact" aria-label="新建群聊" disabled={creating} onClick={onCreate}><Plus /></Button>;
   const top = <>
+    {createError ? <p role="alert" className="mb-2 text-sm text-danger">{createError}</p> : null}
     {error || connectionError ? <p role="alert" className="mb-2 text-sm text-danger">{error || connectionError}
       {!ready ? <Button type="button" variant="ghost" onClick={stream.retry}>重试</Button> : null}
     </p> : null}
@@ -89,9 +94,12 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
   return <div className="flex h-full min-h-0 flex-col md:flex-row">
     {wide ? <aside aria-label="运行" className="flex w-72 shrink-0 flex-col border-r border-border lg:w-80">{panel}</aside> : null}
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-subtle" aria-label="对话">
-      {wide ? <ChatHeader title={switcher ? switcher(heading) : heading} />
+      {wide ? <ChatHeader leading={createButton} title={switcher ? switcher(heading) : heading} />
         : <ChatHeader center title={heading}
-          leading={<Button type="button" variant="ghost" size="icon-compact" aria-label="返回群聊列表" onClick={onBack}><ChevronLeft /></Button>}
+          leading={<>
+            <Button type="button" variant="ghost" size="icon-compact" aria-label="返回群聊列表" onClick={onBack}><ChevronLeft /></Button>
+            {createButton}
+          </>}
           trailing={<Button type="button" variant="ghost" size="icon-compact" aria-label="群聊信息" onClick={onOpenInfo}><Ellipsis /></Button>} />}
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-3"
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>

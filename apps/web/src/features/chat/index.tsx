@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi } from '@tanstack/react-router';
-import { ChevronLeft } from 'lucide-react';
+import { getRouteApi, Link } from '@tanstack/react-router';
+import { ChevronLeft, Plus, Settings } from 'lucide-react';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { MobileNavigationButton } from '@/components/workspace/mobile-navigation';
@@ -58,7 +58,13 @@ export function ChatWorkspace() {
   const list = <GroupList items={query.data} selected={view ? undefined : conversation} creating={creating}
     error={listError} leading={wide ? null : <MobileNavigationButton />} onCreate={() => void create()} />;
   const switcher = (label: string) => <GroupSwitcher label={label} items={query.data} selected={view ? undefined : conversation}
-    creating={creating} error={listError} open={switcherOpen} onCreate={() => void create()}
+    error={listError} open={switcherOpen} settingsHeader={view === 'channels' ? <div className="flex shrink-0 items-center justify-between border-b border-border px-2 py-1.5">
+      <span className="px-2 text-[13px] font-medium">群聊</span>
+      <div className="flex items-center gap-1">
+        <Button type="button" variant="ghost" size="icon-compact" aria-label="新建群聊" disabled={creating} onClick={() => void create()}><Plus /></Button>
+        <Button variant="ghost" size="icon-compact" aria-label="微信设置" render={<Link to="/chat" search={{ view: 'channels' }} />}><Settings /></Button>
+      </div>
+    </div> : undefined}
     onOpenChange={(open) => { setSwitcherOpen(open); if (open) void queryClient.invalidateQueries({ queryKey: conversationsKey }); }} />;
   const channels = <div className="flex h-full flex-col">
     {wide ? <ChatHeader title={switcher('微信设置')} /> : <ChatHeader center title="微信设置"
@@ -72,6 +78,7 @@ export function ChatWorkspace() {
   const title = query.data?.find((item) => item.id === conversation)?.title ?? '';
   const content = view === 'channels' ? channels
     : <Conversation key={conversation ?? 'new'} id={conversation} title={title} wide={wide} page={view === 'info' ? 'info' : 'group'}
+      onCreate={() => void create()} creating={creating} createError={error}
       onBack={() => void navigate({ search: {} })}
       onOpenInfo={() => void navigate({ search: { conversation, view: 'info' } })}
       onCloseInfo={() => void navigate({ search: { conversation } })}

@@ -39,11 +39,12 @@ export function GroupList({ items, selected, creating, error, leading, onCreate 
   onCreate: () => void;
 }) {
   return <div className="flex h-full min-h-0 flex-col">
-    <ChatHeader leading={leading} title="群聊"
-      trailing={<>
+    <ChatHeader title="群聊"
+      leading={<>
+        {leading}
         <Button type="button" variant="ghost" size="icon-compact" aria-label="新建群聊" disabled={creating} onClick={onCreate}><Plus /></Button>
-        <Button variant="ghost" size="icon-compact" aria-label="微信设置" render={<Link to="/chat" search={{ view: 'channels' }} />}><Settings /></Button>
-      </>} />
+      </>}
+      trailing={<Button variant="ghost" size="icon-compact" aria-label="微信设置" render={<Link to="/chat" search={{ view: 'channels' }} />}><Settings /></Button>} />
     {error ? <p role="alert" className="px-4 py-2 text-sm text-danger">{error}</p> : null}
     {items?.length === 0 ? <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6">
       <p className="text-sm text-muted-foreground">还没有群聊</p>
