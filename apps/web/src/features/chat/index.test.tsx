@@ -277,12 +277,12 @@ it('narrow: shows an empty state with a create button that opens the new group',
   await waitFor(() => expect(router.search).toEqual({ conversation: 'conv_new' }));
 });
 
-it('opens the mention menu from the @ button, picks by tap and shows send only for a non-empty draft', async () => {
+it('has no @ button; typing @ opens the menu, tap picks and send shows only for a non-empty draft', async () => {
   setup({ wide: false });
   const box = await screen.findByRole('textbox', { name: '消息' });
   expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '提及成员' }));
-  expect(box).toHaveValue('@');
+  expect(screen.queryByRole('button', { name: '提及成员' })).toBeNull();
+  fireEvent.change(box, { target: { value: '@', selectionStart: 1 } });
   fireEvent.click(await screen.findByRole('option', { name: '小程序助手' }));
   expect(box).toHaveValue('@小程序助手 ');
   expect(screen.getByRole('button', { name: '发送' })).toBeVisible();
