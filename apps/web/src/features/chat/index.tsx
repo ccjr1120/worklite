@@ -9,13 +9,14 @@ import { useMediaQuery } from '@/hooks/use-media-query';
 import { ChatHeader } from './chat-header';
 import { Conversation } from './conversation';
 import { GroupList } from './group-list';
+import { GroupSwitcher } from './group-switcher';
 import { conversationsKey, errorText } from './use-conversation-stream';
 import { WechatConfiguration } from './wechat-configuration';
 
 const route = getRouteApi('/chat');
 
 /**
- * Wide: group list, run panel and chat side by side. Narrow: one full-screen page at a time, taken from the
+ * Wide: run panel and chat side by side, the group list expands from the header title. Narrow: one full-screen page at a time, taken from the
  * search params: the list (none), a group (`conversation`), its info (`conversation` and `view: 'info'`) or the WeChat settings.
  */
 export function ChatWorkspace() {
@@ -23,7 +24,8 @@ export function ChatWorkspace() {
   const navigate = route.useNavigate();
   const queryClient = useQueryClient();
   const wide = useMediaQuery('(min-width: 768px)');
-  const listVisible = wide || (!conversation && view !== 'channels');
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const listVisible = wide ? switcherOpen : (!conversation && view !== 'channels');
   const query = useQuery({ queryKey: conversationsKey, queryFn: api.conversations, refetchInterval: listVisible ? 5000 : false });
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
@@ -42,10 +44,14 @@ export function ChatWorkspace() {
     }
   }
 
+  const listError = error || (query.error ? errorText(query.error) : '');
   const list = <GroupList items={query.data} selected={view ? undefined : conversation} creating={creating}
-    error={error || (query.error ? errorText(query.error) : '')} leading={wide ? null : <MobileNavigationButton />} onCreate={() => void create()} />;
+    error={listError} leading={wide ? null : <MobileNavigationButton />} onCreate={() => void create()} />;
+  const switcher = (label: string) => <GroupSwitcher label={label} items={query.data} selected={view ? undefined : conversation}
+    creating={creating} error={listError} open={switcherOpen} onCreate={() => void create()}
+    onOpenChange={(open) => { setSwitcherOpen(open); if (open) void queryClient.invalidateQueries({ queryKey: conversationsKey }); }} />;
   const channels = <div className="flex h-full flex-col">
-    {wide ? null : <ChatHeader center title="微信设置"
+    {wide ? <ChatHeader title={switcher('微信设置')} /> : <ChatHeader center title="微信设置"
       leading={<Button type="button" variant="ghost" size="icon-compact" aria-label="返回群聊列表" onClick={() => void navigate({ search: {} })}><ChevronLeft /></Button>} />}
     <div className="min-h-0 flex-1 overflow-auto"><WechatConfiguration /></div>
   </div>;
@@ -59,10 +65,8 @@ export function ChatWorkspace() {
       onBack={() => void navigate({ search: {} })}
       onOpenInfo={() => void navigate({ search: { conversation, view: 'info' } })}
       onCloseInfo={() => void navigate({ search: { conversation } })}
+      switcher={wide ? switcher : undefined}
       onCreated={async (created) => { await navigate({ search: { conversation: created } }); }} />;
 
-  return wide ? <div className="flex h-full min-h-0">
-    <aside aria-label="群聊列表" className="w-[280px] shrink-0 border-r border-border">{list}</aside>
-    <div className="min-h-0 min-w-0 flex-1">{content}</div>
-  </div> : content;
+  return content;
 }

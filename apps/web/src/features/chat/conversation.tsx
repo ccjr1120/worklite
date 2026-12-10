@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Ellipsis } from 'lucide-react';
 import { GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
@@ -22,12 +22,14 @@ type Props = {
   onOpenInfo: () => void;
   onCloseInfo: () => void;
   onCreated: (id: string) => Promise<void>;
+  /** Wide screens: wraps the header title into the group switcher. */
+  switcher?: (label: string) => ReactNode;
 };
 
 const agents = Object.keys(GROUP_AGENTS) as GroupAgentId[];
 
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
-export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onCloseInfo, onCreated }: Props) {
+export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onCloseInfo, onCreated, switcher }: Props) {
   const stream = useConversationStream(id);
   const { messages, deltas, busyAgents, runs, ready, connectionError } = stream;
   const [error, setError] = useState('');
@@ -75,7 +77,7 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
   return <div className="flex h-full min-h-0 flex-col md:flex-row">
     {wide ? <aside aria-label="运行" className="flex w-72 shrink-0 flex-col border-r border-border lg:w-80">{panel}</aside> : null}
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-subtle" aria-label="对话">
-      {wide ? <ChatHeader title={heading} />
+      {wide ? <ChatHeader title={switcher ? switcher(heading) : heading} />
         : <ChatHeader center title={heading}
           leading={<Button type="button" variant="ghost" size="icon-compact" aria-label="返回群聊列表" onClick={onBack}><ChevronLeft /></Button>}
           trailing={<Button type="button" variant="ghost" size="icon-compact" aria-label="群聊信息" onClick={onOpenInfo}><Ellipsis /></Button>} />}

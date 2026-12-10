@@ -12,7 +12,7 @@ export function previewLine(last: NonNullable<ConversationSummary['lastMessage']
   return `${last.author === 'user' ? '我' : GROUP_AGENTS[last.author]}: ${last.text}`;
 }
 
-function GroupRow({ item, selected }: { item: ConversationSummary; selected: boolean }) {
+export function GroupRow({ item, selected }: { item: ConversationSummary; selected: boolean }) {
   return <Link to="/chat" search={{ conversation: item.id }} aria-current={selected ? 'page' : undefined}
     className={cn('flex h-[68px] w-full items-center gap-3 border-b border-border px-4 text-left hover:bg-surface-subtle active:bg-surface-subtle', selected && 'bg-surface-subtle')}>
     <GroupAvatar />
