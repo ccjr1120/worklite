@@ -1,4 +1,4 @@
-import type { AgentRunStatus, AgentRunStepKind, GroupAgentId } from '@worklite/contracts';
+import type { AgentRunStatus, AgentRunStepKind, GroupAgentId, GroupMemberId } from '@worklite/contracts';
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
@@ -72,7 +72,7 @@ export const apiRequestLogs = sqliteTable('api_request_logs', {
 
 export type StoredChannel = 'web' | 'wechat';
 export type StoredMessageKind = 'input' | 'note' | 'handoff' | 'artifact';
-export type StoredAuthor = 'user' | GroupAgentId;
+export type StoredAuthor = 'user' | GroupMemberId;
 
 export const conversations = sqliteTable('conversations', {
   id: text('id').primaryKey(),

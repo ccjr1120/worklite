@@ -97,10 +97,23 @@ export class ConversationsService {
         const payload = row.payload as { text?: string; target?: GroupAgentId };
         if (typeof payload.text !== 'string' || (row.kind !== 'input' && row.kind !== 'note' && row.kind !== 'handoff')) return [];
         if (row.author === 'user') return [payload.text];
+        if (row.author === 'router') return [];
         const name = GROUP_AGENTS[row.author];
         return [`[${name}${row.kind === 'handoff' && payload.target ? ` 对${GROUP_AGENTS[payload.target]}` : ''}] ${payload.text}`];
       }).join('\n\n');
     });
+  }
+
+  /** The newest `limit` group messages with text, oldest first, as Fast Router reads them. Its own messages are left out. */
+  recentTexts(conversationId: string, limit: number): Array<{ from: 'user' | GroupAgentId; text: string }> {
+    return this.db.select().from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), channelMessage))
+      .orderBy(desc(conversationMessages.sequence)).limit(limit * 2).all()
+      .flatMap((row) => {
+        const text = (row.payload as { text?: unknown }).text;
+        return row.author === 'router' || (row.kind !== 'input' && row.kind !== 'note' && row.kind !== 'handoff') || typeof text !== 'string'
+          ? [] : [{ from: row.author, text }];
+      }).slice(0, limit).reverse();
   }
 
   cursor(conversationId: string, agent: GroupAgentId): AgentCursor {

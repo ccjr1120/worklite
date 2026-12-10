@@ -12,7 +12,7 @@
 
 | 问题 | 决定 |
 | --- | --- |
-| 未 @ 的消息 | 交给 Chat |
+| 未 @ 的消息 | Web：由 Fast Router 调用 Jev 分派给 Chat、代码助手或小程序助手；微信：交给 Chat |
 | @代码助手 的语义 | 代码助手作为群成员直接执行并在群里回复，不经过 `run_bg_task` |
 | 左侧区域 | 三栏，运行面板显示实时步骤 |
 | 微信 | 只对 Chat，不解析 @，不显示运行面板 |
@@ -68,7 +68,7 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 
 | kind | 载荷 | 说明 |
 | --- | --- | --- |
-| `input` | `{ text, mentions: GroupAgentId[] }` | 用户消息。`mentions` 为空表示交给 Chat |
+| `input` | `{ text, mentions: GroupAgentId[] }` | 用户消息。`mentions` 为空时 Web 由 Fast Router 分派，微信交给 Chat |
 | `note` | `{ text, replyDurationMs?, runId }` | Agent 回复，作者见 `author` |
 | `handoff` | `{ text, target: GroupAgentId, runId }` | Chat 在群里 @ 其他成员（替代 `run_bg_task`） |
 | `artifact` | `{ path, description?, runId }` | 产物 |
@@ -77,10 +77,20 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 
 ### 4.3 路由规则
 
-1. 用户消息：`mentions` 中的每个成员各收到一次；`mentions` 为空时只给 Chat。
+1. 用户消息：`mentions` 中的每个成员各收到一次；`mentions` 为空时，Web 由 Fast Router 分派（见 4.3.1），微信只给 Chat。
 2. Chat 可调用新工具 `mention_agent({ agent, text, workingDirectory? })`，在群里追加一条 `handoff` 消息并触发目标成员，然后 Chat 本回合照常结束（沿用 `dispatchReply` 的回合结束逻辑）。
 3. 代码助手和小程序助手的回复不触发任何成员，也不能 @ 别人。这样不会出现 Agent 之间互相触发的循环。
 4. Web 发送请求改为 `{ text, mentions }`。`mentions` 由输入框的 @ 选择器产生，服务端只校验成员 ID 合法，不从正文解析。
+
+#### 4.3.1 Fast Router
+
+Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空时分派，不能被 @，不运行回合，没有运行记录，也不进入任何成员的模型上下文。
+
+1. 用户消息先写入群，Fast Router 随后向 Jev（`jev-desc/jev-latest`，代码常量）一次提 6 个是非问题：`coder_task`、`miniprogram_task`、`continues_last_speaker`、`ack_only`、`names_coder`、`names_miniprogram`。状态是最近 6 条群消息（带作者，超过 600 字的截断）和新消息。
+2. 决策表在代码里（`fast-router.ts`），按顺序判断，第一条命中即返回：只是致谢或确认交给 Chat；明确点名某个成员且领先另一方至少 0.4 交给该成员；是接续上文且上一条发言的是代码助手或小程序助手，沿用该成员；代码任务或小程序任务有明显赢家（高于 0.7 且领先至少 0.4）交给赢家；其余交给 Chat。
+3. 每次都以 Fast Router 的名义在群里追加一条 `handoff`（正文为空，没有 `runId`），再唤醒目标成员，包括 Chat。
+4. Jev 调用失败、超时或回答缺项时，Fast Router 在群里追加一条 `note`：`路由失败：<原因>`，不转给 Chat。用户重发或直接 @ 即可。
+5. `author` 增加 `router`，`note` 与 `handoff` 的 `runId` 改为可选。
 
 ### 4.4 并发与队列
 

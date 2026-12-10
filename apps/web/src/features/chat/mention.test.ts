@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { findMentionQuery, insertMention, mentionsIn, splitMentions } from './mention';
+import { findMentionQuery, insertMention, matchingMembers, mentionsIn, splitMentions } from './mention';
 
 it('opens only for an @ word at the start or after whitespace', () => {
   expect(findMentionQuery('@', 1)).toEqual({ start: 0, end: 1, query: '' });
@@ -18,4 +18,10 @@ it('replaces the typed word with a tag and derives the mentions from the tags in
 it('splits a user message into text and tags', () => {
   expect(splitMentions('@Chat 你好', ['chat'])).toEqual([{ text: '@Chat', agent: 'chat' }, { text: ' 你好', agent: undefined }]);
   expect(splitMentions('plain', [])).toEqual([{ text: 'plain' }]);
+});
+
+it('never offers Fast Router: it dispatches messages and cannot be mentioned', () => {
+  expect(matchingMembers('')).toEqual(['chat', 'coder', 'miniprogram']);
+  expect(matchingMembers('Fast')).toEqual([]);
+  expect(mentionsIn('@Fast Router hi')).toEqual([]);
 });

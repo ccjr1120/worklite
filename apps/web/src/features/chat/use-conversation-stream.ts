@@ -78,7 +78,7 @@ export function useConversationStream(id: string | undefined) {
             if (message.sequence <= sequence) break;
             sequence = message.sequence;
             setMessages((current) => [...current, message]);
-            if (message.kind === 'note' && message.author !== 'user') clearDelta(message.author);
+            if (message.kind === 'note' && message.author !== 'user' && message.author !== 'router') clearDelta(message.author);
             void queryClient.invalidateQueries({ queryKey: conversationsKey });
             break;
           }

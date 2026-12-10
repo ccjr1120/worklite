@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Plus, Settings } from 'lucide-react';
-import { GROUP_AGENTS, type ConversationSummary } from '@worklite/contracts';
+import { GROUP_MEMBERS, type ConversationSummary } from '@worklite/contracts';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { ChatHeader } from './chat-header';
@@ -9,7 +9,7 @@ import { GroupAvatar } from './member-avatar';
 import { formatListTime } from './time';
 
 export function previewLine(last: NonNullable<ConversationSummary['lastMessage']>): string {
-  return `${last.author === 'user' ? '我' : GROUP_AGENTS[last.author]}: ${last.text}`;
+  return `${last.author === 'user' ? '我' : GROUP_MEMBERS[last.author]}: ${last.text}`;
 }
 
 export function GroupRow({ item, selected }: { item: ConversationSummary; selected: boolean }) {

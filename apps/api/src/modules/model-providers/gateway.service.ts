@@ -357,6 +357,26 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     await this.proxy(request, response, provider.id, operation, modelId);
   }
 
+  /** One System One request to the provider named in `publicModel` (`<provider>/<model>`); returns the answers by question ID. */
+  async systemOne(publicModel: string, request: { state: unknown; questions: Record<string, unknown> }, conversationId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const separator = publicModel.indexOf('/');
+    const provider = (await this.providers()).find((candidate) => candidate.name === publicModel.slice(0, separator));
+    if (!provider || provider.protocol !== 'typesafe/systemone') throw new BadRequestException(`模型提供商 ${publicModel.slice(0, separator)} 不可用于 System One。`);
+    await this.ensureGatewayForDiscovery();
+    const response = await fetch(`http://127.0.0.1:${this.activeGatewayPort}/worklite/proxy/systemone`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-worklite-provider-id': provider.id, 'x-worklite-surface': 'chat', 'x-worklite-conversation-id': conversationId },
+      body: JSON.stringify({ ...request, model: publicModel.slice(separator + 1) }),
+      signal,
+    });
+    const text = await response.text();
+    let body: unknown;
+    try { body = text ? JSON.parse(text) : undefined; } catch { body = undefined; }
+    const answers = body && typeof body === 'object' ? (body as { answers?: unknown }).answers : undefined;
+    if (!response.ok || !answers || typeof answers !== 'object') throw new Error(response.ok ? 'System One 返回了无法识别的响应。' : gatewayErrorMessage(body));
+    return answers as Record<string, unknown>;
+  }
+
   async discoverModels(input: DiscoverModelProviderRequest): Promise<DiscoverModelProviderResult> {
     const provider = discoveryConfig(input);
     await this.ensureGatewayForDiscovery();

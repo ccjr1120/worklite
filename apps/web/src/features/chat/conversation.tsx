@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Ellipsis } from 'lucide-react';
-import { GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
@@ -61,7 +61,7 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
     return <GroupInfo busyAgents={busyAgents} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
   }
 
-  const heading = `${title || '新群聊'} (${agents.length})`;
+  const heading = `${title || '新群聊'} (${Object.keys(GROUP_MEMBERS).length})`;
   const top = <>
     {error || connectionError ? <p role="alert" className="mb-2 text-sm text-danger">{error || connectionError}
       {!ready ? <Button type="button" variant="ghost" onClick={stream.retry}>重试</Button> : null}
