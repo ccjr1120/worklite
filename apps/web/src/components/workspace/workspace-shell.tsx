@@ -5,6 +5,10 @@ import { ContextBar } from '@/components/workspace/context-bar';
 import { CommandMenu } from '@/components/workspace/command-menu';
 import { OfflineBanner } from '@/components/workspace/offline-banner';
 import { workspaceSlots } from '@/components/workspace/workspace-chrome';
+import {
+  readSidebarCollapsedPreference,
+  storeSidebarCollapsedPreference,
+} from '@/components/workspace/sidebar-preference';
 import { MobileNavigationButton, MobileNavigationContext } from '@/components/workspace/mobile-navigation';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMediaQuery } from '@/hooks/use-media-query';
@@ -14,9 +18,20 @@ function WorkspaceShell() {
   const isChat = useRouterState({
     select: (state) => state.matches.some((match) => match.routeId === '/chat'),
   });
+  const isWide = useMediaQuery('(min-width: 1024px)');
   const isMobile = useMediaQuery('(max-width: 767px)');
+  const [collapsedPreference, setCollapsedPreference] = useState<boolean | null>(
+    readSidebarCollapsedPreference,
+  );
+  const collapsed = collapsedPreference ?? (!isWide && !isMobile);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+
+  function toggleSidebar() {
+    const nextCollapsed = !collapsed;
+    setCollapsedPreference(nextCollapsed);
+    storeSidebarCollapsedPreference(nextCollapsed);
+  }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -39,15 +54,15 @@ function WorkspaceShell() {
       <div className="flex min-h-0 flex-1">
         {isMobile ? (
           <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-            <SheetContent side="left" closeButton={false} className="w-[72px] p-0 sm:max-w-[72px]">
+            <SheetContent side="left" closeButton={false} className="w-[240px] max-w-[85vw] p-0 sm:max-w-[240px]">
               <SheetHeader className="sr-only">
                 <SheetTitle>导航</SheetTitle>
               </SheetHeader>
-              <Sidebar onNavigate={() => setMobileNavOpen(false)} />
+              <Sidebar collapsed={false} onNavigate={() => setMobileNavOpen(false)} />
             </SheetContent>
           </Sheet>
         ) : (
-          <Sidebar />
+          <Sidebar collapsed={collapsed} onToggleCollapsed={toggleSidebar} />
         )}
         <div className="wl-workspace-panel flex min-h-0 min-w-0 flex-1 flex-col">
           {isChat ? null : (
