@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { GatewayService } from '../model-providers/gateway.service';
 import { ConversationsService } from './conversations.service';
-import { decide, FAST_ROUTER_CONTEXT, FAST_ROUTER_MODEL, FAST_ROUTER_QUESTIONS, readJudgments, routerState } from './fast-router';
+import { CHOICE_REQUEST, decide, FAST_ROUTER_CONTEXT, FAST_ROUTER_MODEL, FAST_ROUTER_QUESTIONS, readJudgments, routerState } from './fast-router';
 import { GroupTurnService } from './group-turn.service';
 
 /** Fast Router: dispatches a Web message nobody was @-mentioned in. It runs no turn; it asks Jev and @s the member. */
@@ -38,7 +38,8 @@ export class FastRouterService implements OnModuleDestroy {
   private async dispatch(conversationId: string, text: string, recent: ReturnType<ConversationsService['recentTexts']>, signal: AbortSignal): Promise<void> {
     try {
       const answers = await this.gateway.systemOne(FAST_ROUTER_MODEL, { state: routerState(recent, text), questions: FAST_ROUTER_QUESTIONS }, conversationId, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
-      const { target, confidence } = decide(readJudgments(answers), recent.at(-1)?.from);
+      const { target, confidence, askUser } = decide(readJudgments(answers), recent.at(-1)?.from);
+      if (askUser) this.conversations.append(conversationId, 'router', 'note', { text: CHOICE_REQUEST });
       const handoff = this.conversations.append(conversationId, 'router', 'handoff', { text: '', target, confidence });
       this.group.wake(conversationId, target, handoff.id, text);
     } catch (error) {
