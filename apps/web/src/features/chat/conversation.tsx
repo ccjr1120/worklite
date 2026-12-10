@@ -7,6 +7,7 @@ import { ChatHeader } from './chat-header';
 import { Composer } from './composer';
 import { GroupInfo } from './group-info';
 import { MessageBubble, StreamingBubble } from './message-bubble';
+import { RunOverview } from './run-overview';
 import { RunPanel, type RunFocus } from './run-panel';
 import { errorText, useConversationStream } from './use-conversation-stream';
 
@@ -60,7 +61,7 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
     catch (cause) { setError(errorText(cause)); }
   }
 
-  const panel = <RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} />;
+  const panel = <><RunOverview conversationId={id} busyAgents={busyAgents} showMembers={wide} /><RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} /></>;
 
   if (!wide && page === 'info') {
     return <GroupInfo busyAgents={busyAgents} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;

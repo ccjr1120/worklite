@@ -42,17 +42,18 @@ const run = (id: string, agent: AgentRun['agent'], status: AgentRun['status'], s
 const step = (id: string, runId: string, sequence: number, values: Partial<AgentRunStep>): AgentRunStep =>
   ({ id, runId, sequence, parentStepId: null, kind: 'tool', name: 'read', status: 'completed', input: null, output: null, at: '', ...values });
 
-function setup({ wide = true, search = { conversation: 'conv_web' } as Search, groups = [conversation] as ConversationSummary[], messages = [] as ConversationMessage[], runs = [] as AgentRun[], steps = {} as Record<string, AgentRunStep[]>, busyAgents = [] as ConversationSummary['busyAgents'], queuedMessages = [] as ConversationDetail['queuedMessages'] } = {}) {
+function setup({ wide = true, search = { conversation: 'conv_web' } as Search, groups = [conversation] as ConversationSummary[], messages = [] as ConversationMessage[], runs = [] as AgentRun[], steps = {} as Record<string, AgentRunStep[]>, busyAgents = [] as ConversationSummary['busyAgents'], queuedMessages = [] as ConversationDetail['queuedMessages'], totalTokens = 12_345 as number | null } = {}) {
   router.search = search;
   vi.stubGlobal('EventSource', MockEventSource);
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide && query === '(min-width: 768px)', addEventListener() {}, removeEventListener() {} }));
   const detail = { conversation: { ...conversation, busyAgents }, messages, queuedMessages };
   vi.spyOn(api, 'conversations').mockResolvedValue(groups);
   vi.spyOn(api, 'conversation').mockResolvedValue(detail);
+  const stats = vi.spyOn(api, 'gatewayStats').mockResolvedValue({ summary: { totalTokens } } as Awaited<ReturnType<typeof api.gatewayStats>>);
   const listRuns = vi.spyOn(api, 'conversationRuns').mockResolvedValue(runs);
   vi.spyOn(api, 'conversationRun').mockImplementation(async (_id, runId) => ({ run: runs.find((item) => item.id === runId)!, steps: steps[runId] ?? [] }));
   render(<QueryClientProvider client={new QueryClient()}><ChatWorkspace /></QueryClientProvider>);
-  return { listRuns };
+  return { listRuns, stats };
 }
 
 async function connected() {
@@ -113,7 +114,7 @@ it('shows Fast Router as a member: its @ dispatch and its failure note carry its
   expect(await screen.findByText('@代码助手')).toBeVisible();
   expect(screen.getByText('置信度 92%')).toBeVisible();
   expect(screen.getByText('路由失败：upstream down')).toBeVisible();
-  expect(screen.getAllByText('Fast Router')).toHaveLength(2);
+  expect(screen.getAllByText('Fast Router')).toHaveLength(3); // plus the group roles list in the overview
   expect(screen.queryByRole('button', { name: /查看 Fast Router/ })).toBeNull();
 });
 
@@ -330,4 +331,21 @@ it('has no @ button; typing @ opens the menu, tap picks and send shows only for 
   fireEvent.click(await screen.findByRole('option', { name: '小程序助手' }));
   expect(box).toHaveValue('@小程序助手 ');
   expect(screen.getByRole('button', { name: '发送' })).toBeVisible();
+});
+
+it('shows the group roles and this conversation\'s total tokens above the run list on wide screens', async () => {
+  const { stats } = setup();
+  const overview = await screen.findByRole('region', { name: '群概览' });
+  expect(within(within(overview).getByRole('list', { name: '群角色' })).getAllByRole('listitem')).toHaveLength(4);
+  expect(await within(overview).findByRole('status', { name: '会话 Token 总量' })).toHaveTextContent('12.3k');
+  expect(stats).toHaveBeenCalledWith({ conversationId: 'conv_web', from: new Date(0).toISOString() });
+  expect(screen.getByRole('region', { name: '运行面板' })).toBeVisible();
+});
+
+it('shows only the token total on the narrow info page and a placeholder without usage', async () => {
+  setup({ wide: false, search: { conversation: 'conv_web', view: 'info' }, totalTokens: null });
+  const overview = await screen.findByRole('region', { name: '群概览' });
+  expect(within(overview).queryByRole('list', { name: '群角色' })).toBeNull();
+  expect(await within(overview).findByRole('status', { name: '会话 Token 总量' })).toHaveTextContent('暂无');
+  expect(screen.getByRole('list', { name: '群成员' })).toBeVisible();
 });
