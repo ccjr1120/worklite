@@ -65,6 +65,11 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     return this.busyAgents(conversationId).length > 0;
   }
 
+  /** Whether any member of any group is running or has a queued message. */
+  anyBusy(): boolean {
+    return this.queues.size > 0;
+  }
+
   busyAgents(conversationId: string): GroupAgentId[] {
     return (Object.keys(GROUP_AGENTS) as GroupAgentId[]).filter((agent) => this.queues.has(key(conversationId, agent)));
   }

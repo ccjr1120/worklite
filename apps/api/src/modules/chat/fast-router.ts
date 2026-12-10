@@ -1,4 +1,5 @@
 import { GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
+import type { RouterAction } from './fast-router-actions';
 
 /** The provider and model Fast Router asks, as `<provider>/<model>`. */
 export const FAST_ROUTER_MODEL = 'jev-desc/jev-latest';
@@ -46,6 +47,14 @@ export const FAST_ROUTER_QUESTIONS = {
       false: 'The message asks for something or answers a question.',
     },
   },
+  redeploy_action: {
+    type: 'noul',
+    instructions: 'Does `new_message` ask to redeploy or restart WorkLite itself, with no other change to be made first?',
+    criteria: {
+      true: 'The user wants WorkLite deployed again or restarted, for example "redeploy" or "重新部署".',
+      false: 'The message is not a request to deploy or restart WorkLite, or asks for code to be changed before deploying.',
+    },
+  },
   names_coder: {
     type: 'noul',
     instructions: 'Does `new_message` name the code assistant (coder) as the one who should handle it?',
@@ -83,7 +92,10 @@ function leader(x: number, y: number): 'x' | 'y' | undefined {
   return x > 0.7 && x - y >= 0.4 ? 'x' : y > 0.7 && y - x >= 0.4 ? 'y' : undefined;
 }
 
-export type RouterDecision = {
+/** Fast Router runs this action itself; no member is woken. */
+export type ActionDecision = { action: RouterAction; confidence: number; askUser?: never };
+
+export type HandoffDecision = {
   target: GroupAgentId;
   /** The deciding judgment's Noul; for an unsettled message, how sure it is that no member's task. */
   confidence: number;
@@ -91,14 +103,17 @@ export type RouterDecision = {
   askUser?: true;
 };
 
+export type RouterDecision = HandoffDecision | ActionDecision;
+
 /** The decision table: who receives a message nobody was @-mentioned in. Unsettled cases go to Chat. */
 export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): RouterDecision {
   const fallback = 1 - Math.max(judgments.coder_task, judgments.miniprogram_task);
   /** A handoff below HANDOFF_MIN_CONFIDENCE is not made: Chat takes the turn and the user is asked. */
-  const handoff = (target: 'coder' | 'miniprogram', confidence: number): RouterDecision =>
+  const handoff = (target: 'coder' | 'miniprogram', confidence: number): HandoffDecision =>
     confidence >= HANDOFF_MIN_CONFIDENCE ? { target, confidence } : { target: 'chat', confidence: fallback, askUser: true };
   if (judgments.ack_only > 0.7) return { target: 'chat', confidence: judgments.ack_only };
   const named = leader(judgments.names_coder, judgments.names_miniprogram);
+  if (!named && judgments.redeploy_action >= HANDOFF_MIN_CONFIDENCE) return { action: 'redeploy', confidence: judgments.redeploy_action };
   if (named) return named === 'x' ? { target: 'coder', confidence: judgments.names_coder } : { target: 'miniprogram', confidence: judgments.names_miniprogram };
   if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return handoff(lastAuthor, judgments.continues_last_speaker);
   const task = leader(judgments.coder_task, judgments.miniprogram_task);
