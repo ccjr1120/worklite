@@ -157,10 +157,12 @@
 
   html {
     @apply font-sans antialiased;
+    overscroll-behavior: none;
   }
 
   body {
     @apply bg-background text-foreground font-normal;
+    overscroll-behavior: none;
     font-size: 14px;
     line-height: 20px;
     letter-spacing: -0.28px;
@@ -386,7 +388,7 @@
 }
 
 /* Workspace surfaces share the same depth in light and dark appearances. */
-.wl-workspace { height: 100dvh; overflow: hidden; isolation: isolate; }
+.wl-workspace { position: fixed; inset: 0; overflow: hidden; isolation: isolate; }
 .wl-workspace-panel { overflow: hidden; }
 .wl-page { overscroll-behavior: contain; }
 .wl-skip-link { position: fixed; top: 12px; left: 50%; z-index: 100; transform: translate(-50%, -160%); padding: 10px 18px; border-radius: 9999px; background: var(--surface-raised); color: var(--foreground); box-shadow: var(--elevation-md); }
