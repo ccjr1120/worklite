@@ -349,6 +349,31 @@ it('lets Fast Router @ the member Jev picks, without putting its own messages in
   }
 });
 
+it('asks the user to pick when a handoff is below 80% sure, and lets Chat take the turn', async () => {
+  const t = await setupGroup('worklite-group-router-unsure-');
+  try {
+    const run = stubCoder(t.coder, async () => 'unexpected');
+    step.mockImplementation(async () => reply('which one do you mean?'));
+    const { id } = t.api.create({ channel: 'web' });
+    t.systemOne.mockResolvedValue(judgments({ coder_task: 0.75 }));
+    t.api.send(id, { text: 'look at the login thing', mentions: [] });
+    await t.idle(id);
+    expect(run).not.toHaveBeenCalled();
+    const messages = t.api.detail(id).messages;
+    expect(messages.slice(0, 3).map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'note'], ['router', 'handoff']]);
+    expect(messages[1].payload).toEqual({ text: expect.stringContaining('代码助手') });
+    expect(messages[2].payload).toEqual(expect.objectContaining({ target: 'chat' }));
+
+    // Exactly 80% still hands off to the member.
+    t.systemOne.mockResolvedValue(judgments({ coder_task: 0.8 }));
+    t.api.send(id, { text: 'fix the login bug', mentions: [] });
+    await t.idle(id);
+    expect(t.api.detail(id).messages.some((message) => message.kind === 'handoff' && message.payload.target === 'coder')).toBe(true);
+  } finally {
+    await t.close();
+  }
+});
+
 it('answers in the group as Fast Router when Jev fails, and runs no member', async () => {
   const t = await setupGroup('worklite-group-router-failure-');
   try {

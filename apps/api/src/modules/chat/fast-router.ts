@@ -1,4 +1,4 @@
-import type { GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
 
 /** The provider and model Fast Router asks, as `<provider>/<model>`. */
 export const FAST_ROUTER_MODEL = 'jev-desc/jev-latest';
@@ -6,6 +6,9 @@ export const FAST_ROUTER_MODEL = 'jev-desc/jev-latest';
 /** How many earlier group messages Fast Router reads. */
 export const FAST_ROUTER_CONTEXT = 6;
 const MESSAGE_LIMIT = 600;
+
+/** A handoff to another member (not Chat) needs at least this confidence; below it Fast Router asks the user to pick. */
+export const HANDOFF_MIN_CONFIDENCE = 0.8;
 
 export type RouterMessage = { from: 'user' | GroupAgentId; text: string };
 
@@ -80,15 +83,28 @@ function leader(x: number, y: number): 'x' | 'y' | undefined {
   return x > 0.7 && x - y >= 0.4 ? 'x' : y > 0.7 && y - x >= 0.4 ? 'y' : undefined;
 }
 
-export type RouterDecision = { target: GroupAgentId; /** The deciding judgment's Noul; for an unsettled message, how sure it is that no member's task. */ confidence: number };
+export type RouterDecision = {
+  target: GroupAgentId;
+  /** The deciding judgment's Noul; for an unsettled message, how sure it is that no member's task. */
+  confidence: number;
+  /** Set when a handoff to another member was too uncertain: Chat takes this turn and the user is asked to pick. */
+  askUser?: true;
+};
 
 /** The decision table: who receives a message nobody was @-mentioned in. Unsettled cases go to Chat. */
 export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): RouterDecision {
+  const fallback = 1 - Math.max(judgments.coder_task, judgments.miniprogram_task);
+  /** A handoff below HANDOFF_MIN_CONFIDENCE is not made: Chat takes the turn and the user is asked. */
+  const handoff = (target: 'coder' | 'miniprogram', confidence: number): RouterDecision =>
+    confidence >= HANDOFF_MIN_CONFIDENCE ? { target, confidence } : { target: 'chat', confidence: fallback, askUser: true };
   if (judgments.ack_only > 0.7) return { target: 'chat', confidence: judgments.ack_only };
   const named = leader(judgments.names_coder, judgments.names_miniprogram);
   if (named) return named === 'x' ? { target: 'coder', confidence: judgments.names_coder } : { target: 'miniprogram', confidence: judgments.names_miniprogram };
-  if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return { target: lastAuthor, confidence: judgments.continues_last_speaker };
+  if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return handoff(lastAuthor, judgments.continues_last_speaker);
   const task = leader(judgments.coder_task, judgments.miniprogram_task);
-  if (task) return task === 'x' ? { target: 'coder', confidence: judgments.coder_task } : { target: 'miniprogram', confidence: judgments.miniprogram_task };
-  return { target: 'chat', confidence: 1 - Math.max(judgments.coder_task, judgments.miniprogram_task) };
+  if (task) return task === 'x' ? handoff('coder', judgments.coder_task) : handoff('miniprogram', judgments.miniprogram_task);
+  return { target: 'chat', confidence: fallback };
 }
+
+/** What Fast Router says in the group when it will not hand off: the candidates and how to choose one. */
+export const CHOICE_REQUEST = `我不确定该交给谁。请选择 ${GROUP_AGENTS.coder} 或 ${GROUP_AGENTS.miniprogram}，或用 @ 指定成员；选择前由 ${GROUP_AGENTS.chat} 先回应。`;

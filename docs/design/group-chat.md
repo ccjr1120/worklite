@@ -87,8 +87,8 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空时分派，不能被 @，不运行回合，没有运行记录，也不进入任何成员的模型上下文。
 
 1. 用户消息先写入群，Fast Router 随后向 Jev（`jev-desc/jev-latest`，代码常量）一次提 6 个是非问题：`coder_task`、`miniprogram_task`、`continues_last_speaker`、`ack_only`、`names_coder`、`names_miniprogram`。状态是最近 6 条群消息（带作者，超过 600 字的截断）和新消息。
-2. 决策表在代码里（`fast-router.ts`），按顺序判断，第一条命中即返回：只是致谢或确认交给 Chat；明确点名某个成员且领先另一方至少 0.4 交给该成员；是接续上文且上一条发言的是代码助手或小程序助手，沿用该成员；代码任务或小程序任务有明显赢家（高于 0.7 且领先至少 0.4）交给赢家；其余交给 Chat。
-3. 每次都以 Fast Router 的名义在群里追加一条 `handoff`（正文为空，没有 `runId`，带 `confidence`：命中规则的那个判断值，交给 Chat 的兜底情况为 1 减代码任务与小程序任务中的较大值，Web 显示为「置信度 N%」），再唤醒目标成员，包括 Chat。
+2. 决策表在代码里（`fast-router.ts`），按顺序判断，第一条命中即返回：只是致谢或确认交给 Chat；明确点名某个成员且领先另一方至少 0.4 交给该成员；是接续上文且上一条发言的是代码助手或小程序助手，沿用该成员；代码任务或小程序任务有明显赢家（高于 0.7 且领先至少 0.4）交给赢家；这两种转交给代码助手或小程序助手时，置信度须达到 `HANDOFF_MIN_CONFIDENCE`（0.8），否则不转交，改交 Chat 并提示用户选择；其余交给 Chat。
+3. 每次都以 Fast Router 的名义在群里追加一条 `handoff`（正文为空，没有 `runId`，带 `confidence`：命中规则的那个判断值，交给 Chat 的兜底情况为 1 减代码任务与小程序任务中的较大值，Web 显示为「置信度 N%」），再唤醒目标成员，包括 Chat。转交置信度低于 0.8 时，先追加一条 `note` 列出代码助手、小程序助手，请用户选择或 @ 指定，再把当轮交给 Chat。
 4. Jev 调用失败、超时或回答缺项时，Fast Router 在群里追加一条 `note`：`路由失败：<原因>`，不转给 Chat。用户重发或直接 @ 即可。
 5. `author` 增加 `router`，`note` 与 `handoff` 的 `runId` 改为可选。
 

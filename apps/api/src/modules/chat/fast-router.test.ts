@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decide, readJudgments, routerState, type RouterJudgments } from './fast-router';
+import { CHOICE_REQUEST, decide, HANDOFF_MIN_CONFIDENCE, readJudgments, routerState, type RouterJudgments } from './fast-router';
 
 const no: RouterJudgments = { coder_task: 0.02, miniprogram_task: 0.02, continues_last_speaker: 0.02, ack_only: 0.02, names_coder: 0.02, names_miniprogram: 0.02 };
 const judged = (values: Partial<RouterJudgments>): RouterJudgments => ({ ...no, ...values });
@@ -37,6 +37,30 @@ describe('Fast Router decision table', () => {
 
   it('answers thanks and acknowledgements with Chat, even right after a member spoke', () => {
     expect(decide(judged({ ack_only: 0.95, continues_last_speaker: 0.94 }), 'coder')).toEqual(expect.objectContaining({ target: 'chat' }));
+  });
+});
+
+describe('Fast Router handoff threshold', () => {
+  it('hands off to another member at or above 0.8 and asks the user below it', () => {
+    expect(HANDOFF_MIN_CONFIDENCE).toBe(0.8);
+    expect(decide(judged({ coder_task: 0.8 }), undefined)).toEqual({ target: 'coder', confidence: 0.8 });
+    expect(decide(judged({ miniprogram_task: 0.79 }), undefined)).toEqual(expect.objectContaining({ target: 'chat', askUser: true }));
+    expect(decide(judged({ coder_task: 0.75 }), undefined)).toEqual(expect.objectContaining({ target: 'chat', askUser: true }));
+  });
+
+  it('applies the same threshold to continuing the last speaker', () => {
+    expect(decide(judged({ continues_last_speaker: 0.8 }), 'coder')).toEqual({ target: 'coder', confidence: 0.8 });
+    expect(decide(judged({ continues_last_speaker: 0.75 }), 'coder')).toEqual(expect.objectContaining({ target: 'chat', askUser: true }));
+  });
+
+  it('does not ask for Chat decisions or an unsettled message', () => {
+    expect(decide(judged({ ack_only: 0.75 }), 'coder').askUser).toBeUndefined();
+    expect(decide(judged({ coder_task: 0.5 }), undefined).askUser).toBeUndefined();
+  });
+
+  it('lists both candidates in the prompt', () => {
+    expect(CHOICE_REQUEST).toContain('代码助手');
+    expect(CHOICE_REQUEST).toContain('小程序助手');
   });
 });
 
