@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHOICE_REQUEST, decide, HANDOFF_MIN_CONFIDENCE, readJudgments, routerState, type RouterJudgments } from './fast-router';
+import { CHOICE_REQUEST, decide, FAST_ROUTER_QUESTIONS, HANDOFF_MIN_CONFIDENCE, readJudgments, routerState, type RouterJudgments } from './fast-router';
 
 const no: RouterJudgments = { coder_task: 0.02, miniprogram_task: 0.02, continues_last_speaker: 0.02, ack_only: 0.02, redeploy_action: 0.02, names_coder: 0.02, names_miniprogram: 0.02 };
 const judged = (values: Partial<RouterJudgments>): RouterJudgments => ({ ...no, ...values });
@@ -50,6 +50,15 @@ describe('Fast Router direct actions', () => {
     expect(decide(judged({ redeploy_action: 0.79 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
     expect(decide(judged({ redeploy_action: 0.95, names_coder: 0.95 }), undefined)).toEqual(expect.objectContaining({ target: 'coder' }));
     expect(decide(judged({ redeploy_action: 0.95, ack_only: 0.9 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
+  });
+});
+
+describe('Fast Router questions', () => {
+  it('counts feature and UI requirements as coder tasks, not only explicit file edits', () => {
+    const { instructions, criteria } = FAST_ROUTER_QUESTIONS.coder_task;
+    for (const text of [instructions, criteria.true]) expect(text).toMatch(/feature/);
+    expect(instructions).toContain('UI');
+    expect(criteria.true).toContain('requirement');
   });
 });
 
