@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { CODER_AGENT_IDS, GROUP_AGENTS } from '@worklite/contracts';
 import { GatewayService } from '../model-providers/gateway.service';
 import { ConversationsService } from './conversations.service';
 import { ROUTER_ACTIONS, startRedeploy, type RouterAction } from './fast-router-actions';
@@ -55,7 +56,14 @@ export class FastRouterService implements OnModuleDestroy {
       const decision = decide(readJudgments(answers), recent.at(-1)?.from);
       if ('action' in decision) return await this.act(conversationId, decision.action);
       if (decision.askUser) {
-        this.conversations.append(conversationId, 'router', 'note', { text: CHOICE_REQUEST });
+        this.conversations.append(conversationId, 'router', 'note', {
+          text: CHOICE_REQUEST,
+          options: CODER_AGENT_IDS.map((agent) => ({
+            label: GROUP_AGENTS[agent],
+            text: `@${GROUP_AGENTS[agent]} ${text}`,
+            mentions: [agent],
+          })),
+        });
         return;
       }
       const { target, confidence } = decision;

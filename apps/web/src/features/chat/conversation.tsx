@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Ellipsis, Plus } from 'lucide-react';
-import { GROUP_AGENTS, GROUP_MEMBERS, type GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationNoteOption, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
@@ -42,6 +42,8 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
   const stream = useConversationStream(id, onMissing);
   const { messages, deltas, busyAgents, queuedMessages, runs, ready, connectionError } = stream;
   const [error, setError] = useState('');
+  const [disabledChoices, setDisabledChoices] = useState<ReadonlySet<string>>(() => new Set());
+  const submittedChoices = useRef(new Set<string>());
   const [focus, setFocus] = useState<RunFocus | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const focusCount = useRef(0);
@@ -62,6 +64,20 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     setError('');
     try { await api.cancelTurn(id, agent); }
     catch (cause) { setError(errorText(cause)); }
+  }
+
+  async function sendChoice(messageId: string, { text, mentions }: ConversationNoteOption) {
+    if (!id || submittedChoices.current.has(messageId)) return;
+    submittedChoices.current.add(messageId);
+    setDisabledChoices(new Set(submittedChoices.current));
+    setError('');
+    try {
+      await api.sendMessage(id, text, mentions);
+    } catch (cause) {
+      submittedChoices.current.delete(messageId);
+      setDisabledChoices(new Set(submittedChoices.current));
+      setError(errorText(cause));
+    }
   }
 
   const usage = useConversationUsage(id);
@@ -104,7 +120,8 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-3"
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
         <div className="flex flex-col gap-4 py-4" role="log" aria-label="消息">
-          {messages.map((message) => <MessageBubble key={message.id} message={message} onSelectRun={showRun} />)}
+          {messages.map((message) => <MessageBubble key={message.id} message={message} onSelectRun={showRun}
+            choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => void sendChoice(message.id, option)} />)}
           {agents.map((agent) => deltas[agent]
             ? <StreamingBubble key={agent} agent={agent} content={deltas[agent]} onSelectRun={showRun}
               runId={runs.find((item) => item.agent === agent && item.status === 'running')?.id} /> : null)}

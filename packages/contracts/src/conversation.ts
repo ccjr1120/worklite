@@ -9,12 +9,14 @@ export type ConversationAuthor = 'user' | GroupMemberId;
 /** A message waiting for a member's turn. */
 export type QueuedConversationMessage = { id: string; agent: GroupAgentId; text: string };
 
+export type ConversationNoteOption = SendConversationMessageRequest & { label: string };
+
 /** Ordered conversation records and their channel-specific payloads. */
 export type ConversationPayloads = {
   /** The user's own input. An empty `mentions` means Fast Router dispatches it (WeChat: Chat). */
   input: { text: string; mentions: GroupAgentId[] };
   /** 说明正文，可含 Markdown。作者见 `author`。 */
-  note: { text: string; replyDurationMs?: number; /** Absent on Fast Router's notes: it has no run. */ runId?: string };
+  note: { text: string; options?: ConversationNoteOption[]; replyDurationMs?: number; /** Absent on Fast Router's notes: it has no run. */ runId?: string };
   /** Chat 或 Fast Router 在群里 @ 成员。Fast Router 的 `text` 为空，没有 `runId`，带 `confidence`。 */
   handoff: { text: string; target: GroupAgentId; runId?: string; /** Fast Router only: how sure the deciding judgment was, 0 to 1. */ confidence?: number };
   /** 产物标识或文件路径，可附说明。 */

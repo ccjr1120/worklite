@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
-import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type GroupMemberId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type ConversationNoteOption, type GroupMemberId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { MarkdownImage } from '@/components/ai/markdown-image';
 import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { MemberAvatar } from './member-avatar';
 import { splitMentions } from './mention';
@@ -23,7 +24,14 @@ function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupMember
   </div>;
 }
 
-export function MessageBubble({ message, onSelectRun }: { message: ConversationMessage; onSelectRun: (runId: string) => void }) {
+type MessageBubbleProps = {
+  message: ConversationMessage;
+  onSelectRun: (runId: string) => void;
+  choicesDisabled: boolean;
+  onChoose: (option: ConversationNoteOption) => void;
+};
+
+export function MessageBubble({ message, onSelectRun, choicesDisabled, onChoose }: MessageBubbleProps) {
   if (message.kind === 'input') {
     return <p className="max-w-[85%] self-end rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground md:max-w-[70%]">
       {splitMentions(message.payload.text, message.payload.mentions).map((part, index) => part.agent
@@ -34,7 +42,13 @@ export function MessageBubble({ message, onSelectRun }: { message: ConversationM
   if (author === 'user') return null;
   return <MemberRow agent={author} runId={message.payload.runId} onSelectRun={onSelectRun}>
     <div className={bubble}>
-      {message.kind === 'note' ? <StreamingMarkdown content={message.payload.text} /> : null}
+      {message.kind === 'note' ? <>
+        <StreamingMarkdown content={message.payload.text} />
+        {author === 'router' && message.payload.options?.length ? <div className="mt-2 flex flex-wrap gap-2">
+          {message.payload.options.map((option) => <Button key={option.label} type="button" variant="secondary" size="sm"
+            disabled={choicesDisabled} onClick={() => onChoose(option)}>{option.label}</Button>)}
+        </div> : null}
+      </> : null}
       {message.kind === 'handoff' ? <p className="whitespace-pre-wrap">
         <span className="rounded bg-surface-subtle px-1 font-medium">@{GROUP_AGENTS[message.payload.target]}</span> {message.payload.text}
         {message.payload.confidence === undefined ? null : <span className="ml-2 text-xs text-muted-foreground">置信度 {Math.round(message.payload.confidence * 100)}%</span>}
