@@ -54,7 +54,7 @@ function WorkspaceShell() {
       <div className="flex min-h-0 flex-1">
         {isMobile ? (
           <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-            <SheetContent side="left" className="p-0 sm:max-w-[232px]">
+            <SheetContent side="left" closeButton={false} className="w-[240px] max-w-[85vw] p-0 sm:max-w-[240px]">
               <SheetHeader className="sr-only">
                 <SheetTitle>导航</SheetTitle>
               </SheetHeader>

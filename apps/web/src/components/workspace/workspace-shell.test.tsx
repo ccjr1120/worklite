@@ -42,7 +42,7 @@ it('removes the workspace header in Chat and restores it when leaving Chat', asy
   renderWorkspace('/model-providers', false);
   expect(await screen.findByText('Provider breadcrumb')).toBeVisible();
 
-  fireEvent.click(screen.getByRole('link', { name: 'Chat' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Group Chat' }));
   expect(await screen.findByText('Chat content')).toBeVisible();
   expect(screen.queryByRole('banner')).not.toBeInTheDocument();
 

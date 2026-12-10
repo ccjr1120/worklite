@@ -17,8 +17,9 @@ function SheetContent({
   className,
   children,
   side = 'right',
+  closeButton = true,
   ...props
-}: Omit<ComponentProps<typeof DialogContent>, 'className' | 'children'> & { className?: string; children?: ReactNode; side?: SheetSide }) {
+}: Omit<ComponentProps<typeof DialogContent>, 'className' | 'children'> & { className?: string; children?: ReactNode; side?: SheetSide; closeButton?: boolean }) {
   return (
     <>
       <DialogBackdrop className="wl-popup-fade fixed inset-0 bg-overlay" />
@@ -34,10 +35,10 @@ function SheetContent({
         {...props}
       >
         {children}
-        <DialogClose className={cn('wl-press absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground', subtleHover, focusRing)}>
+        {closeButton ? <DialogClose className={cn('wl-press absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground', subtleHover, focusRing)}>
           <X className="size-4" />
           <span className="sr-only">关闭</span>
-        </DialogClose>
+        </DialogClose> : null}
       </DialogContent>
     </>
   );
