@@ -54,8 +54,11 @@ export class FastRouterService implements OnModuleDestroy {
       const answers = await this.gateway.systemOne(FAST_ROUTER_MODEL, { state: routerState(recent, text), questions: FAST_ROUTER_QUESTIONS }, conversationId, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
       const decision = decide(readJudgments(answers), recent.at(-1)?.from);
       if ('action' in decision) return await this.act(conversationId, decision.action);
-      const { target, confidence, askUser } = decision;
-      if (askUser) this.conversations.append(conversationId, 'router', 'note', { text: CHOICE_REQUEST });
+      if (decision.askUser) {
+        this.conversations.append(conversationId, 'router', 'note', { text: CHOICE_REQUEST });
+        return;
+      }
+      const { target, confidence } = decision;
       const handoff = this.conversations.append(conversationId, 'router', 'handoff', { text: '', target, confidence });
       this.group.wake(conversationId, target, handoff.id, text);
     } catch (error) {
