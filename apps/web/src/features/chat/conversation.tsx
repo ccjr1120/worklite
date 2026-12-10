@@ -83,7 +83,7 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
           trailing={<Button type="button" variant="ghost" size="icon-compact" aria-label="群聊信息" onClick={onOpenInfo}><Ellipsis /></Button>} />}
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-3"
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 py-4" role="log" aria-label="消息">
+        <div className="flex flex-col gap-4 py-4" role="log" aria-label="消息">
           {messages.map((message) => <MessageBubble key={message.id} message={message} onSelectRun={showRun} />)}
           {agents.map((agent) => deltas[agent]
             ? <StreamingBubble key={agent} agent={agent} content={deltas[agent]} onSelectRun={showRun}

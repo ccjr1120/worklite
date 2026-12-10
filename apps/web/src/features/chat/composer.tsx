@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, Send } from 'lucide-react';
+import { Send } from 'lucide-react';
 import type { GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
@@ -22,7 +22,7 @@ type Props = {
   onSent: () => void;
 };
 
-/** The message input of a group: @ menu, input history, per-group draft and send. */
+/** The message input of a group: @ menu typed in the input, input history, per-group draft and send. */
 export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
@@ -70,18 +70,6 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
     recall.current = null;
     changeDraft(next.text);
     setMention(null);
-    input.current?.focus();
-  }
-
-  /** Types an `@` at the caret, after a space when a word precedes it, so the menu opens. */
-  function openMentions() {
-    const at = input.current?.selectionStart ?? draft.length;
-    const lead = at > 0 && !/\s/.test(draft[at - 1]) ? ' ' : '';
-    const text = `${draft.slice(0, at)}${lead}@${draft.slice(at)}`;
-    caret.current = at + lead.length + 1;
-    recall.current = null;
-    changeDraft(text);
-    trackMention(text, caret.current);
     input.current?.focus();
   }
 
@@ -149,11 +137,10 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
   }
 
   return <form onSubmit={submit} className="shrink-0 border-t border-border bg-surface px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-    <div className="mx-auto w-full max-w-3xl">
+    <div className="w-full">
       {top}
       <div className="relative flex items-end gap-2">
         {picking ? <MentionMenu members={members} active={active} onPick={pick} /> : null}
-        <Button type="button" variant="ghost" size="icon" aria-label="提及成员" onMouseDown={(event) => event.preventDefault()} onClick={openMentions}><AtSign /></Button>
         <Textarea ref={input} aria-label="消息" rows={1} value={draft} placeholder="输入消息"
           className="max-h-36 min-h-10 flex-1 resize-none py-2 text-base md:text-sm"
           aria-haspopup="listbox"
