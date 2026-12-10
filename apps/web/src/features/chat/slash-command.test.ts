@@ -11,7 +11,8 @@ it('opens only when the whole input is one slash word', () => {
 });
 
 it('matches commands by prefix', () => {
-  expect(matchingCommands('').map((c) => c.id)).toEqual(['new', 'resume']);
+  expect(matchingCommands('').map((c) => c.id)).toEqual(['new', 'clear', 'resume']);
   expect(matchingCommands('R').map((c) => c.id)).toEqual(['resume']);
+  expect(matchingCommands('cl').map((c) => c.id)).toEqual(['clear']);
   expect(matchingCommands('x')).toEqual([]);
 });

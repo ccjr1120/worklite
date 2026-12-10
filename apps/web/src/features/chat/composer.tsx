@@ -25,10 +25,12 @@ type Props = {
   onSent: () => void;
   /** `/resume` picked a group: the page moves into it. */
   onSwitch: (id: string) => Promise<void>;
+  /** Focus the input once, when the group opens. */
+  focusInput: boolean;
 };
 
 /** The message input of a group: @ menu typed in the input, input history, per-group draft and send. */
-export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch }: Props) {
+export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
   const [sending, setSending] = useState(false);
@@ -50,6 +52,10 @@ export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch 
     : commands.map((command) => ({ key: command.id, label: `/${command.id}`, detail: command.description }));
   const slashing = !picking && slashItems.length > 0 && (resuming || commands.length > 0);
   const slashActive = slashing ? slashItems[Math.min(active, slashItems.length - 1)] : undefined;
+
+  useEffect(() => {
+    if (focusInput) input.current?.focus();
+  }, [focusInput]);
 
   useEffect(() => {
     if (caret.current === null || !input.current) return;

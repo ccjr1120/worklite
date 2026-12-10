@@ -28,6 +28,9 @@ export function ChatWorkspace() {
   const listVisible = wide ? switcherOpen : (!conversation && view !== 'channels');
   const query = useQuery({ queryKey: conversationsKey, queryFn: api.conversations, refetchInterval: listVisible ? 5000 : false });
   const [creating, setCreating] = useState(false);
+  /** The group entered by a command or a first message: its input takes focus on arrival. A group opened from the list does not (it would pop up the phone keyboard). */
+  const [focusTarget, setFocusTarget] = useState<string | null>(null);
+  const enter = async (target: string) => { setFocusTarget(target); await navigate({ search: { conversation: target } }); };
   const [error, setError] = useState('');
 
   async function create() {
@@ -66,8 +69,9 @@ export function ChatWorkspace() {
       onOpenInfo={() => void navigate({ search: { conversation, view: 'info' } })}
       onCloseInfo={() => void navigate({ search: { conversation } })}
       switcher={wide ? switcher : undefined}
-      onCreated={async (created) => { await navigate({ search: { conversation: created } }); }}
-      onSwitch={async (target) => { await navigate({ search: { conversation: target } }); }} />;
+      focusInput={conversation !== undefined && conversation === focusTarget}
+      onCreated={enter}
+      onSwitch={enter} />;
 
   return content;
 }

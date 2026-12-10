@@ -1,7 +1,8 @@
-export type SlashCommand = 'new' | 'resume';
+export type SlashCommand = 'new' | 'clear' | 'resume';
 
 export const SLASH_COMMANDS: ReadonlyArray<{ id: SlashCommand; description: string }> = [
   { id: 'new', description: '新建群聊' },
+  { id: 'clear', description: '新建群聊' },
   { id: 'resume', description: '恢复最近的群聊' },
 ];
 
