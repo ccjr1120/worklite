@@ -253,7 +253,7 @@ it('dispatches a message without mentions through Fast Router, which @s Chat', a
     expect(run).not.toHaveBeenCalled();
     expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'handoff'], ['chat', 'note']]);
     expect(t.api.detail(id).messages[0].payload).toEqual({ text: 'hi', mentions: [] });
-    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '', target: 'chat' });
+    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '', target: 'chat', confidence: 0.99 });
     expect(t.api.detail(id).messages[2].payload).toMatchObject({ text: 'hello from chat', runId: expect.any(String) });
     expect(t.conversations.modelMessages(id, 'chat')).toEqual([
       { role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'text', text: 'hello from chat' }] },
@@ -335,7 +335,7 @@ it('lets Fast Router @ the member Jev picks, without putting its own messages in
     await t.idle(id);
     expect(run).toHaveBeenCalledOnce();
     expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'handoff'], ['coder', 'note']]);
-    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '', target: 'coder' });
+    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '', target: 'coder', confidence: 0.98 });
     expect(t.conversations.modelMessages(id, 'chat')).toEqual([]);
 
     // The next message reads the recent group, and the router's own messages are not part of it.

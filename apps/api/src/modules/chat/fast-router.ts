@@ -80,12 +80,15 @@ function leader(x: number, y: number): 'x' | 'y' | undefined {
   return x > 0.7 && x - y >= 0.4 ? 'x' : y > 0.7 && y - x >= 0.4 ? 'y' : undefined;
 }
 
+export type RouterDecision = { target: GroupAgentId; /** The deciding judgment's Noul; for an unsettled message, how sure it is that no member's task. */ confidence: number };
+
 /** The decision table: who receives a message nobody was @-mentioned in. Unsettled cases go to Chat. */
-export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): GroupAgentId {
-  if (judgments.ack_only > 0.7) return 'chat';
+export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): RouterDecision {
+  if (judgments.ack_only > 0.7) return { target: 'chat', confidence: judgments.ack_only };
   const named = leader(judgments.names_coder, judgments.names_miniprogram);
-  if (named) return named === 'x' ? 'coder' : 'miniprogram';
-  if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return lastAuthor;
+  if (named) return named === 'x' ? { target: 'coder', confidence: judgments.names_coder } : { target: 'miniprogram', confidence: judgments.names_miniprogram };
+  if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return { target: lastAuthor, confidence: judgments.continues_last_speaker };
   const task = leader(judgments.coder_task, judgments.miniprogram_task);
-  return task ? (task === 'x' ? 'coder' : 'miniprogram') : 'chat';
+  if (task) return task === 'x' ? { target: 'coder', confidence: judgments.coder_task } : { target: 'miniprogram', confidence: judgments.miniprogram_task };
+  return { target: 'chat', confidence: 1 - Math.max(judgments.coder_task, judgments.miniprogram_task) };
 }

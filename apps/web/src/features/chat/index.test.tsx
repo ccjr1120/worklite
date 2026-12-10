@@ -92,10 +92,11 @@ it('replays messages and renders a member reply with its author and attachment',
 });
 
 it('shows Fast Router as a member: its @ dispatch and its failure note carry its name', async () => {
-  const dispatched: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'router', kind: 'handoff', payload: { text: '', target: 'coder' } };
+  const dispatched: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'router', kind: 'handoff', payload: { text: '', target: 'coder', confidence: 0.92 } };
   const failed: ConversationMessage = { ...base, id: 'msg_3', sequence: 3, author: 'router', kind: 'note', payload: { text: '路由失败：upstream down' } };
   setup({ messages: [input(1, '修一下登录'), dispatched, failed] });
   expect(await screen.findByText('@代码助手')).toBeVisible();
+  expect(screen.getByText('置信度 92%')).toBeVisible();
   expect(screen.getByText('路由失败：upstream down')).toBeVisible();
   expect(screen.getAllByText('Fast Router')).toHaveLength(2);
   expect(screen.queryByRole('button', { name: /查看 Fast Router/ })).toBeNull();

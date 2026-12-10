@@ -6,30 +6,37 @@ const judged = (values: Partial<RouterJudgments>): RouterJudgments => ({ ...no, 
 
 describe('Fast Router decision table', () => {
   it('sends chit-chat and unsettled messages to Chat', () => {
-    expect(decide(no, undefined)).toBe('chat');
-    expect(decide(judged({ coder_task: 0.5 }), undefined)).toBe('chat');
-    expect(decide(judged({ coder_task: 0.8, miniprogram_task: 0.6 }), undefined)).toBe('chat');
+    expect(decide(no, undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
+    expect(decide(judged({ coder_task: 0.5 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
+    expect(decide(judged({ coder_task: 0.8, miniprogram_task: 0.6 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
   });
 
   it('sends a clear task to the member it belongs to', () => {
-    expect(decide(judged({ coder_task: 0.98 }), undefined)).toBe('coder');
-    expect(decide(judged({ miniprogram_task: 0.98, coder_task: 0.3 }), undefined)).toBe('miniprogram');
+    expect(decide(judged({ coder_task: 0.98 }), undefined)).toEqual(expect.objectContaining({ target: 'coder' }));
+    expect(decide(judged({ miniprogram_task: 0.98, coder_task: 0.3 }), undefined)).toEqual(expect.objectContaining({ target: 'miniprogram' }));
   });
 
   it('lets an explicit name win over the task judgments', () => {
-    expect(decide(judged({ names_coder: 0.98, miniprogram_task: 0.98 }), 'chat')).toBe('coder');
-    expect(decide(judged({ names_miniprogram: 0.95 }), 'coder')).toBe('miniprogram');
-    expect(decide(judged({ names_coder: 0.9, names_miniprogram: 0.8 }), undefined)).toBe('chat');
+    expect(decide(judged({ names_coder: 0.98, miniprogram_task: 0.98 }), 'chat')).toEqual(expect.objectContaining({ target: 'coder' }));
+    expect(decide(judged({ names_miniprogram: 0.95 }), 'coder')).toEqual(expect.objectContaining({ target: 'miniprogram' }));
+    expect(decide(judged({ names_coder: 0.9, names_miniprogram: 0.8 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
   });
 
   it('keeps a follow-up with the member that spoke last, but not with Chat or the user', () => {
-    expect(decide(judged({ continues_last_speaker: 0.98 }), 'miniprogram')).toBe('miniprogram');
-    expect(decide(judged({ continues_last_speaker: 0.98 }), 'chat')).toBe('chat');
-    expect(decide(judged({ continues_last_speaker: 0.98 }), 'user')).toBe('chat');
+    expect(decide(judged({ continues_last_speaker: 0.98 }), 'miniprogram')).toEqual(expect.objectContaining({ target: 'miniprogram' }));
+    expect(decide(judged({ continues_last_speaker: 0.98 }), 'chat')).toEqual(expect.objectContaining({ target: 'chat' }));
+    expect(decide(judged({ continues_last_speaker: 0.98 }), 'user')).toEqual(expect.objectContaining({ target: 'chat' }));
+  });
+
+  it('reports the deciding judgment as the confidence', () => {
+    expect(decide(judged({ coder_task: 0.98 }), undefined)).toEqual({ target: 'coder', confidence: 0.98 });
+    expect(decide(judged({ names_miniprogram: 0.95 }), 'coder')).toEqual({ target: 'miniprogram', confidence: 0.95 });
+    expect(decide(judged({ ack_only: 0.9 }), 'coder')).toEqual({ target: 'chat', confidence: 0.9 });
+    expect(decide(judged({ coder_task: 0.5 }), undefined).confidence).toBeCloseTo(0.5);
   });
 
   it('answers thanks and acknowledgements with Chat, even right after a member spoke', () => {
-    expect(decide(judged({ ack_only: 0.95, continues_last_speaker: 0.94 }), 'coder')).toBe('chat');
+    expect(decide(judged({ ack_only: 0.95, continues_last_speaker: 0.94 }), 'coder')).toEqual(expect.objectContaining({ target: 'chat' }));
   });
 });
 
