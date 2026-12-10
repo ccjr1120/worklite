@@ -1,10 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
-import { CODER_AGENT_IDS, GROUP_AGENTS } from '@worklite/contracts';
+import { CODER_AGENT_IDS, GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
 import { GatewayService } from '../model-providers/gateway.service';
 import { ConversationsService } from './conversations.service';
 import { ROUTER_ACTIONS, startRedeploy, type RouterAction } from './fast-router-actions';
 import { CHOICE_REQUEST, decide, FAST_ROUTER_CONTEXT, FAST_ROUTER_MODEL, FAST_ROUTER_QUESTIONS, readJudgments, routerState } from './fast-router';
 import { GroupTurnService } from './group-turn.service';
+
+const CHOICE_AGENTS: readonly GroupAgentId[] = ['chat', ...CODER_AGENT_IDS];
 
 /** Fast Router: dispatches a Web message nobody was @-mentioned in. It runs no turn; it asks Jev and @s the member. */
 @Injectable()
@@ -58,7 +60,7 @@ export class FastRouterService implements OnModuleDestroy {
       if (decision.askUser) {
         this.conversations.append(conversationId, 'router', 'note', {
           text: CHOICE_REQUEST,
-          options: CODER_AGENT_IDS.map((agent) => ({
+          options: CHOICE_AGENTS.map((agent) => ({
             label: GROUP_AGENTS[agent],
             text: `@${GROUP_AGENTS[agent]} ${text}`,
             mentions: [agent],

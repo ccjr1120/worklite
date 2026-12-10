@@ -365,7 +365,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     await this.ensureGatewayForDiscovery();
     const response = await fetch(`http://127.0.0.1:${this.activeGatewayPort}/worklite/proxy/systemone`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-worklite-provider-id': provider.id, 'x-worklite-surface': 'chat', 'x-worklite-conversation-id': conversationId },
+      headers: { 'content-type': 'application/json', 'x-worklite-provider-id': provider.id, 'x-worklite-surface': 'router', 'x-worklite-conversation-id': conversationId },
       body: JSON.stringify({ ...request, model: publicModel.slice(separator + 1) }),
       signal,
     });

@@ -45,7 +45,7 @@ export function RunOverview({ busyAgents, showMembers, usage }: { busyAgents: Gr
   </div>;
 }
 
-/** Gateway attribution surfaces are the member ids ('chat' | 'coder' | 'miniprogram'); Fast Router runs no model turn and has no surface. */
+/** Gateway attribution surfaces match the group member IDs, including router for Fast Router. */
 export function surfaceTokens(stats: GatewayStats | undefined): Map<string, number> {
   const tokens = new Map<string, number>();
   for (const group of stats?.attribution?.groups ?? []) {
