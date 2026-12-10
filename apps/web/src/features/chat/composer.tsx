@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Send } from 'lucide-react';
 import type { GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
@@ -9,6 +9,9 @@ import { readChatDraft, writeChatDraft } from './draft-storage';
 import { readInputHistory, recordInputHistory } from './input-history';
 import { findMentionQuery, insertMention, matchingMembers, mentionsIn, type MentionQuery } from './mention';
 import { MentionMenu, mentionListId, mentionOptionId } from './mention-menu';
+import { RESUME_LIMIT, findSlashQuery, matchingCommands, type SlashCommand } from './slash-command';
+import { SlashMenu, slashListId, slashOptionId, type SlashItem } from './slash-menu';
+import { formatListTime } from './time';
 import { conversationsKey, errorText } from './use-conversation-stream';
 
 type Props = {
@@ -20,10 +23,12 @@ type Props = {
   /** A first message creates the group; the page then moves into it. */
   onCreated: (id: string) => Promise<void>;
   onSent: () => void;
+  /** `/resume` picked a group: the page moves into it. */
+  onSwitch: (id: string) => Promise<void>;
 };
 
 /** The message input of a group: @ menu typed in the input, input history, per-group draft and send. */
-export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) {
+export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch }: Props) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
   const [sending, setSending] = useState(false);
@@ -35,6 +40,16 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
   const members = mention ? matchingMembers(mention.query) : [];
   const picking = mention !== null && members.length > 0;
   const activeMember = picking ? members[active] : undefined;
+  const [resuming, setResuming] = useState(false);
+  const slashQuery = findSlashQuery(draft);
+  const commands = slashQuery === null ? [] : matchingCommands(slashQuery);
+  const recent = useQuery({ queryKey: conversationsKey, queryFn: api.conversations, enabled: resuming });
+  const groups = (recent.data ?? []).slice(0, RESUME_LIMIT);
+  const slashItems: SlashItem[] = resuming
+    ? groups.map((item) => ({ key: item.id, label: item.title || '新群聊', detail: formatListTime(item.lastMessage?.createdAt ?? item.updatedAt) }))
+    : commands.map((command) => ({ key: command.id, label: `/${command.id}`, detail: command.description }));
+  const slashing = !picking && slashItems.length > 0 && (resuming || commands.length > 0);
+  const slashActive = slashing ? slashItems[Math.min(active, slashItems.length - 1)] : undefined;
 
   useEffect(() => {
     if (caret.current === null || !input.current) return;
@@ -52,6 +67,7 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
 
   function changeDraft(text: string) {
     setDraft(text);
+    if (findSlashQuery(text) === null) setResuming(false);
     writeChatDraft(id ?? null, text);
   }
 
@@ -71,6 +87,26 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
     changeDraft(next.text);
     setMention(null);
     input.current?.focus();
+  }
+
+  async function runCommand(command: SlashCommand) {
+    changeDraft('');
+    setActive(0);
+    if (command === 'resume') { setResuming(true); void queryClient.invalidateQueries({ queryKey: conversationsKey }); return; }
+    onError('');
+    try {
+      const created = await api.createConversation();
+      await queryClient.invalidateQueries({ queryKey: conversationsKey });
+      await onCreated(created.id);
+    } catch (cause) {
+      onError(errorText(cause));
+    }
+  }
+
+  async function pickSlash(key: string) {
+    if (!resuming) { await runCommand(key as SlashCommand); return; }
+    setResuming(false);
+    if (key !== id) await onSwitch(key);
   }
 
   function moveRecall(direction: number) {
@@ -109,6 +145,24 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
 
   function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
+    if (slashing) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActive((current) => (Math.min(current, slashItems.length - 1) + (event.key === 'ArrowDown' ? 1 : -1) + slashItems.length) % slashItems.length);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        void pickSlash((slashActive ?? slashItems[0]).key);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (resuming) setResuming(false); else changeDraft('');
+        return;
+      }
+    }
+    if (resuming && event.key === 'Escape') { setResuming(false); return; }
     if (picking) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -140,12 +194,13 @@ export function Composer({ id, ready, top, onError, onCreated, onSent }: Props) 
     <div className="w-full">
       {top}
       <div className="relative flex items-end gap-2">
+        {slashing ? <SlashMenu label={resuming ? '最近群聊' : '命令'} items={slashItems} active={Math.min(active, slashItems.length - 1)} onPick={(key) => void pickSlash(key)} /> : null}
         {picking ? <MentionMenu members={members} active={active} onPick={pick} /> : null}
         <Textarea ref={input} aria-label="消息" rows={1} value={draft} placeholder="输入消息"
           className="max-h-36 min-h-10 flex-1 resize-none py-2 text-base md:text-sm"
           aria-haspopup="listbox"
-          aria-controls={picking ? mentionListId : undefined}
-          aria-activedescendant={activeMember ? mentionOptionId(activeMember) : undefined}
+          aria-controls={slashing ? slashListId : picking ? mentionListId : undefined}
+          aria-activedescendant={slashActive ? slashOptionId(slashActive.key) : activeMember ? mentionOptionId(activeMember) : undefined}
           onChange={(event) => { recall.current = null; changeDraft(event.target.value); trackMention(event.target.value, event.target.selectionStart); }}
           onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget.selectionStart)}
           onKeyDown={onKeyDown} />

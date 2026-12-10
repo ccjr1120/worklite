@@ -66,7 +66,8 @@ export function ChatWorkspace() {
       onOpenInfo={() => void navigate({ search: { conversation, view: 'info' } })}
       onCloseInfo={() => void navigate({ search: { conversation } })}
       switcher={wide ? switcher : undefined}
-      onCreated={async (created) => { await navigate({ search: { conversation: created } }); }} />;
+      onCreated={async (created) => { await navigate({ search: { conversation: created } }); }}
+      onSwitch={async (target) => { await navigate({ search: { conversation: target } }); }} />;
 
   return content;
 }
