@@ -24,7 +24,7 @@ const navigationGroups = [
     id: 'workspace',
     label: '工作区',
     items: [
-      { id: 'chat', label: 'Chat', to: '/chat', icon: MessageSquareText },
+      { id: 'chat', label: 'Group Chat', to: '/chat', icon: MessageSquareText },
     ],
   },
   {

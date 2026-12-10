@@ -79,7 +79,7 @@ describe('Sidebar', () => {
 
   it('groups the independent guide and architecture links together', () => {
     renderSidebar(false);
-    expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute('href', '/chat');
+    expect(screen.getByRole('link', { name: 'Group Chat' })).toHaveAttribute('href', '/chat');
     const docs = within(screen.getByRole('region', { name: '文档' }));
     expect(docs.getAllByRole('link').map(({ textContent }) => textContent)).toEqual(['使用指南', '技术架构']);
     expect(docs.getByRole('link', { name: '使用指南' })).toHaveAttribute('href', '/guide');
