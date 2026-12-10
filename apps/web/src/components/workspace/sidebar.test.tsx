@@ -40,45 +40,39 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderSidebar(
-  collapsed: boolean,
-  onToggleCollapsed?: () => void,
-  onNavigate?: () => void,
-) {
-  return render(
-    <Sidebar
-        collapsed={collapsed}
-        onToggleCollapsed={onToggleCollapsed}
-        onNavigate={onNavigate}
-      />,
-  );
+function renderSidebar(onNavigate?: () => void) {
+  return render(<Sidebar onNavigate={onNavigate} />);
 }
 
 describe('Sidebar', () => {
-  it('shows the app version in the expanded sidebar', () => {
-    renderSidebar(false);
+  it('puts the brand and version at the bottom of the sidebar', () => {
+    renderSidebar();
 
     const version = screen.getByText('v9.9.9');
     expect(version).toBeVisible();
-    expect(version.closest('aside')).not.toBeNull();
+    const aside = version.closest('aside');
+    expect(aside).not.toBeNull();
+    expect(aside?.lastElementChild).toContainElement(version);
   });
 
-  it('keeps the app version visible when the sidebar is collapsed', () => {
-    renderSidebar(true);
-
-    expect(screen.getByText('v9.9.9')).toBeVisible();
-  });
-
-  it('reloads the page from the brand and version control', () => {
-    renderSidebar(false);
+  it('reloads the page from the brand button without a tooltip', () => {
+    renderSidebar();
 
     fireEvent.click(screen.getByRole('button', { name: /v9\.9\.9/ }));
 
     expect(reloadPage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('刷新页面')).not.toBeInTheDocument();
+  });
+
+  it('has no collapse control and no logout entry for a local session', () => {
+    renderSidebar();
+
+    expect(screen.queryByRole('button', { name: /侧边栏/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('退出登录')).not.toBeInTheDocument();
   });
 
   it('groups the independent guide and architecture links together', () => {
-    renderSidebar(false);
+    renderSidebar();
     expect(screen.getByRole('link', { name: 'Group Chat' })).toHaveAttribute('href', '/chat');
     const docs = within(screen.getByRole('region', { name: '文档' }));
     expect(docs.getAllByRole('link').map(({ textContent }) => textContent)).toEqual(['使用指南', '技术架构']);
@@ -90,37 +84,15 @@ describe('Sidebar', () => {
 
   it('marks settings active on the appearance page', () => {
     routerState.pathname = '/settings/appearance';
-    renderSidebar(false);
+    renderSidebar();
     expect(screen.getByRole('link', { name: '设置' })).toHaveAttribute('aria-current', 'page');
   });
 
-  it('toggles the sidebar from the labeled control', () => {
-    const onToggleCollapsed = vi.fn();
-    renderSidebar(false, onToggleCollapsed);
-
-    const toggle = screen.getByRole('button', { name: '收起侧边栏' });
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(toggle);
-
-    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows the expand control and hides text when collapsed', () => {
-    renderSidebar(true, vi.fn());
-
-    expect(screen.getByRole('button', { name: '展开侧边栏' })).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText('工作区')).not.toBeInTheDocument();
-    expect(screen.queryByText('文档')).not.toBeInTheDocument();
-    expect(screen.queryByText('配置')).not.toBeInTheDocument();
-  });
-
-  it('keeps navigation links clickable when collapsed', () => {
+  it('notifies the caller when a navigation link is clicked', () => {
     const onNavigate = vi.fn();
-    renderSidebar(true, vi.fn(), onNavigate);
+    renderSidebar(onNavigate);
 
-    const providers = screen.getByRole('link', { name: '模型提供商' });
-    expect(providers).toHaveAttribute('href', '/model-providers');
-    fireEvent.click(providers);
+    fireEvent.click(screen.getByRole('link', { name: '模型提供商' }));
 
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });
