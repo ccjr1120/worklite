@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { GatewayService } from '../model-providers/gateway.service';
 import { ConversationsService } from './conversations.service';
+import { ROUTER_ACTIONS, startRedeploy, type RouterAction } from './fast-router-actions';
 import { CHOICE_REQUEST, decide, FAST_ROUTER_CONTEXT, FAST_ROUTER_MODEL, FAST_ROUTER_QUESTIONS, readJudgments, routerState } from './fast-router';
 import { GroupTurnService } from './group-turn.service';
 
@@ -35,10 +36,25 @@ export class FastRouterService implements OnModuleDestroy {
     for (const controller of this.pending.keys()) controller.abort();
   }
 
+  /** Runs a direct action. It is refused while any member is running, since a redeploy would end their turns. */
+  private async act(conversationId: string, action: RouterAction): Promise<void> {
+    const note = (text: string) => this.conversations.append(conversationId, 'router', 'note', { text });
+    if (this.group.anyBusy()) {
+      note(ROUTER_ACTIONS[action].refused);
+      return;
+    }
+    const projectRoot = process.env.WORKLITE_PROJECT_ROOT;
+    if (!projectRoot) throw new Error('未知部署目录（WORKLITE_PROJECT_ROOT）。');
+    note(ROUTER_ACTIONS[action].started);
+    await startRedeploy(projectRoot);
+  }
+
   private async dispatch(conversationId: string, text: string, recent: ReturnType<ConversationsService['recentTexts']>, signal: AbortSignal): Promise<void> {
     try {
       const answers = await this.gateway.systemOne(FAST_ROUTER_MODEL, { state: routerState(recent, text), questions: FAST_ROUTER_QUESTIONS }, conversationId, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
-      const { target, confidence, askUser } = decide(readJudgments(answers), recent.at(-1)?.from);
+      const decision = decide(readJudgments(answers), recent.at(-1)?.from);
+      if ('action' in decision) return await this.act(conversationId, decision.action);
+      const { target, confidence, askUser } = decision;
       if (askUser) this.conversations.append(conversationId, 'router', 'note', { text: CHOICE_REQUEST });
       const handoff = this.conversations.append(conversationId, 'router', 'handoff', { text: '', target, confidence });
       this.group.wake(conversationId, target, handoff.id, text);

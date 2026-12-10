@@ -229,7 +229,7 @@ function assertCurrentOwnership(runtime) {
 function profileEnvironment(runtime, data, ports, preflight) {
   const environment = { ...process.env, API_HOST: '127.0.0.1', WEB_PORT: String(ports[0]), API_PORT: String(ports[1]), WORKLITE_GATEWAY_PORT: String(ports[2]),
     SQLITE_PATH: join(data, 'worklite.db'), WORKLITE_GATEWAY_DB_PATH: join(data, 'worklite-gateway.db'),
-    WORKLITE_RELEASE_ROOT: runtimeRoot(runtime), WORKLITE_VERSION: runtime.version ?? '',
+    WORKLITE_PROJECT_ROOT: runtime.projectRoot, WORKLITE_RELEASE_ROOT: runtimeRoot(runtime), WORKLITE_VERSION: runtime.version ?? '',
     WORKLITE_PREFLIGHT: preflight ? '1' : '0', WORKLITE_MANAGED_GATEWAY: '1' };
   if (runtime.releaseHash) environment.WORKLITE_RELEASE_HASH = runtime.releaseHash;
   else delete environment.WORKLITE_RELEASE_HASH;

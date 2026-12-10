@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CHOICE_REQUEST, decide, HANDOFF_MIN_CONFIDENCE, readJudgments, routerState, type RouterJudgments } from './fast-router';
 
-const no: RouterJudgments = { coder_task: 0.02, miniprogram_task: 0.02, continues_last_speaker: 0.02, ack_only: 0.02, names_coder: 0.02, names_miniprogram: 0.02 };
+const no: RouterJudgments = { coder_task: 0.02, miniprogram_task: 0.02, continues_last_speaker: 0.02, ack_only: 0.02, redeploy_action: 0.02, names_coder: 0.02, names_miniprogram: 0.02 };
 const judged = (values: Partial<RouterJudgments>): RouterJudgments => ({ ...no, ...values });
 
 describe('Fast Router decision table', () => {
@@ -37,6 +37,19 @@ describe('Fast Router decision table', () => {
 
   it('answers thanks and acknowledgements with Chat, even right after a member spoke', () => {
     expect(decide(judged({ ack_only: 0.95, continues_last_speaker: 0.94 }), 'coder')).toEqual(expect.objectContaining({ target: 'chat' }));
+  });
+});
+
+describe('Fast Router direct actions', () => {
+  it('redeploys on a clear request at or above 0.8, even when the task judgments also fire', () => {
+    expect(decide(judged({ redeploy_action: 0.9, coder_task: 0.9 }), undefined)).toEqual({ action: 'redeploy', confidence: 0.9 });
+    expect(decide(judged({ redeploy_action: 0.8 }), 'coder')).toEqual({ action: 'redeploy', confidence: 0.8 });
+  });
+
+  it('does not act below 0.8, when a member is named, or for thanks', () => {
+    expect(decide(judged({ redeploy_action: 0.79 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
+    expect(decide(judged({ redeploy_action: 0.95, names_coder: 0.95 }), undefined)).toEqual(expect.objectContaining({ target: 'coder' }));
+    expect(decide(judged({ redeploy_action: 0.95, ack_only: 0.9 }), undefined)).toEqual(expect.objectContaining({ target: 'chat' }));
   });
 });
 

@@ -13,6 +13,7 @@ import { GuideController } from '../agent-packages/guide.controller';
 import { CoderService, type CoderObserver, type CoderTask } from '../coder/coder.service';
 import { ConversationsController } from '../connections/conversations.controller';
 import { FastRouterService } from './fast-router.service';
+import { ROUTER_ACTIONS, startRedeploy } from './fast-router-actions';
 import { MessageChannelsService } from '../connections/message-channels.service';
 import { wechatText } from '../connections/wechat/wechat.service';
 import { EnginesService } from '../engines/engines.service';
@@ -41,6 +42,8 @@ function toolCall(name: string, input: Record<string, unknown>): ModelStep {
     toolCalls: [{ id, name, input }],
   };
 }
+
+vi.mock('./fast-router-actions', async (importOriginal) => ({ ...await importOriginal<typeof import('./fast-router-actions')>(), startRedeploy: vi.fn(async () => undefined) }));
 
 /** A full group: Chat and both coding members over one in-memory database. */
 async function setupGroup(prefix: string) {
@@ -95,7 +98,7 @@ const shape = (step: AgentRunStep) => ({
 
 /** Jev's answers for Fast Router's questions: every judgment is a firm "no" unless `answers` say otherwise. */
 function judgments(answers: Record<string, number> = {}): Record<string, { type: 'noul'; noul: number }> {
-  const judged = { coder_task: 0.01, miniprogram_task: 0.01, continues_last_speaker: 0.01, ack_only: 0.01, names_coder: 0.01, names_miniprogram: 0.01, ...answers };
+  const judged = { coder_task: 0.01, miniprogram_task: 0.01, continues_last_speaker: 0.01, ack_only: 0.01, redeploy_action: 0.01, names_coder: 0.01, names_miniprogram: 0.01, ...answers };
   return Object.fromEntries(Object.entries(judged).map(([name, noul]) => [name, { type: 'noul' as const, noul }]));
 }
 
@@ -392,6 +395,39 @@ it('answers in the group as Fast Router when Jev fails, and runs no member', asy
     t.api.send(id, { text: 'again', mentions: [] });
     await t.idle(id);
     expect(t.api.detail(id).messages.at(-1)?.payload).toMatchObject({ text: expect.stringContaining('缺少 coder_task') });
+  } finally {
+    await t.close();
+  }
+});
+
+it('redeploys itself on a clear request, and refuses while a member is running', async () => {
+  const t = await setupGroup('worklite-group-router-redeploy-');
+  vi.stubEnv('WORKLITE_PROJECT_ROOT', '/project');
+  vi.mocked(startRedeploy).mockClear();
+  try {
+    const run = stubCoder(t.coder, async () => 'unexpected');
+    const { id } = t.api.create({ channel: 'web' });
+    t.systemOne.mockResolvedValue(judgments({ redeploy_action: 0.95, coder_task: 0.6 }));
+    t.api.send(id, { text: '重新部署', mentions: [] });
+    await t.idle(id);
+    expect(startRedeploy).toHaveBeenCalledExactlyOnceWith('/project');
+    expect(run).not.toHaveBeenCalled();
+    expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'note']]);
+    expect(t.api.detail(id).messages[1].payload).toEqual({ text: ROUTER_ACTIONS.redeploy.started });
+
+    vi.mocked(startRedeploy).mockClear();
+    const busy = vi.spyOn(t.group, 'anyBusy').mockReturnValue(true);
+    t.api.send(id, { text: '重新部署', mentions: [] });
+    await t.idle(id);
+    busy.mockRestore();
+    expect(startRedeploy).not.toHaveBeenCalled();
+    expect(t.api.detail(id).messages.at(-1)?.payload).toEqual({ text: ROUTER_ACTIONS.redeploy.refused });
+
+    // A start failure is answered as a routing failure.
+    vi.mocked(startRedeploy).mockRejectedValueOnce(new Error('spawn pnpm ENOENT'));
+    t.api.send(id, { text: '重新部署', mentions: [] });
+    await t.idle(id);
+    expect(t.api.detail(id).messages.at(-1)?.payload).toEqual({ text: '路由失败：spawn pnpm ENOENT' });
   } finally {
     await t.close();
   }
