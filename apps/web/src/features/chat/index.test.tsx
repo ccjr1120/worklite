@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AgentRun, AgentRunStep, ConversationMessage, ConversationStreamEvent, ConversationSummary } from '@worklite/contracts';
+import type { AgentRun, AgentRunStep, ConversationMessage, ConversationDetail, ConversationStreamEvent, ConversationSummary } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { ChatWorkspace } from './index';
 
@@ -42,11 +42,11 @@ const run = (id: string, agent: AgentRun['agent'], status: AgentRun['status'], s
 const step = (id: string, runId: string, sequence: number, values: Partial<AgentRunStep>): AgentRunStep =>
   ({ id, runId, sequence, parentStepId: null, kind: 'tool', name: 'read', status: 'completed', input: null, output: null, at: '', ...values });
 
-function setup({ wide = true, search = { conversation: 'conv_web' } as Search, groups = [conversation] as ConversationSummary[], messages = [] as ConversationMessage[], runs = [] as AgentRun[], steps = {} as Record<string, AgentRunStep[]>, busyAgents = [] as ConversationSummary['busyAgents'] } = {}) {
+function setup({ wide = true, search = { conversation: 'conv_web' } as Search, groups = [conversation] as ConversationSummary[], messages = [] as ConversationMessage[], runs = [] as AgentRun[], steps = {} as Record<string, AgentRunStep[]>, busyAgents = [] as ConversationSummary['busyAgents'], queuedMessages = [] as ConversationDetail['queuedMessages'] } = {}) {
   router.search = search;
   vi.stubGlobal('EventSource', MockEventSource);
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide && query === '(min-width: 768px)', addEventListener() {}, removeEventListener() {} }));
-  const detail = { conversation: { ...conversation, busyAgents }, messages, queuedMessages: [] };
+  const detail = { conversation: { ...conversation, busyAgents }, messages, queuedMessages };
   vi.spyOn(api, 'conversations').mockResolvedValue(groups);
   vi.spyOn(api, 'conversation').mockResolvedValue(detail);
   const listRuns = vi.spyOn(api, 'conversationRuns').mockResolvedValue(runs);
@@ -176,6 +176,24 @@ it('lists runs newest first, expands running ones with nested sub-agent steps an
   expect(live.getAllByText('edit')).toHaveLength(1);
   expect(live.getByRole('button', { name: /代码助手 已完成 00:09/ })).toBeVisible();
     expect(within(panel).getAllByRole('article')[0]).toHaveAccessibleName('小程序助手 运行');
+});
+
+it('shows queued messages above the input and withdraws the newest with Esc', async () => {
+  setup({ busyAgents: ['coder'], queuedMessages: [{ id: 'q1', agent: 'coder', text: '先看登录' }] });
+  const withdraw = vi.spyOn(api, 'withdrawQueued').mockResolvedValue({});
+  const stream = await connected();
+  const list = await screen.findByRole('list', { name: '排队中的消息' });
+  expect(within(list).getByText('排队中 · @代码助手 先看登录')).toBeVisible();
+
+  await act(async () => { stream.emit({ type: 'queue', queuedMessages: [{ id: 'q1', agent: 'coder', text: '先看登录' }, { id: 'q2', agent: 'coder', text: '再看注册' }] }); });
+  expect(within(list).getByText('排队中 · @代码助手 再看注册')).toBeVisible();
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '消息' }), { key: 'Escape' });
+  expect(withdraw).toHaveBeenCalledWith('conv_web', 'coder', 'q2');
+
+  await act(async () => { stream.emit({ type: 'queue', queuedMessages: [] }); });
+  expect(screen.queryByRole('list', { name: '排队中的消息' })).toBeNull();
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '消息' }), { key: 'Escape' });
+  expect(withdraw).toHaveBeenCalledTimes(1);
 });
 
 it('stops a running member from its run', async () => {
