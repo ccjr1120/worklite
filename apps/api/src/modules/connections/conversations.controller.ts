@@ -8,6 +8,7 @@ import {
   type GroupAgentId, type InterruptConversationRequest, type QueuedConversationMessage, type SendConversationMessageRequest,
 } from '@worklite/contracts';
 import { ConversationsService, type Conversation } from '../chat/conversations.service';
+import { FastRouterService } from '../chat/fast-router.service';
 import { GroupTurnService } from '../chat/group-turn.service';
 import { MessageChannelsService } from './message-channels.service';
 
@@ -24,6 +25,7 @@ export class ConversationsController implements OnModuleDestroy {
   constructor(
     private readonly conversations: ConversationsService,
     private readonly group: GroupTurnService,
+    private readonly router: FastRouterService,
     private readonly messages: MessageChannelsService,
   ) {}
 
@@ -59,7 +61,9 @@ export class ConversationsController implements OnModuleDestroy {
   @HttpCode(202)
   send(@Param('id') id: string, @Body() body: SendConversationMessageRequest): void {
     if (typeof body?.text !== 'string') throw new BadRequestException('text 须为字符串。');
-    this.group.send(id, body.text, body.mentions);
+    // A message nobody was @-mentioned in goes through Fast Router; an @ goes straight to the member.
+    if (Array.isArray(body.mentions) && body.mentions.length === 0) this.router.send(id, body.text);
+    else this.group.send(id, body.text, body.mentions);
   }
 
   @Post(':id/interrupt')

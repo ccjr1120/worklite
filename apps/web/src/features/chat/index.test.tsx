@@ -91,6 +91,16 @@ it('replays messages and renders a member reply with its author and attachment',
   expect(screen.getByRole('link', { name: 'report.pdf' })).toHaveAttribute('href', '/api/conversations/conv_web/messages/msg_3/files/0');
 });
 
+it('shows Fast Router as a member: its @ dispatch and its failure note carry its name', async () => {
+  const dispatched: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'router', kind: 'handoff', payload: { text: '', target: 'coder' } };
+  const failed: ConversationMessage = { ...base, id: 'msg_3', sequence: 3, author: 'router', kind: 'note', payload: { text: '路由失败：upstream down' } };
+  setup({ messages: [input(1, '修一下登录'), dispatched, failed] });
+  expect(await screen.findByText('@代码助手')).toBeVisible();
+  expect(screen.getByText('路由失败：upstream down')).toBeVisible();
+  expect(screen.getAllByText('Fast Router')).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: /查看 Fast Router/ })).toBeNull();
+});
+
 it('shows user mentions as tags and a handoff as "@代码助手 …" from Chat', async () => {
   const handoff: ConversationMessage = { ...base, id: 'msg_2', sequence: 2, author: 'chat', kind: 'handoff', payload: { text: '请修复登录', target: 'coder', runId: 'run_1' } };
   setup({ messages: [input(1, '@小程序助手 发布', ['miniprogram']), handoff] });
@@ -218,7 +228,7 @@ it('wide: has no fixed group column and expands the group list from the header t
   expect(screen.queryByRole('navigation', { name: '群聊' })).toBeNull();
   expect(screen.queryByRole('button', { name: '群聊信息' })).toBeNull();
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Plan (3)' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Plan (4)' }));
   const list = await screen.findByRole('navigation', { name: '群聊' });
   expect(await within(list).findByText('代码助手: 已完成')).toBeVisible();
   expect(within(list).getByText('新群聊')).toBeVisible();
@@ -241,17 +251,17 @@ it('narrow: lists groups, opens a group, then its info page and back', async () 
   expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
 
   fireEvent.click(screen.getByRole('link', { name: /Plan/ }));
-  expect(await screen.findByRole('heading', { name: 'Plan (3)' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'Plan (4)' })).toBeVisible();
   await screen.findByText('完成了');
   expect(screen.queryByRole('region', { name: '运行面板' })).toBeNull();
 
   fireEvent.click(screen.getByRole('button', { name: '群聊信息' }));
   expect(await screen.findByRole('heading', { name: '群聊信息' })).toBeVisible();
   const members = screen.getByRole('list', { name: '群成员' });
-  expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['CChat', '代代码助手运行中', '小小程序助手']);
+  expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['CChat', '代代码助手运行中', '小小程序助手', 'FFast Router']);
   expect(await screen.findByRole('region', { name: '运行面板' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '返回群聊' }));
-  expect(await screen.findByRole('heading', { name: 'Plan (3)' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'Plan (4)' })).toBeVisible();
 
   fireEvent.click(screen.getByText('完成了'));
   expect(await screen.findByRole('article', { name: '代码助手 运行' })).toHaveAttribute('data-selected', 'true');

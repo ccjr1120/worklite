@@ -1,0 +1,91 @@
+import type { GroupAgentId } from '@worklite/contracts';
+
+/** The provider and model Fast Router asks, as `<provider>/<model>`. */
+export const FAST_ROUTER_MODEL = 'jev-desc/jev-latest';
+
+/** How many earlier group messages Fast Router reads. */
+export const FAST_ROUTER_CONTEXT = 6;
+const MESSAGE_LIMIT = 600;
+
+export type RouterMessage = { from: 'user' | GroupAgentId; text: string };
+
+/** The judgments Fast Router asks Jev for. Each is one yes/no; `decide` combines them. */
+export const FAST_ROUTER_QUESTIONS = {
+  coder_task: {
+    type: 'noul',
+    instructions: 'Does `new_message` ask for files in a software project (code, tests, docs or config) to be written, changed, fixed, optimized or investigated?',
+    criteria: {
+      true: 'The user wants project files changed or investigated, for example fixing a bug, refactoring, adding a feature or updating docs.',
+      false: 'The user is chatting, asking a general question, comparing options or asking about status.',
+    },
+  },
+  miniprogram_task: {
+    type: 'noul',
+    instructions: 'Does `new_message` ask for something to be done with WeChat mini programs, such as registering an account, publishing, or operating the mini program console?',
+    criteria: {
+      true: 'The user wants an action on a WeChat mini program or its account.',
+      false: 'The message is not about operating a mini program.',
+    },
+  },
+  continues_last_speaker: {
+    type: 'noul',
+    instructions: 'Is `new_message` a direct reply to, or a continuation of, `recent_messages[-1].text`?',
+    criteria: {
+      true: 'The message answers the last question, confirms or picks an option, or follows up on it.',
+      false: 'The message starts a new topic.',
+    },
+  },
+  ack_only: {
+    type: 'noul',
+    instructions: 'Is `new_message` only an acknowledgement or thanks, with no request and no answer to a question?',
+    criteria: {
+      true: 'A short message such as thanks or okay that needs no action.',
+      false: 'The message asks for something or answers a question.',
+    },
+  },
+  names_coder: {
+    type: 'noul',
+    instructions: 'Does `new_message` name the code assistant (coder) as the one who should handle it?',
+    criteria: { true: 'The user explicitly picks the code assistant.', false: 'The code assistant is not named.' },
+  },
+  names_miniprogram: {
+    type: 'noul',
+    instructions: 'Does `new_message` name the mini program assistant as the one who should handle it?',
+    criteria: { true: 'The user explicitly picks the mini program assistant.', false: 'The mini program assistant is not named.' },
+  },
+} as const;
+
+type Judgment = keyof typeof FAST_ROUTER_QUESTIONS;
+export type RouterJudgments = Record<Judgment, number>;
+
+/** The request state: the recent group messages with their authors, and the new message. */
+export function routerState(recent: readonly RouterMessage[], text: string) {
+  return {
+    recent_messages: recent.map(({ from, text: body }) => ({ from, text: body.length > MESSAGE_LIMIT ? `${body.slice(0, MESSAGE_LIMIT)}…` : body })),
+    new_message: text,
+  };
+}
+
+/** Reads each question's Noul; any missing or out-of-range answer is an error, never a "no". */
+export function readJudgments(answers: Record<string, unknown>): RouterJudgments {
+  return Object.fromEntries((Object.keys(FAST_ROUTER_QUESTIONS) as Judgment[]).map((name) => {
+    const value = (answers[name] as { noul?: unknown } | undefined)?.noul;
+    if (typeof value !== 'number' || !(value >= 0 && value <= 1)) throw new Error(`System One 缺少 ${name} 的有效回答。`);
+    return [name, value];
+  })) as RouterJudgments;
+}
+
+/** `x` leads when it is above 0.7 and at least 0.4 ahead of `y`. */
+function leader(x: number, y: number): 'x' | 'y' | undefined {
+  return x > 0.7 && x - y >= 0.4 ? 'x' : y > 0.7 && y - x >= 0.4 ? 'y' : undefined;
+}
+
+/** The decision table: who receives a message nobody was @-mentioned in. Unsettled cases go to Chat. */
+export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): GroupAgentId {
+  if (judgments.ack_only > 0.7) return 'chat';
+  const named = leader(judgments.names_coder, judgments.names_miniprogram);
+  if (named) return named === 'x' ? 'coder' : 'miniprogram';
+  if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return lastAuthor;
+  const task = leader(judgments.coder_task, judgments.miniprogram_task);
+  return task ? (task === 'x' ? 'coder' : 'miniprogram') : 'chat';
+}

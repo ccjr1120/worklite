@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { GROUP_AGENTS, type ConversationMessage, type GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type GroupMemberId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { MarkdownImage } from '@/components/ai/markdown-image';
 import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
@@ -10,14 +10,14 @@ import { splitMentions } from './mention';
 const bubble = 'min-w-0 max-w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm break-words';
 
 /** A member's row: avatar, name above the bubble. Tapping it selects the run the message came from. */
-function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupAgentId; runId?: string; onSelectRun: (runId: string) => void; children: ReactNode }) {
+function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupMemberId; runId?: string; onSelectRun: (runId: string) => void; children: ReactNode }) {
   const select = (event: React.MouseEvent) => { if (runId && !(event.target as HTMLElement).closest('a, button')) onSelectRun(runId); };
   return <div role="presentation" onClick={select} className={cn('flex max-w-[85%] items-start gap-2 self-start md:max-w-[70%]', runId && 'cursor-pointer')}>
-    {runId ? <button type="button" aria-label={`查看 ${GROUP_AGENTS[agent]} 的运行`} onClick={() => onSelectRun(runId)} className="rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+    {runId ? <button type="button" aria-label={`查看 ${GROUP_MEMBERS[agent]} 的运行`} onClick={() => onSelectRun(runId)} className="rounded-md focus-visible:outline-2 focus-visible:outline-ring">
       <MemberAvatar agent={agent} />
     </button> : <MemberAvatar agent={agent} />}
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-xs text-muted-foreground">{GROUP_AGENTS[agent]}</span>
+      <span className="text-xs text-muted-foreground">{GROUP_MEMBERS[agent]}</span>
       {children}
     </div>
   </div>;
@@ -47,7 +47,7 @@ export function MessageBubble({ message, onSelectRun }: { message: ConversationM
 }
 
 /** The reply a member is writing right now. */
-export function StreamingBubble({ agent, content, runId, onSelectRun }: { agent: GroupAgentId; content: string; runId?: string; onSelectRun: (runId: string) => void }) {
+export function StreamingBubble({ agent, content, runId, onSelectRun }: { agent: GroupMemberId; content: string; runId?: string; onSelectRun: (runId: string) => void }) {
   return <MemberRow agent={agent} runId={runId} onSelectRun={onSelectRun}>
     <div className={bubble}><StreamingMarkdown content={content} streaming /></div>
   </MemberRow>;

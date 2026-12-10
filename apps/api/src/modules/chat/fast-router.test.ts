@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import { decide, readJudgments, routerState, type RouterJudgments } from './fast-router';
+
+const no: RouterJudgments = { coder_task: 0.02, miniprogram_task: 0.02, continues_last_speaker: 0.02, ack_only: 0.02, names_coder: 0.02, names_miniprogram: 0.02 };
+const judged = (values: Partial<RouterJudgments>): RouterJudgments => ({ ...no, ...values });
+
+describe('Fast Router decision table', () => {
+  it('sends chit-chat and unsettled messages to Chat', () => {
+    expect(decide(no, undefined)).toBe('chat');
+    expect(decide(judged({ coder_task: 0.5 }), undefined)).toBe('chat');
+    expect(decide(judged({ coder_task: 0.8, miniprogram_task: 0.6 }), undefined)).toBe('chat');
+  });
+
+  it('sends a clear task to the member it belongs to', () => {
+    expect(decide(judged({ coder_task: 0.98 }), undefined)).toBe('coder');
+    expect(decide(judged({ miniprogram_task: 0.98, coder_task: 0.3 }), undefined)).toBe('miniprogram');
+  });
+
+  it('lets an explicit name win over the task judgments', () => {
+    expect(decide(judged({ names_coder: 0.98, miniprogram_task: 0.98 }), 'chat')).toBe('coder');
+    expect(decide(judged({ names_miniprogram: 0.95 }), 'coder')).toBe('miniprogram');
+    expect(decide(judged({ names_coder: 0.9, names_miniprogram: 0.8 }), undefined)).toBe('chat');
+  });
+
+  it('keeps a follow-up with the member that spoke last, but not with Chat or the user', () => {
+    expect(decide(judged({ continues_last_speaker: 0.98 }), 'miniprogram')).toBe('miniprogram');
+    expect(decide(judged({ continues_last_speaker: 0.98 }), 'chat')).toBe('chat');
+    expect(decide(judged({ continues_last_speaker: 0.98 }), 'user')).toBe('chat');
+  });
+
+  it('answers thanks and acknowledgements with Chat, even right after a member spoke', () => {
+    expect(decide(judged({ ack_only: 0.95, continues_last_speaker: 0.94 }), 'coder')).toBe('chat');
+  });
+});
+
+describe('Fast Router request', () => {
+  it('shortens long earlier messages and keeps the new one whole', () => {
+    const long = 'x'.repeat(700);
+    const state = routerState([{ from: 'coder', text: long }], long);
+    expect(state.recent_messages[0].text).toHaveLength(601);
+    expect(state.recent_messages[0].text.endsWith('…')).toBe(true);
+    expect(state.new_message).toBe(long);
+  });
+
+  it('rejects a missing or out-of-range answer instead of reading it as no', () => {
+    const answers = Object.fromEntries(Object.keys(no).map((name) => [name, { type: 'noul', noul: 0.5 }]));
+    expect(readJudgments(answers)).toEqual(Object.fromEntries(Object.keys(no).map((name) => [name, 0.5])));
+    expect(() => readJudgments({ ...answers, ack_only: undefined })).toThrow('缺少 ack_only');
+    expect(() => readJudgments({ ...answers, names_coder: { type: 'noul', noul: 1.5 } })).toThrow('缺少 names_coder');
+  });
+});

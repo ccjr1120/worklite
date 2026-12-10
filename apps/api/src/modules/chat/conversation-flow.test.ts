@@ -12,6 +12,7 @@ import { chatGuideEntry } from '../agent-packages/chat-guide';
 import { GuideController } from '../agent-packages/guide.controller';
 import { CoderService, type CoderObserver, type CoderTask } from '../coder/coder.service';
 import { ConversationsController } from '../connections/conversations.controller';
+import { FastRouterService } from './fast-router.service';
 import { MessageChannelsService } from '../connections/message-channels.service';
 import { wechatText } from '../connections/wechat/wechat.service';
 import { EnginesService } from '../engines/engines.service';
@@ -59,10 +60,12 @@ async function setupGroup(prefix: string) {
   chat.onModuleInit();
   members.onModuleInit();
   const messages = new MessageChannelsService(conversations, group, runs);
-  const api = new ConversationsController(conversations, group, messages);
-  const idle = (id: string) => vi.waitFor(() => expect(group.isBusy(id)).toBe(false));
+  const systemOne = vi.fn(async () => judgments());
+  const router = new FastRouterService(conversations, group, { systemOne } as unknown as GatewayService);
+  const api = new ConversationsController(conversations, group, router, messages);
+  const idle = async (id: string) => { await router.idle(); await vi.waitFor(() => expect(group.isBusy(id)).toBe(false)); };
   return {
-    directory, db, conversations, runs, group, coder, engines, chat, api, idle,
+    directory, db, conversations, runs, group, coder, engines, chat, api, idle, systemOne,
     async close() {
       await group.onModuleDestroy();
       await chat.onModuleDestroy();
@@ -89,6 +92,12 @@ const shape = (step: AgentRunStep) => ({
   kind: step.kind, name: step.name, status: step.status, ...(step.input ? { input: step.input } : {}), ...(step.output ? { output: step.output } : {}),
   ...(step.parentStepId ? { parent: step.parentStepId } : {}),
 });
+
+/** Jev's answers for Fast Router's questions: every judgment is a firm "no" unless `answers` say otherwise. */
+function judgments(answers: Record<string, number> = {}): Record<string, { type: 'noul'; noul: number }> {
+  const judged = { coder_task: 0.01, miniprogram_task: 0.01, continues_last_speaker: 0.01, ack_only: 0.01, names_coder: 0.01, names_miniprogram: 0.01, ...answers };
+  return Object.fromEntries(Object.entries(judged).map(([name, noul]) => [name, { type: 'noul' as const, noul }]));
+}
 
 const authors = (api: ConversationsController, id: string, author: GroupAgentId | 'user') =>
   api.detail(id).messages.filter((message) => message.author === author);
@@ -233,7 +242,7 @@ it('bounds Chat file reads and answers a WorkLite question from the bundled guid
   }
 });
 
-it('sends a message without mentions to Chat only', async () => {
+it('dispatches a message without mentions through Fast Router, which @s Chat', async () => {
   const t = await setupGroup('worklite-group-plain-');
   try {
     const run = stubCoder(t.coder, async () => 'unexpected');
@@ -242,9 +251,10 @@ it('sends a message without mentions to Chat only', async () => {
     t.api.send(id, { text: 'hi', mentions: [] });
     await t.idle(id);
     expect(run).not.toHaveBeenCalled();
-    expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['chat', 'note']]);
+    expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'handoff'], ['chat', 'note']]);
     expect(t.api.detail(id).messages[0].payload).toEqual({ text: 'hi', mentions: [] });
-    expect(t.api.detail(id).messages[1].payload).toMatchObject({ text: 'hello from chat', runId: expect.any(String) });
+    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '', target: 'chat' });
+    expect(t.api.detail(id).messages[2].payload).toMatchObject({ text: 'hello from chat', runId: expect.any(String) });
     expect(t.conversations.modelMessages(id, 'chat')).toEqual([
       { role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'text', text: 'hello from chat' }] },
     ]);
@@ -312,6 +322,70 @@ it('delivers one message to several members once, and they run in parallel', asy
   }
 });
 
+it('lets Fast Router @ the member Jev picks, without putting its own messages in any member context', async () => {
+  const t = await setupGroup('worklite-group-router-');
+  try {
+    const run = stubCoder(t.coder, async (task) => {
+      expect(task.input).toBe('fix the login bug');
+      return 'Fixed.';
+    });
+    const { id } = t.api.create({ channel: 'web' });
+    t.systemOne.mockResolvedValue(judgments({ coder_task: 0.98 }));
+    t.api.send(id, { text: 'fix the login bug', mentions: [] });
+    await t.idle(id);
+    expect(run).toHaveBeenCalledOnce();
+    expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'handoff'], ['coder', 'note']]);
+    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '', target: 'coder' });
+    expect(t.conversations.modelMessages(id, 'chat')).toEqual([]);
+
+    // The next message reads the recent group, and the router's own messages are not part of it.
+    t.systemOne.mockClear();
+    t.api.send(id, { text: 'thanks', mentions: [] });
+    await t.idle(id);
+    const [, request] = t.systemOne.mock.calls[0] as unknown as [string, { state: { recent_messages: Array<{ from: string; text: string }> } }];
+    expect(request.state.recent_messages).toEqual([{ from: 'user', text: 'fix the login bug' }, { from: 'coder', text: 'Fixed.' }]);
+  } finally {
+    await t.close();
+  }
+});
+
+it('answers in the group as Fast Router when Jev fails, and runs no member', async () => {
+  const t = await setupGroup('worklite-group-router-failure-');
+  try {
+    const run = stubCoder(t.coder, async () => 'unexpected');
+    const { id } = t.api.create({ channel: 'web' });
+    t.systemOne.mockRejectedValue(new Error('upstream down'));
+    t.api.send(id, { text: 'hello', mentions: [] });
+    await t.idle(id);
+    expect(run).not.toHaveBeenCalled();
+    expect(t.api.detail(id).messages.map(({ author, kind }) => [author, kind])).toEqual([['user', 'input'], ['router', 'note']]);
+    expect(t.api.detail(id).messages[1].payload).toEqual({ text: '路由失败：upstream down' });
+    expect(t.api.detail(id).conversation.busyAgents).toEqual([]);
+
+    // A malformed answer is a failure too, never a "no".
+    t.systemOne.mockResolvedValue({});
+    t.api.send(id, { text: 'again', mentions: [] });
+    await t.idle(id);
+    expect(t.api.detail(id).messages.at(-1)?.payload).toMatchObject({ text: expect.stringContaining('缺少 coder_task') });
+  } finally {
+    await t.close();
+  }
+});
+
+it('sends an @ straight to the member without asking Fast Router', async () => {
+  const t = await setupGroup('worklite-group-router-bypass-');
+  try {
+    stubCoder(t.coder, async () => 'done');
+    const { id } = t.api.create({ channel: 'web' });
+    t.api.send(id, { text: '@代码助手 go', mentions: ['coder'] });
+    await t.idle(id);
+    expect(t.systemOne).not.toHaveBeenCalled();
+    expect(t.api.detail(id).messages.some(({ author }) => author === 'router')).toBe(false);
+  } finally {
+    await t.close();
+  }
+});
+
 it('lets Chat hand a task to a member with mention_agent, and Chat sees the reply next turn', async () => {
   const t = await setupGroup('worklite-group-handoff-');
   try {
@@ -339,7 +413,7 @@ it('lets Chat hand a task to a member with mention_agent, and Chat sees the repl
     expect(run).toHaveBeenCalledOnce();
     expect(chatInputs).toEqual(['please fix login']);
     const messages = t.api.detail(id).messages;
-    const handoff = messages.find((message) => message.kind === 'handoff')!;
+    const handoff = messages.find((message) => message.kind === 'handoff' && message.author === 'chat')!;
     expect(handoff).toMatchObject({ author: 'chat', payload: { text: 'fix the login bug', target: 'coder', runId: expect.any(String) } });
     expect(notes(t.api, id, 'chat')).toEqual(['已转交给代码助手。']);
     expect(notes(t.api, id, 'coder')).toEqual(['Login bug fixed.']);
@@ -370,7 +444,7 @@ it('does not let Chat mention itself or an unknown member', async () => {
     t.api.send(id, { text: 'go', mentions: [] });
     await t.idle(id);
     expect(results).toEqual([expect.stringContaining('$.agent 不符合 enum')]);
-    expect(t.api.detail(id).messages.some(({ kind }) => kind === 'handoff')).toBe(false);
+    expect(t.api.detail(id).messages.some(({ kind, author }) => kind === 'handoff' && author === 'chat')).toBe(false);
   } finally {
     await t.close();
   }
@@ -761,7 +835,7 @@ it('runs a member\'s queued turns in order, and lets the latest one be withdrawn
   const chat = new ChatService(conversations, group, {} as CoderService, new GatewayService(), {} as EnginesService);
   chat.onModuleInit();
   const messages = new MessageChannelsService(conversations, group, new DbRunRecorder(db, conversations));
-  const api = new ConversationsController(conversations, group, messages);
+  const api = new ConversationsController(conversations, group, new FastRouterService(conversations, group, { systemOne: async () => judgments() } as unknown as GatewayService), messages);
   try {
     await initializeDatabase(db);
     const { id } = api.create({ channel: 'web' });
@@ -782,10 +856,10 @@ it('runs a member\'s queued turns in order, and lets the latest one be withdrawn
       return reply(`replied to ${last.role === 'user' ? last.content : last.role}`);
     });
 
-    api.send(id, { text: 'first', mentions: [] });
-    api.send(id, { text: 'second', mentions: [] });
-    api.send(id, { text: 'third', mentions: [] });
-    api.send(id, { text: 'edit me', mentions: [] });
+    group.send(id, 'first', []);
+    group.send(id, 'second', []);
+    group.send(id, 'third', []);
+    group.send(id, 'edit me', []);
     const queue = api.detail(id).queuedMessages;
     expect(queue.map(({ text }) => text)).toEqual(['second', 'third', 'edit me']);
     expect(api.detail(id).messages.map(({ kind }) => kind)).toEqual(['input']);
@@ -801,8 +875,8 @@ it('runs a member\'s queued turns in order, and lets the latest one be withdrawn
     ]);
     expect(api.detail(id).queuedMessages).toEqual([]);
 
-    api.send(id, { text: 'stop', mentions: [] });
-    api.send(id, { text: 'discard', mentions: [] });
+    group.send(id, 'stop', []);
+    group.send(id, 'discard', []);
     await vi.waitFor(() => expect(running).toEqual(['first', 'stop']));
     api.cancel(id, { agent: 'chat', clearQueue: true });
     await vi.waitFor(() => expect(api.detail(id).conversation.busyAgents).toEqual([]));
@@ -810,7 +884,7 @@ it('runs a member\'s queued turns in order, and lets the latest one be withdrawn
     expect(api.detail(id).messages.at(-1)?.payload).toMatchObject({ text: '本轮回复已取消。', runId: expect.any(String) });
     expect(api.detail(id).messages.some((message) => message.kind === 'input' && message.payload.text === 'discard')).toBe(false);
 
-    api.send(id, { text: 'stop', mentions: [] });
+    group.send(id, 'stop', []);
     await vi.waitFor(() => expect(running).toEqual(['first', 'stop', 'stop']));
     expect(api.interrupt(id, { agent: 'chat' })).toEqual({ withdrawn: undefined });
     await vi.waitFor(() => expect(api.detail(id).conversation.busyAgents).toEqual([]));

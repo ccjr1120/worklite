@@ -1,22 +1,22 @@
-import type { GroupAgentId } from './architecture.ts';
+import type { GroupAgentId, GroupMemberId } from './architecture.ts';
 
 /** The channels a conversation can be bound to. */
 export type ConversationChannel = 'web' | 'wechat';
 
 /** Who wrote a conversation message. */
-export type ConversationAuthor = 'user' | GroupAgentId;
+export type ConversationAuthor = 'user' | GroupMemberId;
 
 /** A message waiting for a member's turn. */
 export type QueuedConversationMessage = { id: string; agent: GroupAgentId; text: string };
 
 /** Ordered conversation records and their channel-specific payloads. */
 export type ConversationPayloads = {
-  /** The user's own input. An empty `mentions` means it goes to Chat. */
+  /** The user's own input. An empty `mentions` means Fast Router dispatches it (WeChat: Chat). */
   input: { text: string; mentions: GroupAgentId[] };
   /** 说明正文，可含 Markdown。作者见 `author`。 */
-  note: { text: string; replyDurationMs?: number; runId: string };
-  /** Chat 在群里 @ 其他成员。 */
-  handoff: { text: string; target: GroupAgentId; runId: string };
+  note: { text: string; replyDurationMs?: number; /** Absent on Fast Router's notes: it has no run. */ runId?: string };
+  /** Chat 或 Fast Router 在群里 @ 成员。Fast Router 的 `text` 为空，没有 `runId`。 */
+  handoff: { text: string; target: GroupAgentId; runId?: string };
   /** 产物标识或文件路径，可附说明。 */
   artifact: { path: string; description?: string; runId: string };
 };

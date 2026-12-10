@@ -2,7 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
-import { GROUP_AGENTS, type ConversationMessage, type ConversationStreamEvent, type WechatLoginView } from '@worklite/contracts';
+import { GROUP_MEMBERS, type ConversationMessage, type ConversationStreamEvent, type WechatLoginView } from '@worklite/contracts';
 import { agentPackageDirectory } from '../../agent-packages/agent-packages';
 import { MessageChannelsService } from '../message-channels.service';
 import { GroupTurnService, newRunId } from '../../chat/group-turn.service';
@@ -53,7 +53,7 @@ export const WECHAT_TURN_FAILURE_REPLY = '本轮回复失败，请稍后重试�
 
 /** WeChat text for one group message. Members other than Chat are named, since the phone talks to Chat only. */
 export function wechatText(message: ConversationMessage): string[] {
-  const prefix = message.author === 'user' || message.author === 'chat' ? '' : `【${GROUP_AGENTS[message.author]}】`;
+  const prefix = message.author === 'user' || message.author === 'chat' ? '' : `【${GROUP_MEMBERS[message.author]}】`;
   switch (message.kind) {
     // Internal error details stay in the server log; the phone only gets the outcome.
     case 'note': return formatWechatReply(prefix + (message.payload.text.startsWith(TURN_FAILURE_PREFIX) ? WECHAT_TURN_FAILURE_REPLY : message.payload.text));
