@@ -32,7 +32,7 @@ describe('Fast Router decision table', () => {
     expect(decide(judged({ coder_task: 0.98 }), undefined)).toEqual({ target: 'coder', confidence: 0.98 });
     expect(decide(judged({ names_miniprogram: 0.95 }), 'coder')).toEqual({ target: 'miniprogram', confidence: 0.95 });
     expect(decide(judged({ ack_only: 0.9 }), 'coder')).toEqual({ target: 'chat', confidence: 0.9 });
-    expect(decide(judged({ coder_task: 0.5 }), undefined).confidence).toBeCloseTo(0.5);
+    expect(decide(judged({ coder_task: 0.5 }), undefined)).toEqual({ target: 'chat', confidence: expect.closeTo(0.5) });
   });
 
   it('answers thanks and acknowledgements with Chat, even right after a member spoke', () => {
