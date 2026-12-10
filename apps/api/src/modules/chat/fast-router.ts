@@ -16,9 +16,9 @@ export type RouterMessage = { from: 'user' | GroupAgentId; text: string };
 export const FAST_ROUTER_QUESTIONS = {
   coder_task: {
     type: 'noul',
-    instructions: 'Does `new_message` ask for files in a software project (code, tests, docs or config) to be written, changed, fixed, optimized or investigated?',
+    instructions: 'Does `new_message` ask for a change to a software project, in any wording: fixing, refactoring or investigating code, tests, docs or config, or describing how a feature, page or UI of the product should look, show or behave ("I want X to show Y", "X should be above Y")?',
     criteria: {
-      true: 'The user wants project files changed or investigated, for example fixing a bug, refactoring, adding a feature or updating docs.',
+      true: 'The user wants project files changed or investigated, or states a requirement for how the product should display or behave, for example fixing a bug, refactoring, adding or improving a feature, adjusting UI layout or displayed fields, or updating docs.',
       false: 'The user is chatting, asking a general question, comparing options or asking about status.',
     },
   },
