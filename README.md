@@ -46,12 +46,12 @@ Web 侧栏的「文档」分组包含「使用指南」与「技术架构」。�
 
 自定义子 Agent 可以选择 `engine: native`、`engine: codex` 或 `engine: claude`。省略 `engine` 时使用 WorkLite 的 Agent Loop，省略 `model` 时采用 Chat 的模型配置。外部引擎使用自己的默认模型，或使用 `model` 指定的模型。Claude 的 Gateway 模型使用 Anthropic Messages 协议，Codex 的 Gateway 模型须支持 Responses 协议。自定义子 Agent 可通过 `tools` 分配 `read`、`edit`、`write` 或 `bash`，外部引擎通过 MCP 使用这些工具。
 
-例如，要让 `im-cc` 使用 Claude Code，在 `代码助手/subagents/im-cc/AGENT.md` 写入以下配置。`im-codex` 可用同样的格式并指定 `engine: codex`。
+代码助手的默认提示词通过 `run_sub_agent` 委派给 `im-codex`。在 `代码助手/subagents/im-codex/AGENT.md` 中配置 Codex 引擎：
 
 ```markdown
 ---
 description: 实现并验证代码变更
-engine: claude
+engine: codex
 ---
 按代码助手提供的目标和约束执行，回报变更与验证结果。
 ```

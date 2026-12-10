@@ -62,7 +62,9 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
   }
 
   const usage = useConversationUsage(id);
-  const panel = <><RunOverview busyAgents={busyAgents} showMembers={wide} usage={usage} /><RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} /></>;
+  const panel = <><RunOverview busyAgents={busyAgents} showMembers={wide} usage={usage} />
+    {wide ? <h2 className="shrink-0 px-3 pt-3 text-sm font-medium">执行</h2> : null}
+    <RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} /></>;
 
   if (!wide && page === 'info') {
     return <GroupInfo busyAgents={busyAgents} usage={usage} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
