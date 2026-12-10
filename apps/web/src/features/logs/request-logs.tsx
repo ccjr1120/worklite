@@ -15,6 +15,7 @@ const SURFACE_LABELS: Record<GatewaySurface, string> = {
   chat: 'Chat 主对话',
   coder: '代码助手',
   miniprogram: '小程序助手',
+  router: 'Fast Router',
   provider_test: '供应商连接测试',
   external: '外部直连',
   unattributed: '未归因',
