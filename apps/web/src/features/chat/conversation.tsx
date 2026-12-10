@@ -23,6 +23,8 @@ type Props = {
   onCloseInfo: () => void;
   onCreated: (id: string) => Promise<void>;
   onSwitch: (id: string) => Promise<void>;
+  /** The group does not exist (or is not reachable) any more. */
+  onMissing?: (id: string) => void;
   /** The input takes focus when the group opens. */
   focusInput: boolean;
   /** Wide screens: wraps the header title into the group switcher. */
@@ -32,8 +34,8 @@ type Props = {
 const agents = Object.keys(GROUP_AGENTS) as GroupAgentId[];
 
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
-export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, focusInput, switcher }: Props) {
-  const stream = useConversationStream(id);
+export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
+  const stream = useConversationStream(id, onMissing);
   const { messages, deltas, busyAgents, queuedMessages, runs, ready, connectionError } = stream;
   const [error, setError] = useState('');
   const [focus, setFocus] = useState<RunFocus | null>(null);

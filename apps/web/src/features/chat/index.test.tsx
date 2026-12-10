@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentRun, AgentRunStep, ConversationMessage, ConversationDetail, ConversationStreamEvent, ConversationSummary } from '@worklite/contracts';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import { ChatWorkspace } from './index';
 
 type Search = { conversation?: string; view?: 'channels' | 'info' };
@@ -62,13 +62,28 @@ async function connected() {
   return stream;
 }
 
-beforeEach(() => vi.stubGlobal('scrollTo', vi.fn()));
+beforeEach(() => { vi.stubGlobal('scrollTo', vi.fn()); window.localStorage.clear(); });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   MockEventSource.instances.length = 0;
+});
+
+it('records the opened group so the navigation can resume it', async () => {
+  setup();
+  await waitFor(() => expect(window.localStorage.getItem('worklite.chat.last-conversation')).toBe('conv_web'));
+});
+
+it('forgets a recorded group that no longer exists and falls back to the default view', async () => {
+  window.localStorage.setItem('worklite.chat.last-conversation', 'conv_web');
+  setup();
+  vi.spyOn(api, 'conversation').mockRejectedValue(new ApiError(404, 'Not found'));
+  cleanup();
+  render(<QueryClientProvider client={new QueryClient()}><ChatWorkspace /></QueryClientProvider>);
+  await waitFor(() => expect(router.search).toEqual({}));
+  expect(window.localStorage.getItem('worklite.chat.last-conversation')).toBeNull();
 });
 
 it('replays messages and renders a member reply with its author and attachment', async () => {

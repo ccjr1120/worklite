@@ -8,6 +8,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
+import { chatEntrySearch } from '@/features/chat/last-conversation-storage';
 
 function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate();
@@ -23,7 +24,7 @@ function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (ope
       <CommandList>
         <CommandEmpty>没有匹配的目标。</CommandEmpty>
         <CommandGroup heading="导航">
-          <CommandItem label="Group Chat" onSelect={() => closeAndGo(() => void navigate({ to: '/chat' }))}><MessageSquareText className="size-4" />Group Chat</CommandItem>
+          <CommandItem label="Group Chat" onSelect={() => closeAndGo(() => void navigate({ to: '/chat', search: chatEntrySearch() }))}><MessageSquareText className="size-4" />Group Chat</CommandItem>
           <CommandItem label="模型提供商" onSelect={() => closeAndGo(() => void navigate({ to: '/model-providers' }))}>
             <KeyRound className="size-4" /> 模型提供商
           </CommandItem>

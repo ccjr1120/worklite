@@ -1,4 +1,4 @@
-import { Link, useRouterState } from '@tanstack/react-router';
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import {
   BookOpen,
   KeyRound,
@@ -17,6 +17,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@ui-sdk/react/hov
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { focusRingInset } from '@/components/ui/interaction';
 import { WorkLiteMark } from '@/components/worklite-mark';
+import { chatEntrySearch } from '@/features/chat/last-conversation-storage';
 import { reloadPage } from '@/lib/reload';
 import { cn } from '@/lib/utils';
 
@@ -59,6 +60,7 @@ function Sidebar({
   onToggleCollapsed?: () => void;
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const navigate = useNavigate();
   const [remoteSession, setRemoteSession] = useState(false);
 
   useEffect(() => {
@@ -80,7 +82,15 @@ function Sidebar({
     const content = (
       <Link
         to={item.to}
-        onClick={onNavigate}
+        onClick={(event) => {
+          onNavigate?.();
+          if (item.id !== 'chat' || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          // Resume the group the user was last in instead of the default view.
+          const search = chatEntrySearch();
+          if (!search.conversation) return;
+          event.preventDefault();
+          void navigate({ to: '/chat', search });
+        }}
         aria-label={label}
         className={cn(
           'wl-press flex h-8 items-center gap-2.5 rounded-sm px-2.5 text-[13px]',

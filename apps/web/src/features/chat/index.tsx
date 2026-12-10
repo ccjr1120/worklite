@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi } from '@tanstack/react-router';
 import { ChevronLeft } from 'lucide-react';
@@ -10,6 +10,7 @@ import { ChatHeader } from './chat-header';
 import { Conversation } from './conversation';
 import { GroupList } from './group-list';
 import { GroupSwitcher } from './group-switcher';
+import { clearLastConversation, writeLastConversation } from './last-conversation-storage';
 import { conversationsKey, errorText } from './use-conversation-stream';
 import { WechatConfiguration } from './wechat-configuration';
 
@@ -32,6 +33,12 @@ export function ChatWorkspace() {
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const enter = async (target: string) => { setFocusTarget(target); await navigate({ search: { conversation: target } }); };
   const [error, setError] = useState('');
+
+  // The navigation reopens the group the user was last in.
+  useEffect(() => { if (conversation && view !== 'channels') writeLastConversation(conversation); }, [conversation, view]);
+
+  /** The recorded group is gone: forget it and fall back to the default view. */
+  const missing = (id: string) => { clearLastConversation(id); if (id === conversation) void navigate({ search: {}, replace: true }); };
 
   async function create() {
     setCreating(true);
@@ -71,6 +78,7 @@ export function ChatWorkspace() {
       switcher={wide ? switcher : undefined}
       focusInput={conversation !== undefined && conversation === focusTarget}
       onCreated={enter}
+      onMissing={missing}
       onSwitch={enter} />;
 
   return content;
