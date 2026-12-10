@@ -8,7 +8,7 @@ vi.mock('@/app-version', () => ({ APP_VERSION_LABEL: 'v9.9.9' }));
 
 vi.mock('@/lib/reload', () => ({ reloadPage: vi.fn() }));
 
-const routerState = vi.hoisted(() => ({ pathname: '/chat' }));
+const routerState = vi.hoisted(() => ({ pathname: '/chat', navigate: vi.fn() }));
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, ...props }: { children: React.ReactNode; to: string }) => (
@@ -16,6 +16,7 @@ vi.mock('@tanstack/react-router', () => ({
       {children}
     </a>
   ),
+  useNavigate: () => routerState.navigate,
   useRouterState: ({
     select,
   }: {
@@ -31,6 +32,7 @@ class ResizeObserverStub {
 beforeEach(() => {
   vi.clearAllMocks();
   routerState.pathname = '/chat';
+  window.localStorage.clear();
   vi.stubGlobal('ResizeObserver', ResizeObserverStub);
 });
 
@@ -55,6 +57,25 @@ function renderSidebar(
 }
 
 describe('Sidebar', () => {
+  it('opens the last active group from the Group Chat entry', () => {
+    window.localStorage.setItem('worklite.chat.last-conversation', 'conv_last');
+    renderSidebar(false);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Group Chat' }));
+
+    expect(routerState.navigate).toHaveBeenCalledWith({ to: '/chat', search: { conversation: 'conv_last' } });
+  });
+
+  it('keeps the default navigation when no group was opened before', () => {
+    renderSidebar(false);
+
+    const link = screen.getByRole('link', { name: 'Group Chat' });
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    fireEvent.click(link);
+
+    expect(routerState.navigate).not.toHaveBeenCalled();
+  });
+
   it('shows the app version in the expanded sidebar', () => {
     renderSidebar(false);
 

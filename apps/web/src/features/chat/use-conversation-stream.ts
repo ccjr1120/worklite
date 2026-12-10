@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { AgentRun, AgentRunStep, ConversationMessage, ConversationStreamEvent, GroupAgentId } from '@worklite/contracts';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 
 export const conversationsKey = ['conversations', 'web'] as const;
 
@@ -26,7 +26,7 @@ function upsertSteps(steps: AgentRunStep[], incoming: AgentRunStep[]): AgentRunS
  * sequence. Runs and steps are not replayed by the stream, so every (re)connection reads them again,
  * and the page reconnects when it becomes visible again because iOS drops streams of background pages.
  */
-export function useConversationStream(id: string | undefined) {
+export function useConversationStream(id: string | undefined, onMissing?: (id: string) => void) {
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [deltas, setDeltas] = useState<Partial<Record<GroupAgentId, string>>>({});
@@ -38,6 +38,8 @@ export function useConversationStream(id: string | undefined) {
   const [ready, setReady] = useState(!id);
   const [connectionError, setConnectionError] = useState('');
   const [loadingAttempt, setLoadingAttempt] = useState(0);
+  const onMissingRef = useRef(onMissing);
+  useEffect(() => { onMissingRef.current = onMissing; });
 
   useEffect(() => {
     if (!id) return;
@@ -100,7 +102,11 @@ export function useConversationStream(id: string | undefined) {
       connect();
       refreshRuns();
       document.addEventListener('visibilitychange', onVisible);
-    }).catch((cause: unknown) => { if (!abort.signal.aborted) setConnectionError(errorText(cause)); });
+    }).catch((cause: unknown) => {
+      if (abort.signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 404) { onMissingRef.current?.(id); return; }
+      setConnectionError(errorText(cause));
+    });
 
     return () => { abort.abort(); events?.close(); document.removeEventListener('visibilitychange', onVisible); };
   }, [id, loadingAttempt, queryClient]);
