@@ -14,7 +14,7 @@ function RootLayout() {
   const standalone = useRouterState({ select: (state) => state.matches.some((match) => match.routeId === '/architecture') });
   return (
     <ThemeProvider>
-      <div className="min-h-screen bg-background text-foreground">
+      <div className="min-h-dvh bg-background text-foreground">
         {standalone ? <Outlet /> : <WorkspaceShell />}
       </div>
       <Toaster />
