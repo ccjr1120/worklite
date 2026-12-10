@@ -49,7 +49,7 @@ function setup({ wide = true, search = { conversation: 'conv_web' } as Search, g
   const detail = { conversation: { ...conversation, busyAgents }, messages, queuedMessages };
   vi.spyOn(api, 'conversations').mockResolvedValue(groups);
   vi.spyOn(api, 'conversation').mockResolvedValue(detail);
-  const stats = vi.spyOn(api, 'gatewayStats').mockResolvedValue({ summary: { totalTokens } } as Awaited<ReturnType<typeof api.gatewayStats>>);
+  const stats = vi.spyOn(api, 'gatewayStats').mockResolvedValue({ summary: { totalTokens }, attribution: { groupBy: 'surface', groups: [{ surface: 'chat', totalTokens: 9_000 }, { surface: 'coder', totalTokens: 3_345 }] } } as Awaited<ReturnType<typeof api.gatewayStats>>);
   const listRuns = vi.spyOn(api, 'conversationRuns').mockResolvedValue(runs);
   vi.spyOn(api, 'conversationRun').mockImplementation(async (_id, runId) => ({ run: runs.find((item) => item.id === runId)!, steps: steps[runId] ?? [] }));
   render(<QueryClientProvider client={new QueryClient()}><ChatWorkspace /></QueryClientProvider>);
@@ -293,7 +293,8 @@ it('narrow: lists groups, opens a group, then its info page and back', async () 
   fireEvent.click(screen.getByRole('button', { name: '群聊信息' }));
   expect(await screen.findByRole('heading', { name: '群聊信息' })).toBeVisible();
   const members = screen.getByRole('list', { name: '群成员' });
-  expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['CChat', '代代码助手运行中', '小小程序助手', 'FFast Router']);
+  expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['CChat9.0k', '代代码助手运行中3.3k', '小小程序助手—', 'FFast Router—']);
+  expect(within(members).getByLabelText('Fast Router Token')).toHaveTextContent('—');
   expect(await screen.findByRole('region', { name: '运行面板' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '返回群聊' }));
   expect(await screen.findByRole('heading', { name: 'Plan (4)' })).toBeVisible();
@@ -339,6 +340,10 @@ it('shows the group roles and this conversation\'s total tokens above the run li
   expect(within(within(overview).getByRole('list', { name: '群角色' })).getAllByRole('listitem')).toHaveLength(4);
   expect(await within(overview).findByRole('status', { name: '会话 Token 总量' })).toHaveTextContent('12.3k');
   expect(stats).toHaveBeenCalledWith({ conversationId: 'conv_web', from: new Date(0).toISOString() });
+  expect(within(overview).getByLabelText('Chat Token')).toHaveTextContent('9.0k');
+  expect(within(overview).getByLabelText('代码助手 Token')).toHaveTextContent('3.3k');
+  expect(within(overview).getByLabelText('小程序助手 Token')).toHaveTextContent('—');
+  expect(within(overview).getByLabelText('Fast Router Token')).toHaveTextContent('—');
   expect(screen.getByRole('region', { name: '运行面板' })).toBeVisible();
 });
 

@@ -7,7 +7,7 @@ import { ChatHeader } from './chat-header';
 import { Composer } from './composer';
 import { GroupInfo } from './group-info';
 import { MessageBubble, StreamingBubble } from './message-bubble';
-import { RunOverview } from './run-overview';
+import { RunOverview, useConversationUsage } from './run-overview';
 import { RunPanel, type RunFocus } from './run-panel';
 import { errorText, useConversationStream } from './use-conversation-stream';
 
@@ -61,10 +61,11 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
     catch (cause) { setError(errorText(cause)); }
   }
 
-  const panel = <><RunOverview conversationId={id} busyAgents={busyAgents} showMembers={wide} /><RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} /></>;
+  const usage = useConversationUsage(id);
+  const panel = <><RunOverview busyAgents={busyAgents} showMembers={wide} usage={usage} /><RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} /></>;
 
   if (!wide && page === 'info') {
-    return <GroupInfo busyAgents={busyAgents} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
+    return <GroupInfo busyAgents={busyAgents} usage={usage} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
   }
 
   const heading = `${title || '新群聊'} (${Object.keys(GROUP_MEMBERS).length})`;

@@ -20,11 +20,12 @@ function attributionKey(query: { surface?: string; conversationId?: string; exec
   return [query.surface ?? '', query.conversationId ?? '', query.executor ?? ''] as const;
 }
 
-export function useGatewayStatsQuery(query: GatewayStatsQuery) {
+export function useGatewayStatsQuery(query: GatewayStatsQuery, enabled = true) {
   return useQuery({
     queryKey: ['gateway-stats', query.from ?? '', query.to ?? '', query.groupBy ?? '', ...attributionKey(query)] as const,
     queryFn: () => api.gatewayStats(query),
     refetchInterval: 30_000,
+    enabled,
   });
 }
 
