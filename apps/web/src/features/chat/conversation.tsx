@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
 import { Composer } from './composer';
 import { GroupInfo } from './group-info';
-import { MessageBubble, StreamingBubble } from './message-bubble';
+import { ImageLightbox } from './image-lightbox';
+import { artifactAttachment, MessageBubble, StreamingBubble } from './message-bubble';
 import { RunOverview, useConversationUsage } from './run-overview';
 import { RunPanel, type RunFocus } from './run-panel';
 import { errorText, useConversationStream } from './use-conversation-stream';
@@ -41,6 +42,7 @@ const agents = Object.keys(GROUP_AGENTS) as GroupAgentId[];
 export function Conversation({ id, title, wide, page, onCreate, creating, createError, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
   const stream = useConversationStream(id, onMissing);
   const { messages, deltas, busyAgents, queuedMessages, runs, ready, connectionError } = stream;
+  const [preview, setPreview] = useState<{ url: string; trigger: HTMLSpanElement; open: boolean } | null>(null);
   const [error, setError] = useState('');
   const [disabledChoices, setDisabledChoices] = useState<ReadonlySet<string>>(() => new Set());
   const submittedChoices = useRef(new Set<string>());
@@ -89,6 +91,11 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     return <GroupInfo busyAgents={busyAgents} usage={usage} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
   }
 
+  const images = messages
+    .filter((message) => message.kind === 'artifact')
+    .map(artifactAttachment)
+    .filter((attachment) => attachment.isImage);
+  const imageIndex = images.findIndex((image) => image.url === preview?.url);
   const heading = `${title || '新群聊'} (${Object.keys(GROUP_MEMBERS).length})`;
   const createButton = <Button type="button" variant="ghost" size="icon-compact" aria-label="新建群聊" disabled={creating} onClick={onCreate}><Plus /></Button>;
   const top = <>
@@ -121,6 +128,7 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
         <div className="flex flex-col gap-4 py-4" role="log" aria-label="消息">
           {messages.map((message) => <MessageBubble key={message.id} message={message} onSelectRun={showRun}
+            onPreviewImage={(url, trigger) => setPreview({ url, trigger, open: true })}
             choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => void sendChoice(message.id, option)} />)}
           {agents.map((agent) => deltas[agent]
             ? <StreamingBubble key={agent} agent={agent} content={deltas[agent]} onSelectRun={showRun}
@@ -128,6 +136,9 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
           {!ready && !connectionError ? <p role="status" className="text-sm text-muted-foreground">正在加载对话…</p> : null}
         </div>
       </div>
+      <ImageLightbox images={images} index={imageIndex} open={preview?.open === true} trigger={preview?.trigger}
+        onNavigate={(url) => setPreview((current) => current && { ...current, url })}
+        onClose={() => setPreview((current) => current && { ...current, open: false })} />
       <Composer id={id} ready={ready} queued={queuedMessages} top={top} onError={setError} onCreated={onCreated} onSwitch={onSwitch} focusInput={focusInput} onSent={() => { follow.current = true; }} />
     </section>
   </div>;

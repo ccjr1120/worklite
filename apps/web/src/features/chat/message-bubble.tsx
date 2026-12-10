@@ -27,11 +27,12 @@ function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupMember
 type MessageBubbleProps = {
   message: ConversationMessage;
   onSelectRun: (runId: string) => void;
+  onPreviewImage: (url: string, trigger: HTMLSpanElement) => void;
   choicesDisabled: boolean;
   onChoose: (option: ConversationNoteOption) => void;
 };
 
-export function MessageBubble({ message, onSelectRun, choicesDisabled, onChoose }: MessageBubbleProps) {
+export function MessageBubble({ message, onSelectRun, onPreviewImage, choicesDisabled, onChoose }: MessageBubbleProps) {
   if (message.kind === 'input') {
     return <p className="max-w-[85%] self-end rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground md:max-w-[70%]">
       {splitMentions(message.payload.text, message.payload.mentions).map((part, index) => part.agent
@@ -55,7 +56,7 @@ export function MessageBubble({ message, onSelectRun, choicesDisabled, onChoose 
       </p> : null}
       {message.kind === 'artifact' ? <article className="space-y-2">
         {message.payload.description ? <StreamingMarkdown content={message.payload.description} /> : null}
-        <Attachment message={message} path={message.payload.path} index={0} />
+        <Attachment message={message} onPreviewImage={onPreviewImage} />
       </article> : null}
     </div>
   </MemberRow>;
@@ -68,10 +69,22 @@ export function StreamingBubble({ agent, content, runId, onSelectRun }: { agent:
   </MemberRow>;
 }
 
-function Attachment({ message, path, index }: { message: ConversationMessage; path: string; index: number }) {
-  const url = api.conversationFile(message.conversationId, message.id, index);
+export function artifactAttachment(message: Extract<ConversationMessage, { kind: 'artifact' }>) {
+  const { path } = message.payload;
   const name = path.split('/').at(-1) || path;
-  return /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)
-    ? <MarkdownImage src={url} alt={name} />
+  return {
+    url: api.conversationFile(message.conversationId, message.id, 0),
+    name,
+    isImage: /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name),
+  };
+}
+
+function Attachment({ message, onPreviewImage }: {
+  message: Extract<ConversationMessage, { kind: 'artifact' }>;
+  onPreviewImage: MessageBubbleProps['onPreviewImage'];
+}) {
+  const { url, name, isImage } = artifactAttachment(message);
+  return isImage
+    ? <MarkdownImage src={url} alt={name} onPreview={(trigger) => onPreviewImage(url, trigger)} />
     : <a className="block w-fit max-w-full break-all rounded-md border border-border bg-surface-subtle px-3 py-2 text-sm underline" href={url} download={name}>{name}</a>;
 }

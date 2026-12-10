@@ -6,10 +6,13 @@ import { focusRing } from '@/components/ui/interaction';
 // Conversation files are served by message and attachment index.
 const ATTACHMENT_PATH = /\/api\/conversations\/[^/]+\/messages\/[^/]+\/files\/\d+$/;
 
-type MarkdownImageProps = ComponentProps<'img'> & { node?: unknown };
+type MarkdownImageProps = ComponentProps<'img'> & {
+  node?: unknown;
+  onPreview?: (trigger: HTMLSpanElement) => void;
+};
 
 /** Inline Markdown image; a failed attachment load shows the expired placeholder in its place. */
-function MarkdownImage({ node: _node, src, alt, className: _className, ...props }: MarkdownImageProps) {
+function MarkdownImage({ node: _node, src, alt, className: _className, onPreview, ...props }: MarkdownImageProps) {
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const [previewSource, setPreviewSource] = useState<string | null>(null);
   const source = typeof src === 'string' ? src : '';
@@ -26,37 +29,44 @@ function MarkdownImage({ node: _node, src, alt, className: _className, ...props 
     );
   }
 
-  return (
-    <Dialog open={previewSource === source} onOpenChange={(open) => setPreviewSource(open ? source : null)}>
-      <span
-        role="button"
-        tabIndex={0}
-        aria-label={alt ? `放大查看图片：${alt}` : '放大查看图片'}
-        className={`my-2 block max-w-full cursor-zoom-in rounded-md ${focusRing}`}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            event.stopPropagation();
-            event.currentTarget.click();
-          }
-        }}
-        onClick={(event) => {
-          // Markdown images can be wrapped in links. Preview without navigating away.
+  const thumbnail = (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-label={alt ? `放大查看图片：${alt}` : '放大查看图片'}
+      className={`my-2 block max-w-full cursor-zoom-in rounded-md ${focusRing}`}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           event.stopPropagation();
-          setPreviewSource(source);
-        }}
-      >
-        <img
-          {...props}
-          src={source}
-          alt={alt ?? ''}
-          loading="lazy"
-          decoding="async"
-          onError={() => setFailedSource(source)}
-          className="block h-auto max-h-96 max-w-full rounded-md border border-border object-contain"
-        />
-      </span>
+          event.currentTarget.click();
+        }
+      }}
+      onClick={(event) => {
+        // Markdown images can be wrapped in links. Preview without navigating away.
+        event.preventDefault();
+        event.stopPropagation();
+        if (onPreview) onPreview(event.currentTarget);
+        else setPreviewSource(source);
+      }}
+    >
+      <img
+        {...props}
+        src={source}
+        alt={alt ?? ''}
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailedSource(source)}
+        className="block h-auto max-h-96 max-w-full rounded-md border border-border object-contain"
+      />
+    </span>
+  );
+
+  if (onPreview) return thumbnail;
+
+  return (
+    <Dialog open={previewSource === source} onOpenChange={(open) => setPreviewSource(open ? source : null)}>
+      {thumbnail}
       <DialogContent
         aria-describedby={undefined}
         className="w-fit max-w-[calc(100vw-32px)] gap-0 p-12"
