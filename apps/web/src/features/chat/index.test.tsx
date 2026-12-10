@@ -305,7 +305,7 @@ it('shows the group roles and this conversation\'s total tokens above the run li
   const overview = await screen.findByRole('region', { name: '群概览' });
   expect(within(within(overview).getByRole('list', { name: '群角色' })).getAllByRole('listitem')).toHaveLength(4);
   expect(await within(overview).findByRole('status', { name: '会话 Token 总量' })).toHaveTextContent('12.3k');
-  expect(stats).toHaveBeenCalledWith({ conversationId: 'conv_web' });
+  expect(stats).toHaveBeenCalledWith({ conversationId: 'conv_web', from: new Date(0).toISOString() });
   expect(screen.getByRole('region', { name: '运行面板' })).toBeVisible();
 });
 
