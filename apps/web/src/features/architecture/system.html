@@ -177,7 +177,7 @@ function coderAgentInstance(config) {
     end: [mount('群回复', '把最终回复作为该成员的 note 写入群，产物引用写为 artifact。', '回复可以是调查结论、变更摘要、验证结果，或缺少项目路径等信息时的提问。委派失败时回合失败，群里留下失败原因。')],
   });
 }
-const memberRouting = part('成员路由', 'Web 消息的 mentions 为空时由 Fast Router 分派，否则各被 @ 的成员各收到一次。', 'Fast Router 用最近 6 条群消息和新消息向 Jev（jev-desc/jev-latest）一次提 6 个是非问题，由代码里的决策表选出 Chat、代码助手或小程序助手，转交代码助手或小程序助手的置信度（HANDOFF_MIN_CONFIDENCE）需达到 0.80，才以自己的名义追加一条 @ 目标的 handoff 并唤醒目标成员；低于 0.80 时先在群里追加一条 note，列出代码助手、小程序助手请用户选择或 @ 指定，并由 Chat 承接当轮；它不运行回合、没有运行记录，也不能被 @。Jev 调用失败或回答无效时，Fast Router 在群里回复路由失败的原因，不转给 Chat。服务端只校验成员 ID，不从正文解析 @。微信消息不带 mentions，全部交给 Chat。');
+const memberRouting = part('成员路由', 'Web 消息的 mentions 为空时由 Fast Router 分派，否则各被 @ 的成员各收到一次。', 'Fast Router 用最近 6 条群消息和新消息向 Jev（jev-desc/jev-latest）一次提 6 个是非问题，由代码里的决策表选出 Chat、代码助手或小程序助手，转交代码助手或小程序助手的置信度（HANDOFF_MIN_CONFIDENCE）需达到 0.80，才以自己的名义追加一条 @ 目标的 handoff 并唤醒目标成员；低于 0.80 时不转交任何成员（包括 Chat），只以自己的名义在群里追加一条 note，列出代码助手、小程序助手请用户选择或 @ 指定；它不运行回合、没有运行记录，也不能被 @。Jev 调用失败或回答无效时，Fast Router 在群里回复路由失败的原因，不转给 Chat。服务端只校验成员 ID，不从正文解析 @。微信消息不带 mentions，全部交给 Chat。');
 const handoffReply = part('转交回复', 'mention_agent 受理后立即返回。', 'Chat 在本轮输出转交说明并结束回合，目标成员随即开始。');
 const groupChat = part('群聊', '会话是 Chat、代码助手、小程序助手和 Fast Router 四个固定成员的群聊，Fast Router 只分派消息', '成员回复经消息渠道投递。', [
   handoffReply,

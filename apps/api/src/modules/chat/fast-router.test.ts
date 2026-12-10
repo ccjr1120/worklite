@@ -44,13 +44,13 @@ describe('Fast Router handoff threshold', () => {
   it('hands off to another member at or above 0.8 and asks the user below it', () => {
     expect(HANDOFF_MIN_CONFIDENCE).toBe(0.8);
     expect(decide(judged({ coder_task: 0.8 }), undefined)).toEqual({ target: 'coder', confidence: 0.8 });
-    expect(decide(judged({ miniprogram_task: 0.79 }), undefined)).toEqual(expect.objectContaining({ target: 'chat', askUser: true }));
-    expect(decide(judged({ coder_task: 0.75 }), undefined)).toEqual(expect.objectContaining({ target: 'chat', askUser: true }));
+    expect(decide(judged({ miniprogram_task: 0.79 }), undefined)).toEqual({ askUser: true });
+    expect(decide(judged({ coder_task: 0.75 }), undefined)).toEqual({ askUser: true });
   });
 
   it('applies the same threshold to continuing the last speaker', () => {
     expect(decide(judged({ continues_last_speaker: 0.8 }), 'coder')).toEqual({ target: 'coder', confidence: 0.8 });
-    expect(decide(judged({ continues_last_speaker: 0.75 }), 'coder')).toEqual(expect.objectContaining({ target: 'chat', askUser: true }));
+    expect(decide(judged({ continues_last_speaker: 0.75 }), 'coder')).toEqual({ askUser: true });
   });
 
   it('does not ask for Chat decisions or an unsettled message', () => {
