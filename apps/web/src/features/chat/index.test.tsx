@@ -209,18 +209,26 @@ it('refetches runs and resumes the stream from the last sequence when the page b
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('shows the three columns on a wide screen with the group list rows', async () => {
+it('wide: has no fixed group column and expands the group list from the header title', async () => {
   const last = { author: 'coder' as const, text: '已完成', createdAt: new Date().toISOString() };
   setup({ groups: [{ ...conversation, lastMessage: last, busyAgents: ['coder'] }, { ...conversation, id: 'conv_2', title: '', updatedAt: '' }] });
+  expect(await screen.findByRole('region', { name: '运行面板' })).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '消息' })).toBeVisible();
+  expect(screen.queryByRole('complementary', { name: '群聊列表' })).toBeNull();
+  expect(screen.queryByRole('navigation', { name: '群聊' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '群聊信息' })).toBeNull();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Plan (3)' }));
   const list = await screen.findByRole('navigation', { name: '群聊' });
   expect(await within(list).findByText('代码助手: 已完成')).toBeVisible();
   expect(within(list).getByText('新群聊')).toBeVisible();
   expect(within(list).getAllByRole('img', { name: '运行中' })).toHaveLength(1);
   expect(within(list).getByRole('link', { name: /Plan/ })).toHaveAttribute('aria-current', 'page');
-  expect(screen.getByRole('region', { name: '运行面板' })).toBeVisible();
-  expect(screen.getByRole('textbox', { name: '消息' })).toBeVisible();
-  expect(screen.getByRole('heading', { name: 'Plan (3)' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: '群聊信息' })).toBeNull();
+  expect(screen.getByRole('button', { name: '新建群聊' })).toBeVisible();
+
+  fireEvent.click(within(list).getByRole('link', { name: /新群聊/ }));
+  await waitFor(() => expect(router.search).toEqual({ conversation: 'conv_2' }));
+  await waitFor(() => expect(screen.queryByRole('navigation', { name: '群聊' })).toBeNull());
 });
 
 it('narrow: lists groups, opens a group, then its info page and back', async () => {
