@@ -169,6 +169,7 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 - 输入框内容只有一个 `/word` 时弹出命令菜单：`/new` 与 `/clear` 效果相同，新建群聊；`/resume` 列出最近 20 个群聊并切换。命令进入的群聊，输入框自动获得焦点。命令只在前端执行，不发送消息。
 - 输入框上方显示当前忙碌的成员（如"代码助手 运行中"），点击跳到运行面板对应条目。
 - 发送按钮不再因为 Chat 忙碌而禁用，消息进入目标成员的队列。
+- 输入框上方显示排队中的消息（`queuedMessages` 与 `queue` 事件）；按 Esc 撤回最新一条，菜单弹出时 Esc 只关菜单。
 
 ## 7. 微信
 

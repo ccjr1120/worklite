@@ -34,7 +34,7 @@ const agents = Object.keys(GROUP_AGENTS) as GroupAgentId[];
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
 export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, focusInput, switcher }: Props) {
   const stream = useConversationStream(id);
-  const { messages, deltas, busyAgents, runs, ready, connectionError } = stream;
+  const { messages, deltas, busyAgents, queuedMessages, runs, ready, connectionError } = stream;
   const [error, setError] = useState('');
   const [focus, setFocus] = useState<RunFocus | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -75,6 +75,9 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
         return <li key={agent}><Button type="button" variant="secondary" size="sm" disabled={!run} onClick={() => run && showRun(run.id)}>{GROUP_AGENTS[agent]} 运行中</Button></li>;
       })}
     </ul> : null}
+    {queuedMessages.length ? <ul aria-label="排队中的消息" className="mb-2 flex flex-col gap-1 text-sm text-muted-foreground">
+      {queuedMessages.map((message) => <li key={message.id} className="truncate">排队中 · @{GROUP_AGENTS[message.agent]} {message.text}</li>)}
+    </ul> : null}
   </>;
 
   return <div className="flex h-full min-h-0 flex-col md:flex-row">
@@ -94,7 +97,7 @@ export function Conversation({ id, title, wide, page, onBack, onOpenInfo, onClos
           {!ready && !connectionError ? <p role="status" className="text-sm text-muted-foreground">正在加载对话…</p> : null}
         </div>
       </div>
-      <Composer id={id} ready={ready} top={top} onError={setError} onCreated={onCreated} onSwitch={onSwitch} focusInput={focusInput} onSent={() => { follow.current = true; }} />
+      <Composer id={id} ready={ready} queued={queuedMessages} top={top} onError={setError} onCreated={onCreated} onSwitch={onSwitch} focusInput={focusInput} onSent={() => { follow.current = true; }} />
     </section>
   </div>;
 }

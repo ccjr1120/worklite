@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Send } from 'lucide-react';
-import type { GroupAgentId } from '@worklite/contracts';
+import type { GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,6 +17,8 @@ import { conversationsKey, errorText } from './use-conversation-stream';
 type Props = {
   id: string | undefined;
   ready: boolean;
+  /** Messages waiting behind a running member; Esc withdraws the newest. */
+  queued: QueuedConversationMessage[];
   /** Shown above the input: the connection or request error and the busy members. */
   top: ReactNode;
   onError: (text: string) => void;
@@ -30,7 +32,7 @@ type Props = {
 };
 
 /** The message input of a group: @ menu typed in the input, input history, per-group draft and send. */
-export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
+export function Composer({ id, ready, queued, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
   const [sending, setSending] = useState(false);
@@ -144,6 +146,14 @@ export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch,
     setSending(false);
   }
 
+  async function withdrawNewest() {
+    const newest = queued.at(-1);
+    if (!id || !newest) return;
+    onError('');
+    try { await api.withdrawQueued(id, newest.agent, newest.id); }
+    catch (cause) { onError(errorText(cause)); }
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void send(draft);
@@ -185,6 +195,11 @@ export function Composer({ id, ready, top, onError, onCreated, onSent, onSwitch,
         setMention(null);
         return;
       }
+    }
+    if (event.key === 'Escape' && queued.length) {
+      event.preventDefault();
+      void withdrawNewest();
+      return;
     }
     if (['ArrowUp', 'ArrowDown'].includes(event.key) && (!draft || recall.current)) {
       event.preventDefault();

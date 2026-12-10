@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { AgentRun, AgentRunStep, ConversationMessage, ConversationStreamEvent, GroupAgentId } from '@worklite/contracts';
+import type { AgentRun, AgentRunStep, ConversationMessage, ConversationStreamEvent, GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
 import { api } from '@/api/client';
 
 export const conversationsKey = ['conversations', 'web'] as const;
@@ -31,6 +31,7 @@ export function useConversationStream(id: string | undefined) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [deltas, setDeltas] = useState<Partial<Record<GroupAgentId, string>>>({});
   const [busyAgents, setBusyAgents] = useState<GroupAgentId[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedConversationMessage[]>([]);
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [steps, setSteps] = useState<Record<string, AgentRunStep[]>>({});
   /** Bumped on each (re)connection so open runs read their steps again. */
@@ -56,13 +57,18 @@ export function useConversationStream(id: string | undefined) {
       }).catch(() => undefined);
     }
 
+    // Queue events are not replayed by the stream, so a reconnection reads the queue again.
+    function refreshQueue() {
+      void api.conversation(id!, abort.signal).then((detail) => { if (!abort.signal.aborted) setQueuedMessages(detail.queuedMessages); }).catch(() => undefined);
+    }
+
     function connect() {
       events?.close();
       const source = new EventSource(api.conversationEvents(id!, sequence));
       events = source;
       let dropped = false;
       // The browser reopens a dropped stream by itself; anything run-related that happened meanwhile is read again.
-      source.onopen = () => { setDeltas({}); setConnectionError(''); if (dropped) refreshRuns(); dropped = false; };
+      source.onopen = () => { setDeltas({}); setConnectionError(''); if (dropped) { refreshRuns(); refreshQueue(); } dropped = false; };
       source.onerror = () => { dropped = true; setConnectionError('连接中断，正在重连…'); };
       source.onmessage = (event: MessageEvent<string>) => {
         const update = JSON.parse(event.data) as ConversationStreamEvent;
@@ -84,7 +90,7 @@ export function useConversationStream(id: string | undefined) {
           }
           case 'run': setRuns((current) => upsertRun(current, update.run)); break;
           case 'run-step': setSteps((current) => ({ ...current, [update.runId]: upsertSteps(current[update.runId] ?? [], [update.step]) })); break;
-          case 'queue': break;
+          case 'queue': setQueuedMessages(update.queuedMessages); break;
         }
       };
     }
@@ -95,6 +101,7 @@ export function useConversationStream(id: string | undefined) {
       if (abort.signal.aborted) return;
       setMessages(detail.messages);
       setBusyAgents(detail.conversation.busyAgents);
+      setQueuedMessages(detail.queuedMessages);
       setReady(true);
       sequence = detail.messages.at(-1)?.sequence ?? 0;
       connect();
@@ -113,5 +120,5 @@ export function useConversationStream(id: string | undefined) {
     }).catch(() => undefined);
   }, [id]);
 
-  return { messages, deltas, busyAgents, runs, steps, generation, ready, connectionError, loadSteps, retry: () => setLoadingAttempt((attempt) => attempt + 1) };
+  return { messages, deltas, busyAgents, queuedMessages, runs, steps, generation, ready, connectionError, loadSteps, retry: () => setLoadingAttempt((attempt) => attempt + 1) };
 }
