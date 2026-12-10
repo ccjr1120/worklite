@@ -10,8 +10,7 @@
       "entry": [
         "src/main.ts",
         "src/**/*.controller.ts",
-        "src/**/*.module.ts",
-        "src/**/*.test.ts"
+        "src/**/*.module.ts"
       ],
       "project": [
         "src/**/*.ts"
@@ -22,13 +21,8 @@
       ]
     },
     "apps/web": {
-      "entry": [
-        "src/**/*.test.{ts,tsx}",
-        "test/setup.ts"
-      ],
       "project": [
-        "src/**/*.{ts,tsx}",
-        "test/**/*.ts"
+        "src/**/*.{ts,tsx}"
       ],
       "ignoreDependencies": [
         "tailwindcss"
@@ -36,8 +30,7 @@
     },
     "apps/gateway": {
       "entry": [
-        "src/start-server.ts",
-        "src/**/*.test.ts"
+        "src/start-server.ts"
       ],
       "project": [
         "src/**/*.ts"
@@ -48,8 +41,5 @@
         "src/**/*.{ts,tsx}"
       ]
     }
-  },
-  "ignoreUnresolved": [
-    "apps/web/test/setup.ts"
-  ]
+  }
 }

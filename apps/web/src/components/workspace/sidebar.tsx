@@ -18,7 +18,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { focusRingInset } from '@/components/ui/interaction';
 import { WorkLiteMark } from '@/components/worklite-mark';
 import { chatEntrySearch } from '@/features/chat/last-conversation-storage';
-import { reloadPage } from '@/lib/reload';
 import { cn } from '@/lib/utils';
 
 const navigationGroups = [
@@ -112,7 +111,7 @@ function Sidebar({
   const brand = (
     <button
       type="button"
-      onClick={reloadPage}
+      onClick={() => window.location.reload()}
       aria-label={`WorkLite ${APP_VERSION_LABEL}`}
       className={cn(
         'wl-press flex w-full items-center gap-2.5 rounded-sm p-1.5 text-left hover:bg-surface-subtle',
