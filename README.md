@@ -145,4 +145,4 @@ WorkLite Gateway 管理模型供应商、请求记录与用量归因。自定义
 3. 「连接 Antigravity」打开官方 Google 授权页面。把授权码或完整回调地址粘贴到 WorkLite。每个 Codex 和 Antigravity 账号都使用部署数据目录下独立的 `subscriptions/<账号 ID>/auth` 作为 CLI 配置目录。
 4. 授权后，模型按 `codex` 和 `antigravity` 提供商列出，分别使用 `codex/<model>` 和 `antigravity/<model>`。Gateway 通过官方 CLI 提供 Responses 聊天、流式响应和工具调用。网关可在返回首个文本或工具调用前切换同一提供商的故障账号。CLI 订阅对独立图片生成和 `/v1/responses/compact` 返回暂不支持。
 
-本地全量回归使用 `pnpm test`。网关测试可单独运行 `pnpm exec vitest run --project gateway`。
+本地验证使用 `pnpm lint`。

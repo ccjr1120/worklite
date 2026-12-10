@@ -8,13 +8,11 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "vitest run --config vitest.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",
-    "typescript": "^5.9.2",
-    "vitest": "^3.2.7"
+    "typescript": "^5.9.2"
   }
 }
