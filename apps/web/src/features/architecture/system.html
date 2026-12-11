@@ -180,7 +180,7 @@ function coderAgentInstance(config) {
     loopDescription: gatewayLoopDescription,
     loopMounts: [mount('模型绑定', 'chat-agent/model.json', '沿用 Chat 的模型顺序。')],
     register: [textMount('运维身份', directory + '/prompts/', config.prompts.join('\n'), '注册时载入'),
-      mount('ops / cloud-viewer → 共享 ego_browser', '白名单绑定与 token 锁 → CLI 复核空间 → HTTPS 唯一标签 → 锁内审计，工具输入脱敏后写运行记录', '长期授权限空间 0 所在 Profile。多候选停止。接管中断或完成审计失败时保留恢复记录，detach 核验后交还，delegated 才能 resume。用户空间禁止自动导航与关闭，仅 ops 可关闭 SDK 确认由 Agent 创建的 attached 自建空间。资源写操作仍须明确指定资源和动作。'),
+      mount('ops / cloud-viewer → 共享 ego_browser', 'token 锁 → CLI 复核空间 → marker 返回 claimAttempted、claimSucceeded、claimError → 白名单绑定与 actor、mode 审计，工具输入脱敏后写运行记录', '长期授权限空间 0 所在 Profile。HTTPS 标签多候选停止。接管前失败撤回暂态绑定，确认失败写 delegated，均不交还。结果丢失记 unknown，结果未确认、接管后身份不符或完成审计失败进入 recovery_required。detach 锁内复核身份，已归用户写 delegated，未知保留恢复状态。仅 agent 可 handOff，用户空间恢复需尝试接管或尝试情况未知且未确认失败。managed-task 从 attaching 或 recovery_required 经 detach → delegated → 主 Agent resume → attached → close。仅主 Agent 可凭 delegated 恢复。用户空间禁止自动导航与关闭，仅 ops 可关闭 SDK 确认由 Agent 创建的 attached 自建空间。资源写操作仍须明确指定资源和动作。'),
       mount('浏览器技能', directory + '/skills/ego-browser/SKILL.md', '主、子 Agent 的系统提示均注入正文。'),
       mount('run_sub_agent → cloud-viewer', '主 Agent 无法完成时委派。', 'Codex App Server → 每轮 MCP → ego_browser，结论返回 ops。禁止直跑 CLI，原生 shell 仍可能绕过工具与审计。'),
       mount('资产工具', directory + '/servers.json', '云控制台核实实例 → register_server 写入资产清单；list_servers、get_server、check_server、discover_services、discover_capabilities、inspect_management、restart_service、deploy。')],

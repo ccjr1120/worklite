@@ -40,6 +40,13 @@ async function binary() {
 type Input = z.infer<typeof inputSchema>;
 type Actor = 'ops' | 'cloud-viewer';
 type Space = { id: number; name: string; profileId: string | number; ownership: string; createdBy?: string };
+const claimFields = z.object({
+  claimAttempted: z.boolean(),
+  claimSucceeded: z.boolean().nullable(),
+  claimError: z.literal('name_in_use').optional(),
+});
+const claimSchema = claimFields.refine(c => (c.claimAttempted || c.claimSucceeded === null) && (c.claimSucceeded === false) === !!c.claimError);
+
 // z.object strips unrecognized fields at both levels on read and write.
 const bindingSchema = z.object({
   spaceId: z.number().int().nonnegative(),
@@ -50,6 +57,8 @@ const bindingSchema = z.object({
   originalCreatedBy: z.enum(['user', 'agent']),
   ownership: z.enum(['user', 'agent', 'agentDelegatedToUser', 'unknown']),
   phase: z.enum(['attaching', 'attached', 'delegated', 'recovery_required']),
+  ...claimFields.shape,
+  claimAttempted: z.union([z.boolean(), z.literal('unknown')]),
   pages: z.array(z.object({
     label: z.string().regex(/^p[1-9]\d*$/).max(16),
     host: z.enum(allowedHosts),
@@ -57,9 +66,12 @@ const bindingSchema = z.object({
   })),
   attachedAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
-});
+}).refine(b => b.originalCreatedBy === (b.mode === 'managed-task' ? 'agent' : 'user') &&
+  b.createdBy === b.originalCreatedBy &&
+  (b.claimAttempted === 'unknown' ? b.claimSucceeded === null && !b.claimError : claimSchema.safeParse(b).success));
 type Binding = z.infer<typeof bindingSchema>;
-type Result = {
+type Result = Partial<Pick<Binding, 'claimAttempted' | 'claimSucceeded' | 'claimError'>> & {
+  mode?: Binding['mode'];
   ok: boolean;
   status: string;
   text: string;
@@ -116,16 +128,33 @@ async function observe(page) {
   return { blocked: false, text: tree };
 }
 async function perform() {
-  const check = await resolve();
-  const current = check.entry;
-  const result = { spaceId: entry.id, profileId: entry.profileId, ownershipBefore: entry.ownership, ownershipAfter: entry.ownership };
-  const fail = (status, text) => ({ ...result, ok: false, status, text });
-  if (!current || current.id !== entry.id || current.profileId !== entry.profileId || current.name !== entry.name ||
-      current.ownership !== entry.ownership || current.createdBy !== entry.createdBy) {
-    result.ownershipAfter = current?.ownership ?? "unknown";
-    return fail("space_changed", "空间或控制权发生变化，已停止。");
-  }
   const action = input.action;
+  const result = { spaceId: entry.id, profileId: entry.profileId, ownershipBefore: "unknown", ownershipAfter: "unknown",
+    claimAttempted: false, claimSucceeded: null };
+  const fail = (status, text) => ({ ...result, ok: false, status, text });
+  const current = await resolve().then(check => check.entry, () => undefined);
+  if (!current || current.id !== binding.spaceId || current.profileId !== binding.profileId || current.name !== binding.spaceName) {
+    return fail("space_changed", "无法核对空间身份，已停止。");
+  }
+  if (current.createdBy !== binding.createdBy) return fail("invalid_binding", "空间创建者不符。");
+  result.ownershipBefore = result.ownershipAfter = current.ownership ?? "unknown";
+  function checkDetach(ownership) {
+    if (ownership === "user" || ownership === "agentDelegatedToUser") {
+      return { ...result, ownershipAfter: ownership, ok: true, status: "delegated", text: "控制权已在用户手中。" };
+    }
+    if (ownership !== "agent") return { ...fail("recovery_required", "无法核对控制权，未交还。"), ownershipAfter: "unknown" };
+  }
+  if (action === "detach") {
+    const outcome = checkDetach(current.ownership);
+    if (outcome) return outcome;
+    const attached = binding.phase === "attached" && binding.ownership === "agent";
+    const recovering = binding.mode === "managed-task"
+      ? binding.originalCreatedBy === "agent" && ["attaching", "recovery_required"].includes(binding.phase)
+      : binding.phase === "recovery_required" && [true, "unknown"].includes(binding.claimAttempted);
+    if (binding.claimSucceeded === false || (!attached && !recovering)) return fail("unverified_claim", "没有可交还的接管记录。");
+  } else if (current.ownership !== entry.ownership) {
+    return fail("space_changed", "空间控制权发生变化，已停止。");
+  }
   const selecting = action === "attach" || action === "resume";
   const userSpace = binding.mode === "user-space";
   let task;
@@ -141,20 +170,39 @@ async function perform() {
   }
   const stop = (status, text) => release(fail(status, text));
   try {
-    task = entry.ownership === "user" ? await claimTaskSpace(entry.id)
-      : entry.ownership === "agentDelegatedToUser" ? await takeOverTaskSpace(entry.id) : await taskSpace(entry.id);
+    if (selecting && (current.ownership === "user" || current.ownership === "agentDelegatedToUser")) {
+      result.claimAttempted = true;
+      try {
+        task = current.ownership === "user" ? await claimTaskSpace(current.id) : await takeOverTaskSpace(current.id);
+        result.claimSucceeded = true;
+      } catch (error) {
+        if (error?.code === "name_in_use" || /^name_in_use(?:$|:)/.test(error?.message ?? String(error))) {
+          result.claimSucceeded = false;
+          result.claimError = "name_in_use";
+          return fail("claim_failed", "接管失败（name_in_use），未交还。");
+        }
+        throw error;
+      }
+    } else {
+      task = await taskSpace(current.id);
+    }
     result.ownershipAfter = "agent";
     if (task.spaceId !== entry.id || (task.profileId != null && task.profileId !== entry.profileId)) {
       return { ...fail("space_changed", "空间身份不符，未交还。"), ownershipAfter: "unknown" };
     }
-    if (task.profileId == null) {
+    if (task.profileId == null || action === "detach" || result.claimAttempted) {
       const matches = (await listTaskSpaces()).filter(s => s.id === entry.id);
       const live = matches[0];
-      if (matches.length !== 1 || (live.name ?? "") !== entry.name || live.ownership !== "agent" ||
+      if (matches.length !== 1 || (live.name ?? "") !== binding.spaceName ||
           (live.profileId != null && live.profileId !== entry.profileId) ||
-          (action === "close" && live.createdBy !== "agent")) {
+          live.createdBy !== binding.createdBy || (action === "detach" && live.profileId !== binding.profileId)) {
         return { ...fail("space_changed", "无法复核空间身份，未交还。"), ownershipAfter: "unknown" };
       }
+      if (action === "detach") {
+        const outcome = checkDetach(live.ownership);
+        if (outcome) return outcome;
+      }
+      if (live.ownership !== "agent") return { ...fail("space_changed", "控制权已变化，未交还。"), ownershipAfter: "unknown" };
       if (live.profileId == null) result.warning = "SDK 未返回 Profile，沿用锁内已核验的 Profile。";
     }
     verified = true;
@@ -250,10 +298,10 @@ async function perform() {
     if (/hard.stop|user.take.?over|taken over by (?:the )?user|用户接管/i.test(String(error))) {
       return { ...fail("hard_stop", "用户接管或 SDK 要求停止，请核对控制权。"), ownershipAfter: "unknown" };
     }
-    if (!task && entry.ownership === "user") {
+    if (result.claimAttempted && !task) {
       return { ...fail("claim_unconfirmed", "接管未确认，请人工核对。"), ownershipAfter: "unknown" };
     }
-    if (task && userSpace && action !== "detach") return stop("browser_error", "操作中断，已停止，请核对控制权。");
+    if (task && verified && userSpace && action !== "detach") return stop("browser_error", "操作中断，已停止，请核对控制权。");
     return { ...fail("browser_error", "操作中断，请核对控制权。"), ownershipAfter: "unknown" };
   }
 }
@@ -287,7 +335,8 @@ async function invoke(input: Input, signal: AbortSignal, deadline: number, opera
     try {
       const result = JSON.parse(stream.slice(start + marker.length, end));
       if (typeof result.ok === 'boolean' && typeof result.status === 'string' &&
-          typeof result.text === 'string' && result.text.trim()) return result;
+          typeof result.text === 'string' && result.text.trim() &&
+          (!operation || claimSchema.safeParse(result).success)) return result;
     } catch { /* Try the other stream. */ }
   }
   throw new Error(`ego-browser 未返回有效正文（退出码 0，stderr：${stderrSummary(stderr)}）。`);
@@ -354,101 +403,123 @@ async function recover(file: string, binding: Binding) {
 async function operate(file: string, entry: Space, input: Input, actor: Actor,
   execute: (binding: Binding) => Promise<Result>): Promise<Result> {
   const { id, name, profileId, ownership } = entry;
-  const reject = (status: string, text: string): Result => ({
-    ok: false, status, text, spaceId: id, profileId, ownershipBefore: ownership, ownershipAfter: ownership,
-  });
   const { action } = input;
   const selecting = action === 'attach' || action === 'resume';
-  let binding = await readBinding(file);
-  if (binding === null) return reject('invalid_binding', '空间绑定格式无效。');
-  if (binding && (binding.profileId !== profileId || binding.spaceId !== id || binding.spaceName !== name)) {
-    return reject('binding_mismatch', '绑定与当前空间不符。');
+  const previous = await readBinding(file);
+  const reject = (status: string, text: string): Result => ({
+    ok: false, status, text, spaceId: id, profileId, mode: previous?.mode,
+    ownershipBefore: action === 'detach' ? 'unknown' : ownership,
+    ownershipAfter: action === 'detach' ? 'unknown' : ownership,
+  });
+  if (previous === null) return reject('invalid_binding', '空间绑定格式无效。');
+  if (previous && (previous.profileId !== profileId || previous.spaceId !== id)) {
+    return reject('binding_mismatch', '绑定与空间锁不符。');
   }
-  if (ownership !== 'user' && ownership !== 'agent' && ownership !== 'agentDelegatedToUser') {
-    return { ...reject('ended', '空间已结束或控制权未知。'), ownershipAfter: 'unknown' };
-  }
-  const managed = binding?.mode === 'managed-task' && binding.originalCreatedBy === 'agent';
-  const user = binding?.mode === 'user-space' && binding.originalCreatedBy === 'user';
-  if (binding && !managed && !user) return reject('invalid_binding', '无法核实空间来源。');
-  const canFinish = managed && entry.createdBy === 'agent' && actor === 'ops' && ownership === 'agent' &&
-    binding?.phase === 'attached' && binding.ownership === 'agent';
-  if (action === 'close' && !canFinish) {
-    return reject('close_denied', '仅主 Agent 可关闭已核实来源的自建任务空间。');
-  }
-  if (managed && entry.createdBy !== 'agent') return reject('invalid_binding', '无法核实自建空间来源。');
-  if (ownership === 'user' && managed) return reject('ownership_changed', '自建空间已由用户持有。');
-  if (ownership !== 'user' && !binding) return reject('unregistered', '禁止接管未登记的任务空间。');
-  if (action === 'resume' && (binding?.phase !== 'delegated' || binding.ownership !== ownership || ownership === 'agent')) {
-    return reject('unverified_claim', '仅允许恢复已记录交还的空间。');
-  }
-  if (action === 'detach' && binding && ownership !== 'agent') {
-    await save(file, { ...binding, phase: 'delegated', ownership });
-    return { ...reject('detached', '控制权已交还用户。'), ok: true };
-  }
-  if (ownership === 'agent' && binding) {
-    const recovering = action === 'detach' && user &&
-      ['attaching', 'recovery_required', 'attached'].includes(binding.phase);
-    if (!recovering && (binding.phase !== 'attached' || binding.ownership !== 'agent')) {
-      return reject('unverified_claim', '接管未确认，请先 detach 核验并交还。');
+  const managed = previous?.mode === 'managed-task';
+  let binding = previous;
+  if (action !== 'detach') {
+    if (previous && previous.spaceName !== name) return reject('binding_mismatch', '绑定与当前空间不符。');
+    if (previous && previous.createdBy !== entry.createdBy) return reject('invalid_binding', '空间创建者不符。');
+    if (ownership !== 'user' && ownership !== 'agent' && ownership !== 'agentDelegatedToUser') {
+      return { ...reject('ended', '空间已结束或控制权未知。'), ownershipAfter: 'unknown' };
+    }
+    const canFinish = managed && entry.createdBy === 'agent' && actor === 'ops' && ownership === 'agent' &&
+      previous?.phase === 'attached' && previous.ownership === 'agent';
+    if (action === 'close' && !canFinish) {
+      return reject('close_denied', '仅主 Agent 可关闭已核实来源的自建任务空间。');
+    }
+    if (action === 'resume' && (previous?.phase !== 'delegated' || (!managed && (ownership === 'agent' || previous.ownership !== ownership)))) {
+      return reject('unverified_claim', '仅允许恢复已记录交还的空间。');
+    }
+    if (ownership === 'agent' && action !== 'resume' && (previous?.phase !== 'attached' || previous.ownership !== 'agent')) {
+      return reject('unverified_claim', '接管未确认，请先核对交还记录。');
+    }
+    if (ownership === 'agentDelegatedToUser' && action !== 'resume') {
+      return reject('delegated', '控制权在用户手中，确认用户已完成操作后请主 Agent 用 resume 恢复。');
+    }
+    if (ownership === 'user') {
+      if (managed || entry.createdBy !== 'user') return reject('invalid_binding', '无法核实用户空间来源。');
+      if (!selecting || !policy.longTermAttachmentApproved) return reject('attach_required', '请先 attach 用户空间。');
+      if (previous && previous.phase !== 'delegated') return reject('recovery_required', '请先 detach 核验交还状态。');
+      const now = new Date().toISOString();
+      binding = {
+        mode: 'user-space', spaceId: id, spaceName: name, profileId, createdBy: entry.createdBy,
+        originalCreatedBy: 'user', ownership, phase: 'attaching', pages: previous?.pages ?? [], attachedAt: now, updatedAt: now,
+        claimAttempted: false, claimSucceeded: null,
+      };
     }
   }
-  if (ownership === 'agentDelegatedToUser' && action !== 'resume') {
-    return reject('delegated', '控制权在用户手中，确认用户已完成操作后用 resume 恢复。');
-  }
-  if (ownership === 'user') {
-    if (!selecting || !policy.longTermAttachmentApproved) return reject('attach_required', '请先 attach 用户空间。');
-    const now = new Date().toISOString();
-    binding = {
-      mode: 'user-space', spaceId: id, spaceName: name, profileId, createdBy: entry.createdBy ?? 'user',
-      originalCreatedBy: 'user', ownership, phase: 'attaching', pages: binding?.pages ?? [], attachedAt: now, updatedAt: now,
-    };
-  }
   if (!binding) return reject('unregistered', '缺少空间绑定。');
-  if (!selecting && action !== 'detach' && binding.phase !== 'attached') {
-    return reject('recovery_required', '需核对控制权后恢复或交还。');
-  }
   if (!managed && !policy.allowAutoNavigateUserSpace && ['open', 'goto', 'back'].includes(action)) {
     return reject('navigation_denied', '禁止导航用户空间。');
   }
   if (!selecting && action !== 'detach' && input.page && input.page !== (binding.pages[0]?.label ?? (managed ? 'p1' : undefined))) {
     return reject('page_denied', '只允许操作绑定的标签。');
   }
-  if (action === 'detach') await recover(file, binding);
-  if (selecting) {
-    binding.ownership = ownership;
-    binding.phase = 'attaching';
+  const mayClaim = selecting && ownership !== 'agent';
+  if (mayClaim) {
+    binding = { ...binding, phase: 'attaching', ownership, claimAttempted: 'unknown', claimSucceeded: null };
+    delete binding.claimError;
     await save(file, binding);
   }
+  // A completed handoff cannot authorize another handoff after a failed lookup.
+  if (binding.phase === 'delegated' && ((action === 'detach' && binding.claimSucceeded !== false) ||
+      (action === 'resume' && managed && !mayClaim))) {
+    binding = { ...binding, claimAttempted: false, claimSucceeded: null, claimError: undefined };
+  }
+  let result: Result;
   try {
-    const result = await execute(binding);
-    if (result.ok && result.status === 'closed' && action === 'close') {
-      await rm(file);
-      return result;
-    }
-    const after = result.ownershipAfter;
-    if (result.status === 'space_changed' || (after !== 'agent' && after !== 'agentDelegatedToUser') ||
-        (selecting && !result.ok && after === 'agent')) {
-      await recover(file, binding);
-      return { ...result, ownershipAfter: 'unknown', text: result.text + ' 控制权状态未知，可能仍由 Agent 持有。' };
-    }
-    binding.ownership = after;
-    if (binding.ownership === 'agentDelegatedToUser') binding.phase = 'delegated';
-    else if (result.ok && result.pageLabel && result.host && result.pathname) {
-      binding.phase = 'attached';
-      binding.pages = [{ label: result.pageLabel, host: result.host, pathname: result.pathname }];
-    } else if (selecting || action === 'detach') binding.phase = 'recovery_required';
-    await save(file, binding);
-    return result;
+    result = await execute(binding);
   } catch (error) {
     await recover(file, binding);
-    throw error;
+    return {
+      ...reject('recovery_required', error instanceof Error && error.message.startsWith('ego-browser')
+        ? error.message + ' 控制权未知，请用 detach 核验。' : '控制权未知，请用 detach 核验。'),
+      mode: binding.mode, ownershipAfter: 'unknown',
+      ...(mayClaim ? { claimAttempted: 'unknown' as const, claimSucceeded: null } : {}),
+    };
   }
+  result.mode = binding.mode;
+  if (mayClaim) {
+    const claim = claimSchema.parse(result);
+    if (!claim.claimAttempted) {
+      if (previous) await save(file, previous);
+      else await rm(file);
+      return result;
+    }
+    Object.assign(binding, claim);
+    if (claim.claimSucceeded === false) {
+      await save(file, { ...binding, phase: 'delegated' });
+      return result;
+    }
+  }
+  if (result.ok && result.status === 'closed' && action === 'close') {
+    await rm(file);
+    return result;
+  }
+  if (result.status === 'invalid_binding' || result.status === 'unverified_claim' ||
+      (selecting && !result.claimAttempted && result.status === 'space_changed')) return result;
+  const after = result.ownershipAfter;
+  if (result.status === 'space_changed' || (mayClaim && result.claimSucceeded === null) ||
+      (after !== 'agent' && after !== 'agentDelegatedToUser' && !(action === 'detach' && after === 'user')) ||
+      ((selecting || action === 'detach') && !result.ok && after === 'agent')) {
+    await recover(file, binding);
+    return { ...result, ownershipAfter: 'unknown', text: result.text + ' 控制权状态未知，可能仍由 Agent 持有。' };
+  }
+  binding.ownership = after;
+  if (after !== 'agent') binding.phase = 'delegated';
+  else if (result.ok && result.pageLabel && result.host && result.pathname) {
+    binding.phase = 'attached';
+    binding.pages = [{ label: result.pageLabel, host: result.host, pathname: result.pathname }];
+  } else if (selecting || action === 'detach') binding.phase = 'recovery_required';
+  await save(file, binding);
+  return result;
 }
 
 export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
   return [{
     name: 'ego_browser',
-    description: '长期授权 attach 已有空间（默认数字 0，可指定 host），将返回的 pageLabel 作为 page 操作，完成后 detach。用户空间禁止导航和关闭。人工操作完成后 resume 同一 space。仅主 Agent 可 close 已登记自建空间。云资源写操作须明确指定资源与动作。click/fill/press/wait 需当前 ref，fill 需 value，press 需 key。',
+    description: '长期授权 attach 已有空间（默认数字 0，可指定 host），将返回的 pageLabel 作为 page 操作，完成后 detach。用户空间禁止导航和关闭。仅主 Agent 可对已记录 delegated 的空间 resume。仅主 Agent 可 close 已登记自建空间。云资源写操作须明确指定资源与动作。click/fill/press/wait 需当前 ref，fill 需 value，press 需 key。',
     inputSchema: z.toJSONSchema(inputSchema),
     async execute(raw, context) {
       const input = inputSchema.parse(raw);
@@ -459,7 +530,8 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
         time: new Date().toISOString(), callId: context.callId, actor, action: input.action, space: input.space,
         spaceId: result?.spaceId ?? (typeof input.space === 'number' ? input.space : undefined), profileId: result?.profileId,
         ownershipBefore: result?.ownershipBefore, ownershipAfter: result?.ownershipAfter ?? 'unknown',
-        warning: result?.warning,
+        warning: result?.warning, mode: result?.mode, claimAttempted: result?.claimAttempted,
+        claimSucceeded: result?.claimSucceeded, claimError: result?.claimError,
         url: url?.protocol === 'https:' && policy.allowedHosts.some(host => host === url.hostname)
           ? url.origin + url.pathname : undefined,
         page: input.page, label: result?.pageLabel, host: result?.host ?? input.host, ref: input.ref,
@@ -479,7 +551,9 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
         if (input.action === 'fill' && !input.value) throw new Error('需要填写值。');
         if (input.action === 'press' && !input.key) throw new Error('需要按键。');
         const deadline = Date.now() + 30000;
-        result = await invoke(input, context.signal, deadline);
+        result = input.action === 'resume' && actor !== 'ops'
+          ? { ok: false, status: 'resume_denied', text: '请由主 Agent 执行 resume。' }
+          : await invoke(input, context.signal, deadline);
         const entry = result.entry;
         if (entry) {
           const folder = join(directory, 'browser', 'attachments');
@@ -519,7 +593,7 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
         if (file) {
           try {
             const binding = await readBinding(file);
-            if (binding?.phase === 'attached') await recover(file, binding);
+            if (binding?.phase === 'attached' && result.status !== 'invalid_binding') await recover(file, binding);
           } catch {
             message += ' 恢复状态写入失败。';
           }

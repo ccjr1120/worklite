@@ -49,13 +49,13 @@ SSH 失败回退浏览器核对。命令已发出但中断时先查状态再决�
 
 ops 与 cloud-viewer 共用宿主提供的 `ego_browser`。长流程、多视图比对或反复失败时，ops 可委派 Codex 在成员目录的 workspace 续办。宿主按轮挂载 MCP 工具，子 Agent 只使用该工具。原生 shell 仍可能绕过工具访问 CLI，提示词禁止这种调用，工具审计无法覆盖旁路。
 
-长期授权允许接管用户已有空间，无需逐次确认。云资源写操作仍须用户明确指定资源和动作。默认 `space: 0`，数字按 ID、字符串按完整名称唯一匹配。以空间 0 的 Profile 为授权边界，无法核对时拒绝。锁内再次核对 ID、名称、Profile、创建者和控制权，不按名称创建空间。接管后若 task.profileId 缺失，再用 listTaskSpaces 按 ID 复核名称和 Profile。唯一同名同 ID 的条目仍缺 Profile 时记录 warning，沿用接管前锁内核验结果。身份不符时不操作也不 handOff。
+长期授权允许接管用户已有空间，无需逐次确认。云资源写操作仍须用户明确指定资源和动作。默认 `space: 0`，数字按 ID、字符串按完整名称唯一匹配。以空间 0 的 Profile 为授权边界，无法核对时拒绝。锁内再次核对 ID、名称、Profile、创建者和控制权，不按名称创建空间。claim 或 takeOver 后、task.profileId 缺失时以及 detach 交还前，再用 listTaskSpaces 按 ID 复核名称、创建者、控制权和 Profile。detach 必须明确匹配 Profile。其他操作的唯一同名同 ID 条目仍缺 Profile 时记录 warning，沿用接管前锁内核验结果。身份不符时不操作也不 handOff。
 
 | 控制权 | 行为 |
 | --- | --- |
 | user | attach 按数字 ID 调用 claimTaskSpace，resume 另需匹配 delegated 记录 |
-| agentDelegatedToUser | 仅凭控制权匹配的 delegated 绑定在 resume 时调用 takeOverTaskSpace，重复 detach 直接确认交还 |
-| agent | 仅对登记的用户空间或自建任务调用 taskSpace(id) |
+| agentDelegatedToUser | 主 Agent 用 delegated 记录 resume，调用 takeOverTaskSpace，用户空间还要求记录控制权匹配 |
+| agent | 使用 taskSpace(id)，仅限已绑定且满足当前操作条件的空间 |
 | 已结束或未知 | 拒绝并保留绑定，未知控制权记 unknown |
 
 用户空间禁止 open、goto、back 和 close，禁止 finish、关闭标签或清理同 Profile 共享的 Cookie、缓存。完成后 detach 调用 handOff，保留 delegated 记录。close 仅限 ops。宿主和 CLI 在 finish 前均要求 listTaskSpaces 明确返回 createdBy=agent，绑定为 managed-task、originalCreatedBy=agent、phase=attached，ID、Profile、名称一致且双方控制权均为 agent。来源缺失或不符一律拒绝。自建空间如 ops-cloud 可从 p1 开始，本工具不创建或认领未登记的 Agent 空间。
@@ -70,6 +70,18 @@ attach 和 resume 在 CLI 内筛选 tabs。仅允许 HTTPS 精确主机 `home.co
 
 成员目录下 `browser/attachments/<profileId>-<spaceId>.json` 保存空间来源、控制权、阶段、时间与标签 label、host、pathname，不保存 query、fragment、targetId、ref、Cookie 或页面正文。目录 0700，文件 0600，临时文件 rename 原子替换。共用 `locks/<profileId>-<spaceId>.lock`，独占创建并记录随机 token、pid 和时间。短暂的 SQLite 写锁串行化锁文件变更，超过 60 秒复核 token 后原子替换，释放仅删除本次 token 对应的锁。读写均按字段白名单重建绑定和标签，非法绑定返回 invalid_binding。
 
-接管结果丢失、交还未确认或身份核验失败时保留绑定，写 recovery_required，控制权记 unknown。首次接管中断后，原属用户且阶段为 attaching、recovery_required 或 attached 的空间若仍由 Agent 持有，只能先用 detach 恢复交还流程。锁内只读核验 ID、Profile、名称和控制权后才可 handOff，成功写 delegated 并审计。已交还时 detach 可确认归属。仅在记录 delegated 且实际控制权匹配后允许 resume。
+绑定按 mode 核对 originalCreatedBy 和 createdBy，user-space 对应 user，managed-task 对应 agent。创建者必须与实时条目一致，否则拒绝。CLI 在调用 claimTaskSpace 或 takeOverTaskSpace 前设置 claimAttempted，返回 claimSucceeded 和可选的脱敏 claimError。宿主从 marker 解析并校验字段，随绑定原子保存，按本次接管结果处理。
 
-成员 audit.jsonl 记录 started、completed 或 failed、actor、空间、Profile、前后控制权、标签、主机及业务状态。拒绝记 failed，摘要最多 2000 字，不记录填写值。审计无法开始时禁止接管，仍可 detach。完成审计失败时将 attached 绑定置为 recovery_required，并明确提示控制权状态未知，可能仍由 Agent 持有。结果不确定时 ownershipAfter 记 unknown。原生工具及 Codex MCP 的运行记录在摘要前将 ego_browser 输入 value 替换为 [redacted]，URL 仅留 origin 和 pathname。
+| claimAttempted | claimSucceeded | 处理 |
+| --- | --- | --- |
+| false | null | 接管前身份或控制权变化时返回 space_changed 或 invalid_binding，移除新建暂态绑定或恢复原 delegated，不交还 |
+| true | false | 确认失败时保存 delegated 和白名单错误码 name_in_use，不授予交还权限 |
+| true | null | 调用异常、结果未确认，保留 recovery_required，ownershipAfter 为 unknown |
+| unknown | null | CLI 异常退出、超时或 marker 丢失，按可能已接管处理，同样保留 recovery_required |
+| true | true | 核验通过且唯一标签可用时写 attached，接管后身份不符或交还未确认时写 recovery_required，控制权记 unknown |
+
+detach 的锁外查询只定位锁。锁内 CLI 重新查询并核验 ID、Profile、名称和创建者。user 或 agentDelegatedToUser 幂等写 delegated，未知控制权写 recovery_required。只有实时 agent 才能核验并 handOff。除正常 attached 绑定外，用户空间仅允许 recovery_required 且 claimAttempted 为 true 或 unknown、claimSucceeded 不为 false 的记录恢复交还。已交还记录不能凭历史成功接管再次交还。
+
+managed-task 的 attaching 或 recovery_required 可经相同身份核验执行 detach，只交还控制权，绝不调用 finish。成功后写 delegated。恢复关闭链为 detach → resume → close。仅主 Agent 可凭已有 delegated 记录 resume，cloud-viewer 收到 resume_denied。自建空间实时为 agentDelegatedToUser 时调用 takeOverTaskSpace，为 agent 时调用 taskSpace。重新筛选唯一标签并恢复 attached 后才可按原条件 close。
+
+成员 audit.jsonl 记录 started、completed 或 failed、actor、mode、接管归因字段、空间、Profile、前后控制权、标签、主机及业务状态。拒绝记 failed，摘要最多 2000 字，不记录填写值。审计无法开始时禁止接管，仍可 detach。完成审计失败时将 attached 绑定置为 recovery_required，并明确提示控制权状态未知，可能仍由 Agent 持有。结果不确定时 ownershipAfter 记 unknown。原生工具及 Codex MCP 的运行记录在摘要前将 ego_browser 输入 value 替换为 [redacted]，URL 仅留 origin 和 pathname。
