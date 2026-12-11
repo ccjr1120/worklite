@@ -126,6 +126,7 @@ export const agentRunSteps = sqliteTable('agent_run_steps', {
   runId: text('run_id').notNull().references(() => agentRuns.id, { onDelete: 'cascade' }),
   sequence: integer('sequence').notNull(),
   parentStepId: text('parent_step_id'),
+  totalTokens: integer('total_tokens'),
   kind: text('kind').$type<AgentRunStepKind>().notNull(),
   name: text('name').notNull(),
   status: text('status').$type<AgentRunStatus>().notNull(),

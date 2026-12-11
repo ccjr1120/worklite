@@ -28,6 +28,7 @@ export function gatewayModel(
         assistant.push({ type: 'text', text: result.text });
       }
       return {
+        totalTokens: result.usage.totalTokens,
         message: { role: 'assistant', content: assistant },
         toolCalls: result.toolCalls.map((call) => ({
           id: call.toolCallId,

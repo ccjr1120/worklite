@@ -89,7 +89,8 @@ function RunItem({ title, run, steps, generation, expanded, selected, now, onTog
 
 function StepList({ steps, parent }: { steps: AgentRunStep[]; parent: string | null }) {
   const level = steps.filter((step) => step.parentStepId === parent);
-  return <>{level.map((step) => <Step key={step.id} step={step}>
+  const ordered = [...level.filter((step) => step.kind === 'sub_agent'), ...level.filter((step) => step.kind !== 'sub_agent')];
+  return <>{ordered.map((step) => <Step key={step.id} step={step}>
     {step.kind === 'sub_agent' ? <div className="ml-2 flex flex-col gap-2 border-l border-border pl-3"><StepList steps={steps} parent={step.id} /></div> : null}
   </Step>)}</>;
 }
@@ -97,19 +98,22 @@ function StepList({ steps, parent }: { steps: AgentRunStep[]; parent: string | n
 function Step({ step, children }: { step: AgentRunStep; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   if (step.kind === 'message') return <div className="text-sm">{step.output ? <StreamingMarkdown content={step.output} /> : null}</div>;
-  const detail = step.input || step.output;
+  const delegated = step.kind === 'sub_agent';
+  const detail = delegated || step.input || step.output;
   return <div className="flex flex-col gap-2">
     <div className="text-sm">
       <button type="button" aria-expanded={detail ? open : undefined} disabled={!detail} onClick={() => setOpen(!open)}
         className="flex w-full min-w-0 items-center gap-2 rounded text-left focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default">
+        {delegated ? <ChevronRight aria-hidden className={cn('size-3 shrink-0', open && 'rotate-90')} /> : null}
         <span className="truncate font-mono text-xs">{step.name}</span>
         <Badge variant={statusVariant[step.status]}><span>{statusText[step.status]}</span></Badge>
+        {delegated ? <span className="ml-auto shrink-0 text-xs text-muted-foreground">{step.totalTokens?.toLocaleString() ?? '—'} token</span> : null}
       </button>
-      {open ? <dl className="mt-1 space-y-1 text-xs text-muted-foreground">
+      {open && (step.input || step.output) ? <dl className="mt-1 space-y-1 text-xs text-muted-foreground">
         {step.input ? <div><dt className="font-medium">输入</dt><dd className="break-words whitespace-pre-wrap">{step.input}</dd></div> : null}
         {step.output ? <div><dt className="font-medium">输出</dt><dd className="break-words whitespace-pre-wrap">{step.output}</dd></div> : null}
       </dl> : null}
     </div>
-    {children}
+    {open ? children : null}
   </div>;
 }

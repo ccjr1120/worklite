@@ -30,7 +30,7 @@ export type ModelStepRequest = {
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
 };
-export type ModelStep = { message: AssistantMessage; toolCalls: ToolCall[] };
+export type ModelStep = { totalTokens?: number | null; message: AssistantMessage; toolCalls: ToolCall[] };
 export type ModelAdapter = { step(request: ModelStepRequest): Promise<ModelStep> };
 
 /** A named piece bound to a hook; it reads and writes that hook's context. */

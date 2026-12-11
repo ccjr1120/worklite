@@ -82,7 +82,7 @@ export type AgentRun = {
 };
 
 /** `sub_agent` is a launched sub-Agent (or Chat's investigate); the steps it performed point back at it through `parentStepId`. */
-export type AgentRunStepKind = 'message' | 'tool' | 'sub_agent';
+export type AgentRunStepKind = 'message' | 'model' | 'tool' | 'sub_agent';
 
 export type AgentRunStep = {
   id: string;
@@ -90,6 +90,7 @@ export type AgentRunStep = {
   /** Order inside the run. */
   sequence: number;
   parentStepId: string | null;
+  totalTokens: number | null;
   kind: AgentRunStepKind;
   name: string;
   status: AgentRunStatus;

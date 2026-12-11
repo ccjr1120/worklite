@@ -25,6 +25,7 @@ export interface RunRecorder {
   finishStep(stepId: string, result: { status: FinalRunStatus; output?: unknown }): AgentRunStep;
   /** A step that is already done, such as the text a model said. */
   recordStep(runId: string, step: { parentStepId?: string; kind: AgentRunStepKind; name: string; status: FinalRunStatus; input?: unknown; output?: unknown }): AgentRunStep;
+  setTotalTokens(stepId: string, totalTokens: number): void;
   listRuns(conversationId: string): AgentRun[];
   getRun(conversationId: string, runId: string): AgentRunDetail;
 }
@@ -35,6 +36,7 @@ const SUB_AGENT_TOOLS = new Set(['run_sub_agent', 'investigate']);
 /** What an engine reports about its own loop, as far as recording needs it. */
 type ActivityLike = {
   phase: string;
+  usage?: { totalTokens: number | null };
   itemId?: string;
   tool?: string;
   input?: string;
@@ -83,9 +85,22 @@ export class RunTrace {
 
   /** Records the text of every model step as a message step. */
   model(adapter: ModelAdapter): ModelAdapter {
+    let totalTokens = 0;
     return {
       step: async (request) => {
-        const step = await adapter.step(request);
+        const call = this.recorder.startStep(this.runId, { parentStepId: this.parentStepId, kind: 'model', name: '模型调用' });
+        let step;
+        try {
+          step = await adapter.step(request);
+        } catch (error) {
+          this.recorder.finishStep(call.id, { status: request.signal?.aborted ? 'cancelled' : 'failed' });
+          throw error;
+        }
+        this.recorder.finishStep(call.id, { status: 'completed' });
+        if (this.parentStepId && step.totalTokens != null) {
+          totalTokens += step.totalTokens;
+          this.recorder.setTotalTokens(this.parentStepId, totalTokens);
+        }
         this.message(step.message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n'));
         return step;
       },
@@ -95,7 +110,9 @@ export class RunTrace {
   /** Records one observation from an engine's own loop. */
   engineActivity(activity: ActivityLike): void {
     const { phase, itemId, tool = 'tool' } = activity;
-    if (phase === 'message' && activity.text) this.message(activity.text);
+    if (phase === 'usage' && this.parentStepId && activity.usage?.totalTokens != null) {
+      this.recorder.setTotalTokens(this.parentStepId, activity.usage.totalTokens);
+    } else if (phase === 'message' && activity.text) this.message(activity.text);
     else if (phase === 'tool-started' && itemId) this.toolStarted(itemId, tool, activity.input);
     else if (phase === 'tool-completed' && itemId) {
       this.toolFinished(itemId, tool, activity.input, { isError: activity.status === 'failed', content: activity.output ?? '' });

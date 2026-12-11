@@ -14,7 +14,7 @@ const runView = (row: typeof agentRuns.$inferSelect): AgentRun => ({
 
 const stepView = (row: typeof agentRunSteps.$inferSelect): AgentRunStep => ({
   id: row.id, runId: row.runId, sequence: row.sequence, parentStepId: row.parentStepId, kind: row.kind, name: row.name, status: row.status,
-  input: row.input, output: row.output, at: row.at.toISOString(),
+  totalTokens: row.totalTokens, input: row.input, output: row.output, at: row.at.toISOString(),
 });
 
 /** Stores runs and steps, and announces each change on the conversation stream. */
@@ -58,6 +58,11 @@ export class DbRunRecorder implements RunRecorder {
     const row = this.db.update(agentRunSteps).set({ status: result.status, output: summarize(result.output) }).where(eq(agentRunSteps.id, stepId)).returning().get();
     if (!row) throw new NotFoundException(`步骤 ${stepId} 不存在。`);
     return this.publishStep(row);
+  }
+
+  setTotalTokens(stepId: string, totalTokens: number): void {
+    const row = this.db.update(agentRunSteps).set({ totalTokens }).where(eq(agentRunSteps.id, stepId)).returning().get();
+    this.publishStep(row);
   }
 
   listRuns(conversationId: string): AgentRun[] {

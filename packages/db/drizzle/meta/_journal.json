@@ -701,6 +701,13 @@
       "when": 1795800000019,
       "tag": "0103_drop_member_read_position",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1795800000020,
+      "tag": "0104_sub_agent_tokens",
+      "breakpoints": true
     }
   ]
 }
