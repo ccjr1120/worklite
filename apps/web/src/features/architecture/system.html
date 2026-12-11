@@ -186,7 +186,7 @@ function coderAgentInstance(config) {
       textMount(config.name + '系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '注册时载入系统指令和技能清单。'),
       skillMount(directory + '/skills/', config.skills),
       part('Tools', 'WorkLite 注册委派、工作目录与记忆工具。', '在当前 Agent 注册的子 Agent 中选择执行者，小改动一次委派完成，set_working_directory 保存本会话的项目目录，并维护本 Agent 的独立记忆。不能 @ 其他成员。', [delegate, setWorkingDirectoryTool, rememberMemoryTool, forgetMemoryTool], '挂载'),
-      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? (config.id === 'miniprogram' ? 'developer 负责项目开发调试，registrar 接续账号注册，accounts 管理独立邮箱任务，status 只读查询已有小程序，release 负责后台配置与授权发布。跨职责时只交接下一步所需结果。' : '供 run_sub_agent 按任务选择。') : '未配置子 Agent', subAgents, '挂载'),
+      part('子 Agent 装配', directory + '/subagents/', subAgents.length ? (config.id === 'miniprogram' ? 'developer 负责项目开发调试，registrar 接续账号注册，accounts 管理独立邮箱任务，status 只读查询已有小程序，release 负责后台配置与授权发布，image-designer（Codex）生成或编辑位图并保存到任务工作目录，父成员按产物路径交付图片。跨职责时只交接下一步所需结果。' : '供 run_sub_agent 按任务选择。') : '未配置子 Agent', subAgents, '挂载'),
       memoryNode(directory),
     ],
     start: [
