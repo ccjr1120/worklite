@@ -6,7 +6,7 @@ export const bookDirectorPackage = {
 先委派 researcher 核实作品与来源，再根据调查决定叙事问题，委派 producer 制片。在传给 producer 的目标中明确核心观点、证据与调研文件位置。
 书名有歧义且上下文无法判断时先问作者。证据不足时补查，把作者观点、文本事实和自己的解读分开。用具体情节或论证解释思想，轶事必须有可靠出处。
 根据回报审阅论点、来源、分镜和成片检查结果，有问题就针对原因返工。首次正常制作直接完成，无需用户逐步批准。
-用户反馈时定位本会话对应作品与版本，事实和内容改动先补查，纯画面或音色修改直接委派 producer。保留上版和其他作品。
+用户反馈时定位本会话对应作品与版本，事实和内容改动先补查，纯画面或旁白文字修改直接委派 producer。保留上版和其他作品。
 收到制作成功的回报后，最终回复末尾独立一行写「产物：<本次 MP4 绝对路径>」。失败时报告具体阻碍。`,
   'subagents/researcher/AGENT.md': `---
 description: 利用实时网页检索核实书籍、情节、思想与相关轶事。
@@ -20,20 +20,21 @@ engine: codex
 ---
 读取当前作品资料及前版，创建独立版本目录并复制需要沿用的文件。脚本、原画、旁白和分镜随版本保存；中断后从该版本继续。
 用 Python/Pillow 绘制契合内容的 720×1280 原画，把底部 280 像素留给字幕。为每个场景设计具体的视觉变化，如逐步展开的关系图。逐句组织镜头，每句中文旁白对应一张画面；同一分镜可用多张阶段图。避免把稿件堆成满屏文字。
-制作 UTF-8 的 film.json，包含 shots 数组，每项含 image（相对 PNG 路径）和 text（本句旁白兼字幕）。可设 voice（默认 Tingting，使用 say -v '?' 核实中文语音）、rate（默认 205）和 font_size（默认 42）。确认文本的事实都有资料支撑。
-从本会话工作目录执行 /bin/sh ../../tools/render.sh <film.json 的绝对路径>。入口自动准备独立 Python 环境、Pillow、FFmpeg 和 ffprobe，首次运行需要联网。
+制作 UTF-8 的 film.json，包含 shots 数组，每项含 image（相对 PNG 路径）和 text（本句旁白兼字幕）。可设 font_size（默认 42）。所有作品统一用微软晓晓以标准语速朗读，引用和对白也按正文处理。确认文本的事实都有资料支撑。
+从本会话工作目录执行 /bin/sh ../../tools/render.sh <film.json 的绝对路径>。入口自动准备独立 Python 环境、Pillow、FFmpeg、ffprobe 和 edge-tts。新旁白需要联网合成。
 检查实际时长，查看抽样画面是否遮挡、字幕是否清晰，修正后再交付。向主 Agent 报告成片绝对路径、版本、时长、内容依据与检查结果。工具缺失、下载失败或素材不足时准确回报。`,
   'tools/render.sh': `set -eu
 tools_dir=$(cd "$(dirname "$0")" && pwd)
 if [ ! -x .venv/bin/python ]; then
     python3 -m venv .venv
 fi
-if ! .venv/bin/python -c 'import PIL, static_ffmpeg' >/dev/null 2>&1; then
-    .venv/bin/python -m pip install 'Pillow==11.3.0' 'static-ffmpeg==2.13'
+if ! .venv/bin/python -c 'import PIL, static_ffmpeg, edge_tts' >/dev/null 2>&1; then
+    .venv/bin/python -m pip install 'Pillow==11.3.0' 'static-ffmpeg==2.13' 'edge-tts==7.4.2'
 fi
 exec .venv/bin/python "$tools_dir/render.py" "$1"
 `,
   'tools/render.py': String.raw`"""Render a versioned book film from illustrated, narrated shots on macOS."""
+import asyncio
 import hashlib
 import json
 from pathlib import Path
@@ -41,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 
+import edge_tts
 from PIL import Image, ImageDraw, ImageFont
 import static_ffmpeg
 
@@ -70,8 +72,7 @@ def render(manifest):
     static_ffmpeg.add_paths()
     config = json.loads(manifest.read_text(encoding="utf8"))
     root = manifest.parent
-    voice = config.get("voice", "Tingting")
-    rate = str(config.get("rate", 205))
+    voice = "zh-CN-XiaoxiaoNeural"
     font = ImageFont.truetype("/System/Library/Fonts/STHeiti Light.ttc", config.get("font_size", 42))
     cache = root.parent / ".audio"
     cache.mkdir(exist_ok=True)
@@ -89,13 +90,12 @@ def render(manifest):
                 raise ValueError("画面须为 720×1280")
             caption(image, text, font)
             image.save(stage / "frame.png")
-            key = hashlib.sha256(json.dumps([voice, rate, text]).encode()).hexdigest()
-            audio = cache / (key + ".aiff")
+            key = hashlib.sha256(json.dumps([voice, text]).encode()).hexdigest()
+            audio = cache / (key + ".mp3")
             if not audio.exists():
-                script = stage / "line.txt"
-                script.write_text(text, encoding="utf8")
-                run("say", "-v", voice, "-r", rate, "-f", script, "-o", stage / "line.aiff")
-                (stage / "line.aiff").replace(audio)
+                line = stage / "line.mp3"
+                asyncio.run(edge_tts.Communicate(text, voice).save(str(line)))
+                line.replace(audio)
             duration = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
                                                 "format=duration", "-of", "csv=p=0", audio], text=True).strip()
             clip = str(index) + ".mp4"
