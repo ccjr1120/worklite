@@ -182,6 +182,21 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
     void send(draft);
   }
 
+  function onPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (!event.clipboardData.types.includes('text/plain')) return;
+    const text = event.clipboardData.getData('text/plain');
+    const normalized = text.replace(/\r\n?/g, '\n')
+      .replace(/^(?=\s*\n)\s+$|\n\s*$/, '')
+      .replace(/^(?:[^\S\n]*\n)+/, '')
+      .replace(/\n(?:[^\S\n]*\n){2,}/g, '\n\n');
+    if (normalized === text) return;
+
+    event.preventDefault();
+    const node = event.currentTarget;
+    node.setRangeText(normalized, node.selectionStart, node.selectionEnd, 'end');
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
     if (slashing) {
@@ -254,6 +269,7 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
           aria-activedescendant={slashActive ? slashOptionId(slashActive.key) : activeMember ? mentionOptionId(activeMember) : undefined}
           onChange={(event) => { recall.current = null; changeDraft(event.target.value); trackMention(event.target.value, event.target.selectionStart); }}
           onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+          onPaste={onPaste}
           onKeyDown={onKeyDown} />
         {recording || recorded ? <Button type="button" variant="ghost" onClick={voice.cancel}>取消</Button> : null}
         <Button type="button" size="icon" variant={recording ? 'destructive' : 'ghost'}

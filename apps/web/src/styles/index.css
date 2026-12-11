@@ -206,8 +206,8 @@
   }
 
   ::selection {
-    background: var(--foreground);
-    color: var(--background);
+    background-color: #2563eb;
+    color: #fff;
   }
 }
 
