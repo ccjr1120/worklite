@@ -1,7 +1,7 @@
 import { messageClipboardType } from './message-copy';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type Ref, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Mic, Send } from 'lucide-react';
+import { AtSign, Mic, Send } from 'lucide-react';
 import type { GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
@@ -16,7 +16,11 @@ import { useVoiceInput } from './use-voice-input';
 import { formatListTime } from './time';
 import { conversationsKey, errorText } from './use-conversation-stream';
 
+export type ComposerHandle = { mentionMember: (agent: GroupAgentId) => void };
+
 type Props = {
+  ref: Ref<ComposerHandle>;
+  wide: boolean;
   id: string | undefined;
   ready: boolean;
   /** Messages waiting behind a running member; Esc withdraws the newest. */
@@ -34,14 +38,14 @@ type Props = {
 };
 
 /** The message input of a group: @ menu typed in the input, input history, per-group draft and send. */
-export function Composer({ id, ready, queued, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
+export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
   const queryClient = useQueryClient();
   const [entry, setDraft] = useState(() => readChatDraft(id ?? null) ?? { text: '', positions: [] });
   const draft = entry.text;
   const latest = useRef(entry);
   const selection = useRef<{ start: number; end: number } | null>(null);
   const [sending, setSending] = useState(false);
-  const [mention, setMention] = useState<MentionQuery | null>(null);
+  const [mention, setMention] = useState<(MentionQuery & { selectionStart?: number }) | null>(null);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
@@ -64,11 +68,11 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
     if (focusInput) input.current?.focus();
   }, [focusInput]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (caret.current === null || !input.current) return;
     input.current.setSelectionRange(caret.current, caret.current);
     caret.current = null;
-  }, [draft]);
+  }, [entry]);
 
   // Grows from one line up to the CSS max height, then scrolls.
   useLayoutEffect(() => {
@@ -136,18 +140,26 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   const recording = voice.status === 'recording';
   const recorded = voice.status === 'recorded';
 
-  function pick(agent: GroupAgentId) {
-    if (!mention) return;
-    const next = insertMention(draft, mention, agent);
+  function inputRange(): MentionQuery | null {
+    const node = input.current;
+    return node && { start: node.selectionStart, end: node.selectionEnd, query: '' };
+  }
+
+  function pick(agent: GroupAgentId, range = mention) {
+    if (!range) return;
+    const next = insertMention(draft, range, agent);
     caret.current = next.caret;
     recall.current = null;
-    const picked = replaceRange(entry, mention.start, mention.end, next.text.slice(mention.start, next.caret));
-    picked.positions.push({ agent, start: mention.start });
+    const picked = replaceRange(entry, range.start, range.end, next.text.slice(range.start, next.caret));
+    picked.positions.push({ agent, start: range.start });
     picked.positions.sort((left, right) => left.start - right.start);
     changeDraft(picked);
-    setMention(null);
     input.current?.focus();
   }
+
+  useImperativeHandle(ref, () => ({
+    mentionMember(agent) { pick(agent, inputRange()); },
+  }));
 
   async function runCommand(command: SlashCommand) {
     changeDraft({ text: '', positions: [] });
@@ -290,8 +302,18 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
       <div className="relative flex items-end gap-2">
         {slashing ? <SlashMenu label={resuming ? '最近群聊' : '命令'} items={slashItems} active={Math.min(active, slashItems.length - 1)} onPick={(key) => void pickSlash(key)} /> : null}
         {picking ? <MentionMenu members={members} active={active} onPick={pick} /> : null}
+        {!wide ? <Button type="button" size="icon" variant="ghost" aria-label="@助手" aria-haspopup="listbox"
+          aria-expanded={picking} aria-controls={picking ? mentionListId : undefined}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            const range = inputRange();
+            input.current?.focus();
+            setActive(0);
+            setMention(range && mention?.selectionStart === undefined
+              ? { ...range, selectionStart: range.start } : null);
+          }}><AtSign /></Button> : null}
         <Textarea ref={input} aria-label="消息" rows={1} value={draft} placeholder="输入消息"
-          className="max-h-36 min-h-10 flex-1 resize-none py-2 text-base md:text-sm"
+          className="max-h-36 min-h-10 min-w-0 flex-1 resize-none py-2 text-base md:text-sm"
           aria-haspopup="listbox"
           aria-controls={slashing ? slashListId : picking ? mentionListId : undefined}
           aria-activedescendant={slashActive ? slashOptionId(slashActive.key) : activeMember ? mentionOptionId(activeMember) : undefined}
@@ -299,7 +321,7 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
           onChange={(event) => editText(event.currentTarget, (event.nativeEvent as InputEvent).inputType ?? '')}
           onSelect={(event) => {
             const node = event.currentTarget;
-            if (mention && (node.selectionStart !== mention.end || node.selectionEnd !== mention.end)) setMention(null);
+            if (mention && (node.selectionStart !== (mention.selectionStart ?? mention.end) || node.selectionEnd !== mention.end)) setMention(null);
           }}
           onKeyDown={onKeyDown} />
         {recording || recorded ? <Button type="button" variant="ghost" onClick={voice.cancel}>取消</Button> : null}

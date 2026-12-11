@@ -1,22 +1,27 @@
 import type { ReactNode } from 'react';
-import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type ConversationNoteOption, type GroupMemberId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type ConversationNoteOption, type GroupAgentId, type GroupMemberId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { MarkdownImage } from '@/components/ai/markdown-image';
 import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { MemberAvatar } from './member-avatar';
+import { MemberAvatar, MentionableAvatar } from './member-avatar';
 import { splitMentions } from './mention';
 
 const bubble = 'min-w-0 max-w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm break-words';
 
+type MentionHandler = (agent: GroupAgentId) => void;
+
 /** A member's row: avatar, name above the bubble. Tapping it selects the run the message came from. */
-function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupMemberId; runId?: string; onSelectRun: (runId: string) => void; children: ReactNode }) {
+function MemberRow({ agent, runId, onSelectRun, onMention, children }: { agent: GroupMemberId; onMention?: MentionHandler; runId?: string; onSelectRun: (runId: string) => void; children: ReactNode }) {
   const select = (event: React.MouseEvent) => { if (runId && !(event.target as HTMLElement).closest('a, button, video')) onSelectRun(runId); };
+  const avatar = runId ? <button type="button" aria-label={`查看 ${GROUP_MEMBERS[agent]} 的运行`} onClick={() => onSelectRun(runId)} className="rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+    <MemberAvatar agent={agent} />
+  </button> : <MemberAvatar agent={agent} />;
   return <div role="presentation" onClick={select} className={cn('flex max-w-[85%] items-start gap-2 self-start md:max-w-[70%]', runId && 'cursor-pointer')}>
-    {runId ? <button type="button" aria-label={`查看 ${GROUP_MEMBERS[agent]} 的运行`} onClick={() => onSelectRun(runId)} className="rounded-md focus-visible:outline-2 focus-visible:outline-ring">
-      <MemberAvatar agent={agent} />
-    </button> : <MemberAvatar agent={agent} />}
+    {onMention && agent !== 'router'
+      ? <MentionableAvatar onMention={() => onMention(agent)}>{avatar}</MentionableAvatar>
+      : avatar}
     <div className="flex min-w-0 flex-col gap-1">
       <span className="text-xs text-muted-foreground">{GROUP_MEMBERS[agent]}</span>
       {children}
@@ -26,13 +31,14 @@ function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupMember
 
 type MessageBubbleProps = {
   message: ConversationMessage;
+  onMention?: MentionHandler;
   onSelectRun: (runId: string) => void;
   onPreviewImage: (url: string, trigger: HTMLSpanElement) => void;
   choicesDisabled: boolean;
   onChoose: (option: ConversationNoteOption) => void;
 };
 
-export function MessageBubble({ message, onSelectRun, onPreviewImage, choicesDisabled, onChoose }: MessageBubbleProps) {
+export function MessageBubble({ message, onMention, onSelectRun, onPreviewImage, choicesDisabled, onChoose }: MessageBubbleProps) {
   if (message.kind === 'input') {
     return <p data-message-body className="max-w-[85%] self-end rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground md:max-w-[70%]">
       {splitMentions(message.payload.text, message.payload.mentionPositions).map((part, index) => part.agent
@@ -41,7 +47,7 @@ export function MessageBubble({ message, onSelectRun, onPreviewImage, choicesDis
   }
   const { author } = message;
   if (author === 'user') return null;
-  return <MemberRow agent={author} runId={message.payload.runId} onSelectRun={onSelectRun}>
+  return <MemberRow onMention={onMention} agent={author} runId={message.payload.runId} onSelectRun={onSelectRun}>
     <div className={bubble}>
       {message.kind === 'note' ? <>
         <div data-message-body><StreamingMarkdown content={message.payload.text} /></div>
@@ -63,8 +69,8 @@ export function MessageBubble({ message, onSelectRun, onPreviewImage, choicesDis
 }
 
 /** The reply a member is writing right now. */
-export function StreamingBubble({ agent, content, runId, onSelectRun }: { agent: GroupMemberId; content: string; runId?: string; onSelectRun: (runId: string) => void }) {
-  return <MemberRow agent={agent} runId={runId} onSelectRun={onSelectRun}>
+export function StreamingBubble({ agent, content, runId, onSelectRun, onMention }: { onMention?: MentionHandler; agent: GroupMemberId; content: string; runId?: string; onSelectRun: (runId: string) => void }) {
+  return <MemberRow onMention={onMention} agent={agent} runId={runId} onSelectRun={onSelectRun}>
     <div className={bubble}><div data-message-body><StreamingMarkdown content={content} streaming /></div></div>
   </MemberRow>;
 }
