@@ -15,7 +15,7 @@ Runtime 管理 Agent 实例、提示词装配、工具、事件和运行生命�
 
 ## 配置子 Agent
 
-子 Agent 按所属 Agent 读取 `~/.worklite/agents/代码助手/subagents/` 或 `~/.worklite/agents/小程序助手/subagents/` 下的 `<名称>/AGENT.md`。小程序助手的 `operator` 使用其 Agent 目录下的状态查询和发布技能。示例
+子 Agent 按所属 Agent 读取 `~/.worklite/agents/代码助手/subagents/` 或 `~/.worklite/agents/小程序助手/subagents/` 下的 `<名称>/AGENT.md`。小程序助手用 `developer` 开发调试，`registrar` 注册账号，`accounts` 管理邮箱，`status` 查询平台状态，`release` 配置后台并执行已授权的上传与发布。示例
 
 ```markdown
 ---
