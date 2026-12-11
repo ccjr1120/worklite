@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { constants, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, linkSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { access, appendFile, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -69,7 +69,8 @@ const bindingSchema = z.object({
   updatedAt: z.iso.datetime(),
 }).refine(b => b.originalCreatedBy === (b.mode === 'managed-task' ? 'agent' : 'user') &&
   b.createdBy === b.originalCreatedBy &&
-  (b.claimAttempted === 'unknown' ? b.claimSucceeded === null && !b.claimError : claimSchema.safeParse(b).success));
+  ((b.phase === 'delegated' && b.claimAttempted === false && b.claimSucceeded === false && !b.claimError) ||
+    (b.claimAttempted === 'unknown' ? b.claimSucceeded === null && !b.claimError : claimSchema.safeParse(b).success)));
 type Binding = z.infer<typeof bindingSchema>;
 type Result = Partial<Pick<Binding, 'claimAttempted' | 'claimSucceeded' | 'claimError'>> & {
   mode?: Binding['mode'];
@@ -152,7 +153,7 @@ async function perform() {
     const eligible = ["attaching", "attached", "recovery_required"].includes(binding.phase);
     const authorized = binding.mode === "managed-task"
       ? binding.originalCreatedBy === "agent"
-      : [true, "unknown"].includes(binding.claimAttempted) && binding.claimSucceeded !== false;
+      : binding.claimAttempted === true && binding.claimSucceeded !== false && binding.phase !== "delegated";
     if (!eligible || !authorized) return fail("unverified_claim", "没有可交还的接管记录。");
   } else if (current.ownership !== entry.ownership) {
     return fail("space_changed", "空间控制权发生变化，已停止。");
@@ -402,6 +403,33 @@ async function recover(file: string, binding: Binding) {
   await save(file, { ...binding, phase: 'recovery_required', ownership: 'unknown' });
 }
 
+// Shared by both actors. Only confirmed removal of the suspect file clears the block.
+const untrusted = new Map<string, string>();
+
+function controlError(entry: Space, status: 'rollback_failed' | 'untrusted'): Result {
+  return {
+    ok: false, status, spaceId: entry.id, profileId: entry.profileId,
+    ownershipBefore: entry.ownership, ownershipAfter: 'unknown',
+    text: `本地接管记录回滚失败，控制权状态未知，请勿直接操作，需人工核对空间 ${entry.id} 的控制权。`,
+  };
+}
+
+async function rollback(file: string, previous: Binding | undefined, binding: Binding) {
+  if (previous) {
+    try {
+      await save(file, previous);
+      return;
+    } catch {
+      // Fall through to a record that cannot authorize handOff.
+    }
+  }
+  try {
+    await save(file, { ...binding, phase: 'delegated', claimAttempted: false, claimSucceeded: false, claimError: undefined });
+  } catch {
+    await rm(file, { force: true });
+  }
+}
+
 async function operate(file: string, entry: Space, input: Input, actor: Actor, previous: Binding | null | undefined,
   execute: (binding: Binding) => Promise<Result>): Promise<Result> {
   const { id, name, profileId, ownership } = entry;
@@ -487,16 +515,16 @@ async function operate(file: string, entry: Space, input: Input, actor: Actor, p
   if (alreadyDelegated) return result;
   if (mayClaim) {
     const claim = claimSchema.parse(result);
-    if (!claim.claimAttempted) {
-      if (previous) await save(file, previous);
-      else await rm(file);
+    if (!claim.claimAttempted || claim.claimSucceeded === false) {
+      try {
+        await rollback(file, previous, binding);
+      } catch {
+        untrusted.set(profileId + '-' + id, file);
+        return { ...result, ...controlError(entry, 'rollback_failed') };
+      }
       return result;
     }
     Object.assign(binding, claim);
-    if (claim.claimSucceeded === false) {
-      await save(file, { ...binding, phase: 'delegated' });
-      return result;
-    }
   }
   if (result.ok && result.status === 'closed' && action === 'close') {
     await rm(file);
@@ -552,8 +580,6 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
       });
       let unlock: (() => void) | undefined;
       let file: string | undefined;
-      let previous: Binding | null | undefined;
-      let cliResult: Result | undefined;
       try {
         if (['open', 'goto'].includes(input.action) && !input.url) throw new Error('需要云控制台 HTTPS URL。');
         if (['click', 'fill', 'press', 'wait'].includes(input.action) && !input.ref) throw new Error('需要当前页面 ref。');
@@ -565,43 +591,57 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
           : await invoke(input, context.signal, deadline);
         const entry = result.entry;
         if (entry) {
-          const folder = join(directory, 'browser', 'attachments');
-          const locks = join(folder, 'locks');
-          await mkdir(locks, { recursive: true, mode: 0o700 });
-          await chmod(folder, 0o700);
-          await chmod(locks, 0o700);
           const key = entry.profileId + '-' + entry.id;
-          const lock = join(locks, key + '.lock');
-          unlock = acquire(lock);
-          file = join(folder, key + '.json');
-          previous = await readBinding(file);
-          phaseBefore = previous?.phase ?? null;
-          result = await operate(file, entry, input, actor, previous, async binding => {
-            let screenshot = '';
-            if (input.action === 'screenshot') {
-              const path = join(directory, 'screenshots');
-              await mkdir(path, { recursive: true, mode: 0o700 });
-              screenshot = join(path, randomUUID() + '.png');
+          const suspect = untrusted.get(key);
+          if (suspect) {
+            try {
+              lstatSync(suspect);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') untrusted.delete(key);
             }
-            cliResult = await invoke(input, context.signal, deadline, { entry, binding, screenshot, actor });
-            return cliResult;
-          });
+          }
+          const folder = join(directory, 'browser', 'attachments');
+          if (!untrusted.has(key)) {
+            const locks = join(folder, 'locks');
+            await mkdir(locks, { recursive: true, mode: 0o700 });
+            await chmod(folder, 0o700);
+            await chmod(locks, 0o700);
+            if (!untrusted.has(key)) unlock = acquire(join(locks, key + '.lock'));
+          }
+          file = untrusted.get(key) ?? join(folder, key + '.json');
+          if (untrusted.has(key)) {
+            result = controlError(entry, 'untrusted');
+            phaseBefore = (await readBinding(file).catch(() => null))?.phase ?? null;
+          } else {
+            const previous = await readBinding(file);
+            phaseBefore = previous?.phase ?? null;
+            result = await operate(file, entry, input, actor, previous, async binding => {
+              let screenshot = '';
+              if (input.action === 'screenshot') {
+                const path = join(directory, 'screenshots');
+                await mkdir(path, { recursive: true, mode: 0o700 });
+                screenshot = join(path, randomUUID() + '.png');
+              }
+              return invoke(input, context.signal, deadline, { entry, binding, screenshot, actor });
+            });
+          }
         }
       } catch (error) {
-        const diagnostic = error instanceof Error && (error.message.startsWith('ego-browser') || error.message.startsWith('需要'))
+        let diagnostic = error instanceof Error && (error.message.startsWith('ego-browser') || error.message.startsWith('需要'))
           ? error.message : '浏览器调用失败。';
         let pending: Binding | undefined;
         if (file && (input.action === 'attach' || input.action === 'resume') &&
             (phaseBefore === null || phaseBefore === 'delegated')) {
-          const saved = await readBinding(file).catch(() => undefined);
+          const saved = await readBinding(file).catch(() => {
+            diagnostic += ' 恢复状态读取失败。';
+            return null;
+          });
           if (saved?.phase === 'attaching' && saved.claimAttempted === true && saved.claimSucceeded === null) {
-            if (cliResult?.claimAttempted === false) {
-              await (previous ? save(file, previous) : rm(file)).catch(() => undefined);
-            } else if (cliResult?.claimSucceeded === false) {
-              await save(file, { ...saved, ...claimSchema.parse(cliResult), phase: 'delegated' }).catch(() => undefined);
-            } else {
-              pending = { ...saved, claimAttempted: 'unknown' };
-              await recover(file, pending).catch(() => undefined);
+            pending = { ...saved, claimAttempted: 'unknown' };
+            try {
+              await recover(file, pending);
+            } catch {
+              diagnostic += ' 恢复状态写入失败。';
             }
           }
         }
@@ -613,14 +653,15 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
             (input.action === 'attach' || input.action === 'resume' ? '需用同一空间的 detach 核验恢复。' : ''),
         };
       }
-      if (file) phaseAfter = await readBinding(file).then(saved => saved?.phase ?? null, () => undefined);
+      if (file) phaseAfter = await readBinding(file).then(saved => saved?.phase ?? null, () => null);
       const summary = input.action === 'fill' ? '填写内容已隐藏' : result.ok ? result.status : result.text;
       try {
         await audit(result.ok ? 'completed' : 'failed', summary);
         if (auditUnavailable) result.text = '起始审计写入失败。' + result.text;
       } catch {
         let message = '审计写入失败，控制权状态未知，可能仍由 Agent 持有。';
-        if (file) {
+        const blocked = result.status === 'rollback_failed' || result.status === 'untrusted';
+        if (file && !blocked) {
           try {
             const binding = await readBinding(file);
             if (binding?.phase === 'attached' && result.status !== 'invalid_binding') await recover(file, binding);
@@ -628,7 +669,8 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
             message += ' 恢复状态写入失败。';
           }
         }
-        result = { ok: false, status: 'audit_failed', ownershipAfter: 'unknown', text: message };
+        if (blocked) result.text += ' 审计写入失败。';
+        else result = { ok: false, status: 'audit_failed', ownershipAfter: 'unknown', text: message };
       } finally {
         try {
           unlock?.();

@@ -70,15 +70,20 @@ attach 和 resume 在 CLI 内筛选 tabs。仅允许 HTTPS 精确主机 `home.co
 
 成员目录下 `browser/attachments/<profileId>-<spaceId>.json` 保存空间来源、控制权、阶段、时间与标签 label、host、pathname，不保存 query、fragment、targetId、ref、Cookie 或页面正文。目录 0700，文件 0600，临时文件 rename 原子替换。共用 `locks/<profileId>-<spaceId>.lock`，独占创建并记录随机 token、pid 和时间。短暂的 SQLite 写锁串行化锁文件变更，超过 60 秒复核 token 后原子替换，释放仅删除本次 token 对应的锁。读写均按字段白名单重建绑定和标签，非法绑定返回 invalid_binding。
 
-绑定按 mode 核对 originalCreatedBy 和 createdBy，user-space 对应 user，managed-task 对应 agent。创建者必须与实时条目一致，否则拒绝。宿主在可能接管的 attach 或 resume 调用操作 CLI 前，先写入 attaching、claimAttempted=true、claimSucceeded=null，表示可能已尝试接管。宿主中断后可直接 detach 核验。CLI 在调用 claimTaskSpace 或 takeOverTaskSpace 前设置 claimAttempted，返回 claimSucceeded 和可选的脱敏 claimError。宿主从 marker 解析并校验字段，随绑定原子保存，按本次接管结果处理。
+绑定按 mode 核对 originalCreatedBy 和 createdBy，user-space 对应 user，managed-task 对应 agent。创建者必须与实时条目一致，否则拒绝。宿主在可能接管的 attach 或 resume 调用操作 CLI 前，先写入 attaching、claimAttempted=true、claimSucceeded=null，表示可能已尝试接管。CLI 在调用 claimTaskSpace 或 takeOverTaskSpace 前设置 claimAttempted，返回 claimSucceeded 和可选的脱敏 claimError。宿主从 marker 解析并校验字段，随绑定原子保存，按本次接管结果处理。
 
 | claimAttempted | claimSucceeded | 处理 |
 | --- | --- | --- |
-| false | null | 接管前身份或控制权变化时返回 space_changed 或 invalid_binding，移除新建暂态绑定或恢复原 delegated，不交还 |
-| true | false | 确认失败时保存 delegated 和白名单错误码 name_in_use，不授予交还权限 |
+| false | null | 接管前身份或控制权变化时返回 space_changed 或 invalid_binding，回滚暂态绑定，不交还 |
+| true | false | 确认失败时回滚暂态绑定，审计保留错误码 name_in_use，不授予交还权限 |
 | true | null | 预写时为 attaching。CLI 返回已尝试但未确认结果时写 recovery_required，ownershipAfter 为 unknown |
-| unknown | null | CLI 异常退出、超时或 marker 丢失，按可能已接管处理，同样保留 recovery_required |
+| unknown | null | CLI 异常退出、超时或 marker 丢失，按可能已接管处理，保留 recovery_required，用户空间不可据此 handOff |
 | true | true | 核验通过且唯一标签可用时写 attached，接管后身份不符或交还未确认时写 recovery_required，控制权记 unknown |
+| 回滚失败 | untrusted | 返回硬错误 rollback_failed，后续操作返回 untrusted，禁止交还 |
+
+CLI 明确未尝试或接管失败时，宿主先原子写回原绑定。没有原绑定或写回失败时，写入 delegated、claimAttempted=false、claimSucceeded=false，表示本次未接管。写入仍失败则删除绑定文件。删除也失败时，当前 API 进程按 profileId-spaceId 标记 untrusted，拒绝 attach、detach、resume 等操作，提示人工核对控制权。首次和后续拒绝均审计为 failed，记录 rollback_failed 或 untrusted 及 phaseBefore、phaseAfter。进程重启或确认绑定文件已人工删除后解除标记。
+
+这是本地写入失败、无法进入正常状态机时的最终保护，仅覆盖能进入回滚处理的失败。本地文件无法证明 claim 归属。进程硬崩溃未进入任何 catch 时，可能残留调用 CLI 前的 attaching + true/null，后续 detach 仍可能误交还其他 Agent 持有的空间。重启也不会清除磁盘残留，需人工核对控制权。
 
 detach 的锁外查询只定位锁。锁内 CLI 用 listTaskSpaces 核验 ID、Profile、名称和创建者。下表的成功包括实时 user 或 agentDelegatedToUser 时幂等确认，以及实时 agent 经再次核验后 handOff 成功。明确拒绝指创建者不符或缺少交还资格。不确定包括锁内查询异常、marker 丢失、space_changed、控制权未知或 handOff 未确认。
 
@@ -89,7 +94,7 @@ detach 的锁外查询只定位锁。锁内 CLI 用 listTaskSpaces 核验 ID、P
 | recovery_required | delegated | recovery_required | recovery_required |
 | delegated | delegated | delegated | delegated |
 
-只有前三行可交还。managed-task 要求已登记为 Agent 自建。user-space 还要求 claimAttempted 为 true 或 unknown 且 claimSucceeded 不为 false。CLI 启动前宿主中断且控制权仍在用户手中时，只确认交还。接管后中断且控制权为 agent 时，可核验后交还。delegated 只核验，任何结果均不改绑定、不 handOff。锁内 CLI 抛错或无法确认仍由用户持有时可返回 delegated_unknown。
+只有前三行可交还。managed-task 要求已登记为 Agent 自建。user-space 还要求 claimAttempted 为 true 且 claimSucceeded 不为 false。CLI 启动前宿主中断且控制权仍在用户手中时，只确认交还。接管后中断且控制权为 agent 时，可核验后交还。delegated 只核验，任何结果均不改绑定、不 handOff。锁内 CLI 抛错或无法确认仍由用户持有时可返回 delegated_unknown。
 
 managed-task 的 detach 只交还控制权，绝不调用 finish。恢复关闭链为 detach → resume → close。仅主 Agent 可凭已有 delegated 记录 resume，cloud-viewer 收到 resume_denied。自建空间实时为 agentDelegatedToUser 时调用 takeOverTaskSpace，为 agent 时调用 taskSpace。重新筛选唯一标签并恢复 attached 后才可按原条件 close。
 
