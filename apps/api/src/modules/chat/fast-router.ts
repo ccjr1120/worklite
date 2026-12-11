@@ -15,6 +15,16 @@ export type RouterMessage = { from: 'user' | GroupAgentId; text: string };
 
 /** The judgments Fast Router asks Jev for. Each is one yes/no; `decide` combines them. */
 export const FAST_ROUTER_QUESTIONS = {
+  books_task: {
+    type: 'noul',
+    instructions: 'Does the user request creating or revising a short video about a book?',
+    criteria: { true: 'Produce or edit a book video.', false: 'General discussion of books or software changes.' },
+  },
+  names_books: {
+    type: 'noul',
+    instructions: 'Does the user select the book director (读书导演)?',
+    criteria: { true: 'Director is named.', false: 'Director is not named.' },
+  },
   ops_task: {
     type: 'noul',
     instructions: 'Does the user request inventory, health, restart or deployment of a managed server or service?',

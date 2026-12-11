@@ -1,3 +1,4 @@
+import { bookDirectorPackage } from './book-director';
 import { CODER_AGENT_IDS } from '@worklite/contracts';
 import { FORGET_MEMORY_TOOL, REMEMBER_MEMORY_TOOL } from '../agent-memory/memory-definitions';
 import type { AgentPackageName, ChatBuiltinTool, ToolFile } from './agent-packages';
@@ -14,11 +15,11 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const mentionAgentTool = {
   name: 'mention_agent' as const,
-  description: '在群里 @ 代码助手、小程序助手或运维助手，把已确认的需求转交给对方。对方在群里直接回复；调用后本轮回复结束。',
+  description: '在群里 @ 代码助手、小程序助手、运维助手或读书导演，把已确认的需求转交给对方。对方在群里直接回复；调用后本轮回复结束。',
   inputSchema: {
     type: 'object',
     properties: {
-      agent: { type: 'string', enum: CODER_AGENT_IDS, description: 'coder 为代码助手，miniprogram 为小程序助手，ops 为运维助手。' },
+      agent: { type: 'string', enum: CODER_AGENT_IDS, description: 'coder 为代码助手，miniprogram 为小程序助手，ops 为运维助手，books 为读书导演。' },
       text: { type: 'string', description: '完整转述已确认需求，含用户给出的约束，不擅自加项。' },
       workingDirectory: { type: 'string', description: '项目工作目录的绝对路径，会保存为该成员在本会话的工作目录。小程序账号和平台任务无项目目录时可省略。' },
     },
@@ -67,6 +68,7 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       '',
     ].join('\n'),
   },
+  books: bookDirectorPackage,
   ops: {
     'skills/ego-browser/SKILL.md': `---
 name: ego-browser

@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 const tone: Record<GroupMemberId, string> = {
   chat: 'bg-brand text-brand-foreground',
   coder: 'bg-info-subtle text-info',
+  books: 'bg-success-subtle text-success',
   ops: 'bg-info-subtle text-info',
   miniprogram: 'bg-success-subtle text-success',
   router: 'bg-foreground text-background',

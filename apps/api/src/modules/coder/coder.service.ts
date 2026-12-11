@@ -100,6 +100,7 @@ export class CoderService {
 
   private definition(agent: CoderAgentId): AgentDefinition<CoderState, CoderInput> {
     const name = GROUP_AGENTS[agent];
+    const managedWorkspace = agent === 'books' || agent === 'ops';
     const trace = toolTraceMounts<CoderState, CoderInput>(({ task }) => task.trace);
     return {
       name: agent,
@@ -144,15 +145,15 @@ export class CoderService {
                     agent: { type: 'string', enum: [...assembly.state.subAgents.keys()], description: '子 Agent 名称。' },
                     goal: { type: 'string', description: '子任务目标。' },
                     constraints: { type: 'string', description: '子任务约束。' },
-                    ...(agent === 'ops' ? {} : { workingDirectory: { type: 'string', description: '子任务工作目录的绝对路径，须在本任务工作目录内。' } }),
+                    ...(managedWorkspace ? {} : { workingDirectory: { type: 'string', description: '子任务工作目录的绝对路径，须在本任务工作目录内。' } }),
                   },
-                  required: agent === 'ops' ? ['agent', 'goal'] : ['agent', 'goal', 'workingDirectory'],
+                  required: managedWorkspace ? ['agent', 'goal'] : ['agent', 'goal', 'workingDirectory'],
                   additionalProperties: false,
                 },
                 // Replaced per turn by onTurnStart, which knows the parent task.
                 execute: async () => { throw new Error('run_sub_agent is not bound to a turn.'); },
               });
-              if (agent === 'ops') return;
+              if (agent === 'ops' || agent === 'books') return;
               addTool(assembly, {
                 name: 'set_working_directory',
                 description: '保存本会话中你的项目工作目录。用户给出项目路径后调用；之后的文件、命令和子 Agent 都限制在该目录内。',
@@ -173,7 +174,7 @@ export class CoderService {
           name: '任务上下文',
           run: (context) => {
             const { task, observer } = context.input;
-            if (agent !== 'ops') context.instructions += [
+            if (!managedWorkspace) context.instructions += [
               '',
               `工作目录：${task.workingDirectory || '（未设置）'}`,
               `你是群聊成员「${name}」。只跟进投递给你的任务。你的最终回复会作为你的发言发到群里，你不能 @ 其他成员。`,
@@ -203,7 +204,7 @@ export class CoderService {
         }, {
           name: '记忆注入',
           run: async (context) => {
-            if (agent === 'ops') return;
+            if (agent === 'ops' || agent === 'books') return;
             const block = await memoryInstructions(agent);
             if (block) context.instructions += `\n\n${block}`;
           },
@@ -215,7 +216,7 @@ export class CoderService {
             if (!context.tool) return;
             const issue = toolInputIssues(context.call.input, context.tool.inputSchema)[0];
             if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
-            if (agent === 'ops' || context.call.name !== 'run_sub_agent') return;
+            if (managedWorkspace || context.call.name !== 'run_sub_agent') return;
             if (!workingDirectory) { context.reject('尚未设置工作目录。向用户询问项目路径，或用 set_working_directory 设置。'); return; }
             const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
             if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) {
@@ -245,6 +246,10 @@ export class CoderService {
     if (!child) throw new Error(`子 Agent ${name} 不存在。`);
     const { agent, conversationId, trace } = parent.input.task;
     let workingDirectory = String(input.workingDirectory ?? '');
+    if (agent === 'books') {
+      workingDirectory = resolve(parent.assembly.state.directory, 'projects', Buffer.from(conversationId).toString('base64url'));
+      await mkdir(workingDirectory, { recursive: true, mode: 0o700 });
+    }
     if (agent === 'ops') {
       workingDirectory = resolve(parent.assembly.state.directory, 'workspace');
       await mkdir(workingDirectory, { recursive: true, mode: 0o700 });

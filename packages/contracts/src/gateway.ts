@@ -37,6 +37,7 @@ export const GATEWAY_SURFACES = [
   'coder',
   'miniprogram',
   'ops',
+  'books',
   'router',
   'provider_test',
   'external',

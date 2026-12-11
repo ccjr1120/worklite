@@ -162,6 +162,16 @@ function childAgent(agent, parent) {
 
 function coderAgentInstance(config) {
   const directory = config.directory;
+  if (config.id === 'books') return agentInstance(config.name + ' 实例', '群聊成员', '从书名制片，接收反馈后生成新版本。', {
+    loopDescription: gatewayLoopDescription,
+    loopMounts: [mount('模型绑定', 'chat-agent/model.json', '沿用 Chat 的模型顺序。')],
+    register: [textMount('读书导演', directory + '/prompts/', config.prompts.join('\n'), '注册时载入'),
+      part('run_sub_agent', '委派调研与制作', '两个执行者共享本会话的作品目录。', config.subAgents.map(agent => childAgent(agent, config)), '挂载')],
+    start: [mount('作品与反馈', '按群聊恢复工作目录和历史。', 'projects/<会话标识>/')],
+    beforeTool: [mount('参数校验', '校验子任务参数。', '')],
+    afterTool: [mount('researcher → producer', '实时检索 → 来源笔记 → 逐句分镜 → 版本目录', 'Pillow 原画与字幕、say 旁白、FFmpeg 合成、ffprobe 与解码检查。')],
+    end: [mount('成片交付', '消息渠道发送 MP4；反馈触发修订。', '')],
+  });
   if (config.id === 'ops') return agentInstance(config.name + ' 实例', '群聊成员', '巡检登记资产，执行预设服务命令。', {
     loopDescription: gatewayLoopDescription,
     loopMounts: [mount('模型绑定', 'chat-agent/model.json', '沿用 Chat 的模型顺序。')],
@@ -199,13 +209,13 @@ function coderAgentInstance(config) {
     end: [mount('群回复', '把最终回复的正文作为该成员的 note 写入群，从产物行解析出的附件引用写为 artifact。', '回复可以是调查结论、变更摘要、验证结果，或缺少项目路径等信息时的提问。普通代码变更的文件路径只写在变更摘要正文中。用户明确要求附件，或要求小程序助手生成或编辑图片时，在回报末尾为每个所要求的附件或每张已确认的图片单独写一行「产物：<绝对路径>」。委派失败时回合失败，群里留下失败原因。')],
   });
 }
-const memberRouting = part('成员路由', 'Web 消息的 mentions 为空时由 Fast Router 分派，否则限定在被 @ 的成员内判断任务归属。明确续办时投递到对应 runId，归属不明时用选项选择任务。自动匹配或手动选择后，续办消息成功投递时由 Fast Router 追加「已转发给成员名」提示。', 'Fast Router 用最近 6 条群消息和新消息经 Gateway 的 System One 接口向 Jev（jev-desc/jev-latest）提交成员分派问题，有活跃任务时一并判断各任务的关联度与停止意图。模型请求遇到网络错误或 HTTP 408、429、500、502、503、504 时，依次等待 500 和 1000 毫秒再试，共用 20 秒时限，取消即停止。重试结束后才执行路由动作。Gateway 将 router 识别为独立用量归属，按 conversationId 和 surface=router 归集并在运行面板和日志中标为 Fast Router，决策表分别按成员点名分数和任务匹配分数排序，结合续办和确认消息的判断选出 Chat、代码助手、小程序助手或运维助手，或由 Fast Router 直接执行动作（目前只有重新部署：没有点名成员且 redeploy_action 达到 0.80 时，若有成员运行或排队则在群里追加 note 拒绝，否则追加 note 说明已开始，并以脱离 API 进程的方式依次执行 pnpm deploy:local 与 worklite restart，不唤醒成员），所有自动分派（包括 Chat）的置信度（HANDOFF_MIN_CONFIDENCE）需达到 0.80，才以自己的名义追加一条 @ 目标的 handoff 并唤醒目标成员；低于 0.80 时不转交任何成员（包括 Chat），只以自己的名义在群里追加一条带 options 的 note。Chat、代码助手、小程序助手和运维助手各有一个选项，正文为 @成员名 加原始请求，mentions 只含目标成员 ID；它不运行回合、没有运行记录，也不能被 @。Jev 调用失败或回答无效时，Fast Router 在群里回复路由失败的原因，不转给 Chat。服务端只校验成员 ID，不从正文解析 @。微信消息不带 mentions，全部交给 Chat。');
+const memberRouting = part('成员路由', 'Web 消息的 mentions 为空时由 Fast Router 分派，否则限定在被 @ 的成员内判断任务归属。明确续办时投递到对应 runId，归属不明时用选项选择任务。自动匹配或手动选择后，续办消息成功投递时由 Fast Router 追加「已转发给成员名」提示。', 'Fast Router 用最近 6 条群消息和新消息经 Gateway 的 System One 接口向 Jev（jev-desc/jev-latest）提交成员分派问题，有活跃任务时一并判断各任务的关联度与停止意图。模型请求遇到网络错误或 HTTP 408、429、500、502、503、504 时，依次等待 500 和 1000 毫秒再试，共用 20 秒时限，取消即停止。重试结束后才执行路由动作。Gateway 将 router 识别为独立用量归属，按 conversationId 和 surface=router 归集并在运行面板和日志中标为 Fast Router，决策表分别按成员点名分数和任务匹配分数排序，结合续办和确认消息的判断选出 Chat、代码助手、小程序助手、运维助手或读书导演，或由 Fast Router 直接执行动作（目前只有重新部署：没有点名成员且 redeploy_action 达到 0.80 时，若有成员运行或排队则在群里追加 note 拒绝，否则追加 note 说明已开始，并以脱离 API 进程的方式依次执行 pnpm deploy:local 与 worklite restart，不唤醒成员），所有自动分派（包括 Chat）的置信度（HANDOFF_MIN_CONFIDENCE）需达到 0.80，才以自己的名义追加一条 @ 目标的 handoff 并唤醒目标成员；低于 0.80 时不转交任何成员（包括 Chat），只以自己的名义在群里追加一条带 options 的 note。Chat、代码助手、小程序助手、运维助手和读书导演各有一个选项，正文为 @成员名 加原始请求，mentions 只含目标成员 ID；它不运行回合、没有运行记录，也不能被 @。Jev 调用失败或回答无效时，Fast Router 在群里回复路由失败的原因，不转给 Chat。服务端只校验成员 ID，不从正文解析 @。微信消息不带 mentions，全部交给 Chat。');
 const handoffReply = part('转交回复', 'mention_agent 受理后立即返回。', 'Chat 在本轮输出转交说明并结束回合，目标成员随即开始。');
-const groupChat = part('群聊', '会话是 Chat、代码助手、小程序助手、运维助手和 Fast Router 五个固定成员的群聊，Fast Router 只分派消息', '成员回复经消息渠道投递。', [
+const groupChat = part('群聊', '会话是 Chat、代码助手、小程序助手、运维助手、读书导演和 Fast Router 六个固定成员的群聊，Fast Router 只分派消息', '成员回复经消息渠道投递。', [
   handoffReply,
   memberRouting,
   part('回合队列', 'Web 每个独立任务创建一个 runId，微信按会话和成员排队。', 'Web 路由按会话依次判断消息归属，任务执行可以并行。同一成员的各任务各持上下文快照、补充消息和取消信号。运行循环在模型步骤之间读取补充；收尾时收到的消息在同一 runId 下继续处理。运行面板和流式输出按 runId 定位。'),
-  part('成员上下文', 'conversation_model_messages 按成员保存模型上下文。', 'conversation_agent_cursors 保存成员的工作目录；每轮接收定向投递的消息，运行中的任务按任务 ID 接收续办。Chat 保留完整上下文，代码助手、小程序助手和运维助手只保留收到的消息和最终回复。'),
+  part('成员上下文', 'conversation_model_messages 按成员保存模型上下文。', 'conversation_agent_cursors 保存成员的工作目录；每轮接收定向投递的消息，运行中的任务按任务 ID 接收续办。Chat 保留完整上下文，代码助手、小程序助手、运维助手和读书导演只保留收到的消息和最终回复。'),
   part('运行记录', '每个回合写入 agent_runs，步骤写入 agent_run_steps。', 'RunRecorder 的数据库实现；状态为 running、completed、failed、cancelled 或 interrupted，run 的 id 即消息上的 runId。每次开始、状态变化和步骤变化经消息渠道以 run、run-step 事件推送。'),
   part('重启中断', '启动时把仍为 running 的运行记为 interrupted。', '以该成员的名义在群里追加一条中断说明，runId 为被中断的运行。'),
 ]);
@@ -217,7 +227,7 @@ function chatInstance(config) {
     register: [
       textMount('Chat 系统提示词', directory + '/prompts/', config.prompts.join('\n\n'), '实例注册时载入包内指令。每轮追加精简的工具调用时机、指南流程、技能索引和记忆，工具参数约束由 schema 传递。'),
       skillMount('随版本发布的 WorkLite 使用指南与 ' + directory + '/skills/', config.skills),
-      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、用 mention_agent 在群里 @ 代码助手、小程序助手或运维助手、读取普通文件。investigate 由 Chat 调用共享 Runtime 的 Claude 引擎，在独立上下文中只读调查并仅返回不超过 1500 字的结论；带 guideTopic 时调查 WorkLite 源码并把核验结论补写到指南。read 接受绝对路径，每轮最多读取两次。tools 目录中每个 json 定义一个工具，并用 executor.builtin 绑定内置实现，目录里有哪些文件就挂载哪些工具；WorkLite 指南和 mention_agent 为固定内置工具。', chatTools, '挂载'),
+      part('Tools', directory + '/tools/', '内置工具读取 WorkLite 指南与当前配置、用 mention_agent 在群里 @ 代码助手、小程序助手、运维助手或读书导演、读取普通文件。investigate 由 Chat 调用共享 Runtime 的 Claude 引擎，在独立上下文中只读调查并仅返回不超过 1500 字的结论；带 guideTopic 时调查 WorkLite 源码并把核验结论补写到指南。read 接受绝对路径，每轮最多读取两次。tools 目录中每个 json 定义一个工具，并用 executor.builtin 绑定内置实现，目录里有哪些文件就挂载哪些工具；WorkLite 指南和 mention_agent 为固定内置工具。', chatTools, '挂载'),
       part('MCP 服务配置', directory + '/mcps.json',
         config.mcpServers.length ? '由 Chat 在注册时连接并发现工具。' : '未配置 MCP 服务',
         config.mcpServers.map(({ name, transport }) =>
@@ -399,7 +409,7 @@ function render(focusNode) {
     ['onTurnEnd', '收束当前回合，将最终结果交给输出端。'],
   ]);
   component(482, 'Agent Loop', [
-    ['agentLoop', 'Chat、代码助手、小程序助手和运维助手通过 Gateway 调用模型。'],
+    ['agentLoop', 'Chat、代码助手、小程序助手、运维助手和读书导演通过 Gateway 调用模型。'],
     ['beforeToolCall', '执行前检查工具是否可用、调用参数是否有效。'],
     ['afterToolCall', '把工具结果或错误写回上下文，供模型继续判断。'],
   ]);

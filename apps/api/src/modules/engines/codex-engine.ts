@@ -324,6 +324,7 @@ function tokenUsage(total: Record<string, unknown>): EngineActivity['usage'] {
 /** Permissions, MCP servers and Gateway provider as per-process `-c` overrides. */
 export function codexConfig(request: EngineRequest, gatewayModel: boolean): { config: Record<string, unknown>; env: Record<string, string> } {
   const config: Record<string, unknown> = {
+    ...(request.correlation.surface === 'books' ? { web_search: 'live' } : {}),
     approval_policy: 'never',
     sandbox_mode: request.readOnly ? 'read-only' : 'danger-full-access',
   };

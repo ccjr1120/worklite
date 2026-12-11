@@ -13,6 +13,7 @@ import type { RequestLogFilters } from './request-logs';
 const SURFACE_LABELS: Record<GatewaySurface, string> = {
   chat: 'Chat 主对话',
   coder: '代码助手',
+  books: '读书导演',
   ops: '运维助手',
   miniprogram: '小程序助手',
   router: 'Fast Router',

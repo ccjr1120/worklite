@@ -1,12 +1,12 @@
 /** The fixed members of every conversation; each maps to one Agent package. */
-export const GROUP_AGENTS = { chat: 'Chat', coder: '代码助手', miniprogram: '小程序助手', ops: '运维助手' } as const;
+export const GROUP_AGENTS = { chat: 'Chat', coder: '代码助手', miniprogram: '小程序助手', ops: '运维助手', books: '读书导演' } as const;
 export type GroupAgentId = keyof typeof GROUP_AGENTS;
 /** Members that run as coding Agents. They cannot mention other members. */
 export type CoderAgentId = Exclude<GroupAgentId, 'chat'>;
 /** Everyone shown in the group. Fast Router only dispatches messages without an @; it runs no turn and cannot be mentioned. */
 export const GROUP_MEMBERS = { ...GROUP_AGENTS, router: 'Fast Router' } as const;
 export type GroupMemberId = keyof typeof GROUP_MEMBERS;
-export const CODER_AGENT_IDS = ['coder', 'miniprogram', 'ops'] as const satisfies readonly CoderAgentId[];
+export const CODER_AGENT_IDS = ['coder', 'miniprogram', 'ops', 'books'] as const satisfies readonly CoderAgentId[];
 
 export type ArchitectureSkill = { name: string; description: string };
 export type SubAgentEngine = 'native' | 'codex' | 'claude';
