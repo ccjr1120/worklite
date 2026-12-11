@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Mic, Send, Square } from 'lucide-react';
+import { Mic, Send } from 'lucide-react';
 import type { GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
@@ -36,7 +36,6 @@ type Props = {
 export function Composer({ id, ready, queued, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
-  const latestDraft = useRef(draft);
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
@@ -76,20 +75,36 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   }, [draft]);
 
   function changeDraft(text: string) {
-    latestDraft.current = text;
     setDraft(text);
     if (findSlashQuery(text) === null) setResuming(false);
     writeChatDraft(id ?? null, text);
   }
 
-  const voice = useVoiceInput((text) => {
-    const previous = latestDraft.current;
-    recall.current = null;
-    setMention(null);
-    changeDraft(previous && !/\s$/.test(previous) ? `${previous} ${text}` : previous + text);
+  async function postMessage(target: string, text: string, clientMessageId?: string) {
+    await api.sendMessage(target, text, mentionsIn(text), undefined, undefined, clientMessageId);
+  }
+
+  async function showSent(target: string) {
+    onSent();
+    if (!id) {
+      void queryClient.invalidateQueries({ queryKey: conversationsKey });
+      await onCreated(target);
+    }
+  }
+
+  const voice = useVoiceInput(async (text, message, signal) => {
+    message.conversationId ??= id ?? (await api.createConversation()).id;
+    if (signal.aborted) return;
+    await postMessage(message.conversationId, text, message.clientMessageId);
+    if (signal.aborted) return;
+    if (!id) {
+      writeChatDraft(message.conversationId, input.current?.value ?? '');
+    }
+    await showSent(message.conversationId);
   });
   const voiceBusy = voice.status !== 'idle';
   const recording = voice.status === 'recording';
+  const recorded = voice.status === 'recorded';
 
   function trackMention(text: string, position: number) {
     const found = findMentionQuery(text, position);
@@ -142,16 +157,12 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
     onError('');
     try {
       const target = id ?? (await api.createConversation()).id;
-      await api.sendMessage(target, text, mentionsIn(text));
+      await postMessage(target, text);
       recordInputHistory(text);
       recall.current = null;
       changeDraft('');
       setMention(null);
-      onSent();
-      if (!id) {
-        void queryClient.invalidateQueries({ queryKey: conversationsKey });
-        await onCreated(target);
-      }
+      await showSent(target);
     } catch (cause) {
       onError(errorText(cause));
     }
@@ -227,11 +238,11 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
     <div className="w-full">
       {top}
       {voiceBusy ? <p role="status" className="mb-1 text-sm text-body">
-        {recording ? '录音中…' : voice.status === 'requesting' ? '正在请求麦克风权限…' : '转写中…'}
+        {recorded ? '录音已结束，可以发送或取消。' : recording ? '录音中…' : voice.status === 'sending' ? '发送中…' : voice.status === 'requesting' ? '正在请求麦克风权限…' : '转写中…'}
       </p> : null}
       {voice.error ? <div className="mb-1 flex items-center gap-2">
         <p role="alert" className="text-sm text-danger">{voice.error}</p>
-        {voice.canRetry ? <Button type="button" variant="secondary" size="compact" disabled={sending} onClick={voice.retry}>重试</Button> : null}
+        {voice.canRetry ? <Button type="button" variant="secondary" size="compact" disabled={!ready || sending} onClick={voice.retry}>重试</Button> : null}
       </div> : null}
       <div className="relative flex items-end gap-2">
         {slashing ? <SlashMenu label={resuming ? '最近群聊' : '命令'} items={slashItems} active={Math.min(active, slashItems.length - 1)} onPick={(key) => void pickSlash(key)} /> : null}
@@ -244,10 +255,11 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
           onChange={(event) => { recall.current = null; changeDraft(event.target.value); trackMention(event.target.value, event.target.selectionStart); }}
           onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget.selectionStart)}
           onKeyDown={onKeyDown} />
+        {recording || recorded ? <Button type="button" variant="ghost" onClick={voice.cancel}>取消</Button> : null}
         <Button type="button" size="icon" variant={recording ? 'destructive' : 'ghost'}
-          aria-label={recording ? '停止录音并转写' : '开始录音'}
-          disabled={sending || (voiceBusy && !recording)}
-          onClick={() => void voice.toggle()}>{recording ? <Square /> : <Mic />}</Button>
+          aria-label={recording || recorded ? '发送语音' : '开始录音'}
+          disabled={!ready || sending || (voiceBusy && !recording && !recorded)}
+          onClick={() => recorded ? voice.retry() : void voice.toggle()}>{recording || recorded ? <Send /> : <Mic />}</Button>
         {draft.trim() ? <Button type="submit" size="icon" aria-label="发送" disabled={!ready || sending || voiceBusy}><Send /></Button> : null}
       </div>
     </div>

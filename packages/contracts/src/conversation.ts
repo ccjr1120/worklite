@@ -50,7 +50,14 @@ export type ConversationDetail = {
   queuedMessages: QueuedConversationMessage[];
 };
 
-export type SendConversationMessageRequest = { taskId?: string; stop?: boolean; text: string; mentions: GroupAgentId[] };
+export type SendConversationMessageRequest = {
+  /** Stable UUID for retrying an ordinary Web message. */
+  clientMessageId?: string;
+  taskId?: string;
+  stop?: boolean;
+  text: string;
+  mentions: GroupAgentId[];
+};
 
 export type InterruptConversationRequest = { agent: GroupAgentId; queuedMessageId?: string };
 

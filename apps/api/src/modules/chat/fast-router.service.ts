@@ -24,19 +24,29 @@ export class FastRouterService implements OnModuleDestroy {
   ) {}
 
   /** Puts the message in the group at once, then dispatches it in the background. A failure is answered in the group by Fast Router. */
-  send(conversationId: string, text: string, mentions: GroupAgentId[] = [], taskId?: string, stop = false): void {
+  send(conversationId: string, text: string, mentions: GroupAgentId[] = [], taskId?: string, stop = false, clientMessageId?: string): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
     this.conversations.get(conversationId);
     if (!Array.isArray(mentions) || mentions.some((agent) => !Object.hasOwn(GROUP_AGENTS, agent))) throw new BadRequestException('无效的群成员。');
     if (taskId && mentions.length !== 1) throw new BadRequestException('请选择一个任务成员。');
+    const messageId = clientMessageId && `msg_${clientMessageId}`;
+    if (messageId) {
+      const previous = this.conversations.findMessage(conversationId, messageId);
+      if (previous) {
+        if (previous.kind !== 'input' || previous.payload.text !== text || JSON.stringify(previous.payload.mentions) !== JSON.stringify(mentions)) {
+          throw new ConflictException('该消息标识已用于其他内容。');
+        }
+        return;
+      }
+    }
     const recent = this.conversations.recentTexts(conversationId, FAST_ROUTER_CONTEXT);
     if (taskId && taskId !== 'new') {
       this.group.deliver(conversationId, mentions[0]!, taskId, text, stop);
       this.conversations.append(conversationId, 'user', 'input', { text, mentions });
       return;
     }
-    const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions });
+    const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions }, messageId);
     const controller = new AbortController();
     const previous = this.lastDispatch.get(conversationId) ?? Promise.resolve();
     const dispatch = previous.then(async () => {

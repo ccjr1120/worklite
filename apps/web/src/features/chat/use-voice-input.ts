@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '@/api/client';
 
 const recordingLimitMs = 119_000;
-type Status = 'idle' | 'requesting' | 'recording' | 'transcribing';
+type Status = 'idle' | 'requesting' | 'recording' | 'recorded' | 'transcribing' | 'sending';
 
 function microphoneError(cause: unknown): string {
   switch (cause instanceof DOMException ? cause.name : undefined) {
@@ -13,10 +13,13 @@ function microphoneError(cause: unknown): string {
   }
 }
 
-export function useVoiceInput(onText: (text: string) => void) {
+type VoiceMessage = { clientMessageId: string; conversationId?: string };
+type Pending = { audio: Blob; message: VoiceMessage; text?: string };
+
+export function useVoiceInput(send: (text: string, message: VoiceMessage, signal: AbortSignal) => Promise<void>) {
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState('');
-  const [retryAudio, setRetryAudio] = useState<Blob | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   const session = useRef<{ abort: AbortController; stop?: () => void } | null>(null);
 
   useEffect(() => () => {
@@ -24,23 +27,37 @@ export function useVoiceInput(onText: (text: string) => void) {
     session.current?.stop?.();
   }, []);
 
-  async function transcribe(audio: Blob, signal: AbortSignal) {
-    setStatus('transcribing');
+  async function submit(item: Pending, signal: AbortSignal) {
     setError('');
-    setRetryAudio(null);
+    setPending(null);
     try {
-      const { text } = await api.transcribe(audio, signal);
-      if (signal.aborted) return;
-      if (text.trim()) onText(text.trim());
-      else setError('未识别到语音，请重新录制。');
+      if (!item.text) {
+        setStatus('transcribing');
+        const { text } = await api.transcribe(item.audio, signal);
+        if (signal.aborted) return;
+        item.text = text.trim();
+        if (!item.text) {
+          setError('未识别到语音，请重新录制。');
+          return;
+        }
+      }
+      setStatus('sending');
+      await send(item.text, item.message, signal);
     } catch (cause) {
       if (!signal.aborted) {
-        setError(cause instanceof Error ? cause.message : '转写失败，请重试。');
-        setRetryAudio(audio);
+        setError(cause instanceof Error ? cause.message : '语音消息发送失败，请重试。');
+        setPending(item);
       }
     } finally {
       if (!signal.aborted) finish();
     }
+  }
+
+  function cancel() {
+    session.current?.abort.abort();
+    session.current?.stop?.();
+    setPending(null);
+    finish();
   }
 
   function finish() {
@@ -54,7 +71,7 @@ export function useVoiceInput(onText: (text: string) => void) {
       return;
     }
     setError('');
-    setRetryAudio(null);
+    setPending(null);
     if (!window.isSecureContext) {
       setError('录音需要安全连接，请使用 HTTPS 或 localhost。');
       return;
@@ -78,13 +95,15 @@ export function useVoiceInput(onText: (text: string) => void) {
       }
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
-      const timer = window.setTimeout(() => current.stop?.(), recordingLimitMs);
+      let sendRequested = false;
+      const timer = window.setTimeout(() => stopRecorder(), recordingLimitMs);
       let failed = false;
-      current.stop = () => {
+      const stopRecorder = () => {
         window.clearTimeout(timer);
         if (recorder.state !== 'inactive') recorder.stop();
         release();
       };
+      current.stop = () => { sendRequested = true; stopRecorder(); };
       recorder.ondataavailable = (event) => {
         if (event.data.size) chunks.push(event.data);
       };
@@ -102,8 +121,14 @@ export function useVoiceInput(onText: (text: string) => void) {
         release();
         if (current.abort.signal.aborted || failed) return;
         const audio = new Blob(chunks, { type: recorder.mimeType });
-        if (audio.size) void transcribe(audio, current.abort.signal);
-        else {
+        if (audio.size) {
+          const item = { audio, message: { clientMessageId: crypto.randomUUID() } };
+          if (!sendRequested) {
+            session.current = null;
+            setPending(item);
+            setStatus('recorded');
+          } else void submit(item, current.abort.signal);
+        } else {
           setError('录音为空，请重新录制。');
           finish();
         }
@@ -121,11 +146,11 @@ export function useVoiceInput(onText: (text: string) => void) {
   }
 
   function retry() {
-    if (!retryAudio || session.current) return;
+    if (!pending || session.current) return;
     const abort = new AbortController();
     session.current = { abort };
-    void transcribe(retryAudio, abort.signal);
+    void submit(pending, abort.signal);
   }
 
-  return { status, error, canRetry: Boolean(retryAudio), toggle, retry };
+  return { status, error, canRetry: Boolean(pending), toggle, cancel, retry };
 }

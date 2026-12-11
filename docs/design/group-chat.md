@@ -82,6 +82,8 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 3. 代码助手、小程序助手和运维助手的回复不触发任何成员，也不能 @ 别人。这样不会出现 Agent 之间互相触发的循环。
 4. Web 发送请求改为 `{ text, mentions }`。`mentions` 由输入框的 @ 选择器产生，服务端只校验成员 ID 合法，不从正文解析。
 
+Web 录音点击发送后，先上传至 `POST /api/asr/transcribe`，再将服务端返回的文字和从正文识别的 @ 提及提交至现有群聊发送接口。草稿独立保留。普通 Web 消息可携带 `clientMessageId`（UUID）；同一录音重试复用会话、转写结果和标识。服务端按消息主键识别已落库的请求，重复提交不再触发路由。
+
 #### 4.3.1 Fast Router
 
 Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空时分派，不能被 @，不运行回合，没有运行记录，也不进入任何成员的模型上下文。

@@ -61,8 +61,13 @@ export class ConversationsController implements OnModuleDestroy {
   @HttpCode(202)
   send(@Param('id') id: string, @Body() body: SendConversationMessageRequest): void {
     if (typeof body?.text !== 'string') throw new BadRequestException('text 须为字符串。');
+    const web = this.conversations.get(id).channel === 'web';
+    if (body.clientMessageId !== undefined && (typeof body.clientMessageId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.clientMessageId)
+      || body.taskId !== undefined || body.stop || !web)) {
+      throw new BadRequestException('clientMessageId 只适用于普通 Web 消息，须为 UUID。');
+    }
     // A message nobody was @-mentioned in goes through Fast Router; an @ goes straight to the member.
-    if (this.conversations.get(id).channel === 'web') this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true);
+    if (web) this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true, body.clientMessageId);
     else this.group.send(id, body.text, body.mentions);
   }
 

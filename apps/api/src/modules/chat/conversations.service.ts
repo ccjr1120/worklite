@@ -55,18 +55,22 @@ export class ConversationsService {
   }
 
   message(conversationId: string, messageId: string): ConversationMessage {
-    const row = this.db.select().from(conversationMessages)
-      .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId), channelMessage)).get();
+    const row = this.findMessage(conversationId, messageId);
     if (!row) throw new NotFoundException('消息不存在。');
     return { ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage;
   }
 
-  append<K extends ConversationMessageKind>(conversationId: string, author: ConversationAuthor, kind: K, payload: ConversationPayloads[K]): ConversationMessage {
+  findMessage(conversationId: string, messageId: string) {
+    return this.db.select().from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId), channelMessage)).get();
+  }
+
+  append<K extends ConversationMessageKind>(conversationId: string, author: ConversationAuthor, kind: K, payload: ConversationPayloads[K], messageId?: string): ConversationMessage {
     const message = this.db.transaction((tx) => {
       const { next } = tx.select({ next: sql<number>`coalesce(max(${conversationMessages.sequence}), 0) + 1` })
         .from(conversationMessages).where(eq(conversationMessages.conversationId, conversationId)).get()!;
       const row = tx.insert(conversationMessages).values({
-        id: `msg_${randomUUID().replaceAll('-', '').slice(0, 20)}`, conversationId, sequence: next, author, kind, payload: payload as Record<string, unknown>,
+        id: messageId ?? `msg_${randomUUID().replaceAll('-', '').slice(0, 20)}`, conversationId, sequence: next, author, kind, payload: payload as Record<string, unknown>,
       }).returning().get();
       const title = kind === 'input' ? (payload as ConversationPayloads['input']).text.trim().split('\n')[0].slice(0, 60) : '';
       tx.update(conversations).set({ updatedAt: new Date(), ...(title ? { title: sql`case when ${conversations.title} = '' then ${title} else ${conversations.title} end` } : {}) })

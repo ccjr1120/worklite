@@ -65,7 +65,7 @@ engine: codex
 
 ## 群聊语音输入
 
-在 Apple Silicon Mac 上启动独立的 [本地 ASR 服务](services/asr/README.md) 后，点击群聊输入框的麦克风开始录音，再点击一次停止并转写。转写文字会追加到当前草稿，用户可以编辑后发送。浏览器需要麦克风权限以及 HTTPS 或 localhost。
+在 Apple Silicon Mac 上启动独立的 [本地 ASR 服务](services/asr/README.md) 后，点击群聊输入框的麦克风开始录音，点击发送即可结束录音，也可以取消。后端 ASR 转写完成后，Web 自动将文字作为普通群聊消息发送。有 @ 时沿用成员路由，无 @ 时交给 Fast Router。转写失败可重试原录音，发送失败可重试同一条消息。浏览器需要麦克风权限以及 HTTPS 或 localhost。
 
 ## 通过 HTTPS 登录远端 WorkLite
 
