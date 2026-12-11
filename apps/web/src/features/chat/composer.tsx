@@ -147,6 +147,11 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
 
   function pick(agent: GroupAgentId, range = mention) {
     if (!range) return;
+    const previous = range.start - 1;
+    if (range.start === range.end && draft[previous] === '@'
+      && !entry.positions.some((position) => position.start === previous)) {
+      range = { ...range, start: previous };
+    }
     const next = insertMention(draft, range, agent);
     caret.current = next.caret;
     recall.current = null;
