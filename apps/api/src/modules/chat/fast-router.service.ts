@@ -43,7 +43,8 @@ export class FastRouterService implements OnModuleDestroy {
     const recent = this.conversations.recentTexts(conversationId, FAST_ROUTER_CONTEXT);
     if (taskId && taskId !== 'new') {
       this.group.deliver(conversationId, mentions[0]!, taskId, text, stop);
-      this.conversations.append(conversationId, 'user', 'input', { text, mentions });
+      this.conversations.append(conversationId, 'user', 'input', { text, mentions }, messageId);
+      if (!stop) this.noteForward(conversationId, mentions[0]!);
       return;
     }
     const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions }, messageId);
@@ -59,6 +60,10 @@ export class FastRouterService implements OnModuleDestroy {
     });
     this.pending.set(controller, dispatch);
     this.lastDispatch.set(conversationId, dispatch);
+  }
+
+  private noteForward(conversationId: string, agent: GroupAgentId): void {
+    this.conversations.append(conversationId, 'router', 'note', { text: `已转发给${GROUP_AGENTS[agent]}。` });
   }
 
   isDispatching(conversationId: string): boolean {
@@ -119,6 +124,7 @@ export class FastRouterService implements OnModuleDestroy {
         const task = matches[0]!;
         if (this.group.activeTasks(conversationId).some((active) => active.id === task.id)) {
           this.group.deliver(conversationId, task.agent, task.id, text, stop);
+          if (!stop) this.noteForward(conversationId, task.agent);
         } else if (stop) {
           this.conversations.append(conversationId, 'router', 'note', { text: '该任务已经结束。' });
         } else {
