@@ -53,7 +53,9 @@ export function MessageBubble({ message, onMention, onSelectRun, onPreviewImage,
         <div data-message-body><StreamingMarkdown content={message.payload.text} /></div>
         {author === 'router' && message.payload.options?.length ? <div className="mt-2 flex flex-wrap gap-2">
           {message.payload.options.map((option) => <Button key={option.taskId ?? option.label} type="button" variant="secondary" size="sm"
-            disabled={choicesDisabled} onClick={() => onChoose(option)}>{option.label}</Button>)}
+            className="min-w-0 max-w-full" title={option.label} disabled={choicesDisabled} onClick={() => onChoose(option)}>
+            <span className="truncate">{option.label}</span>
+          </Button>)}
         </div> : null}
       </> : null}
       {message.kind === 'handoff' ? <p data-message-body className="whitespace-pre-wrap">
