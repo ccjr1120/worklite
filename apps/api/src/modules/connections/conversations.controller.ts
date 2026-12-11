@@ -94,7 +94,8 @@ export class ConversationsController implements OnModuleDestroy {
   cancel(@Param('id') id: string, @Body() body: CancelConversationRequest): void {
     if (this.conversations.get(id).channel === 'web') {
       if (!body?.runId) throw new BadRequestException('请选择要停止的任务。');
-      return this.group.deliver(id, requireAgent(body.agent), body.runId, '', true);
+      this.group.deliver(id, requireAgent(body.agent), body.runId, '', true);
+      return;
     }
     this.group.cancel(id, requireAgent(body?.agent), body.clearQueue === true);
   }
