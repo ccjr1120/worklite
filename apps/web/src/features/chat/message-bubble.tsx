@@ -12,7 +12,7 @@ const bubble = 'min-w-0 max-w-full rounded-lg border border-border bg-surface px
 
 /** A member's row: avatar, name above the bubble. Tapping it selects the run the message came from. */
 function MemberRow({ agent, runId, onSelectRun, children }: { agent: GroupMemberId; runId?: string; onSelectRun: (runId: string) => void; children: ReactNode }) {
-  const select = (event: React.MouseEvent) => { if (runId && !(event.target as HTMLElement).closest('a, button')) onSelectRun(runId); };
+  const select = (event: React.MouseEvent) => { if (runId && !(event.target as HTMLElement).closest('a, button, video')) onSelectRun(runId); };
   return <div role="presentation" onClick={select} className={cn('flex max-w-[85%] items-start gap-2 self-start md:max-w-[70%]', runId && 'cursor-pointer')}>
     {runId ? <button type="button" aria-label={`查看 ${GROUP_MEMBERS[agent]} 的运行`} onClick={() => onSelectRun(runId)} className="rounded-md focus-visible:outline-2 focus-visible:outline-ring">
       <MemberAvatar agent={agent} />
@@ -84,7 +84,10 @@ function Attachment({ message, onPreviewImage }: {
   onPreviewImage: MessageBubbleProps['onPreviewImage'];
 }) {
   const { url, name, isImage } = artifactAttachment(message);
-  return isImage
-    ? <MarkdownImage src={url} alt={name} onPreview={(trigger) => onPreviewImage(url, trigger)} />
-    : <a className="block w-fit max-w-full break-all rounded-md border border-border bg-surface-subtle px-3 py-2 text-sm underline" href={url} download={name}>{name}</a>;
+  if (isImage) return <MarkdownImage src={url} alt={name} onPreview={(trigger) => onPreviewImage(url, trigger)} />;
+  return <>
+    {/* eslint-disable-next-line jsx-a11y/media-has-caption -- Chat attachments provide a video file without a separate caption track. */}
+    {/\.mp4$/i.test(name) && <video className="block max-h-[60vh] max-w-full" controls playsInline preload="metadata" src={url} aria-label={name} />}
+    <a className="block w-fit max-w-full break-all rounded-md border border-border bg-surface-subtle px-3 py-2 text-sm underline" href={url} download={name}>{name}</a>
+  </>;
 }

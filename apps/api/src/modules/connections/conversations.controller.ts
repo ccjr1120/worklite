@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, Headers, HttpCode, NotFoundException, Param, Post, Query, Res, type OnModuleDestroy } from '@nestjs/common';
-import { isAbsolute, extname, basename } from 'node:path';
+import { basename, dirname, extname, isAbsolute } from 'node:path';
 import { stat } from 'node:fs/promises';
 import type { Response } from 'express';
 import {
@@ -120,11 +120,13 @@ export class ConversationsController implements OnModuleDestroy {
     }
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Cache-Control', 'private, no-store');
-    const image = /^(?:\.png|\.jpe?g|\.gif|\.webp|\.avif|\.bmp)$/i.test(extname(path));
+    const name = basename(path);
+    const options = { root: dirname(path) };
+    const inline = /^(?:\.png|\.jpe?g|\.gif|\.webp|\.avif|\.bmp|\.mp4)$/i.test(extname(path));
     await new Promise<void>((resolve, reject) => {
       const done = (error?: Error) => error ? reject(error) : resolve();
-      if (image) response.sendFile(path, done);
-      else response.download(path, basename(path), done);
+      if (inline) response.sendFile(name, options, done);
+      else response.download(name, name, options, done);
     });
   }
 
