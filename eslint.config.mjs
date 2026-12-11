@@ -13,6 +13,8 @@ export default tseslint.config(
       '**/.turbo/**',
       '.wt/**',
       '.data/**',
+      'services/asr/.venv/**',
+      'services/asr/.tools/**',
       'apps/web/src/routeTree.gen.ts',
     ],
   },

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Send } from 'lucide-react';
+import { Mic, Send, Square } from 'lucide-react';
 import type { GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { findMentionQuery, insertMention, matchingMembers, mentionsIn, type Ment
 import { MentionMenu, mentionListId, mentionOptionId } from './mention-menu';
 import { RESUME_LIMIT, findSlashQuery, matchingCommands, type SlashCommand } from './slash-command';
 import { SlashMenu, slashListId, slashOptionId, type SlashItem } from './slash-menu';
+import { useVoiceInput } from './use-voice-input';
 import { formatListTime } from './time';
 import { conversationsKey, errorText } from './use-conversation-stream';
 
@@ -35,6 +36,7 @@ type Props = {
 export function Composer({ id, ready, queued, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
+  const latestDraft = useRef(draft);
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
@@ -74,10 +76,20 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   }, [draft]);
 
   function changeDraft(text: string) {
+    latestDraft.current = text;
     setDraft(text);
     if (findSlashQuery(text) === null) setResuming(false);
     writeChatDraft(id ?? null, text);
   }
+
+  const voice = useVoiceInput((text) => {
+    const previous = latestDraft.current;
+    recall.current = null;
+    setMention(null);
+    changeDraft(previous && !/\s$/.test(previous) ? `${previous} ${text}` : previous + text);
+  });
+  const voiceBusy = voice.status !== 'idle';
+  const recording = voice.status === 'recording';
 
   function trackMention(text: string, position: number) {
     const found = findMentionQuery(text, position);
@@ -119,13 +131,13 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
 
   function moveRecall(direction: number) {
     const history = recall.current ?? { items: readInputHistory(), cursor: -1, draft };
-    history.cursor = Math.min(history.items.length - 1, Math.max(-1, history.cursor + direction));
-    recall.current = history;
-    changeDraft(history.items[history.cursor] ?? history.draft);
+    const cursor = Math.min(history.items.length - 1, Math.max(-1, history.cursor + direction));
+    recall.current = { ...history, cursor };
+    changeDraft(history.items[cursor] ?? history.draft);
   }
 
   async function send(text: string) {
-    if (!text.trim() || sending) return;
+    if (!text.trim() || sending || voiceBusy) return;
     setSending(true);
     onError('');
     try {
@@ -214,6 +226,13 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   return <form onSubmit={submit} className="shrink-0 border-t border-border bg-surface px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
     <div className="w-full">
       {top}
+      {voiceBusy ? <p role="status" className="mb-1 text-sm text-body">
+        {recording ? '录音中…' : voice.status === 'requesting' ? '正在请求麦克风权限…' : '转写中…'}
+      </p> : null}
+      {voice.error ? <div className="mb-1 flex items-center gap-2">
+        <p role="alert" className="text-sm text-danger">{voice.error}</p>
+        {voice.canRetry ? <Button type="button" variant="secondary" size="compact" disabled={sending} onClick={voice.retry}>重试</Button> : null}
+      </div> : null}
       <div className="relative flex items-end gap-2">
         {slashing ? <SlashMenu label={resuming ? '最近群聊' : '命令'} items={slashItems} active={Math.min(active, slashItems.length - 1)} onPick={(key) => void pickSlash(key)} /> : null}
         {picking ? <MentionMenu members={members} active={active} onPick={pick} /> : null}
@@ -225,7 +244,11 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
           onChange={(event) => { recall.current = null; changeDraft(event.target.value); trackMention(event.target.value, event.target.selectionStart); }}
           onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget.selectionStart)}
           onKeyDown={onKeyDown} />
-        {draft.trim() ? <Button type="submit" size="icon" aria-label="发送" disabled={!ready || sending}><Send /></Button> : null}
+        <Button type="button" size="icon" variant={recording ? 'destructive' : 'ghost'}
+          aria-label={recording ? '停止录音并转写' : '开始录音'}
+          disabled={sending || (voiceBusy && !recording)}
+          onClick={() => void voice.toggle()}>{recording ? <Square /> : <Mic />}</Button>
+        {draft.trim() ? <Button type="submit" size="icon" aria-label="发送" disabled={!ready || sending || voiceBusy}><Send /></Button> : null}
       </div>
     </div>
   </form>;

@@ -63,6 +63,10 @@ engine: codex
 
 `/api/conversations` 用于创建和列出会话。会话详情包含已保存的消息和待执行的消息。客户端以最后处理的消息序号连接 `/api/conversations/:id/events?after=<序号>`，然后接收实时更新。
 
+## 群聊语音输入
+
+在 Apple Silicon Mac 上启动独立的 [本地 ASR 服务](services/asr/README.md) 后，点击群聊输入框的麦克风开始录音，再点击一次停止并转写。转写文字会追加到当前草稿，用户可以编辑后发送。浏览器需要麦克风权限以及 HTTPS 或 localhost。
+
 ## 通过 HTTPS 登录远端 WorkLite
 
 在运行 WorkLite 的主机上创建 `~/.worklite/remote-web.json`。以下示例把 HTTPS 入口绑定到主机的内网地址。

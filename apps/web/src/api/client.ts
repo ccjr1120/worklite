@@ -12,7 +12,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     ...init,
     credentials: 'include',
     headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
       ...init?.headers,
     },
   });
@@ -89,6 +89,11 @@ const conversationUrl = (id: string) => `/api/conversations/${encodeURIComponent
 export const api = {
   architecture: (signal: AbortSignal) => apiRequest<ArchitectureConfiguration>('/api/architecture', { signal, cache: 'no-store' }),
   guide: (signal: AbortSignal) => apiRequest<WorkLiteGuideSection[]>('/api/guide', { signal, cache: 'no-store' }),
+  transcribe: (audio: Blob, signal: AbortSignal) => {
+    const form = new FormData();
+    form.append('audio', audio, 'recording');
+    return apiRequest<{ text: string }>('/api/asr/transcribe', { method: 'POST', body: form, signal });
+  },
   conversations: () => apiGet<ConversationSummary[]>('/api/conversations?channel=web'),
   createConversation: () => apiPost<ConversationSummary>('/api/conversations', { channel: 'web' }),
   conversation: (id: string, signal: AbortSignal) => apiRequest<ConversationDetail>(conversationUrl(id), { signal }),

@@ -8,6 +8,7 @@ import { CommandsModule } from './modules/commands/commands.module';
 import { ArchitectureModule } from './modules/architecture/architecture.module';
 import { GuideController } from './modules/agent-packages/guide.controller';
 import { ChatModelController } from './modules/agent-packages/chat-model.controller';
+import { AsrModule } from './modules/asr/asr.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { ConnectionsModule } from './modules/connections/connections.module';
 import { UpgradesModule } from './modules/upgrades/upgrades.module';
@@ -24,6 +25,7 @@ import { ApiRequestLogsModule } from './modules/api-request-logs/api-request-log
     CommandsModule,
     ArchitectureModule,
     ChatModule,
+    AsrModule,
     ConnectionsModule,
     ModelProvidersModule,
   ],
