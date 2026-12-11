@@ -5,7 +5,7 @@ import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
 import { listenForMessageCopy } from './message-copy';
-import { Composer } from './composer';
+import { Composer, type ComposerHandle } from './composer';
 import { GroupInfo } from './group-info';
 import { ImageLightbox } from './image-lightbox';
 import { artifactAttachment, MessageBubble, StreamingBubble } from './message-bubble';
@@ -49,6 +49,8 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
   const [disabledChoices, setDisabledChoices] = useState<ReadonlySet<string>>(() => new Set());
   const submittedChoices = useRef(new Set<string>());
   const [focus, setFocus] = useState<RunFocus | null>(null);
+  const composer = useRef<ComposerHandle>(null);
+  const onMention = wide ? undefined : (agent: GroupAgentId) => composer.current?.mentionMember(agent);
   const scroll = useRef<HTMLDivElement>(null);
   const focusCount = useRef(0);
   const follow = useRef(true);
@@ -131,18 +133,18 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-3"
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
         <div className="flex flex-col gap-4 py-4" role="log" aria-label="消息">
-          {messages.map((message) => <MessageBubble key={message.id} message={message} onSelectRun={showRun}
+          {messages.map((message) => <MessageBubble key={message.id} message={message} onMention={onMention} onSelectRun={showRun}
             onPreviewImage={(url, trigger) => setPreview({ url, trigger, open: true })}
             choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => void sendChoice(message.id, option)} />)}
           {runs.map((run) => deltas[run.id] && run.status === 'running'
-            ? <StreamingBubble key={run.id} agent={run.agent} content={deltas[run.id]!} onSelectRun={showRun} runId={run.id} /> : null)}
+            ? <StreamingBubble key={run.id} agent={run.agent} content={deltas[run.id]!} onMention={onMention} onSelectRun={showRun} runId={run.id} /> : null)}
           {!ready && !connectionError ? <p role="status" className="text-sm text-muted-foreground">正在加载对话…</p> : null}
         </div>
       </div>
       <ImageLightbox images={images} index={imageIndex} open={preview?.open === true} trigger={preview?.trigger}
         onNavigate={(url) => setPreview((current) => current && { ...current, url })}
         onClose={() => setPreview((current) => current && { ...current, open: false })} />
-      <Composer id={id} ready={ready} queued={queuedMessages} top={top} onError={setError} onCreated={onCreated} onSwitch={onSwitch} focusInput={focusInput} onSent={() => { follow.current = true; }} />
+      <Composer ref={composer} wide={wide} id={id} ready={ready} queued={queuedMessages} top={top} onError={setError} onCreated={onCreated} onSwitch={onSwitch} focusInput={focusInput} onSent={() => { follow.current = true; }} />
     </section>
   </div>;
 }
