@@ -57,6 +57,7 @@ const bindingSchema = z.object({
   originalCreatedBy: z.enum(['user', 'agent']),
   ownership: z.enum(['user', 'agent', 'agentDelegatedToUser', 'unknown']),
   phase: z.enum(['attaching', 'attached', 'delegated', 'recovery_required']),
+  // During attaching, true/null means a claim may have started. A lost CLI result is unknown/null.
   ...claimFields.shape,
   claimAttempted: z.union([z.boolean(), z.literal('unknown')]),
   pages: z.array(z.object({
@@ -142,16 +143,17 @@ async function perform() {
     if (ownership === "user" || ownership === "agentDelegatedToUser") {
       return { ...result, ownershipAfter: ownership, ok: true, status: "delegated", text: "控制权已在用户手中。" };
     }
+    if (binding.phase === "delegated") return fail("delegated_unknown", "已有交还记录，无法确认仍由用户持有，未再次交还。");
     if (ownership !== "agent") return { ...fail("recovery_required", "无法核对控制权，未交还。"), ownershipAfter: "unknown" };
   }
   if (action === "detach") {
     const outcome = checkDetach(current.ownership);
     if (outcome) return outcome;
-    const attached = binding.phase === "attached" && binding.ownership === "agent";
-    const recovering = binding.mode === "managed-task"
-      ? binding.originalCreatedBy === "agent" && ["attaching", "recovery_required"].includes(binding.phase)
-      : binding.phase === "recovery_required" && [true, "unknown"].includes(binding.claimAttempted);
-    if (binding.claimSucceeded === false || (!attached && !recovering)) return fail("unverified_claim", "没有可交还的接管记录。");
+    const eligible = ["attaching", "attached", "recovery_required"].includes(binding.phase);
+    const authorized = binding.mode === "managed-task"
+      ? binding.originalCreatedBy === "agent"
+      : [true, "unknown"].includes(binding.claimAttempted) && binding.claimSucceeded !== false;
+    if (!eligible || !authorized) return fail("unverified_claim", "没有可交还的接管记录。");
   } else if (current.ownership !== entry.ownership) {
     return fail("space_changed", "空间控制权发生变化，已停止。");
   }
@@ -400,12 +402,12 @@ async function recover(file: string, binding: Binding) {
   await save(file, { ...binding, phase: 'recovery_required', ownership: 'unknown' });
 }
 
-async function operate(file: string, entry: Space, input: Input, actor: Actor,
+async function operate(file: string, entry: Space, input: Input, actor: Actor, previous: Binding | null | undefined,
   execute: (binding: Binding) => Promise<Result>): Promise<Result> {
   const { id, name, profileId, ownership } = entry;
   const { action } = input;
   const selecting = action === 'attach' || action === 'resume';
-  const previous = await readBinding(file);
+  const phaseBefore = previous?.phase;
   const reject = (status: string, text: string): Result => ({
     ok: false, status, text, spaceId: id, profileId, mode: previous?.mode,
     ownershipBefore: action === 'detach' ? 'unknown' : ownership,
@@ -445,7 +447,7 @@ async function operate(file: string, entry: Space, input: Input, actor: Actor,
       binding = {
         mode: 'user-space', spaceId: id, spaceName: name, profileId, createdBy: entry.createdBy,
         originalCreatedBy: 'user', ownership, phase: 'attaching', pages: previous?.pages ?? [], attachedAt: now, updatedAt: now,
-        claimAttempted: false, claimSucceeded: null,
+        claimAttempted: true, claimSucceeded: null,
       };
     }
   }
@@ -458,19 +460,21 @@ async function operate(file: string, entry: Space, input: Input, actor: Actor,
   }
   const mayClaim = selecting && ownership !== 'agent';
   if (mayClaim) {
-    binding = { ...binding, phase: 'attaching', ownership, claimAttempted: 'unknown', claimSucceeded: null };
+    binding = { ...binding, phase: 'attaching', ownership, claimAttempted: true, claimSucceeded: null };
     delete binding.claimError;
     await save(file, binding);
   }
-  // A completed handoff cannot authorize another handoff after a failed lookup.
-  if (binding.phase === 'delegated' && ((action === 'detach' && binding.claimSucceeded !== false) ||
-      (action === 'resume' && managed && !mayClaim))) {
+  // Repeated detach only observes ownership. No CLI outcome can reopen a completed handoff.
+  const alreadyDelegated = action === 'detach' && phaseBefore === 'delegated';
+  if (phaseBefore === 'delegated' && action === 'resume' && managed && !mayClaim) {
     binding = { ...binding, claimAttempted: false, claimSucceeded: null, claimError: undefined };
   }
   let result: Result;
   try {
     result = await execute(binding);
   } catch (error) {
+    if (alreadyDelegated) return reject('delegated_unknown', '已有交还记录，无法核实当前控制权，未再次交还。');
+    if (mayClaim) binding.claimAttempted = 'unknown';
     await recover(file, binding);
     return {
       ...reject('recovery_required', error instanceof Error && error.message.startsWith('ego-browser')
@@ -480,6 +484,7 @@ async function operate(file: string, entry: Space, input: Input, actor: Actor,
     };
   }
   result.mode = binding.mode;
+  if (alreadyDelegated) return result;
   if (mayClaim) {
     const claim = claimSchema.parse(result);
     if (!claim.claimAttempted) {
@@ -525,11 +530,13 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
       const input = inputSchema.parse(raw);
       input.space ??= policy.defaultUserSpaceId;
       let result: Result | undefined;
+      let phaseBefore: Binding['phase'] | null | undefined;
+      let phaseAfter: Binding['phase'] | null | undefined;
       const url = input.url && URL.canParse(input.url) ? new URL(input.url) : undefined;
       const audit = (status: string, output: string) => appendFile(join(directory, 'audit.jsonl'), JSON.stringify({
         time: new Date().toISOString(), callId: context.callId, actor, action: input.action, space: input.space,
         spaceId: result?.spaceId ?? (typeof input.space === 'number' ? input.space : undefined), profileId: result?.profileId,
-        ownershipBefore: result?.ownershipBefore, ownershipAfter: result?.ownershipAfter ?? 'unknown',
+        phaseBefore, phaseAfter, ownershipBefore: result?.ownershipBefore, ownershipAfter: result?.ownershipAfter ?? 'unknown',
         warning: result?.warning, mode: result?.mode, claimAttempted: result?.claimAttempted,
         claimSucceeded: result?.claimSucceeded, claimError: result?.claimError,
         url: url?.protocol === 'https:' && policy.allowedHosts.some(host => host === url.hostname)
@@ -545,6 +552,8 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
       });
       let unlock: (() => void) | undefined;
       let file: string | undefined;
+      let previous: Binding | null | undefined;
+      let cliResult: Result | undefined;
       try {
         if (['open', 'goto'].includes(input.action) && !input.url) throw new Error('需要云控制台 HTTPS URL。');
         if (['click', 'fill', 'press', 'wait'].includes(input.action) && !input.ref) throw new Error('需要当前页面 ref。');
@@ -565,25 +574,46 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
           const lock = join(locks, key + '.lock');
           unlock = acquire(lock);
           file = join(folder, key + '.json');
-          result = await operate(file, entry, input, actor, async binding => {
+          previous = await readBinding(file);
+          phaseBefore = previous?.phase ?? null;
+          result = await operate(file, entry, input, actor, previous, async binding => {
             let screenshot = '';
             if (input.action === 'screenshot') {
               const path = join(directory, 'screenshots');
               await mkdir(path, { recursive: true, mode: 0o700 });
               screenshot = join(path, randomUUID() + '.png');
             }
-            return invoke(input, context.signal, deadline, { entry, binding, screenshot, actor });
+            cliResult = await invoke(input, context.signal, deadline, { entry, binding, screenshot, actor });
+            return cliResult;
           });
         }
       } catch (error) {
         const diagnostic = error instanceof Error && (error.message.startsWith('ego-browser') || error.message.startsWith('需要'))
           ? error.message : '浏览器调用失败。';
+        let pending: Binding | undefined;
+        if (file && (input.action === 'attach' || input.action === 'resume') &&
+            (phaseBefore === null || phaseBefore === 'delegated')) {
+          const saved = await readBinding(file).catch(() => undefined);
+          if (saved?.phase === 'attaching' && saved.claimAttempted === true && saved.claimSucceeded === null) {
+            if (cliResult?.claimAttempted === false) {
+              await (previous ? save(file, previous) : rm(file)).catch(() => undefined);
+            } else if (cliResult?.claimSucceeded === false) {
+              await save(file, { ...saved, ...claimSchema.parse(cliResult), phase: 'delegated' }).catch(() => undefined);
+            } else {
+              pending = { ...saved, claimAttempted: 'unknown' };
+              await recover(file, pending).catch(() => undefined);
+            }
+          }
+        }
         result = {
-          ok: false, status: 'browser_error', spaceId: result?.spaceId, profileId: result?.profileId,
+          ...(pending && { mode: pending.mode, claimAttempted: pending.claimAttempted, claimSucceeded: null }),
+          ok: false, status: pending ? 'recovery_required' : 'browser_error', spaceId: result?.spaceId, profileId: result?.profileId,
           ownershipBefore: result?.ownershipBefore, ownershipAfter: 'unknown',
-          text: diagnostic + ' 控制权状态未知，可能仍由 Agent 持有。',
+          text: diagnostic + ' 控制权状态未知，可能仍由 Agent 持有。' +
+            (input.action === 'attach' || input.action === 'resume' ? '需用同一空间的 detach 核验恢复。' : ''),
         };
       }
+      if (file) phaseAfter = await readBinding(file).then(saved => saved?.phase ?? null, () => undefined);
       const summary = input.action === 'fill' ? '填写内容已隐藏' : result.ok ? result.status : result.text;
       try {
         await audit(result.ok ? 'completed' : 'failed', summary);
