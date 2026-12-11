@@ -1,4 +1,4 @@
-import { GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, type MentionPosition, type GroupAgentId } from '@worklite/contracts';
 
 const memberIds = Object.keys(GROUP_AGENTS) as GroupAgentId[];
 
@@ -22,15 +22,39 @@ export function insertMention(text: string, at: MentionQuery, agent: GroupAgentI
   return { text: text.slice(0, at.start) + tag + text.slice(at.end), caret: at.start + tag.length };
 }
 
-/** Members whose tag stands as a word in the text. The server validates these IDs and does not parse the text itself. */
-export function mentionsIn(text: string): GroupAgentId[] {
-  return memberIds.filter((agent) => new RegExp(`(?:^|\\s)@${GROUP_AGENTS[agent]}(?=\\s|$)`).test(text));
+export type ChatDraft = { text: string; positions: MentionPosition[] };
+
+export function isChatDraft(value: unknown): value is ChatDraft {
+  if (!value || typeof value !== 'object' || !('text' in value) || typeof value.text !== 'string'
+    || !('positions' in value) || !Array.isArray(value.positions)) return false;
+  const text = value.text;
+  let end = 0;
+  return value.positions.every((item: MentionPosition) => {
+    if (!item || !Object.hasOwn(GROUP_AGENTS, item.agent) || !Number.isSafeInteger(item.start) || item.start < end) return false;
+    const tag = `@${GROUP_AGENTS[item.agent]}`;
+    end = item.start + tag.length;
+    return text.startsWith(tag, item.start);
+  });
 }
 
-/** Splits a user message into plain text and the tags of the members it mentions. */
-export function splitMentions(text: string, mentions: readonly GroupAgentId[]): Array<{ text: string; agent?: GroupAgentId }> {
-  const tags = new Map<string, GroupAgentId>(mentions.map((agent) => [`@${GROUP_AGENTS[agent]}`, agent]));
-  if (!tags.size) return [{ text }];
-  const pattern = new RegExp(`(${[...tags.keys()].map((tag) => tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`);
-  return text.split(pattern).filter(Boolean).map((part) => ({ text: part, agent: tags.get(part) }));
+/** Keep untouched tags anchored to their original occurrence across a replacement. */
+export function replaceRange(draft: ChatDraft, start: number, end: number, inserted: string): ChatDraft {
+  const positions = draft.positions.flatMap((item) => {
+    if (item.start >= end) return [{ ...item, start: item.start + inserted.length - (end - start) }];
+    if (item.start + 1 + GROUP_AGENTS[item.agent].length <= start) return [item];
+    return [];
+  });
+  return { text: draft.text.slice(0, start) + inserted + draft.text.slice(end), positions };
+}
+
+export function splitMentions(text: string, positions: readonly MentionPosition[] = []): Array<{ text: string; agent?: GroupAgentId }> {
+  const parts: Array<{ text: string; agent?: GroupAgentId }> = [];
+  let offset = 0;
+  for (const { start, agent } of positions) {
+    if (start > offset) parts.push({ text: text.slice(offset, start) });
+    offset = start + 1 + GROUP_AGENTS[agent].length;
+    parts.push({ text: text.slice(start, offset), agent });
+  }
+  if (offset < text.length) parts.push({ text: text.slice(offset) });
+  return parts;
 }

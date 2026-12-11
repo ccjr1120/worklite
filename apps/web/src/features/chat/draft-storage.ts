@@ -1,3 +1,5 @@
+import { isChatDraft, type ChatDraft } from './mention';
+
 // A chat draft has to survive leaving the Chat route and reloading the app, so it lives in
 // localStorage instead of component state. Drafts are keyed per conversation; the composer
 // that has not created a conversation yet uses a reserved key until the server returns its id.
@@ -9,22 +11,18 @@ function draftStorageKey(conversationId: string | null): string {
   return `${DRAFT_STORAGE_PREFIX}${conversationId === null ? 'new' : `conversation.${conversationId}`}`;
 }
 
-/**
- * Reads the stored draft. `null` means storage is unavailable (for example a restricted
- * browser profile), which lets the caller fall back to its in-memory copy; an empty string
- * means the conversation has no stored draft.
- */
-export function readChatDraft(conversationId: string | null): string | null {
+export function readChatDraft(conversationId: string | null): ChatDraft | null {
   try {
-    return window.localStorage.getItem(draftStorageKey(conversationId));
+    const value: unknown = JSON.parse(window.localStorage.getItem(draftStorageKey(conversationId)) ?? 'null');
+    return isChatDraft(value) ? value : null;
   } catch {
     return null;
   }
 }
 
-export function writeChatDraft(conversationId: string | null, draft: string): void {
+export function writeChatDraft(conversationId: string | null, draft: ChatDraft): void {
   try {
-    if (draft) window.localStorage.setItem(draftStorageKey(conversationId), draft);
+    if (draft.text) window.localStorage.setItem(draftStorageKey(conversationId), JSON.stringify(draft));
     else window.localStorage.removeItem(draftStorageKey(conversationId));
   } catch {
     // Private mode or a full quota keeps the in-memory draft working for this session.
@@ -33,5 +31,5 @@ export function writeChatDraft(conversationId: string | null, draft: string): vo
 
 /** The server created a conversation from the new-conversation composer: retire its draft. */
 export function clearNewConversationDraft(): void {
-  writeChatDraft(null, '');
+  writeChatDraft(null, { text: '', positions: [] });
 }

@@ -35,7 +35,7 @@ type MessageBubbleProps = {
 export function MessageBubble({ message, onSelectRun, onPreviewImage, choicesDisabled, onChoose }: MessageBubbleProps) {
   if (message.kind === 'input') {
     return <p className="max-w-[85%] self-end rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground md:max-w-[70%]">
-      {splitMentions(message.payload.text, message.payload.mentions).map((part, index) => part.agent
+      {splitMentions(message.payload.text, message.payload.mentionPositions).map((part, index) => part.agent
         ? <span key={index} className="rounded bg-brand-foreground/15 px-1 font-medium">{part.text}</span> : part.text)}
     </p>;
   }

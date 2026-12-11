@@ -74,7 +74,7 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     setDisabledChoices(new Set(submittedChoices.current));
     setError('');
     try {
-      await api.sendMessage(id, text, mentions, taskId, stop);
+      await api.sendMessage(id, { text, mentions, taskId, stop });
     } catch (cause) {
       submittedChoices.current.delete(messageId);
       setDisabledChoices(new Set(submittedChoices.current));

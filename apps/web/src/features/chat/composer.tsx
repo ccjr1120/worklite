@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { readChatDraft, writeChatDraft } from './draft-storage';
 import { readInputHistory, recordInputHistory } from './input-history';
-import { findMentionQuery, insertMention, matchingMembers, mentionsIn, type MentionQuery } from './mention';
+import { findMentionQuery, insertMention, matchingMembers, replaceRange, type ChatDraft, type MentionQuery } from './mention';
 import { MentionMenu, mentionListId, mentionOptionId } from './mention-menu';
 import { RESUME_LIMIT, findSlashQuery, matchingCommands, type SlashCommand } from './slash-command';
 import { SlashMenu, slashListId, slashOptionId, type SlashItem } from './slash-menu';
@@ -35,13 +35,16 @@ type Props = {
 /** The message input of a group: @ menu typed in the input, input history, per-group draft and send. */
 export function Composer({ id, ready, queued, top, onError, onCreated, onSent, onSwitch, focusInput }: Props) {
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useState(() => readChatDraft(id ?? null) ?? '');
+  const [entry, setDraft] = useState(() => readChatDraft(id ?? null) ?? { text: '', positions: [] });
+  const draft = entry.text;
+  const latest = useRef(entry);
+  const selection = useRef<{ start: number; end: number } | null>(null);
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
-  const recall = useRef<{ items: string[]; cursor: number; draft: string }>(null);
+  const recall = useRef<{ items: ChatDraft[]; cursor: number; draft: ChatDraft }>(null);
   const members = mention ? matchingMembers(mention.query) : [];
   const picking = mention !== null && members.length > 0;
   const activeMember = picking ? members[active] : undefined;
@@ -74,14 +77,40 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
     node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`;
   }, [draft]);
 
-  function changeDraft(text: string) {
-    setDraft(text);
-    if (findSlashQuery(text) === null) setResuming(false);
-    writeChatDraft(id ?? null, text);
+  useEffect(() => {
+    const node = input.current;
+    if (!node) return;
+    const capture = () => { selection.current = { start: node.selectionStart, end: node.selectionEnd }; };
+    node.addEventListener('beforeinput', capture);
+    return () => node.removeEventListener('beforeinput', capture);
+  }, []);
+
+  function changeDraft(next: ChatDraft) {
+    latest.current = next;
+    setDraft(next);
+    setMention(null);
+    if (findSlashQuery(next.text) === null) setResuming(false);
+    writeChatDraft(id ?? null, next);
   }
 
-  async function postMessage(target: string, text: string, clientMessageId?: string) {
-    await api.sendMessage(target, text, mentionsIn(text), undefined, undefined, clientMessageId);
+  function editText(node: HTMLTextAreaElement, inputType: string) {
+    const text = node.value;
+    const after = node.selectionStart;
+    const before = selection.current;
+    selection.current = null;
+    recall.current = null;
+    // Anchor the edit to the caret so identical adjacent tags retain their own identity.
+    const end = draft.length - (text.length - after);
+    const start = Math.min(before?.start ?? (inputType.startsWith('delete') ? after : end), end, after);
+    const next = start >= 0 && draft.slice(0, start) === text.slice(0, start) && draft.slice(end) === text.slice(after)
+      ? replaceRange(entry, start, end, text.slice(start, after))
+      : { text, positions: [] };
+    changeDraft(next);
+    const query = findMentionQuery(text, after);
+    if (query && (mention?.start === query.start || (query.start === start && text.slice(start, after) === '@'))) {
+      setActive(0);
+      setMention(query);
+    }
   }
 
   async function showSent(target: string) {
@@ -95,10 +124,10 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   const voice = useVoiceInput(async (text, message, signal) => {
     message.conversationId ??= id ?? (await api.createConversation()).id;
     if (signal.aborted) return;
-    await postMessage(message.conversationId, text, message.clientMessageId);
+    await api.sendMessage(message.conversationId, { text, mentions: [], clientMessageId: message.clientMessageId });
     if (signal.aborted) return;
     if (!id) {
-      writeChatDraft(message.conversationId, input.current?.value ?? '');
+      writeChatDraft(message.conversationId, latest.current);
     }
     await showSent(message.conversationId);
   });
@@ -106,26 +135,21 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   const recording = voice.status === 'recording';
   const recorded = voice.status === 'recorded';
 
-  function trackMention(text: string, position: number) {
-    const found = findMentionQuery(text, position);
-    setMention((current) => {
-      if (found?.query !== current?.query) setActive(0);
-      return found;
-    });
-  }
-
   function pick(agent: GroupAgentId) {
     if (!mention) return;
     const next = insertMention(draft, mention, agent);
     caret.current = next.caret;
     recall.current = null;
-    changeDraft(next.text);
+    const picked = replaceRange(entry, mention.start, mention.end, next.text.slice(mention.start, next.caret));
+    picked.positions.push({ agent, start: mention.start });
+    picked.positions.sort((left, right) => left.start - right.start);
+    changeDraft(picked);
     setMention(null);
     input.current?.focus();
   }
 
   async function runCommand(command: SlashCommand) {
-    changeDraft('');
+    changeDraft({ text: '', positions: [] });
     setActive(0);
     if (command === 'resume') { setResuming(true); void queryClient.invalidateQueries({ queryKey: conversationsKey }); return; }
     onError('');
@@ -145,7 +169,7 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   }
 
   function moveRecall(direction: number) {
-    const history = recall.current ?? { items: readInputHistory(), cursor: -1, draft };
+    const history = recall.current ?? { items: readInputHistory(), cursor: -1, draft: entry };
     const cursor = Math.min(history.items.length - 1, Math.max(-1, history.cursor + direction));
     recall.current = { ...history, cursor };
     changeDraft(history.items[cursor] ?? history.draft);
@@ -157,10 +181,11 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
     onError('');
     try {
       const target = id ?? (await api.createConversation()).id;
-      await postMessage(target, text);
-      recordInputHistory(text);
+      const recipients = [...new Set(entry.positions.map((position) => position.agent))];
+      await api.sendMessage(target, { text, mentions: recipients, mentionPositions: entry.positions });
+      recordInputHistory(entry);
       recall.current = null;
-      changeDraft('');
+      changeDraft({ text: '', positions: [] });
       setMention(null);
       await showSent(target);
     } catch (cause) {
@@ -189,12 +214,14 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
       .replace(/^(?=\s*\n)\s+$|\n\s*$/, '')
       .replace(/^(?:[^\S\n]*\n)+/, '')
       .replace(/\n(?:[^\S\n]*\n){2,}/g, '\n\n');
-    if (normalized === text) return;
-
     event.preventDefault();
     const node = event.currentTarget;
-    node.setRangeText(normalized, node.selectionStart, node.selectionEnd, 'end');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
+    const next = replaceRange(entry, node.selectionStart, node.selectionEnd, normalized);
+    const position = node.selectionStart + normalized.length;
+    recall.current = null;
+    changeDraft(next);
+    if (next.text === draft) node.setSelectionRange(position, position);
+    else caret.current = position;
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -212,7 +239,7 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (resuming) setResuming(false); else changeDraft('');
+        if (resuming) setResuming(false); else changeDraft({ text: '', positions: [] });
         return;
       }
     }
@@ -267,9 +294,12 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
           aria-haspopup="listbox"
           aria-controls={slashing ? slashListId : picking ? mentionListId : undefined}
           aria-activedescendant={slashActive ? slashOptionId(slashActive.key) : activeMember ? mentionOptionId(activeMember) : undefined}
-          onChange={(event) => { recall.current = null; changeDraft(event.target.value); trackMention(event.target.value, event.target.selectionStart); }}
-          onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget.selectionStart)}
           onPaste={onPaste}
+          onChange={(event) => editText(event.currentTarget, (event.nativeEvent as InputEvent).inputType ?? '')}
+          onSelect={(event) => {
+            const node = event.currentTarget;
+            if (mention && (node.selectionStart !== mention.end || node.selectionEnd !== mention.end)) setMention(null);
+          }}
           onKeyDown={onKeyDown} />
         {recording || recorded ? <Button type="button" variant="ghost" onClick={voice.cancel}>取消</Button> : null}
         <Button type="button" size="icon" variant={recording ? 'destructive' : 'ghost'}

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { LoopMessage } from '@worklite/agent-runtime';
-import { GROUP_AGENTS, type GroupAgentId, type QueuedConversationMessage } from '@worklite/contracts';
+import { GROUP_AGENTS, type GroupAgentId, type MentionPosition, type QueuedConversationMessage } from '@worklite/contracts';
 import { RunTrace, type FinalRunStatus } from '../../infrastructure/run-recorder';
 import { ConversationsService } from './conversations.service';
 import { DbRunRecorder } from './run-recorder.service';
@@ -24,7 +24,7 @@ export type MemberTurn = {
 export type MemberRunner = { run(turn: MemberTurn): Promise<LoopMessage[]> };
 
 /** A user message addressed to one or more members; it enters the group once, when the first of them starts. */
-type Delivery = { appended: boolean; messageId?: string; text: string; mentions: GroupAgentId[] };
+type Delivery = { appended: boolean; messageId?: string; text: string; mentions: GroupAgentId[]; mentionPositions?: MentionPosition[] };
 type Entry = QueuedConversationMessage & { delivery: Delivery };
 type Task = { id: string; title: string; updates: string[] };
 type Queue = { task?: Task; conversationId: string; agent: GroupAgentId; pending: Entry[]; controller: AbortController; finished?: Promise<void> };
@@ -97,7 +97,7 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   /** The user's message: each mentioned member receives it once; without mentions it goes to Chat. */
-  send(conversationId: string, text: string, mentions: readonly GroupAgentId[]): void {
+  send(conversationId: string, text: string, mentions: readonly GroupAgentId[], mentionPositions: MentionPosition[] = []): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
     if (!Array.isArray(mentions) || mentions.some((id) => typeof id !== 'string' || !Object.hasOwn(GROUP_AGENTS, id))) {
@@ -105,7 +105,7 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     }
     this.conversations.get(conversationId);
     const unique = [...new Set(mentions)];
-    const delivery: Delivery = { appended: false, text, mentions: unique };
+    const delivery: Delivery = { appended: false, text, mentions: unique, mentionPositions };
     for (const agent of unique.length ? unique : ['chat' as const]) this.enqueue(conversationId, agent, delivery);
   }
 
@@ -189,7 +189,7 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     const runId = queue.task?.id ?? newRunId();
     if (!delivery.appended) {
       delivery.appended = true;
-      delivery.messageId = this.conversations.append(conversationId, 'user', 'input', { text: delivery.text, mentions: delivery.mentions }).id;
+      delivery.messageId = this.conversations.append(conversationId, 'user', 'input', { text: delivery.text, mentions: delivery.mentions, mentionPositions: delivery.mentionPositions }).id;
     }
     const input = delivery.text;
     this.runs.startRun({ id: runId, conversationId, agent, triggerMessageId: delivery.messageId! });

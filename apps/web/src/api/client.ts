@@ -97,7 +97,7 @@ export const api = {
   conversations: () => apiGet<ConversationSummary[]>('/api/conversations?channel=web'),
   createConversation: () => apiPost<ConversationSummary>('/api/conversations', { channel: 'web' }),
   conversation: (id: string, signal: AbortSignal) => apiRequest<ConversationDetail>(conversationUrl(id), { signal }),
-  sendMessage: (id: string, text: string, mentions: GroupAgentId[], taskId?: string, stop?: boolean, clientMessageId?: string) => apiPost<void>(`${conversationUrl(id)}/messages`, { text, mentions, taskId, stop, clientMessageId } satisfies SendConversationMessageRequest),
+  sendMessage: (id: string, message: SendConversationMessageRequest) => apiPost<void>(`${conversationUrl(id)}/messages`, message),
   cancelTurn: (id: string, agent: GroupAgentId, runId: string) => apiPost<void>(`${conversationUrl(id)}/cancel`, { agent, runId } satisfies CancelConversationRequest),
   withdrawQueued: (id: string, agent: GroupAgentId, queuedMessageId: string) => apiPost<{ withdrawn?: QueuedConversationMessage }>(`${conversationUrl(id)}/interrupt`, { agent, queuedMessageId } satisfies InterruptConversationRequest),
   conversationRuns: (id: string, signal?: AbortSignal) => apiRequest<AgentRun[]>(`${conversationUrl(id)}/runs`, { signal }),

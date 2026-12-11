@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
-import { CODER_AGENT_IDS, GROUP_AGENTS, type GroupAgentId } from '@worklite/contracts';
+import { CODER_AGENT_IDS, GROUP_AGENTS, type MentionPosition, type GroupAgentId } from '@worklite/contracts';
 import { GatewayService } from '../model-providers/gateway.service';
 import { ConversationsService } from './conversations.service';
 import { ROUTER_ACTIONS, startRedeploy, type RouterAction } from './fast-router-actions';
@@ -24,7 +24,7 @@ export class FastRouterService implements OnModuleDestroy {
   ) {}
 
   /** Puts the message in the group at once, then dispatches it in the background. A failure is answered in the group by Fast Router. */
-  send(conversationId: string, text: string, mentions: GroupAgentId[] = [], taskId?: string, stop = false, clientMessageId?: string): void {
+  send(conversationId: string, text: string, mentions: GroupAgentId[] = [], taskId?: string, stop = false, clientMessageId?: string, mentionPositions: MentionPosition[] = []): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
     this.conversations.get(conversationId);
@@ -34,7 +34,7 @@ export class FastRouterService implements OnModuleDestroy {
     if (messageId) {
       const previous = this.conversations.findMessage(conversationId, messageId);
       if (previous) {
-        if (previous.kind !== 'input' || previous.payload.text !== text || JSON.stringify(previous.payload.mentions) !== JSON.stringify(mentions)) {
+        if (previous.kind !== 'input' || previous.payload.text !== text || JSON.stringify(previous.payload.mentions) !== JSON.stringify(mentions) || JSON.stringify(previous.payload.mentionPositions) !== JSON.stringify(mentionPositions)) {
           throw new ConflictException('该消息标识已用于其他内容。');
         }
         return;
@@ -43,11 +43,11 @@ export class FastRouterService implements OnModuleDestroy {
     const recent = this.conversations.recentTexts(conversationId, FAST_ROUTER_CONTEXT);
     if (taskId && taskId !== 'new') {
       this.group.deliver(conversationId, mentions[0]!, taskId, text, stop);
-      this.conversations.append(conversationId, 'user', 'input', { text, mentions }, messageId);
+      this.conversations.append(conversationId, 'user', 'input', { text, mentions, mentionPositions }, messageId);
       if (!stop) this.noteForward(conversationId, mentions[0]!);
       return;
     }
-    const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions }, messageId);
+    const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions, mentionPositions }, messageId);
     const controller = new AbortController();
     const previous = this.lastDispatch.get(conversationId) ?? Promise.resolve();
     const dispatch = previous.then(async () => {

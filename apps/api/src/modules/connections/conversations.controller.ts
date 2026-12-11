@@ -66,9 +66,20 @@ export class ConversationsController implements OnModuleDestroy {
       || body.taskId !== undefined || body.stop || !web)) {
       throw new BadRequestException('clientMessageId 只适用于普通 Web 消息，须为 UUID。');
     }
+    const { text, mentions, mentionPositions = [] } = body;
+    let end = 0;
+    if (!Array.isArray(mentionPositions)) throw new BadRequestException('无效的提及位置。');
+    for (const position of mentionPositions) {
+      if (!position || !Array.isArray(mentions) || !mentions.includes(position.agent) || !Object.hasOwn(GROUP_AGENTS, position.agent) || !Number.isSafeInteger(position.start) || position.start < end) {
+        throw new BadRequestException('无效的提及位置。');
+      }
+      const tag = `@${GROUP_AGENTS[position.agent]}`;
+      if (!text.startsWith(tag, position.start)) throw new BadRequestException('提及位置与正文不符。');
+      end = position.start + tag.length;
+    }
     // A message nobody was @-mentioned in goes through Fast Router; an @ goes straight to the member.
-    if (web) this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true, body.clientMessageId);
-    else this.group.send(id, body.text, body.mentions);
+    if (web) this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true, body.clientMessageId, mentionPositions);
+    else this.group.send(id, text, mentions, mentionPositions);
   }
 
   @Post(':id/interrupt')
