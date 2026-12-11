@@ -694,6 +694,13 @@
       "when": 1795800000018,
       "tag": "0102_agent_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1795800000019,
+      "tag": "0103_drop_member_read_position",
+      "breakpoints": true
     }
   ]
 }

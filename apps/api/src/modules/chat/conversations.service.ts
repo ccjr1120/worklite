@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { LoopMessage } from '@worklite/agent-runtime';
-import { conversationMessageKinds, GROUP_AGENTS, type ConversationAuthor, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent, type GroupAgentId } from '@worklite/contracts';
+import { conversationMessageKinds, type ConversationAuthor, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent, type GroupAgentId } from '@worklite/contracts';
 import { conversationAgentCursors, conversationMessages, conversationModelMessages, conversations, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 
@@ -10,8 +10,6 @@ export type Conversation = typeof conversations.$inferSelect;
 type Listener = (conversationId: string, event: ConversationStreamEvent) => void;
 
 const channelMessage = inArray(conversationMessages.kind, conversationMessageKinds);
-
-type AgentCursor = { lastSequence: number; workingDirectory: string };
 
 /** Conversations, the ordered messages every channel shows, and each member's model context. */
 @Injectable()
@@ -80,30 +78,6 @@ export class ConversationsService {
     return view;
   }
 
-  /**
-   * The group messages `agent` has not been given yet, from every other author, as one user message.
-   * Moves the member's cursor past everything that exists now.
-   */
-  takeUnread(conversationId: string, agent: GroupAgentId): string {
-    return this.db.transaction((tx) => {
-      const { lastSequence } = this.cursor(conversationId, agent);
-      const rows = tx.select().from(conversationMessages)
-        .where(and(eq(conversationMessages.conversationId, conversationId), gt(conversationMessages.sequence, lastSequence)))
-        .orderBy(asc(conversationMessages.sequence)).all();
-      const last = rows.at(-1)?.sequence;
-      if (last !== undefined) this.updateCursor(conversationId, agent, { lastSequence: last });
-      return rows.flatMap((row) => {
-        if (row.author === agent) return [];
-        const payload = row.payload as { text?: string; target?: GroupAgentId };
-        if (typeof payload.text !== 'string' || (row.kind !== 'input' && row.kind !== 'note' && row.kind !== 'handoff')) return [];
-        if (row.author === 'user') return [payload.text];
-        if (row.author === 'router') return [];
-        const name = GROUP_AGENTS[row.author];
-        return [`[${name}${row.kind === 'handoff' && payload.target ? ` 对${GROUP_AGENTS[payload.target]}` : ''}] ${payload.text}`];
-      }).join('\n\n');
-    });
-  }
-
   /** The newest `limit` group messages with text, oldest first, as Fast Router reads them. Its own messages are left out. */
   recentTexts(conversationId: string, limit: number): Array<{ from: 'user' | GroupAgentId; text: string }> {
     return this.db.select().from(conversationMessages)
@@ -116,15 +90,15 @@ export class ConversationsService {
       }).slice(0, limit).reverse();
   }
 
-  cursor(conversationId: string, agent: GroupAgentId): AgentCursor {
+  workingDirectory(conversationId: string, agent: GroupAgentId): string {
     const row = this.db.select().from(conversationAgentCursors)
       .where(and(eq(conversationAgentCursors.conversationId, conversationId), eq(conversationAgentCursors.agent, agent))).get();
-    return { lastSequence: row?.lastSequence ?? 0, workingDirectory: row?.workingDirectory ?? '' };
+    return row?.workingDirectory ?? '';
   }
 
-  updateCursor(conversationId: string, agent: GroupAgentId, change: Partial<AgentCursor>): void {
-    this.db.insert(conversationAgentCursors).values({ conversationId, agent, ...change })
-      .onConflictDoUpdate({ target: [conversationAgentCursors.conversationId, conversationAgentCursors.agent], set: change }).run();
+  setWorkingDirectory(conversationId: string, agent: GroupAgentId, workingDirectory: string): void {
+    this.db.insert(conversationAgentCursors).values({ conversationId, agent, workingDirectory })
+      .onConflictDoUpdate({ target: [conversationAgentCursors.conversationId, conversationAgentCursors.agent], set: { workingDirectory } }).run();
   }
 
   modelMessages(conversationId: string, agent: GroupAgentId): LoopMessage[] {

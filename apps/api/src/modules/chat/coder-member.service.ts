@@ -26,12 +26,12 @@ export class CoderMemberService implements OnModuleInit {
   private runner(agent: CoderAgentId): MemberRunner {
     return {
       run: async ({ conversationId, runId, trace, input, history, takeUpdates, startedAt, signal }: MemberTurn): Promise<LoopMessage[]> => {
-        const cursor = this.conversations.cursor(conversationId, agent);
+        const directory = this.conversations.workingDirectory(conversationId, agent);
         // The Mini Program assistant needs no project for account and platform work; it starts in its own package.
-        const workingDirectory = cursor.workingDirectory || (agent === 'miniprogram' ? await seedAgentPackage(agent) : '');
+        const workingDirectory = directory || (agent === 'miniprogram' ? await seedAgentPackage(agent) : '');
         const task = { agent, conversationId, input, history: historyWindow(history), takeUpdates, workingDirectory, trace };
         const report = await this.coder.run(task, {
-          setWorkingDirectory: (directory) => this.conversations.updateCursor(conversationId, agent, { workingDirectory: directory }),
+          setWorkingDirectory: (directory) => this.conversations.setWorkingDirectory(conversationId, agent, directory),
           onReport: async ({ summary, artifacts }) => {
             if (summary) {
               this.conversations.append(conversationId, agent, 'note', { text: summary, replyDurationMs: Math.round(performance.now() - startedAt), runId });

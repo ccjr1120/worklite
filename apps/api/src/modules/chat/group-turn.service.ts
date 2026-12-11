@@ -191,7 +191,7 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
       delivery.appended = true;
       delivery.messageId = this.conversations.append(conversationId, 'user', 'input', { text: delivery.text, mentions: delivery.mentions }).id;
     }
-    const input = queue.task ? delivery.text : this.conversations.takeUnread(conversationId, agent);
+    const input = delivery.text;
     this.runs.startRun({ id: runId, conversationId, agent, triggerMessageId: delivery.messageId! });
     let status: FinalRunStatus = 'completed';
     let failure: string | undefined;

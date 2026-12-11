@@ -105,7 +105,7 @@ Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空
 
 `conversation_model_messages` 主键加 `agent`，每个成员一份模型上下文。
 
-- 每次回合开始时，把该成员上次回合之后群里其他作者的新消息（用户、其他 Agent 的 `note`/`handoff`）合并为一条用户消息注入，格式如 `[代码助手] ……`。成员表 `conversation_agent_cursors(conversation_id, agent, last_sequence)` 记录已读位置。
+- 回合输入取自投递给该成员的用户消息或转交正文。运行中收到的续办消息按任务 ID 交给对应成员。
 - Chat 保存完整上下文（现状）。
 - 代码助手、小程序助手只保存"收到的消息 + 自己的最终回复"，工具步骤只写运行记录。原因：编码运行通常有几十到上百步工具调用，全部留在上下文会很快撑爆窗口。续办因此不再需要任务 ID，用户直接再次 @ 即可。
 

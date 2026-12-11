@@ -105,7 +105,6 @@ export const conversationModelMessages = sqliteTable('conversation_model_message
 export const conversationAgentCursors = sqliteTable('conversation_agent_cursors', {
   conversationId: text('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
   agent: text('agent').$type<GroupAgentId>().notNull(),
-  lastSequence: integer('last_sequence').notNull().default(0),
   workingDirectory: text('working_directory').notNull().default(''),
 }, (table) => [primaryKey({ columns: [table.conversationId, table.agent] })]);
 

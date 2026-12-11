@@ -169,7 +169,7 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
                   if (typeof text !== 'string' || !text.trim()) throw new Error('text 不能为空。');
                   if (workingDirectory !== undefined) {
                     if (typeof workingDirectory !== 'string') throw new Error('workingDirectory 须为字符串。');
-                    this.conversations.updateCursor(turn.conversationId, target, { workingDirectory: await requireDirectory(workingDirectory) });
+                    this.conversations.setWorkingDirectory(turn.conversationId, target, await requireDirectory(workingDirectory));
                   }
                   const handoff = this.conversations.append(turn.conversationId, 'chat', 'handoff', { text: text.trim(), target, runId: turn.runId });
                   this.group.wake(turn.conversationId, target, handoff.id, text.trim());
