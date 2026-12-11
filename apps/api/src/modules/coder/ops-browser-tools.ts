@@ -11,8 +11,10 @@ import { z } from 'zod';
 const run = promisify(execFile);
 const hosts = ['home.console.aliyun.com', 'ecs.console.aliyun.com', 'console.cucloud.cn'];
 const inputSchema = z.strictObject({
-  action: z.enum(['open', 'goto', 'snapshot', 'click', 'fill', 'press', 'screenshot', 'wait', 'back', 'close']),
+  action: z.enum(['open', 'goto', 'resume', 'snapshot', 'click', 'fill', 'press', 'screenshot', 'wait', 'back', 'close']),
   space: z.string().max(64).regex(/^ops-cloud(?:-[a-zA-Z0-9_-]+)?$/).optional(),
+  spaceId: z.number().int().positive().optional(),
+  page: z.string().regex(/^p[1-9]\d*$/).max(16).optional(),
   url: z.string().max(2048).optional(),
   ref: z.string().max(12).regex(/^@[1-9]\d*$/).optional(),
   value: z.string().min(1).max(256).regex(/^[^\r\n]+$/).optional(),
@@ -38,14 +40,12 @@ async function binary() {
 
 // Only this fixed program runs in the CLI. Model input is serialized as a JSON literal.
 const program = String.raw`
-const task = await taskSpace(input.space);
-const page = task.page("p1");
 const allowed = raw => {
   const url = new URL(raw);
   return ["https:", "http:"].includes(url.protocol) && hosts.includes(url.hostname) &&
     !url.username && !url.password && !url.port;
 };
-async function observe() {
+async function observe(page) {
   const raw = await page.url();
   if (!allowed(raw)) return { blocked: true, text: "页面已离开云控制台，可能需要用户在 ego lite 自行登录。" };
   const tree = String(await page.snapshot({ scope: "full_page" }));
@@ -59,17 +59,48 @@ async function observe() {
   return { blocked: false, text: tree };
 }
 async function perform() {
+  const entry = (await listTaskSpaces()).find(space => space.name === input.space);
+  if (input.spaceId && entry?.id !== input.spaceId) return "原任务空间已关闭，请重新打开目标云控制台。";
+  const resume = input.action === "resume";
+  if (resume && !entry) return "找不到原任务空间，请重新打开目标云控制台。";
+  if (entry && entry.ownership !== "agent" && entry.ownership !== "agentDelegatedToUser") {
+    return "任务空间已结束或由用户持有，请核对原空间。";
+  }
+  const delegated = entry?.ownership === "agentDelegatedToUser";
+  if (delegated && !resume) return "用户正在操作空间 " + entry.id + "。等用户确认完成后用 resume 续办。";
+  const task = delegated ? await takeOverTaskSpace(entry.id) : await taskSpace(entry?.id ?? input.space);
+  let page = task.page(input.page ?? "p1");
+  if (resume) {
+    const tabs = await task.tabs();
+    const userPage = task.userPage();
+    const tab = tabs.find(tab => tab.targetId === userPage?.targetId) ?? tabs.find(tab => tab.active);
+    if (tab) page = tab.label ? task.page(tab.label) : await task.adopt(tab.page);
+  }
+  async function pageResult(view) {
+    const location = "space=" + input.space + " spaceId=" + task.spaceId + " page=" + page.label;
+    if (!view.blocked) return location + "\n" + view.text;
+    await task.handOff();
+    return location + "\n" + view.text + " 已交给用户，请在该空间完成验证后回复；收到确认时用 resume 继续。";
+  }
   switch (input.action) {
     case "close":
       await task.finish({ keep: [] });
       return "空间已关闭";
+    case "resume": {
+      let view = await observe(page);
+      if (view.blocked && input.url && allowed(input.url)) {
+        await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 15000 });
+        view = await observe(page);
+      }
+      return pageResult(view);
+    }
     case "open":
     case "goto":
       await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 15000 });
       break;
     default: {
-      const view = await observe();
-      if (view.blocked || input.action === "snapshot") return view.text;
+      const view = await observe(page);
+      if (view.blocked || input.action === "snapshot") return pageResult(view);
       if (["fill", "click", "press"].includes(input.action)) {
         const number = input.ref.slice(1);
         const marker = new RegExp("(?:@|ref=)(?:@)?" + number + "(?![0-9])");
@@ -98,7 +129,7 @@ async function perform() {
       }
     }
   }
-  return (await observe()).text;
+  return pageResult(await observe(page));
 }
 console.log(marker + JSON.stringify((await perform()).slice(0, 32000)) + marker);
 `;
@@ -106,7 +137,7 @@ console.log(marker + JSON.stringify((await perform()).slice(0, 32000)) + marker)
 export function makeOpsBrowserTools(directory: string): Tool[] {
   return [{
     name: 'ego_browser',
-    description: '在 ego lite 的云控制台空间操作 p1。open/goto 需要 url，click/fill/press/wait 需要当前 ref，fill 需要 value，press 需要 key。space 默认为 ops-cloud。',
+    description: '在 ego lite 的云控制台操作。遇验证自动交接。用户确认完成后调用 resume，沿用原 space 和已知 spaceId，可提供原控制台 url 复查登录。后续动作沿用返回的 page。open/goto 需要 url，click/fill/press/wait 需要当前 ref，fill 需要 value，press 需要 key。space 默认为 ops-cloud。',
     inputSchema: z.toJSONSchema(inputSchema),
     async execute(raw, context) {
       const input = inputSchema.parse(raw);
@@ -122,6 +153,7 @@ export function makeOpsBrowserTools(directory: string): Tool[] {
         if (['click', 'fill', 'press', 'wait'].includes(input.action) && !input.ref) throw new Error('需要当前页面 ref。');
         if (input.action === 'fill' && !input.value) throw new Error('需要填写值。');
         if (input.action === 'press' && !input.key) throw new Error('需要按键。');
+        if (input.action === 'resume' && input.url && !allowedUrl(input.url)) throw new Error('需要受支持的云控制台 URL。');
         const folder = join(directory, 'screenshots');
         let screenshot = '';
         if (input.action === 'screenshot') {

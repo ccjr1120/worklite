@@ -177,7 +177,7 @@ function coderAgentInstance(config) {
     loopDescription: gatewayLoopDescription,
     loopMounts: [mount('模型绑定', 'chat-agent/model.json', '沿用 Chat 的模型顺序。')],
     register: [textMount('运维身份', directory + '/prompts/', config.prompts.join('\n'), '注册时载入'),
-      mount('ego_browser', 'ego lite → 云控制台 p1', '主 Agent 直接查看与操作，动作追加至 audit.jsonl。'),
+      mount('ego_browser', 'ego lite → 云控制台任务空间', '主 Agent 从 p1 开始查看。验证页通过 handOff 交给用户；用户在聊天确认后 resume 原空间，按控制权调用 takeOverTaskSpace 或直接继续，沿用交接后的标签并复查控制台。动作追加至 audit.jsonl。'),
       mount('浏览器技能', directory + '/skills/ego-browser/SKILL.md', '主、子 Agent 的系统提示均注入正文。'),
       mount('run_sub_agent → cloud-viewer', '主 Agent 无法完成时委派。', 'Codex App Server → shell → ego-browser CLI，结论返回 ops。'),
       mount('资产工具', directory + '/servers.json', '云控制台核实实例 → register_server 写入资产清单；list_servers、get_server、check_server、discover_services、discover_capabilities、inspect_management、restart_service、deploy。')],
