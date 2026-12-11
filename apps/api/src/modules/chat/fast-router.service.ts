@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
-import { CODER_AGENT_IDS, GROUP_AGENTS, type MentionPosition, type VoiceMetadata, type GroupAgentId } from '@worklite/contracts';
+import { CODER_AGENT_IDS, GROUP_AGENTS, type ConversationQuote, type MentionPosition, type VoiceMetadata, type GroupAgentId } from '@worklite/contracts';
 import { GatewayService } from '../model-providers/gateway.service';
 import { ConversationsService } from './conversations.service';
 import { ROUTER_ACTIONS, startRedeploy, type RouterAction } from './fast-router-actions';
@@ -24,7 +24,7 @@ export class FastRouterService implements OnModuleDestroy {
   ) {}
 
   /** Puts the message in the group at once, then dispatches it in the background. A failure is answered in the group by Fast Router. */
-  send(conversationId: string, text: string, mentions: GroupAgentId[] = [], taskId?: string, stop = false, clientMessageId?: string, mentionPositions: MentionPosition[] = [], voice?: VoiceMetadata): void {
+  send(conversationId: string, text: string, mentions: GroupAgentId[] = [], taskId?: string, stop = false, clientMessageId?: string, mentionPositions: MentionPosition[] = [], voice?: VoiceMetadata, quoteId?: string): void {
     if (this.stopping) throw new ConflictException('WorkLite 正在关闭。');
     if (!text.trim()) throw new BadRequestException('消息不能为空。');
     this.conversations.get(conversationId);
@@ -35,25 +35,26 @@ export class FastRouterService implements OnModuleDestroy {
       const previous = this.conversations.findMessage(conversationId, messageId);
       if (previous) {
         if (previous.kind !== 'input' || previous.payload.text !== text || JSON.stringify(previous.payload.mentions) !== JSON.stringify(mentions) || JSON.stringify(previous.payload.mentionPositions) !== JSON.stringify(mentionPositions)
-          || JSON.stringify(previous.payload.voice) !== JSON.stringify(voice)) {
+          || previous.payload.quote?.messageId !== quoteId || JSON.stringify(previous.payload.voice) !== JSON.stringify(voice)) {
           throw new ConflictException('该消息标识已用于其他内容。');
         }
         return;
       }
     }
+    const quote = quoteId === undefined ? undefined : this.conversations.resolveQuote(conversationId, quoteId);
     const recent = this.conversations.recentTexts(conversationId, FAST_ROUTER_CONTEXT);
     if (taskId && taskId !== 'new') {
-      const title = this.group.deliver(conversationId, mentions[0]!, taskId, text, stop);
-      this.conversations.append(conversationId, 'user', 'input', { text, mentions, mentionPositions }, messageId);
+      const title = this.group.deliver(conversationId, mentions[0]!, taskId, text, stop, quote);
+      this.conversations.append(conversationId, 'user', 'input', { text, mentions, mentionPositions, quote }, messageId);
       if (!stop) this.noteForward(conversationId, mentions[0]!, title);
       return;
     }
-    const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions, mentionPositions, voice }, messageId);
+    const message = this.conversations.append(conversationId, 'user', 'input', { text, mentions, mentionPositions, voice, quote }, messageId);
     const controller = new AbortController();
     const previous = this.lastDispatch.get(conversationId) ?? Promise.resolve();
     const dispatch = previous.then(async () => {
       for (const agent of mentions.length ? new Set(mentions) : [undefined]) {
-        await this.dispatch(conversationId, text, recent, controller.signal, message.id, agent, taskId === 'new');
+        await this.dispatch(conversationId, text, recent, controller.signal, message.id, quote, agent, taskId === 'new');
       }
     }).finally(() => {
       this.pending.delete(controller);
@@ -95,12 +96,12 @@ export class FastRouterService implements OnModuleDestroy {
     await startRedeploy(projectRoot);
   }
 
-  private async dispatch(conversationId: string, text: string, recent: ReturnType<ConversationsService['recentTexts']>, signal: AbortSignal, messageId: string, mentioned?: GroupAgentId, forceNew = false): Promise<void> {
+  private async dispatch(conversationId: string, text: string, recent: ReturnType<ConversationsService['recentTexts']>, signal: AbortSignal, messageId: string, snapshot?: ConversationQuote, mentioned?: GroupAgentId, forceNew = false): Promise<void> {
     try {
       signal.throwIfAborted();
       const tasks = forceNew ? [] : this.group.activeTasks(conversationId).filter((task) => !mentioned || task.agent === mentioned);
       if (mentioned && !tasks.length) {
-        this.group.wake(conversationId, mentioned, messageId, text);
+        this.group.wake(conversationId, mentioned, messageId, text, snapshot);
         return;
       }
       const questions: Record<string, unknown> = { ...FAST_ROUTER_QUESTIONS };
@@ -124,28 +125,29 @@ export class FastRouterService implements OnModuleDestroy {
       if (matches.length === 1 && score(matches[0]!.id) >= 0.8) {
         const task = matches[0]!;
         if (this.group.activeTasks(conversationId).some((active) => active.id === task.id)) {
-          const title = this.group.deliver(conversationId, task.agent, task.id, text, stop);
+          const title = this.group.deliver(conversationId, task.agent, task.id, text, stop, snapshot);
           if (!stop) this.noteForward(conversationId, task.agent, title);
         } else if (stop) {
           this.conversations.append(conversationId, 'router', 'note', { text: '该任务已经结束。' });
         } else {
-          this.group.wake(conversationId, task.agent, messageId, text);
+          this.group.wake(conversationId, task.agent, messageId, text, snapshot);
         }
         return;
       }
+      const quote = snapshot && { messageId: snapshot.messageId };
       if (matches.length || stop) {
         const newAgent: GroupAgentId = mentioned ?? ('target' in decision ? decision.target : 'chat');
         this.conversations.append(conversationId, 'router', 'note', {
           text: stop ? '要停止哪个任务？' : '这条消息属于哪个任务？',
           options: [
-            ...(matches.length ? matches : tasks).map((task) => ({ label: task.title, text, mentions: [task.agent], taskId: task.id, stop })),
-            ...(!stop ? [{ label: '作为新任务', text, mentions: [newAgent], taskId: 'new' }] : []),
+            ...(matches.length ? matches : tasks).map((task) => ({ label: task.title, text, quote, mentions: [task.agent], taskId: task.id, stop })),
+            ...(!stop ? [{ label: '作为新任务', text, quote, mentions: [newAgent], taskId: 'new' }] : []),
           ],
         });
         return;
       }
       if (mentioned) {
-        this.group.wake(conversationId, mentioned, messageId, text);
+        this.group.wake(conversationId, mentioned, messageId, text, snapshot);
         return;
       }
       if ('action' in decision) return;
@@ -155,14 +157,14 @@ export class FastRouterService implements OnModuleDestroy {
           options: CHOICE_AGENTS.map((agent) => ({
             label: GROUP_AGENTS[agent],
             text: `@${GROUP_AGENTS[agent]} ${text}`,
-            mentions: [agent],
+            mentions: [agent], quote,
           })),
         });
         return;
       }
       const { target, confidence } = decision;
       this.conversations.append(conversationId, 'router', 'handoff', { text: '', target, confidence });
-      this.group.wake(conversationId, target, messageId, text);
+      this.group.wake(conversationId, target, messageId, text, snapshot);
     } catch (error) {
       if (signal.aborted) return;
       const reason = error instanceof Error ? error.message : String(error);

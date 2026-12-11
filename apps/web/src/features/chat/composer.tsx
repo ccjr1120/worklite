@@ -2,7 +2,7 @@ import { messageClipboardType } from './message-copy';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type Ref, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AtSign, Mic, Send } from 'lucide-react';
-import type { GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
+import type { ConversationQuote, GroupAgentId, QueuedConversationMessage } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,7 +17,7 @@ import { useVoiceInput } from './use-voice-input';
 import { formatListTime } from './time';
 import { conversationsKey, errorText } from './use-conversation-stream';
 
-export type ComposerHandle = { mentionMember: (agent: GroupAgentId) => void };
+export type ComposerHandle = { quoteMessage: (quote: ConversationQuote) => void; mentionMember: (agent: GroupAgentId) => void };
 
 type Props = {
   ref: Ref<ComposerHandle>;
@@ -45,6 +45,7 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
   const draft = entry.text;
   const latest = useRef(entry);
   const selection = useRef<{ start: number; end: number } | null>(null);
+  const [quote, setQuote] = useState<ConversationQuote>();
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<(MentionQuery & { selectionStart?: number }) | null>(null);
   const [active, setActive] = useState(0);
@@ -170,6 +171,10 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
   }
 
   useImperativeHandle(ref, () => ({
+    quoteMessage(message) {
+      setQuote(message);
+      input.current?.focus();
+    },
     mentionMember(agent) { pick(agent, inputRange()); },
   }));
 
@@ -207,7 +212,8 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
     try {
       const target = id ?? (await api.createConversation()).id;
       const recipients = [...new Set(entry.positions.map((position) => position.agent))];
-      await api.sendMessage(target, { text, mentions: recipients, mentionPositions: entry.positions });
+      await api.sendMessage(target, { text, mentions: recipients, mentionPositions: entry.positions, quote: quote && { messageId: quote.messageId } });
+      setQuote((current) => current === quote ? undefined : current);
       recordInputHistory(entry);
       recall.current = null;
       changeDraft({ text: '', positions: [] });
@@ -304,6 +310,10 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
   return <form onSubmit={submit} className="shrink-0 border-t border-border bg-surface px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
     <div className="w-full">
       {top}
+      {quote && <div className="mb-1 flex items-center gap-2 text-sm text-muted-foreground">
+        <span className="flex-1 truncate">正在引用：{quote.author}：{quote.text}</span>
+        <Button type="button" size="compact" variant="ghost" aria-label="取消引用" onClick={() => setQuote(undefined)}>取消</Button>
+      </div>}
       {!wide && (recording || recorded) ? <VoiceRecordingOverlay {...voice.meter} cancelling={cancelling === true} /> : voiceBusy ? <p role="status" className="mb-1 text-sm text-body">
         {recorded ? '录音已结束，可以发送或取消。' : recording ? '录音中…' : voice.status === 'sending' ? '发送中…' : voice.status === 'requesting' ? '正在请求麦克风权限…' : '转写中…'}
       </p> : null}

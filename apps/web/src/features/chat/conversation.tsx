@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Ellipsis, Plus } from 'lucide-react';
-import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type ConversationNoteOption, type GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationQuote, type ConversationMessage, type ConversationNoteOption, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
@@ -37,15 +37,17 @@ type Props = {
   switcher?: (label: string) => ReactNode;
 };
 
-const MessageHistory = memo(function MessageHistory({ messages, disabledChoices, onMention, onSelectRun, onPreviewImage, onChoose }: {
+const MessageHistory = memo(function MessageHistory({ messages, disabledChoices, wide, onQuote, onMention, onSelectRun, onPreviewImage, onChoose }: {
   messages: ConversationMessage[];
+  wide: boolean;
+  onQuote: (quote: ConversationQuote) => void;
   disabledChoices: ReadonlySet<string>;
   onMention?: (agent: GroupAgentId) => void;
   onSelectRun: (runId: string) => void;
   onPreviewImage: (url: string, trigger: HTMLSpanElement) => void;
   onChoose: (messageId: string, option: ConversationNoteOption) => void;
 }) {
-  return messages.map((message) => <MessageBubble key={message.id} message={message} onMention={onMention} onSelectRun={onSelectRun}
+  return messages.map((message) => <MessageBubble key={message.id} message={message} wide={wide} onQuote={onQuote} onMention={onMention} onSelectRun={onSelectRun}
     onPreviewImage={onPreviewImage} choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => onChoose(message.id, option)} />);
 });
 
@@ -60,6 +62,7 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
   const submittedChoices = useRef(new Set<string>());
   const [focus, setFocus] = useState<RunFocus | null>(null);
   const composer = useRef<ComposerHandle>(null);
+  const quoteMessage = useCallback((quote: ConversationQuote) => composer.current?.quoteMessage(quote), []);
   const mention = useCallback((agent: GroupAgentId) => composer.current?.mentionMember(agent), []);
   const onMention = wide ? undefined : mention;
   const previewImage = useCallback((url: string, trigger: HTMLSpanElement) => setPreview({ url, trigger, open: true }), []);
@@ -84,13 +87,13 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     catch (cause) { setError(errorText(cause)); }
   }
 
-  const sendChoice = useCallback(async (messageId: string, { text, mentions, taskId, stop }: ConversationNoteOption) => {
+  const sendChoice = useCallback(async (messageId: string, { text, mentions, taskId, stop, quote }: ConversationNoteOption) => {
     if (!id || submittedChoices.current.has(messageId)) return;
     submittedChoices.current.add(messageId);
     setDisabledChoices(new Set(submittedChoices.current));
     setError('');
     try {
-      await api.sendMessage(id, { text, mentions, taskId, stop });
+      await api.sendMessage(id, { text, mentions, taskId, stop, quote });
     } catch (cause) {
       submittedChoices.current.delete(messageId);
       setDisabledChoices(new Set(submittedChoices.current));
@@ -145,7 +148,7 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-3"
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
         <div className="flex flex-col gap-4 py-4" role="log" aria-label="消息">
-          <MessageHistory messages={messages} disabledChoices={disabledChoices} onMention={onMention} onSelectRun={showRun}
+          <MessageHistory wide={wide} onQuote={quoteMessage} messages={messages} disabledChoices={disabledChoices} onMention={onMention} onSelectRun={showRun}
             onPreviewImage={previewImage} onChoose={sendChoice} />
           {runs.map((run) => deltas[run.id] && run.status === 'running'
             ? <StreamingBubble key={run.id} agent={run.agent} content={deltas[run.id]!} onMention={onMention} onSelectRun={showRun} runId={run.id} /> : null)}

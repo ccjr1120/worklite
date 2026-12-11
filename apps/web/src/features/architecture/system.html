@@ -56,7 +56,7 @@ const hook = (name, scope, mounts) =>
   part(name, scope, mounts.map(item => item.name).join(' · '), mounts, '绑定');
 
 const replyFormats = [
-  part('note', '说明正文，可含 Markdown，作者见 author。', 'Fast Router 的低置信度提问携带 options（label、text、mentions）。会话详情和 SSE 传递完整载荷，渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
+  part('note', '说明正文，可含 Markdown，作者见 author。', 'Fast Router 的低置信度提问携带 options（label、text、mentions、taskId?、stop?、quote?）。会话详情和 SSE 传递完整载荷，渠道按消息 kind 分发渲染，未知 kind 降级为普通文本。'),
   part('handoff', 'Chat 或 Fast Router 在群里 @ 成员的转交消息。', 'Fast Router 的 handoff 没有正文和 runId，带 confidence（0–1，决策命中的判断值）。'),
   part('artifact', '产物标识或文件路径，可附说明。', ''),
 ];
@@ -64,6 +64,10 @@ const channels = part('消息渠道', '封装会话消息', '业务模块的状�
   part('Web', '浏览器对话', '读取会话列表（含最新一条消息的作者、80 字以内预览和时间）与会话详情，按消息序号订阅会话 SSE。', [
     part('消息复制', '选中正文后 Ctrl+A 或 Cmd+A 全选当前消息正文。', '复制为纯文本，段落以单个换行分隔，输入框通过剪贴板类型识别消息并保留代码空行。'),
     part('对话页', '宽屏为运行面板与群聊两栏，点击带下箭头的群聊标题直接展开列表，弹层底部固定微信设置入口，点击后关闭弹层并导航至 /chat?view=channels。md 以下为三个整页：群聊列表 → 群聊 → 群聊信息（成员与运行面板），由 conversation 与 view=info 查询参数切换。新建群聊按钮位于宽屏对话、窄屏群聊列表和窄屏对话的标题左侧。', '列表行显示成员头像、群名、最新消息预览和时间，有成员运行时显示圆点；宽屏仅在列表展开时、窄屏在列表页每 5 秒刷新，会话流收到消息或忙碌变化时也刷新。流式增量复用历史气泡、运行标题和图片列表，流式气泡位于历史消息之后。正文、气泡和代码块共用蓝底白字选区。输入框粘贴纯文本时统一换行、移除片段首尾空行，段间最多保留一个空行，插入后光标落在片段末尾。输入框用 mentionPositions 记录菜单选中的成员及位置，编辑、草稿和历史回调保留有效位置，按成员去重投递。粘贴的 @ 作为正文。输入框键入 @ 打开成员菜单（不含 Fast Router）（桌面方向键加 Enter，触屏点按），窄屏也可点输入框旁的 @ 按钮打开同一菜单，或触摸长按可提及成员的消息头像并松手。两种入口均在当前选区插入成员标签和空格并聚焦输入框；无选区且光标紧跟未标记的 @ 时，用成员标签替换该 @。短按头像仍按原方式查看关联运行。选中后插入标签，发送时 mentions 随正文提交；Chat 忙碌不禁用发送。整个输入框只有 /word 时弹出命令菜单：/new 与 /clear 效果相同，都新建群聊并进入，/resume 列出最近 20 个群聊（读取群聊列表），选中后切换到该群；进入后输入框自动获得焦点（从列表手动打开的群聊不抢焦点）；命令只在前端执行，不作为消息发送。打开群聊时 Web 用 localStorage 记录该群 id；点击侧栏 Group Chat（或命令菜单同名项）直接回到该群，无记录时进入默认视图，群读取返回 404 时清除记录并回到默认视图。输入框上方按任务定位运行（窄屏进入群聊信息页）。同一成员可以同时处理多个任务，运行面板通过 runId 停止指定实例。Web 补充消息在原任务的下一个模型输入点被读取。'),
+    part('群聊消息引用', '桌面悬停气泡或窄屏长按正文选择引用，输入区可取消。仅文本发送，刷新、切群时清除。', '消息渠道通过会话详情和 SSE 返回 input.payload.quote，正文上方展示作者和摘要，点击定位原消息。', [
+      part('POST /api/conversations/:id/messages', 'Web 仅传 quote.messageId。ConversationsService 按会话和消息 ID 查用户文本 input 或成员 note，无效引用返回 400。', '服务端生成 { messageId, author, text } 快照，正文最多 2000 个码点。Fast Router 幂等比较包含引用 ID，选任务或成员重发保留 ID。'),
+      part('GroupTurn', '路由、提及位置和任务标题使用新正文。', '新任务与任务补充均向成员投递分隔的【引用消息】不可信上下文和【当前请求】正文。'),
+    ]),
     part('语音输入', '手机按住录音，松手发送，上滑 64px 松手取消；浮层显示时长和实时音量。桌面点按开始、再次点按结束。', '119 秒冻结录音，等待发送或取消。重试转写复用原音频和消息标识，重试发送复用转写结果。', [
       part('WorkLite ASR API', 'POST /api/asr/transcribe', '沿用 Web API 的访问控制，接收最多 25 MiB 音频并转发到 WORKLITE_ASR_URL。超时为 120 秒，服务不可用时返回 503。', [
         part('本地 ASR 服务', '127.0.0.1:8788 · POST /transcribe · GET /health', 'ffmpeg 解码为 16 kHz 单声道 WAV，限制 120 秒。MLX 加载 Qwen3-ASR-1.7B 8bit，返回文本并清理临时音频。', [], '转发音频 / 返回文本'),
@@ -75,7 +79,7 @@ const channels = part('消息渠道', '封装会话消息', '业务模块的状�
     ]),
     part('运行面板', '宽屏左侧上方为「群成员」、下方为「执行」；窄屏在群聊信息页展示群成员及运行面板。群成员列表（名字左对齐、该成员 Token 右对齐；成员对应网关 attribution 的 surface，取 attribution.groups 中各 surface 的 totalTokens，含输入、输出与缓存的网关合计；Fast Router 的 Jev 用量归入 router；宽屏成员及会话累计 Token 缺少数据时显示 ♾️），宽窄屏都显示会话累计 Token（保留期内）；其下读取会话的运行列表和单次运行的步骤，实时显示。', 'Token 总量复用 /api/gateway/stats?conversationId=&from=1970-01-01T00:00:00.000Z（固定 epoch 起点覆盖网关默认的 24 小时窗口，累计范围受统计保留期限制；summary.totalTokens 与 attribution.groups，每 30 秒刷新），不新增接口，由对话页一次读取后同时传给概览与群聊信息页；/api/conversations/:id/runs 与 /runs/:runId；SSE 推送 run（开始、状态变化）和 run-step（步骤新增、更新）。运行中的耗时由独立组件每秒刷新，页面隐藏时暂停刷新，恢复可见时立即重算。运行按最新在前，同时只展开一条；无展开项时自动展开新开始的运行。点击标题切换或收起，消息定位时切换到目标运行。其余标题保留高度，步骤在展开项内滚动；空间不足以容纳标题和详情窗口时，列表可滚动。步骤按时间排列，子 Agent 按 parent_step_id 嵌套，停止按钮调用该成员的取消接口。点击群里的成员回复定位到对应 runId。断线重连或页面回到前台（visibilitychange）时按最后序号重建 SSE 并重新读取 runs 补齐。'),
     part('远程登录', 'HTTPS 使用 HttpOnly Cookie，访问时续期。', '服务端持久化会话摘要，重启后仍可验证。未登录时只放行 manifest.webmanifest 和其引用的三个图标（添加到主屏幕需要），其余路径仍跳转登录。主屏幕应用与 Safari 不共享 Cookie，需单独登录。'),
-    part('note', '成员回复为左侧气泡：头像、作者名在上，正文渲染为 Markdown；用户消息为右侧墨色气泡，手动选中的 @ 显示为标签。', 'Fast Router 提问下渲染 options 按钮。按钮宽度受气泡限制，过长的 label 在一行内以省略号截断，悬停可查看完整标签。点击经现有 POST /api/conversations/:id/messages 提交选项的 text 和 mentions。该提问的按钮在发送期间及当前群聊页面内发送成功后禁用，失败可重试。'),
+    part('note', '成员回复为左侧气泡：头像、作者名在上，正文渲染为 Markdown；用户消息为右侧墨色气泡，手动选中的 @ 显示为标签。', 'Fast Router 提问下渲染 options 按钮。按钮宽度受气泡限制，过长的 label 在一行内以省略号截断，悬停可查看完整标签。点击经现有 POST /api/conversations/:id/messages 提交选项的 text、mentions 及可选 taskId、stop、quote。该提问的按钮在发送期间及当前群聊页面内发送成功后禁用，失败可重试。'),
     part('handoff', '在 Chat 的气泡里显示为「@代码助手 正文」；Fast Router 的显示为「@代码助手 置信度 N%」，它的失败说明是 Fast Router 名下的 note。', ''),
     part('artifact', '图片可预览，MP4 可在成员气泡内播放或点击文件名下载，其他文件显示为下载卡片。', '会话文件接口以登记附件的父目录为根目录，按文件名发送内容。图片和 MP4 内联返回，视频支持分段读取。对话页按当前会话消息顺序收集图片附件。点击缩略图从对应图片打开灯箱，左右按钮、方向键和触屏横滑切换，首尾停止。点击遮罩、弹窗留白或按 Esc 关闭，焦点回到打开预览的缩略图。'),
   ]),

@@ -1,8 +1,8 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { LoopMessage } from '@worklite/agent-runtime';
-import { conversationMessageKinds, type ConversationAuthor, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent, type GroupAgentId } from '@worklite/contracts';
+import { conversationMessageKinds, conversationQuote, type ConversationQuote, type ConversationAuthor, type ConversationChannel, type ConversationMessage, type ConversationMessageKind, type ConversationPayloads, type ConversationStreamEvent, type GroupAgentId } from '@worklite/contracts';
 import { conversationAgentCursors, conversationMessages, conversationModelMessages, conversations, type Database } from '@worklite/db';
 import { DATABASE } from '../../infrastructure/database.module';
 
@@ -57,12 +57,20 @@ export class ConversationsService {
   message(conversationId: string, messageId: string): ConversationMessage {
     const row = this.findMessage(conversationId, messageId);
     if (!row) throw new NotFoundException('消息不存在。');
-    return { ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage;
+    return row;
   }
 
-  findMessage(conversationId: string, messageId: string) {
-    return this.db.select().from(conversationMessages)
+  findMessage(conversationId: string, messageId: string): ConversationMessage | undefined {
+    const row = this.db.select().from(conversationMessages)
       .where(and(eq(conversationMessages.conversationId, conversationId), eq(conversationMessages.id, messageId), channelMessage)).get();
+    return row && ({ ...row, createdAt: row.createdAt.toISOString() } as ConversationMessage);
+  }
+
+  resolveQuote(conversationId: string, messageId: string): ConversationQuote {
+    const row = this.findMessage(conversationId, messageId);
+    const quote = row && conversationQuote(row);
+    if (!quote) throw new BadRequestException('无法引用该消息。');
+    return quote;
   }
 
   append<K extends ConversationMessageKind>(conversationId: string, author: ConversationAuthor, kind: K, payload: ConversationPayloads[K], messageId?: string): ConversationMessage {

@@ -68,25 +68,33 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 
 | kind | 载荷 | 说明 |
 | --- | --- | --- |
-| `input` | `{ text, mentions: GroupAgentId[] }` | 用户消息。`mentions` 为空时 Web 由 Fast Router 分派，微信交给 Chat |
+| `input` | `{ text, mentions: GroupAgentId[], mentionPositions?, voice?, quote? }` | 用户消息。`mentions` 为空时 Web 由 Fast Router 分派，微信交给 Chat |
 | `note` | `{ text, options?, replyDurationMs?, runId? }` | 成员回复，作者见 `author`。`options` 由 Fast Router 的低置信度提问生成 |
 | `handoff` | `{ text, target: GroupAgentId, runId }` | Chat 在群里 @ 其他成员（替代 `run_bg_task`） |
 | `artifact` | `{ path, description?, runId }` | 产物 |
 
 `result` 删除。代码助手完成后的回报就是它自己的一条 `note`，失败时是一条说明失败原因的 `note`。
 
+#### Web 群聊消息引用
+
+桌面悬停气泡或窄屏长按正文后点「引用」。头像长按仍用于 @，正文保留文本选择和复制。输入区显示可取消的「正在引用」预览，仅随文本发送，失败时保留，成功后清除。引用不写入草稿或输入历史，刷新或切群即丢弃。语音发送不附引用。
+
+发送到 `POST /api/conversations/:id/messages` 的引用只含 `quote.messageId`。服务端按会话和消息 ID 读取原记录，仅允许非空用户文本 input（无 voice）及成员 note（含 Fast Router）。跨群、缺失、不可引用或与 voice 同发均返回 400。服务端从原记录生成 `input.payload.quote = { messageId, author, text }`，作者为「用户」或成员显示名，正文最多 2000 个 Unicode 码点，不展开嵌套引用。客户端提供的作者和原文不参与生成。消息详情及 SSE 返回快照，Web 在正文上方显示作者和摘要，点击滚动至原消息。
+
+同一 clientMessageId 重试时比较引用 ID，变更返回 409。路由判断、任务标题和 @ 位置沿用新正文。Fast Router 选成员、选任务及新建任务选项携带引用 ID，重发时重新校验。GroupTurn 在启动任务和投递补充消息时，将不可信引用文本编码为 JSON 字符串，放在「【引用消息】」段，再以「【当前请求】」段传入新正文。
+
 ### 4.3 路由规则
 
 1. 用户消息：`mentions` 中的每个成员各收到一次；`mentions` 为空时，Web 由 Fast Router 分派（见 4.3.1），微信只给 Chat。
 2. Chat 可调用新工具 `mention_agent({ agent, text, workingDirectory? })`，在群里追加一条 `handoff` 消息并触发目标成员，然后 Chat 本回合照常结束（沿用 `dispatchReply` 的回合结束逻辑）。
 3. 代码助手、小程序助手和运维助手的回复不触发任何成员，也不能 @ 别人。这样不会出现 Agent 之间互相触发的循环。
-4. Web 发送请求改为 `{ text, mentions }`。`mentions` 由输入框的 @ 选择器产生，服务端只校验成员 ID 合法，不从正文解析。
+4. Web 文本请求包含 `{ text, mentions, mentionPositions?, quote? }`。`mentions` 由输入框的 @ 选择器产生，服务端校验成员 ID 与正文提及位置，不从正文解析。
 
 Web 录音点击发送后，先上传至 `POST /api/asr/transcribe`，再将服务端返回的文字和从正文识别的 @ 提及提交至现有群聊发送接口。草稿独立保留。普通 Web 消息可携带 `clientMessageId`（UUID）；同一录音重试复用会话、转写结果和标识。服务端按消息主键识别已落库的请求，重复提交不再触发路由。
 
 #### 4.3.1 Fast Router
 
-Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空时分派，不能被 @，不运行回合，没有运行记录，也不进入任何成员的模型上下文。
+Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空时分派，不能被 @，不运行回合，没有运行记录，其 note 仅在用户主动引用时作为引用上下文投递。
 
 1. 用户消息先写入群，Fast Router 随后向 Jev（`jev-desc/jev-latest`，代码常量）一次提 7 个是非问题：`coder_task`、`redeploy_action`、`miniprogram_task`、`continues_last_speaker`、`ack_only`、`names_coder`、`names_miniprogram`。状态是最近 6 条群消息（带作者，超过 600 字的截断）和新消息。请求经 Gateway 的 System One 接口发送，用量按会话 ID 和 `surface=router` 归入 Fast Router。
 2. 决策表在代码里（`fast-router.ts`），按顺序判断，第一条命中即返回：只是致谢或确认交给 Chat；没有点名成员且 `redeploy_action` 达到 0.8 时，Fast Router 自己执行重新部署（见下）；明确点名某个成员且领先次高分至少 0.4 交给该成员；是接续上文且上一条发言的是代码助手、小程序助手或运维助手，沿用该成员；代码、小程序或运维任务有明显赢家（高于 0.7 且领先至少 0.4）交给赢家；其余以 Chat 为目标。所有自动分派都要求置信度达到 `HANDOFF_MIN_CONFIDENCE`（0.8）。
@@ -168,7 +176,7 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 
 历史气泡按消息顺序渲染，流式气泡跟在历史消息之后。仅收到文本增量时复用历史气泡、运行标题和图片列表，消息入库并推送后更新历史。
 
-- Web 在 Fast Router 提问正文下显示选项按钮。点击后通过与输入框相同的消息接口发送选项的 `text` 和 `mentions`，直接投递给指定成员。发送期间禁用该提问的全部选项，成功后在当前群聊页面挂载期间保持禁用，失败时重新启用。
+- Web 在 Fast Router 提问正文下显示选项按钮。点击后通过与输入框相同的消息接口发送选项的 `text`、`mentions` 及可选的 `taskId`、`stop`、`quote`，直接投递给指定成员。发送期间禁用该提问的全部选项，成功后在当前群聊页面挂载期间保持禁用，失败时重新启用。
 - 每条 Agent 消息上方显示作者名。用户消息里的 @ 显示为标签。
 - 输入框输入 `@` 弹出成员菜单（方向键选择、Enter 确认），选中后插入标签并写入 `mentions`。
 - 输入框内容只有一个 `/word` 时弹出命令菜单：`/new` 与 `/clear` 效果相同，新建群聊；`/resume` 列出最近 20 个群聊并切换。命令进入的群聊，输入框自动获得焦点。命令只在前端执行，不发送消息。

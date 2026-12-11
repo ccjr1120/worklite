@@ -71,7 +71,10 @@ export class ConversationsController implements OnModuleDestroy {
       throw new BadRequestException('clientMessageId 只适用于普通 Web 消息，须为 UUID。');
     }
     const { text, mentions, mentionPositions = [] } = body;
-    const { voice } = body;
+    const { voice, quote } = body;
+    if (quote !== undefined && (!web || voice !== undefined || typeof quote?.messageId !== 'string' || !quote.messageId.trim())) {
+      throw new BadRequestException('无法引用该消息。');
+    }
     if (voice !== undefined && (!voice || !body.clientMessageId || voice.audioId !== body.clientMessageId || body.stop !== undefined
       || !Number.isInteger(voice.durationMs) || voice.durationMs < 1 || voice.durationMs > 120000
       || !Array.isArray(voice.peaks) || voice.peaks.length !== 32 || voice.peaks.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
@@ -90,7 +93,7 @@ export class ConversationsController implements OnModuleDestroy {
     }
     // A message nobody was @-mentioned in goes through Fast Router; an @ goes straight to the member.
     if (web) this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true, body.clientMessageId, mentionPositions,
-      voice && { audioId: voice.audioId, durationMs: voice.durationMs, peaks: voice.peaks });
+      voice && { audioId: voice.audioId, durationMs: voice.durationMs, peaks: voice.peaks }, quote?.messageId);
     else this.group.send(id, text, mentions, mentionPositions);
   }
 
