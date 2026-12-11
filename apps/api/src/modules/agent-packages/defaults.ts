@@ -83,7 +83,7 @@ description: 通过 ego lite 查看和操作阿里云与联通云控制台。
 `,
     'subagents/cloud-viewer/AGENT.md': `---
 description: 主 Agent 无法完成时接手长流程、多视图或反复失败的云控制台任务。
-engine: native
+engine: codex
 skills: [ego-browser]
 tools: [ego_browser]
 ---

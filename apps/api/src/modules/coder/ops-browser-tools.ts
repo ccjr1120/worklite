@@ -25,6 +25,11 @@ function allowedUrl(raw: string): boolean {
     !url.username && !url.password && !url.port;
 }
 
+function stderrSummary(stderr: string): string {
+  return stderr.match(/\bEGO_(?:STALE_REF|RESTRICTED_CONTROL|SEARCH_FIELD_REQUIRED)\b/)?.[0]
+    ?? (stderr.trim() ? '诊断内容已隐藏' : '空');
+}
+
 async function binary() {
   if (process.env.EGO_BROWSER_BIN?.trim()) return process.env.EGO_BROWSER_BIN.trim();
   const local = join(homedir(), '.local/bin/ego-browser');
@@ -95,7 +100,7 @@ async function perform() {
   }
   return (await observe()).text;
 }
-console.log((await perform()).slice(0, 32000));
+console.log(marker + JSON.stringify((await perform()).slice(0, 32000)) + marker);
 `;
 
 export function makeOpsBrowserTools(directory: string): Tool[] {
@@ -123,15 +128,27 @@ export function makeOpsBrowserTools(directory: string): Tool[] {
           await mkdir(folder, { recursive: true, mode: 0o700 });
           screenshot = join(folder, randomUUID() + '.png');
         }
-        const script = `const input = ${JSON.stringify({ ...input, space })}; const hosts = ${JSON.stringify(hosts)}; const screenshot = ${JSON.stringify(screenshot)};\n${program}`;
-        const { stdout } = await run(await binary(), ['nodejs', '-e', script], {
+        const marker = `WORKLITE_RESULT_${randomUUID()}`;
+        const script = `const marker = ${JSON.stringify(marker)}; const input = ${JSON.stringify({ ...input, space })}; const hosts = ${JSON.stringify(hosts)}; const screenshot = ${JSON.stringify(screenshot)};\n${program}`;
+        const { stdout, stderr } = await run(await binary(), ['nodejs', '-e', script], {
           timeout: 30000, maxBuffer: 512 * 1024, signal: context.signal,
         }).catch((error: NodeJS.ErrnoException & { stderr?: string }) => {
           if (error.code === 'ENOENT') throw new Error('找不到 ego-browser，请安装或配置 EGO_BROWSER_BIN。');
-          const reason = error.stderr?.match(/\bEGO_[A-Z_]+\b/)?.[0] ?? error.code ?? '超时或浏览器不可用';
-          throw new Error(`ego-browser 调用失败（${reason}），请重新核对页面状态。`);
+          throw new Error(`ego-browser 调用失败（退出码 ${error.code ?? '未知'}，stderr：${stderrSummary(error.stderr ?? '')}）。`);
         });
-        const output = stdout.trim();
+        let output: unknown;
+        for (const stream of [stdout, stderr]) {
+          const start = stream.indexOf(marker);
+          const end = stream.indexOf(marker, start + marker.length);
+          if (start < 0 || end < 0) continue;
+          try {
+            output = JSON.parse(stream.slice(start + marker.length, end));
+            break;
+          } catch { /* Try the other stream. */ }
+        }
+        if (typeof output !== 'string' || !output.trim()) {
+          throw new Error(`ego-browser 未返回有效正文（退出码 0，stderr：${stderrSummary(stderr)}）。`);
+        }
         await audit('completed', input.action === 'fill' ? '已返回页面状态' : output);
         return output;
       } catch (error) {
