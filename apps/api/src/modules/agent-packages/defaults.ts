@@ -15,7 +15,7 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export const mentionAgentTool = {
   name: 'mention_agent' as const,
-  description: '在群里 @ 代码助手、小程序助手、运维助手或读书导演，把已确认的需求转交给对方。对方在群里直接回复；调用后本轮回复结束。',
+  description: '在群里 @ 成员转交已确认的需求，结束本轮。对方直接在群里回复。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -41,20 +41,20 @@ export const AGENT_PACKAGE_DEFAULTS: Record<AgentPackageName, Record<string, str
       offset: { type: 'integer', minimum: 1, description: '起始行号，从 1 开始。' },
       limit: { type: 'integer', minimum: 1, maximum: CHAT_READ_LIMITS.lines, description: '最多读取的行数。' },
     }, ['path']),
-    'tools/investigate.json': tool('investigate', '派只读调查员在独立上下文里查找并核实信息，只返回简短结论。需要读多个文件或大量内容时用它，不要自己读。', {
+    'tools/investigate.json': tool('investigate', '独立上下文只读查证，仅返回简短结论。多文件或大量内容交由它调查。', {
       question: { type: 'string', description: '要调查的具体问题。' },
       workingDirectory: { type: 'string', description: '调查范围的绝对目录。带 guideTopic 时由系统指定为 WorkLite 源码目录。' },
       guideTopic: { ...guideTopicSchema, description: '仅用于查过指南后仍缺答案的 WorkLite 产品问题。指定要补写的章节。' + guideTopicSchema.description },
     }, ['question']),
     'tools/write.json': toolJson(writeTool, 'write'),
-    'tools/find.json': toolJson({ ...findTool, description: '按 glob 查找文件或目录，返回绝对路径。查项目用 type: directory。' }, 'find'),
-    'tools/grep.json': toolJson({ ...grepTool, description: '搜索文件内容，返回路径、行号和匹配行。默认正则，literal 为 true 时按原文匹配。' }, 'grep'),
-    'tools/bash.json': tool('bash', '运行 shell 命令，取得输出和退出状态。', {
+    'tools/find.json': toolJson({ ...findTool, description: 'glob 查文件或目录，返回绝对路径。查项目用 type: directory。' }, 'find'),
+    'tools/grep.json': toolJson({ ...grepTool, description: '搜文件内容，返回路径、行号和匹配行。默认正则，literal=true 按原文匹配。' }, 'grep'),
+    'tools/bash.json': tool('bash', '执行 shell 命令，返回输出和退出码。', {
       command: { type: 'string', description: '要运行的命令。' },
       cwd: { type: 'string', description: '工作目录的绝对路径，默认为 Chat 工作目录。' },
       timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600, description: '超时秒数，默认 120。' },
     }, ['command']),
-    'tools/remember_memory.json': toolJson({ ...REMEMBER_MEMORY_TOOL, description: '保存可复用的用户偏好，跳过一次性信息。同 key 更新。' }, 'remember_memory'),
+    'tools/remember_memory.json': toolJson({ ...REMEMBER_MEMORY_TOOL, description: '仅存可复用的用户偏好，同 key 更新。' }, 'remember_memory'),
     'tools/forget_memory.json': toolJson(FORGET_MEMORY_TOOL, 'forget_memory'),
   },
   coder: {

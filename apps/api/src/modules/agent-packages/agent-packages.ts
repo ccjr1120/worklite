@@ -11,7 +11,7 @@ import { chatGuideEntry, workliteGuideTool } from './chat-guide';
 export type AgentPackageName = 'chat-agent' | CoderAgentId;
 
 /** Built-in implementations a chat-agent/tools/<name>.json can bind through its "executor": { "builtin": "<id>" }. */
-export const CHAT_BUILTIN_TOOLS = [
+const CHAT_BUILTIN_TOOLS = [
   'read', 'investigate', 'write', 'find', 'grep',
   'bash', 'remember_memory', 'forget_memory',
 ] as const;
@@ -96,14 +96,15 @@ export async function readOpsBrowserSkill(directory: string): Promise<string> {
   return splitFrontmatter(await readFile(join(directory, 'skills/ego-browser/SKILL.md'), 'utf8')).body.trim();
 }
 
-export async function readChatSkills(directory: string): Promise<SkillEntry[]> {
+export async function readChatSkills(directory: string, { includeGuide = true } = {}): Promise<SkillEntry[]> {
   const guide = chatGuideEntry(directory);
-  return [guide, ...(await scanSkills(directory)).filter(({ name }) => name !== guide.name)];
+  const skills = (await scanSkills(directory)).filter(({ name }) => name !== guide.name);
+  return includeGuide ? [guide, ...skills] : skills;
 }
 
 export type ToolFile = { name: string; description: string; inputSchema: Record<string, unknown> };
 /** A mounted Chat tool and the built-in implementation that executes it. */
-export type ChatTool = ToolFile & { executor: ChatToolName };
+type ChatTool = ToolFile & { executor: ChatToolName };
 
 /** tools/*.json each define one tool: name (the file name), description, inputSchema and executor.builtin. Fixed runtime tools are appended. */
 export async function readChatTools(directory: string, defaults?: 'chat-agent'): Promise<ChatTool[]> {

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Ellipsis, Plus } from 'lucide-react';
-import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationNoteOption, type GroupAgentId } from '@worklite/contracts';
+import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationMessage, type ConversationNoteOption, type GroupAgentId } from '@worklite/contracts';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
@@ -37,7 +37,17 @@ type Props = {
   switcher?: (label: string) => ReactNode;
 };
 
-
+const MessageHistory = memo(function MessageHistory({ messages, disabledChoices, onMention, onSelectRun, onPreviewImage, onChoose }: {
+  messages: ConversationMessage[];
+  disabledChoices: ReadonlySet<string>;
+  onMention?: (agent: GroupAgentId) => void;
+  onSelectRun: (runId: string) => void;
+  onPreviewImage: (url: string, trigger: HTMLSpanElement) => void;
+  onChoose: (messageId: string, option: ConversationNoteOption) => void;
+}) {
+  return messages.map((message) => <MessageBubble key={message.id} message={message} onMention={onMention} onSelectRun={onSelectRun}
+    onPreviewImage={onPreviewImage} choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => onChoose(message.id, option)} />);
+});
 
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
 export function Conversation({ id, title, wide, page, onCreate, creating, createError, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
@@ -50,7 +60,9 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
   const submittedChoices = useRef(new Set<string>());
   const [focus, setFocus] = useState<RunFocus | null>(null);
   const composer = useRef<ComposerHandle>(null);
-  const onMention = wide ? undefined : (agent: GroupAgentId) => composer.current?.mentionMember(agent);
+  const mention = useCallback((agent: GroupAgentId) => composer.current?.mentionMember(agent), []);
+  const onMention = wide ? undefined : mention;
+  const previewImage = useCallback((url: string, trigger: HTMLSpanElement) => setPreview({ url, trigger, open: true }), []);
   const scroll = useRef<HTMLDivElement>(null);
   const focusCount = useRef(0);
   const follow = useRef(true);
@@ -59,11 +71,11 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [messages, deltas, page]);
 
-  function showRun(runId: string) {
+  const showRun = useCallback((runId: string) => {
     focusCount.current += 1;
     setFocus({ runId, nonce: focusCount.current });
     if (!wide) onOpenInfo();
-  }
+  }, [wide, onOpenInfo]);
 
   async function stop(agent: GroupAgentId, runId: string) {
     if (!id) return;
@@ -72,7 +84,7 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     catch (cause) { setError(errorText(cause)); }
   }
 
-  async function sendChoice(messageId: string, { text, mentions, taskId, stop }: ConversationNoteOption) {
+  const sendChoice = useCallback(async (messageId: string, { text, mentions, taskId, stop }: ConversationNoteOption) => {
     if (!id || submittedChoices.current.has(messageId)) return;
     submittedChoices.current.add(messageId);
     setDisabledChoices(new Set(submittedChoices.current));
@@ -84,12 +96,17 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
       setDisabledChoices(new Set(submittedChoices.current));
       setError(errorText(cause));
     }
-  }
+  }, [id]);
 
   const usage = useConversationUsage(id);
-  const titles = new Map(messages.flatMap((message) => message.kind === 'input' || message.kind === 'handoff'
-    ? [[message.id, message.payload.text] as const] : []));
-  const activeRuns = runs.filter((run) => run.status === 'running');
+  const titles = useMemo(() => new Map(messages.flatMap((message) => message.kind === 'input' || message.kind === 'handoff'
+    ? [[message.id, message.payload.text] as const] : [])), [messages]);
+  const images = useMemo(() => messages
+    .filter((message) => message.kind === 'artifact')
+    .map(artifactAttachment)
+    .filter((attachment) => attachment.isImage), [messages]);
+  const imageIndex = useMemo(() => images.findIndex((image) => image.url === preview?.url), [images, preview?.url]);
+  const activeRuns = useMemo(() => runs.filter((run) => run.status === 'running'), [runs]);
   const panel = <><RunOverview busyAgents={busyAgents} showMembers={wide} usage={usage} />
     {wide ? <h2 className="shrink-0 px-3 pt-3 text-sm font-medium">执行</h2> : null}
     <RunPanel titles={titles} runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={stop} /></>;
@@ -98,11 +115,6 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     return <GroupInfo busyAgents={busyAgents} usage={usage} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
   }
 
-  const images = messages
-    .filter((message) => message.kind === 'artifact')
-    .map(artifactAttachment)
-    .filter((attachment) => attachment.isImage);
-  const imageIndex = images.findIndex((image) => image.url === preview?.url);
   const heading = `${title || '新群聊'} (${Object.keys(GROUP_MEMBERS).length})`;
   const createButton = <Button type="button" variant="ghost" size="icon-compact" aria-label="新建群聊" disabled={creating} onClick={onCreate}><Plus /></Button>;
   const top = <>
@@ -133,9 +145,8 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-3"
         onScroll={(event) => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
         <div className="flex flex-col gap-4 py-4" role="log" aria-label="消息">
-          {messages.map((message) => <MessageBubble key={message.id} message={message} onMention={onMention} onSelectRun={showRun}
-            onPreviewImage={(url, trigger) => setPreview({ url, trigger, open: true })}
-            choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => void sendChoice(message.id, option)} />)}
+          <MessageHistory messages={messages} disabledChoices={disabledChoices} onMention={onMention} onSelectRun={showRun}
+            onPreviewImage={previewImage} onChoose={sendChoice} />
           {runs.map((run) => deltas[run.id] && run.status === 'running'
             ? <StreamingBubble key={run.id} agent={run.agent} content={deltas[run.id]!} onMention={onMention} onSelectRun={showRun} runId={run.id} /> : null)}
           {!ready && !connectionError ? <p role="status" className="text-sm text-muted-foreground">正在加载对话…</p> : null}

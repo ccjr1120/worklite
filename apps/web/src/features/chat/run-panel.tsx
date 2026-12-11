@@ -12,18 +12,25 @@ export type RunFocus = { runId: string; nonce: number };
 const statusText: Record<AgentRunStatus, string> = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
 const statusVariant = { running: 'info', completed: 'success', failed: 'danger', cancelled: 'neutral', interrupted: 'warning' } as const;
 
-function useNow(active: boolean): number {
+function RunDuration({ run }: { run: AgentRun }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
-}
-
-function duration(run: AgentRun, now: number): string {
+    if (run.status !== 'running') return;
+    let timer: number | undefined;
+    const tick = () => setNow(Date.now());
+    function syncVisibility() {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 1000);
+    }
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.clearInterval(timer);
+    };
+  }, [run.status]);
   const end = run.finishedAt ? Date.parse(run.finishedAt) : now;
   return formatDuration(Math.max(0, end - Date.parse(run.startedAt)));
 }
@@ -40,7 +47,6 @@ export function RunPanel({ titles, runs, steps, generation, focus, loadSteps, on
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const runningIds = useRef(new Set<string>());
   const [selected, setSelected] = useState<string | null>(null);
-  const now = useNow(runs.some((run) => run.status === 'running'));
 
   useEffect(() => {
     const running = runs.filter((run) => run.status === 'running');
@@ -61,15 +67,15 @@ export function RunPanel({ titles, runs, steps, generation, focus, loadSteps, on
 
   return <div aria-label="运行面板" role="region" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
     {runs.length ? runs.map((run) => <RunItem key={run.id} run={run} title={titles.get(run.triggerMessageId)} steps={steps[run.id] ?? []} generation={generation}
-      expanded={expandedId === run.id} selected={selected === run.id} now={now}
+      expanded={expandedId === run.id} selected={selected === run.id}
       onToggle={(value) => setExpandedId(value ? run.id : null)}
       loadSteps={loadSteps} onStop={onStop} />)
       : <p role="status" className="text-sm text-muted-foreground">暂无运行</p>}
   </div>;
 }
 
-function RunItem({ title, run, steps, generation, expanded, selected, now, onToggle, loadSteps, onStop }: {
-  title?: string; run: AgentRun; steps: AgentRunStep[]; generation: number; expanded: boolean; selected: boolean; now: number;
+function RunItem({ title, run, steps, generation, expanded, selected, onToggle, loadSteps, onStop }: {
+  title?: string; run: AgentRun; steps: AgentRunStep[]; generation: number; expanded: boolean; selected: boolean;
   onToggle: (expanded: boolean) => void; loadSteps: (runId: string) => void; onStop: (agent: GroupAgentId, runId: string) => void;
 }) {
   useEffect(() => { if (expanded) loadSteps(run.id); }, [expanded, generation, run.id, loadSteps]);
@@ -82,7 +88,7 @@ function RunItem({ title, run, steps, generation, expanded, selected, now, onTog
         <ChevronRight aria-hidden className={cn('size-4 shrink-0 transition-transform', expanded && 'rotate-90')} />
         <span className="truncate font-medium">{name}{title && ` · ${title}`}</span>
         <Badge variant={statusVariant[run.status]}><span>{statusText[run.status]}</span></Badge>
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{duration(run, now)}</span>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground"><RunDuration run={run} /></span>
       </button>
       {run.status === 'running' ? <Button type="button" size="sm" variant="secondary" aria-label={`停止 ${name}`} onClick={() => onStop(run.agent, run.id)}>停止</Button> : null}
     </div>

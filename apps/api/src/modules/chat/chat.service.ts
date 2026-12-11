@@ -10,7 +10,7 @@ import {
   readMcpConfig, readPrompts, seedAgentPackage, type ChatToolName, type SkillEntry,
 } from '../agent-packages/agent-packages';
 import { runBash } from '../agent-packages/file-tools';
-import { chatGuideEntry, guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
+import { guideInstructions, installChatGuide } from '../agent-packages/chat-guide';
 import { completeGuideInvestigation, guideLink, guideTaskRequirement, lookupGuide, normalizeGuideLinks, type WorkliteGuideTopic } from '../agent-packages/guide-library';
 import { CHAT_READ_LIMITS, limitReadBytes, readChatFile } from '../agent-packages/chat-read';
 import { reserveWrite, writeChatFile } from '../agent-packages/chat-write';
@@ -120,8 +120,7 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
             run: async ({ assembly }) => {
               const { directory } = assembly.state;
               await installChatGuide(directory);
-              const guide = chatGuideEntry(directory);
-              assembly.state.skills = (await readChatSkills(directory)).filter(({ name }) => name !== guide.name);
+              assembly.state.skills = await readChatSkills(directory, { includeGuide: false });
             },
           },
           {
@@ -209,9 +208,9 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
               const { skills } = context.assembly.state;
               context.instructions = [
                 context.instructions,
-                '群里还有代码助手、小程序助手、运维助手和读书导演。默认由你自己回答和完成，不转交。仅在两种情况下用 mention_agent 在群里 @ 它们：一是用户明确要求设计或搭建一套完整工作流；二是用户明确要求让代码助手、小程序助手、运维助手或读书导演去做某件具体的事。转交时 text 完整转述用户已确认的需求与约束，不擅自加项；转给 coder 必须附项目的绝对路径 workingDirectory。调用后本轮结束，对方的回复会直接出现在群里。目标不明确（缺对象、范围或验收标准）先向用户提问，不要猜测后转交。转交后不主动督办、不臆测对方进度，只依据对方已发到群里的消息做汇总。用户已 @ 的成员会自己处理，不必替他们转述。你看不到其他成员的进度，只能看到他们已发到群里的消息。',
+                '默认自行处理。仅当用户明确要求设计或搭建完整工作流，或指定其他成员执行具体任务时，才用 mention_agent 转交。用户已 @ 的成员自行处理。对象、范围或验收标准不清先问，勿猜。text 完整转述已确认的需求和约束，不加项。转交后结束本轮，不主动督办或猜测进度，只能看到并汇总群内已发消息。',
                 guideInstructions,
-                '每轮最多 12 步模型调用。只想知道信息时用 investigate 取简短结论，不要自己读大量内容。源码修改和 Git 仅在用户明确要求时才交给 coder。',
+                '每轮最多 12 步模型调用。只想知道信息时用 investigate 取简短结论，不要自己读大量内容。仅在用户明确要求时将源码修改和 Git 交给 coder。转给 coder 必须附项目绝对路径 workingDirectory。',
                 '小程序和小游戏开发及平台事务仅在用户明确要求时才交给 miniprogram，有项目就提供目标主机绝对路径 workingDirectory。',
                 '用户明确要求修改 WorkLite 配置时才可用 write。写前确认目标 Agent（沿用对话里正在谈的 Agent），仍有歧义就先问，不要默认改 Chat。模型 ID 照抄当前配置列出的完整公开 ID。',
                 '仅有项目名时先用 find 按目录名找项目，唯一匹配直接用；多个请用户选，无结果再问路径。',
