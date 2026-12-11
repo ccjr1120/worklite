@@ -16,6 +16,7 @@ export class AgentLoopError extends Error {
 }
 
 export type AgentLoopOptions = {
+  takeUpdates?: () => string[];
   maxSteps?: number;
   replyAfterTools?: (messages: readonly LoopMessage[]) => string | undefined;
 };
@@ -26,10 +27,10 @@ export type AgentLoopOptions = {
  */
 export function agentLoop(model: ModelAdapter, options: AgentLoopOptions = {}): LoopDriver {
   const maxSteps = options.maxSteps ?? 24;
-  return (turn) => runAgentLoop(model, maxSteps, options.replyAfterTools, turn);
+  return (turn) => runAgentLoop(model, maxSteps, options, turn);
 }
 
-async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyAfterTools: AgentLoopOptions['replyAfterTools'], turn: LoopTurn): Promise<LoopOutcome> {
+async function runAgentLoop(model: ModelAdapter, maxSteps: number, options: AgentLoopOptions, turn: LoopTurn): Promise<LoopOutcome> {
   const { signal } = turn;
   const tools = new Map(turn.tools.map((tool) => [tool.name, tool]));
   const definitions = turn.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
@@ -37,8 +38,15 @@ async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyAfterToo
   const produced: LoopMessage[] = [];
   const append = (message: LoopMessage) => { history.push(message); produced.push(message); };
 
+  function receiveUpdates(): boolean {
+    const updates = options.takeUpdates?.() ?? [];
+    for (const content of updates) append({ role: 'user', content });
+    return updates.length > 0;
+  }
+
   for (let step = 0; step <= maxSteps; step++) {
     signal.throwIfAborted();
+    receiveUpdates();
     const toolsDisabled = step === maxSteps;
     let result;
     try {
@@ -60,6 +68,7 @@ async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyAfterToo
       const text = textOf(content);
       if (text.trim()) {
         append({ ...result.message, content });
+        if (receiveUpdates()) { step--; continue; }
         return { reply: text, messages: produced };
       }
       throw new AgentLoopError('empty_reply', 'The model ended the turn without a reply.');
@@ -72,7 +81,8 @@ async function runAgentLoop(model: ModelAdapter, maxSteps: number, replyAfterToo
       append(message);
       turn.onEvent?.({ type: 'tool-result', message });
     }
-    const reply = replyAfterTools?.(produced);
+    if (receiveUpdates()) continue;
+    const reply = options.replyAfterTools?.(produced);
     if (reply) {
       append({ role: 'assistant', content: [{ type: 'text', text: reply }] });
       return { reply, messages: produced };

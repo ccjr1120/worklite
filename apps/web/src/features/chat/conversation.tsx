@@ -36,7 +36,7 @@ type Props = {
   switcher?: (label: string) => ReactNode;
 };
 
-const agents = Object.keys(GROUP_AGENTS) as GroupAgentId[];
+
 
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
 export function Conversation({ id, title, wide, page, onCreate, creating, createError, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
@@ -61,20 +61,20 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     if (!wide) onOpenInfo();
   }
 
-  async function stop(agent: GroupAgentId) {
+  async function stop(agent: GroupAgentId, runId: string) {
     if (!id) return;
     setError('');
-    try { await api.cancelTurn(id, agent); }
+    try { await api.cancelTurn(id, agent, runId); }
     catch (cause) { setError(errorText(cause)); }
   }
 
-  async function sendChoice(messageId: string, { text, mentions }: ConversationNoteOption) {
+  async function sendChoice(messageId: string, { text, mentions, taskId, stop }: ConversationNoteOption) {
     if (!id || submittedChoices.current.has(messageId)) return;
     submittedChoices.current.add(messageId);
     setDisabledChoices(new Set(submittedChoices.current));
     setError('');
     try {
-      await api.sendMessage(id, text, mentions);
+      await api.sendMessage(id, text, mentions, taskId, stop);
     } catch (cause) {
       submittedChoices.current.delete(messageId);
       setDisabledChoices(new Set(submittedChoices.current));
@@ -83,9 +83,12 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
   }
 
   const usage = useConversationUsage(id);
+  const titles = new Map(messages.flatMap((message) => message.kind === 'input' || message.kind === 'handoff'
+    ? [[message.id, message.payload.text] as const] : []));
+  const activeRuns = runs.filter((run) => run.status === 'running');
   const panel = <><RunOverview busyAgents={busyAgents} showMembers={wide} usage={usage} />
     {wide ? <h2 className="shrink-0 px-3 pt-3 text-sm font-medium">执行</h2> : null}
-    <RunPanel runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={(agent) => void stop(agent)} /></>;
+    <RunPanel titles={titles} runs={runs} steps={stream.steps} generation={stream.generation} focus={focus} loadSteps={stream.loadSteps} onStop={stop} /></>;
 
   if (!wide && page === 'info') {
     return <GroupInfo busyAgents={busyAgents} usage={usage} panel={panel} onBack={() => { setFocus(null); onCloseInfo(); }} />;
@@ -103,11 +106,10 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
     {error || connectionError ? <p role="alert" className="mb-2 text-sm text-danger">{error || connectionError}
       {!ready ? <Button type="button" variant="ghost" onClick={stream.retry}>重试</Button> : null}
     </p> : null}
-    {busyAgents.length ? <ul aria-label="运行中的成员" className="mb-2 flex flex-wrap gap-2">
-      {busyAgents.map((agent) => {
-        const run = runs.find((item) => item.agent === agent && item.status === 'running');
-        return <li key={agent}><Button type="button" variant="secondary" size="sm" disabled={!run} onClick={() => run && showRun(run.id)}>{GROUP_AGENTS[agent]} 运行中</Button></li>;
-      })}
+    {activeRuns.length ? <ul aria-label="运行中的成员" className="mb-2 flex flex-wrap gap-2">
+      {activeRuns.map((run) => <li key={run.id}><Button type="button" variant="secondary" size="sm" onClick={() => showRun(run.id)}>
+        <span className="max-w-56 truncate">{GROUP_AGENTS[run.agent]} 运行中{activeRuns.some((other) => other.id !== run.id && other.agent === run.agent) && ` · ${titles.get(run.triggerMessageId) ?? run.id}`}</span>
+      </Button></li>)}
     </ul> : null}
     {queuedMessages.length ? <ul aria-label="排队中的消息" className="mb-2 flex flex-col gap-1 text-sm text-muted-foreground">
       {queuedMessages.map((message) => <li key={message.id} className="truncate">排队中 · @{GROUP_AGENTS[message.agent]} {message.text}</li>)}
@@ -130,9 +132,8 @@ export function Conversation({ id, title, wide, page, onCreate, creating, create
           {messages.map((message) => <MessageBubble key={message.id} message={message} onSelectRun={showRun}
             onPreviewImage={(url, trigger) => setPreview({ url, trigger, open: true })}
             choicesDisabled={disabledChoices.has(message.id)} onChoose={(option) => void sendChoice(message.id, option)} />)}
-          {agents.map((agent) => deltas[agent]
-            ? <StreamingBubble key={agent} agent={agent} content={deltas[agent]} onSelectRun={showRun}
-              runId={runs.find((item) => item.agent === agent && item.status === 'running')?.id} /> : null)}
+          {runs.map((run) => deltas[run.id] && run.status === 'running'
+            ? <StreamingBubble key={run.id} agent={run.agent} content={deltas[run.id]!} onSelectRun={showRun} runId={run.id} /> : null)}
           {!ready && !connectionError ? <p role="status" className="text-sm text-muted-foreground">正在加载对话…</p> : null}
         </div>
       </div>

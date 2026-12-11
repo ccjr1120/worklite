@@ -17,6 +17,7 @@ export type CoderTask = {
   agent: CoderAgentId;
   conversationId: string;
   input: string;
+  takeUpdates?: () => string[];
   history: readonly LoopMessage[];
   /** The member's project directory in this conversation; empty until it is set. */
   workingDirectory: string;
@@ -105,7 +106,7 @@ export class CoderService {
         const model = input.task.trace.model(gatewayModel(() => candidates ??= readChatModels().then((models) => this.gateway.publicModelCandidates(models)), {
           surface: agent, conversationId: input.task.conversationId,
         }));
-        return agentLoop(model)(turn, turn.context);
+        return agentLoop(model, { takeUpdates: input.task.takeUpdates })(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [

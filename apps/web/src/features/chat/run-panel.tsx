@@ -28,13 +28,14 @@ function duration(run: AgentRun, now: number): string {
   return formatDuration(Math.max(0, end - Date.parse(run.startedAt)));
 }
 
-export function RunPanel({ runs, steps, generation, focus, loadSteps, onStop }: {
+export function RunPanel({ titles, runs, steps, generation, focus, loadSteps, onStop }: {
+  titles: ReadonlyMap<string, string>;
   runs: AgentRun[];
   steps: Record<string, AgentRunStep[]>;
   generation: number;
   focus: RunFocus | null;
   loadSteps: (runId: string) => void;
-  onStop: (agent: GroupAgentId) => void;
+  onStop: (agent: GroupAgentId, runId: string) => void;
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export function RunPanel({ runs, steps, generation, focus, loadSteps, onStop }: 
   }, [focus]);
 
   return <div aria-label="运行面板" role="region" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
-    {runs.length ? runs.map((run) => <RunItem key={run.id} run={run} steps={steps[run.id] ?? []} generation={generation}
+    {runs.length ? runs.map((run) => <RunItem key={run.id} run={run} title={titles.get(run.triggerMessageId)} steps={steps[run.id] ?? []} generation={generation}
       expanded={open[run.id] ?? false} selected={selected === run.id} now={now}
       onToggle={(value) => setOpen((current) => ({ ...current, [run.id]: value }))}
       loadSteps={loadSteps} onStop={onStop} />)
@@ -62,9 +63,9 @@ export function RunPanel({ runs, steps, generation, focus, loadSteps, onStop }: 
   </div>;
 }
 
-function RunItem({ run, steps, generation, expanded, selected, now, onToggle, loadSteps, onStop }: {
-  run: AgentRun; steps: AgentRunStep[]; generation: number; expanded: boolean; selected: boolean; now: number;
-  onToggle: (expanded: boolean) => void; loadSteps: (runId: string) => void; onStop: (agent: GroupAgentId) => void;
+function RunItem({ title, run, steps, generation, expanded, selected, now, onToggle, loadSteps, onStop }: {
+  title?: string; run: AgentRun; steps: AgentRunStep[]; generation: number; expanded: boolean; selected: boolean; now: number;
+  onToggle: (expanded: boolean) => void; loadSteps: (runId: string) => void; onStop: (agent: GroupAgentId, runId: string) => void;
 }) {
   useEffect(() => { if (expanded) loadSteps(run.id); }, [expanded, generation, run.id, loadSteps]);
   const name = GROUP_AGENTS[run.agent];
@@ -74,11 +75,11 @@ function RunItem({ run, steps, generation, expanded, selected, now, onToggle, lo
       <button type="button" aria-expanded={expanded} onClick={() => onToggle(!expanded)}
         className="flex min-w-0 flex-1 items-center gap-2 rounded text-left text-sm focus-visible:outline-2 focus-visible:outline-ring">
         <ChevronRight aria-hidden className={cn('size-4 shrink-0 transition-transform', expanded && 'rotate-90')} />
-        <span className="truncate font-medium">{name}</span>
+        <span className="truncate font-medium">{name}{title && ` · ${title}`}</span>
         <Badge variant={statusVariant[run.status]}><span>{statusText[run.status]}</span></Badge>
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{duration(run, now)}</span>
       </button>
-      {run.status === 'running' ? <Button type="button" size="sm" variant="secondary" aria-label={`停止 ${name}`} onClick={() => onStop(run.agent)}>停止</Button> : null}
+      {run.status === 'running' ? <Button type="button" size="sm" variant="secondary" aria-label={`停止 ${name}`} onClick={() => onStop(run.agent, run.id)}>停止</Button> : null}
     </div>
     {expanded ? <div className="flex flex-col gap-2 border-t border-border px-3 py-2">
       <StepList steps={steps} parent={null} />

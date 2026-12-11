@@ -29,7 +29,7 @@ import { gatewayModel } from '../model-providers/gateway-model';
 import { ConversationsService } from './conversations.service';
 import { GroupTurnService, type MemberRunner, type MemberTurn } from './group-turn.service';
 
-type ChatInput = MemberTurn & { fileReads: number; fileWrites: number; guideConsulted: boolean; history: LoopMessage[] };
+type ChatInput = MemberTurn & { fileReads: number; fileWrites: number; guideConsulted: boolean };
 type BoundExecutor = (input: Record<string, unknown>, context: ToolContext, turn: ChatInput) => Promise<unknown>;
 type ChatState = { directory: string; skills: SkillEntry[]; bound: Map<string, BoundExecutor>; mcp?: McpConnections };
 
@@ -73,14 +73,15 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
     await instance?.assembly.state.mcp?.close();
   }
 
-  async run({ conversationId, runId, trace, input, startedAt, signal }: MemberTurn): Promise<LoopMessage[]> {
+  async run(member: MemberTurn): Promise<LoopMessage[]> {
+    const { conversationId, runId, signal } = member;
     const chat = await (this.instance ??= this.register());
-    const turn: ChatInput = { conversationId, agent: 'chat', runId, trace, input, startedAt, signal, fileReads: 0, fileWrites: 0, guideConsulted: false, history: [] };
+    const turn: ChatInput = { ...member, fileReads: 0, fileWrites: 0, guideConsulted: false };
     await chat.turn(turn, {
       signal,
       onEvent: (event) => {
         if (event.type === 'text-delta') {
-          this.conversations.publish(conversationId, { type: 'delta', agent: 'chat', text: event.delta });
+          this.conversations.publish(conversationId, { type: 'delta', agent: 'chat', runId, text: event.delta });
         }
       },
     });
@@ -103,7 +104,7 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
         let candidates: Promise<ModelCandidate[]> | undefined;
         const model = input.trace.model(gatewayModel(() => candidates ??= readChatModels().then((ids) => this.gateway.publicModelCandidates(ids)), { surface: 'chat', conversationId: input.conversationId }));
         // Every step resends the whole context; heavy reading belongs to investigate or a coding member.
-        return agentLoop(model, { maxSteps: CHAT_MAX_STEPS, replyAfterTools: handoffReply })(turn, turn.context);
+        return agentLoop(model, { takeUpdates: input.takeUpdates, maxSteps: CHAT_MAX_STEPS, replyAfterTools: handoffReply })(turn, turn.context);
       },
       hooks: {
         onAgentRegister: [
@@ -237,7 +238,7 @@ export class ChatService implements MemberRunner, OnModuleInit, OnModuleDestroy 
             name: '会话消息',
             run: (context) => {
               const user = { role: 'user' as const, content: context.input.input };
-              context.messages.push(...historyWindow(this.conversations.modelMessages(context.input.conversationId, 'chat')), user);
+              context.messages.push(...historyWindow(context.input.history), user);
             },
           },
         ],

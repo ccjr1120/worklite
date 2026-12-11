@@ -29,7 +29,7 @@ function upsertSteps(steps: AgentRunStep[], incoming: AgentRunStep[]): AgentRunS
 export function useConversationStream(id: string | undefined, onMissing?: (id: string) => void) {
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
-  const [deltas, setDeltas] = useState<Partial<Record<GroupAgentId, string>>>({});
+  const [deltas, setDeltas] = useState<Record<string, string>>({});
   const [busyAgents, setBusyAgents] = useState<GroupAgentId[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedConversationMessage[]>([]);
   const [runs, setRuns] = useState<AgentRun[]>([]);
@@ -48,7 +48,12 @@ export function useConversationStream(id: string | undefined, onMissing?: (id: s
     let events: EventSource | undefined;
     let sequence = 0;
 
-    const clearDelta = (agent: GroupAgentId) => setDeltas((current) => ({ ...current, [agent]: '' }));
+    const clearDelta = (runId: string) => setDeltas((current) => {
+      if (!(runId in current)) return current;
+      const next = { ...current };
+      delete next[runId];
+      return next;
+    });
 
     function refreshRuns() {
       void api.conversationRuns(id!, abort.signal).then((list) => {
@@ -77,16 +82,15 @@ export function useConversationStream(id: string | undefined, onMissing?: (id: s
         switch (update.type) {
           case 'busy':
             setBusyAgents((current) => update.busy ? [...new Set([...current, update.agent])] : current.filter((agent) => agent !== update.agent));
-            clearDelta(update.agent);
             void queryClient.invalidateQueries({ queryKey: conversationsKey });
             break;
-          case 'delta': setDeltas((current) => ({ ...current, [update.agent]: (current[update.agent] ?? '') + update.text })); break;
+          case 'delta': setDeltas((current) => ({ ...current, [update.runId]: (current[update.runId] ?? '') + update.text })); break;
           case 'message': {
             const message = update.message;
             if (message.sequence <= sequence) break;
             sequence = message.sequence;
             setMessages((current) => [...current, message]);
-            if (message.kind === 'note' && message.author !== 'user' && message.author !== 'router') clearDelta(message.author);
+            if (message.kind === 'note' && message.payload.runId) clearDelta(message.payload.runId);
             void queryClient.invalidateQueries({ queryKey: conversationsKey });
             break;
           }

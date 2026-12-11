@@ -13,6 +13,8 @@ export type MemberTurn = {
   runId: string;
   /** Records the run's steps; hand it to everything the member launches. */
   trace: RunTrace;
+  history: LoopMessage[];
+  takeUpdates?: () => string[];
   input: string;
   startedAt: number;
   signal: AbortSignal;
@@ -24,7 +26,8 @@ export type MemberRunner = { run(turn: MemberTurn): Promise<LoopMessage[]> };
 /** A user message addressed to one or more members; it enters the group once, when the first of them starts. */
 type Delivery = { appended: boolean; messageId?: string; text: string; mentions: GroupAgentId[] };
 type Entry = QueuedConversationMessage & { delivery: Delivery };
-type Queue = { conversationId: string; agent: GroupAgentId; pending: Entry[]; controller: AbortController; finished?: Promise<void> };
+type Task = { id: string; title: string; updates: string[] };
+type Queue = { task?: Task; conversationId: string; agent: GroupAgentId; pending: Entry[]; controller: AbortController; finished?: Promise<void> };
 
 export const INTERRUPTED_NOTE = 'WorkLite 重启，本轮运行已中断。';
 
@@ -34,7 +37,7 @@ export function newRunId(): string {
 
 const key = (conversationId: string, agent: GroupAgentId) => `${conversationId}\u0000${agent}`;
 
-/** Turn queues keyed by (conversation, member): serial per member, parallel across members. */
+/** Web tasks run independently by run ID. WeChat delivers turns in order per member. */
 @Injectable()
 export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(GroupTurnService.name);
@@ -70,8 +73,22 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     return this.queues.size > 0;
   }
 
+  activeTasks(conversationId: string) {
+    return [...this.queues.values()].flatMap(({ task, agent, conversationId: id, controller }) =>
+      task && id === conversationId && !controller.signal.aborted ? [{ id: task.id, title: task.title, agent }] : []);
+  }
+
+  deliver(conversationId: string, agent: GroupAgentId, runId: string, text: string, stop: boolean): void {
+    const queue = this.queues.get(runId);
+    if (!queue?.task || queue.agent !== agent || queue.conversationId !== conversationId || queue.controller.signal.aborted) {
+      throw new ConflictException('该任务已经结束。');
+    }
+    if (stop) queue.controller.abort(new Error('已取消本轮回复。'));
+    else queue.task.updates.push(text);
+  }
+
   busyAgents(conversationId: string): GroupAgentId[] {
-    return (Object.keys(GROUP_AGENTS) as GroupAgentId[]).filter((agent) => this.queues.has(key(conversationId, agent)));
+    return (Object.keys(GROUP_AGENTS) as GroupAgentId[]).filter((agent) => [...this.queues.values()].some((queue) => queue.conversationId === conversationId && queue.agent === agent));
   }
 
   queuedMessages(conversationId: string): QueuedConversationMessage[] {
@@ -125,14 +142,17 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
 
   private enqueue(conversationId: string, agent: GroupAgentId, delivery: Delivery): void {
     const entry: Entry = { id: randomUUID(), agent, text: delivery.text, delivery };
-    const existing = this.queues.get(key(conversationId, agent));
+    const task = this.conversations.get(conversationId).channel === 'web'
+      ? { id: newRunId(), title: delivery.text, updates: [] } : undefined;
+    const queueKey = task?.id ?? key(conversationId, agent);
+    const existing = this.queues.get(queueKey);
     if (existing) {
       existing.pending.push(entry);
       this.publishQueue(conversationId);
       return;
     }
-    const queue: Queue = { conversationId, agent, pending: [], controller: new AbortController() };
-    this.queues.set(key(conversationId, agent), queue);
+    const queue: Queue = { task, conversationId, agent, pending: [], controller: new AbortController() };
+    this.queues.set(queueKey, queue);
     queue.finished = this.drain(queue, entry);
   }
 
@@ -156,9 +176,9 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     } catch (error) {
       this.logger.error(error);
     } finally {
-      this.queues.delete(key(conversationId, agent));
+      this.queues.delete(queue.task?.id ?? key(conversationId, agent));
       if (queue.pending.length) this.publishQueue(conversationId);
-      this.conversations.publish(conversationId, { type: 'busy', agent, busy: false });
+      this.conversations.publish(conversationId, { type: 'busy', agent, busy: this.busyAgents(conversationId).includes(agent) });
     }
   }
 
@@ -166,12 +186,12 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
     const { conversationId, agent } = queue;
     const { signal } = queue.controller;
     const startedAt = performance.now();
-    const runId = newRunId();
+    const runId = queue.task?.id ?? newRunId();
     if (!delivery.appended) {
       delivery.appended = true;
       delivery.messageId = this.conversations.append(conversationId, 'user', 'input', { text: delivery.text, mentions: delivery.mentions }).id;
     }
-    const input = this.conversations.takeUnread(conversationId, agent);
+    const input = queue.task ? delivery.text : this.conversations.takeUnread(conversationId, agent);
     this.runs.startRun({ id: runId, conversationId, agent, triggerMessageId: delivery.messageId! });
     let status: FinalRunStatus = 'completed';
     let failure: string | undefined;
@@ -179,7 +199,22 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
       const runner = this.runners.get(agent);
       if (!runner) throw new Error(`${GROUP_AGENTS[agent]} 未就绪。`);
       const trace = new RunTrace(this.runs, runId);
-      this.conversations.appendModelMessages(conversationId, agent, await runner.run({ conversationId, agent, runId, trace, input, startedAt, signal }));
+      const history = this.conversations.modelMessages(conversationId, agent);
+      let nextInput = input;
+      do {
+        signal.throwIfAborted();
+        const consumed: string[] = [];
+        const takeUpdates = () => {
+          const updates = queue.task?.updates.splice(0) ?? [];
+          consumed.push(...updates);
+          return updates;
+        };
+        const messages = await runner.run({ conversationId, agent, runId, trace, input: nextInput, history, takeUpdates, startedAt, signal });
+        if (consumed.length && messages[0]?.role === 'user') messages[0] = { role: 'user', content: [nextInput, ...consumed].join('\n\n') };
+        history.push(...messages);
+        this.conversations.appendModelMessages(conversationId, agent, messages);
+        nextInput = queue.task?.updates.splice(0).join('\n\n') ?? '';
+      } while (nextInput);
     } catch (error) {
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       // Shutting down aborts every turn; those are left interrupted, not cancelled by the user.
@@ -191,6 +226,7 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
       if (input) this.conversations.appendModelMessages(conversationId, agent, [{ role: 'user', content: input }, { role: 'assistant', content: [{ type: 'text', text: reason }] }]);
       this.conversations.append(conversationId, agent, 'note', { text: reason, runId });
     } finally {
+      if (queue.task) this.queues.delete(runId);
       this.runs.finishRun(runId, status, status === 'failed' ? failure : undefined);
     }
   }

@@ -50,11 +50,11 @@ export type ConversationDetail = {
   queuedMessages: QueuedConversationMessage[];
 };
 
-export type SendConversationMessageRequest = { text: string; mentions: GroupAgentId[] };
+export type SendConversationMessageRequest = { taskId?: string; stop?: boolean; text: string; mentions: GroupAgentId[] };
 
 export type InterruptConversationRequest = { agent: GroupAgentId; queuedMessageId?: string };
 
-export type CancelConversationRequest = { agent: GroupAgentId; clearQueue?: boolean };
+export type CancelConversationRequest = { runId?: string; agent: GroupAgentId; clearQueue?: boolean };
 
 export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
@@ -96,6 +96,6 @@ export type ConversationStreamEvent =
   | { type: 'message'; message: ConversationMessage }
   | { type: 'run'; run: AgentRun }
   | { type: 'run-step'; runId: string; step: AgentRunStep }
-  | { type: 'delta'; agent: GroupAgentId; text: string }
+  | { type: 'delta'; runId: string; agent: GroupAgentId; text: string }
   | { type: 'busy'; agent: GroupAgentId; busy: boolean }
   | { type: 'queue'; queuedMessages: QueuedConversationMessage[] };

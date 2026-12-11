@@ -51,7 +51,7 @@ export class ConversationsController implements OnModuleDestroy {
   @HttpCode(204)
   remove(@Param('id') id: string): void {
     const conversation = this.conversations.get(id);
-    if (conversation.channel === 'wechat' || this.group.isBusy(id)) {
+    if (conversation.channel === 'wechat' || this.group.isBusy(id) || this.router.isDispatching(id)) {
       throw new ConflictException('只能删除空闲的 Web 会话。');
     }
     this.conversations.remove(id);
@@ -62,7 +62,7 @@ export class ConversationsController implements OnModuleDestroy {
   send(@Param('id') id: string, @Body() body: SendConversationMessageRequest): void {
     if (typeof body?.text !== 'string') throw new BadRequestException('text 须为字符串。');
     // A message nobody was @-mentioned in goes through Fast Router; an @ goes straight to the member.
-    if (Array.isArray(body.mentions) && body.mentions.length === 0) this.router.send(id, body.text);
+    if (this.conversations.get(id).channel === 'web') this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true);
     else this.group.send(id, body.text, body.mentions);
   }
 
@@ -76,6 +76,10 @@ export class ConversationsController implements OnModuleDestroy {
   @Post(':id/cancel')
   @HttpCode(202)
   cancel(@Param('id') id: string, @Body() body: CancelConversationRequest): void {
+    if (this.conversations.get(id).channel === 'web') {
+      if (!body?.runId) throw new BadRequestException('请选择要停止的任务。');
+      return this.group.deliver(id, requireAgent(body.agent), body.runId, '', true);
+    }
     this.group.cancel(id, requireAgent(body?.agent), body.clearQueue === true);
   }
 
