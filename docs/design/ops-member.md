@@ -9,6 +9,7 @@
     "host": "host.example.invalid",
     "ssh": { "user": "SSH_USER", "port": 22, "keyPathEnv": "OPS_KEY_PATH" },
     "health": { "type": "http", "url": "https://host.example.invalid/health" },
+    "discovery": { "enumerate": ["systemd", "docker"], "cli": ["systemctl", "docker", "kubectl"] },
     "managementUrl": "https://console.example.invalid/status",
     "services": { "SERVICE_ID": { "restart": "RESTART_PRESET", "deploy": "DEPLOY_PRESET" } }
   }]
@@ -31,3 +32,11 @@ SSH 失败回退浏览器核对。命令已发出但中断时先查状态再决�
 1. 为资产配置只读状态页 `managementUrl`。准备一个具备该页访问权限、提供 `browser_navigate({url})` 并在导航结果中返回页面快照的浏览器 MCP。
 2. 在运维助手目录创建 `mcps.json`。stdio 示例为 `{"servers":{"browser":{"command":"/ABSOLUTE/PATH/TO/BROWSER_MCP","args":[]}}}`。Streamable HTTP 可用 `{"servers":{"browser":{"url":"https://mcp.example.invalid/browser"}}}`。替换占位值，并按 MCP 要求配置浏览器会话。
 3. 兜底时运行时连接名为 `browser` 的服务，只导航到当前资产的管理页，读取结果后关闭连接。模型无法直接调用浏览器交互工具。未配置、连接失败或页面需要登录时，以实际可读取的状态为准。
+
+## 自助发现
+
+先登记资产与健康检查。需要远程枚举时，配置 SSH，并在可选的 discovery 对象中逐项启用能力。enumerate 和 cli 的允许值见上方完整示例，省略的数组为空。systemd 枚举运行中的服务单元，docker 枚举运行中的容器名。cli 只用 command -v 检查所选程序。模型只传资产 ID。
+
+- discover_services(server) 返回健康状态、登记服务、与登记名不匹配的待确认候选、枚举失败说明及下一步。名称匹配无法识别业务别名，由用户确认并手工登记。
+- discover_capabilities(server) 返回 CLI 探测状态、browser MCP 实际公布且封装允许使用的导航工具名及建议。
+- inspect_management(server) 按上述浏览器步骤核对已登记页面。模型依据页面摘要报告服务与状态，将未登记项列入待确认清单。三个工具均不写回资产。

@@ -203,4 +203,4 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 - **Q5** 一条消息同时 @ 多个成员时，各成员并行处理。
 - **Q6** Chat 不查询其他成员的进度，只能看到群里已发出的消息；进度只在运行面板显示。
 
-运维助手的资产字段、预设命令和浏览器核对见 [运维助手](ops-member.md)。
+运维助手的资产字段、服务与能力发现、预设命令和浏览器核对见 [运维助手](ops-member.md)。
