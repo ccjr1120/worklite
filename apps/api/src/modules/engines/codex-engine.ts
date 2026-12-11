@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { CommandExecutionView } from '@worklite/contracts';
 import { gatewayAttributionHeaders } from '@worklite/model-gateway';
+import { redactToolInput } from '../../infrastructure/run-recorder';
 import { CommandsService, type CommandStdioProcess } from '../commands/commands.service';
 import {
   EngineError, isGatewayPublicModel, localGatewayBaseUrl, settleInterruption,
@@ -286,7 +287,8 @@ function itemActivity(completed: boolean, item: Record<string, CodexJson>): Engi
     const text = Array.isArray(item.summary) ? item.summary.filter((part: unknown): part is string => typeof part === 'string').join('\n') : '';
     return { phase: 'reasoning', itemId: id, text };
   }
-  const input = item.type === 'commandExecution' ? item.command : item.type === 'fileChange' ? item.changes : item.arguments;
+  const input = item.type === 'commandExecution' ? item.command : item.type === 'fileChange' ? item.changes :
+    item.type === 'mcpToolCall' ? redactToolInput(item.tool, item.arguments) : item.arguments;
   const output = item.aggregatedOutput ?? item.result ?? item.contentItems ?? item.error;
   const failed = item.status === 'failed' || item.status === 'declined' || (typeof item.exitCode === 'number' && item.exitCode !== 0);
   return {

@@ -12,6 +12,21 @@ export function summarize(value: unknown, limit = LIMIT): string | null {
   return text.length > limit ? `${text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : text || null;
 }
 
+export function redactToolInput(name: string, input: unknown): unknown {
+  if (name !== 'ego_browser' || input == null) return input;
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input); } catch { return '[redacted]'; }
+  }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '[redacted]';
+  const safe: Record<string, unknown> = { ...input };
+  if ('value' in safe) safe.value = '[redacted]';
+  if ('url' in safe) {
+    const url = typeof safe.url === 'string' && URL.canParse(safe.url) ? new URL(safe.url) : undefined;
+    safe.url = url && ['https:', 'http:'].includes(url.protocol) ? url.origin + url.pathname : '[redacted]';
+  }
+  return safe;
+}
+
 export type FinalRunStatus = Exclude<AgentRunStatus, 'running'>;
 
 /** Where Agent runs and their steps are written and read. */
@@ -67,7 +82,7 @@ export class RunTrace {
   }
 
   toolStarted(key: string, name: string, input: unknown): void {
-    const step = this.recorder.startStep(this.runId, { parentStepId: this.parentStepId, ...describe(name, input), input });
+    const step = this.recorder.startStep(this.runId, { parentStepId: this.parentStepId, ...describe(name, input), input: redactToolInput(name, input) });
     this.steps.set(key, step.id);
   }
 
@@ -79,7 +94,7 @@ export class RunTrace {
       return;
     }
     // Never started: rejected before it ran, or an engine that only reports completion.
-    const step = this.recorder.recordStep(this.runId, { parentStepId: this.parentStepId, ...describe(name, input), status, input, output: result.content });
+    const step = this.recorder.recordStep(this.runId, { parentStepId: this.parentStepId, ...describe(name, input), status, input: redactToolInput(name, input), output: result.content });
     this.steps.set(key, step.id);
   }
 

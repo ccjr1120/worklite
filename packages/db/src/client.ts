@@ -7,6 +7,17 @@ import { applyWalSizeLimit, databaseMaintenanceSettings } from './maintenance';
 import * as schema from './schema';
 
 
+// Serialize short synchronous filesystem changes across processes. The guard
+// contains no application data and SQLite releases the lock on process exit.
+export function withFileGuard<T>(path: string, change: () => T): T {
+  const guard = new BetterSqlite3(path, { timeout: 1000 });
+  try {
+    return guard.transaction(change).immediate();
+  } finally {
+    guard.close();
+  }
+}
+
 export function createDb(filePath: string) {
   const path = filePath === ':memory:' ? filePath : (isAbsolute(filePath) ? filePath : resolve(process.cwd(), filePath));
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
