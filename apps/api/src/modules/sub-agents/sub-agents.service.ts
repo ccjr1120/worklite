@@ -39,7 +39,7 @@ export class SubAgentsService {
   async register(packageDirectory: string, packageSkills: readonly SkillEntry[], owner?: CoderAgentId): Promise<Map<string, RegisteredSubAgent>> {
     const agents = new Map<string, RegisteredSubAgent>();
     for (const definition of await readSubAgents(packageDirectory)) {
-      if (owner === 'ops' && (definition.name !== 'cloud-viewer' || definition.engine !== 'native')) continue;
+      if (owner === 'ops' && (definition.name !== 'cloud-viewer' || definition.engine !== 'codex')) continue;
       const instance = await registerAgent(this.definition(definition, packageSkills, owner === 'ops' ? packageDirectory : undefined));
       agents.set(definition.name, {
         description: definition.description,

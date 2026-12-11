@@ -2,7 +2,8 @@ import { makeOpsBrowserTools } from './ops-browser-tools';
 import { makeOpsTools } from './ops-tools';
 import { Injectable } from '@nestjs/common';
 import { GROUP_AGENTS, type CoderAgentId } from '@worklite/contracts';
-import { isAbsolute } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type LoopMessage, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
 import { toolTraceMounts, type RunTrace } from '../../infrastructure/run-recorder';
@@ -243,10 +244,15 @@ export class CoderService {
     const child = parent.assembly.state.subAgents.get(name);
     if (!child) throw new Error(`子 Agent ${name} 不存在。`);
     const { agent, conversationId, trace } = parent.input.task;
+    let workingDirectory = String(input.workingDirectory ?? '');
+    if (agent === 'ops') {
+      workingDirectory = resolve(parent.assembly.state.directory, 'workspace');
+      await mkdir(workingDirectory, { recursive: true, mode: 0o700 });
+    }
     return child.run({
       goal: String(input.goal ?? ''),
       constraints: String(input.constraints ?? ''),
-      workingDirectory: String(input.workingDirectory ?? ''),
+      workingDirectory,
       parentTask: { agent, conversationId },
       trace: trace.child(callId),
     }, { signal });

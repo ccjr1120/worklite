@@ -207,4 +207,4 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 
 运维助手的资产字段、服务与能力发现、预设命令和浏览器核对见 [运维助手](ops-member.md)。
 
-云控制台任务由运维助手直接使用 ego_browser 处理。只有主 Agent 无法完成时才通过 run_sub_agent 转交 cloud-viewer，子任务结论由运维助手在群内回复。
+云控制台任务由运维助手直接使用 ego_browser 处理。只有主 Agent 无法完成时才通过 run_sub_agent 转交由 Codex App Server 执行的 cloud-viewer，子任务结论由运维助手在群内回复。

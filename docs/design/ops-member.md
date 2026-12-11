@@ -43,6 +43,6 @@ SSH 失败回退浏览器核对。命令已发出但中断时先查状态再决�
 
 ## 云控制台
 
-安装并启动 ego lite，让 API 进程能调用 ego-browser。可设置 EGO_BROWSER_BIN，否则先查用户目录的 .local/bin/ego-browser，再查 PATH。下次注册 ops 时自动补齐 skills/ego-browser/SKILL.md 和 subagents/cloud-viewer/AGENT.md。运行时直接读取技能正文加入主、子 Agent 系统提示。用户在 ego lite 自行完成登录。
+安装并启动 ego lite，让 API 进程能调用 ego-browser。可设置 EGO_BROWSER_BIN，否则先查用户目录的 .local/bin/ego-browser，再查 PATH。下次注册 ops 时自动补齐 skills/ego-browser/SKILL.md 和 subagents/cloud-viewer/AGENT.md。种子以 wx 模式只补缺。已有安装需将 ~/.worklite/agents/运维助手/subagents/cloud-viewer/AGENT.md 的 frontmatter 定点改为 engine: codex。运行时直接读取技能正文加入主、子 Agent 系统提示。用户在 ego lite 自行完成登录。
 
-在群里要求运维助手查看指定地域的阿里云 ECS 实例、详情或监控，或查看指定项目的联通云资源。主 Agent 直接调用 ego_browser 操作 p1，可导航、快照、点击、填写、按键、等待、后退、截图和关闭空间。默认空间 ops-cloud，可指定 ops-cloud- 开头的独立空间。云控制台工具无需配置资产或 MCP。动作写入成员审计文件，截图保存在成员目录的 screenshots 下。变更资源须有明确指令。主 Agent 不能完成长流程、多视图或反复失败的任务时才委派 native cloud-viewer，子 Agent 只挂同一浏览器工具。
+在群里要求运维助手查看指定地域的阿里云 ECS 实例、详情或监控，或查看指定项目的联通云资源。主 Agent 直接调用 ego_browser 操作 p1，可导航、快照、点击、填写、按键、等待、后退、截图和关闭空间。默认空间 ops-cloud，可指定 ops-cloud- 开头的独立空间。云控制台工具无需配置资产或 MCP。动作写入成员审计文件，截图保存在成员目录的 screenshots 下。变更资源须有明确指令。主 Agent 不能完成长流程、多视图或反复失败的任务时才委派 cloud-viewer。Codex App Server 在成员目录下的 workspace 执行子任务，每轮通过 MCP 调用同一受限 ego_browser 工具。
