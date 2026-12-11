@@ -1,4 +1,3 @@
-import { makeOpsBrowserTools } from '../coder/ops-browser-tools';
 import { Injectable } from '@nestjs/common';
 import type { CoderAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
@@ -87,9 +86,6 @@ export class SubAgentsService {
             assembly.state.skills = packageSkills.filter((skill) => definition.skills.includes(skill.name));
             if (browserPackage) {
               assembly.instructions.push(await readOpsBrowserSkill(browserPackage));
-              if (definition.tools.includes('ego_browser')) {
-                for (const tool of makeOpsBrowserTools(browserPackage)) addTool(assembly, tool);
-              }
               return;
             }
             for (const name of FILE_TOOL_NAMES) {
@@ -103,12 +99,11 @@ export class SubAgentsService {
           name: '子任务上下文',
           run: (context) => {
             const { workingDirectory, goal, constraints } = context.input;
-            if (!browserPackage) context.instructions += `\n\n工作目录：${workingDirectory}`;
+            context.instructions += `\n\n工作目录：${workingDirectory}`;
             for (const skill of context.assembly.state.skills) {
               context.instructions += `\n技能 ${skill.name}：${skill.description}（${skill.file}）`;
             }
             context.messages.push({ role: 'user', content: [`目标：${goal}`, constraints ? `约束：${constraints}` : ''].filter(Boolean).join('\n') });
-            if (browserPackage) return;
             const executors = fileTools(() => workingDirectory);
             context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
           },
@@ -125,7 +120,6 @@ export class SubAgentsService {
             const value = call.input as Record<string, unknown>;
             const issue = toolInputIssues(value, tool.inputSchema)[0];
             if (issue) { reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
-            if (browserPackage && call.name === 'ego_browser') return;
             const path = call.name === 'bash' ? value.cwd ?? workingDirectory : value.path;
             const skillFile = call.name === 'read' && turn.assembly.state.skills.some((skill) => skill.file === path);
             if (typeof path !== 'string' || !isAbsolute(path) || (!skillFile && !insideDirectory(workingDirectory, path))) {
