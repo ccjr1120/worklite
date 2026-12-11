@@ -4,7 +4,7 @@ import { access, appendFile, chmod, mkdir, readFile, rename, rm, writeFile } fro
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import type { Tool } from '@worklite/agent-runtime';
 import { withFileGuard } from '@worklite/db';
 import { z } from 'zod';
@@ -375,13 +375,16 @@ async function invoke(input: Input, signal: AbortSignal, deadline: number, opera
   throw new Error(`ego-browser 未返回有效正文（退出码 0，stderr：${stderrSummary(stderr)}）。`);
 }
 
-async function save(file: string, binding: Binding) {
+async function save(spaceKey: SpaceKey, binding: Binding) {
+  const { file } = spaceKey;
   binding.updatedAt = new Date().toISOString();
   const temporary = file + '.' + randomUUID();
   try {
-    const serialized = JSON.stringify(bindingSchema.parse(binding));
+    const expected = bindingSchema.parse(binding);
+    const serialized = JSON.stringify(expected);
     await writeFile(temporary, serialized, { flag: 'wx', mode: 0o600 });
     await rename(temporary, file);
+    spaceKey.expectedBinding = expected;
     if ((binding.phase === 'recovery_required' || binding.phase === 'delegated') &&
         (await readFile(file, 'utf8')) !== serialized) throw new Error('无法确认绑定写入。');
   } finally {
@@ -433,7 +436,7 @@ async function readBinding(file: string) {
 }
 
 // Shared by both actors. Only confirmed removal of the suspect file clears the block.
-const untrusted = new Map<string, string>();
+const untrusted = new Map<string, { file: string; observed: boolean }>();
 
 function controlError(entry: Space): Result {
   return {
@@ -443,11 +446,17 @@ function controlError(entry: Space): Result {
   };
 }
 
-type SpaceKey = { key: string; file: string };
+type SpaceKey = { key: string; file: string; entry: Space; expectedBinding?: Binding };
 
 function failClosed(spaceKey: SpaceKey, source: Binding | Result, reason: string,
   status: 'rollback_failed' | 'untrusted' | 'persisted_after_handoff_unknown' = 'rollback_failed'): Result {
-  untrusted.set(spaceKey.key, spaceKey.file);
+  // A file already missing at failure time cannot count as subsequent manual cleanup.
+  let observed = false;
+  try {
+    lstatSync(spaceKey.file);
+    observed = true;
+  } catch { /* Keep the block until a file is observed and then removed. */ }
+  untrusted.set(spaceKey.key, { file: spaceKey.file, observed });
   const handedOff = status === 'persisted_after_handoff_unknown';
   return {
     ok: false, status, spaceId: source.spaceId, profileId: source.profileId, mode: source.mode,
@@ -460,7 +469,7 @@ function failClosed(spaceKey: SpaceKey, source: Binding | Result, reason: string
 
 async function recover(spaceKey: SpaceKey, binding: Binding, result: Result): Promise<Result> {
   try {
-    await save(spaceKey.file, {
+    await save(spaceKey, {
       ...binding, phase: 'recovery_required', ownership: 'unknown',
       claimSucceeded: binding.mode === 'managed-task' ? null : binding.claimSucceeded,
     });
@@ -470,19 +479,20 @@ async function recover(spaceKey: SpaceKey, binding: Binding, result: Result): Pr
   }
 }
 
-async function rollback(file: string, previous: Binding | undefined, binding: Binding) {
+async function rollback(spaceKey: SpaceKey, previous: Binding | undefined, binding: Binding) {
   if (previous) {
     try {
-      await save(file, previous);
+      await save(spaceKey, previous);
       return;
     } catch {
       // Fall through to a record that cannot authorize handOff.
     }
   }
   try {
-    await save(file, { ...binding, phase: 'delegated', claimAttempted: false, claimSucceeded: false, claimError: undefined });
+    await save(spaceKey, { ...binding, phase: 'delegated', claimAttempted: false, claimSucceeded: false, claimError: undefined });
   } catch {
-    await rm(file, { force: true });
+    await rm(spaceKey.file, { force: true });
+    spaceKey.expectedBinding = undefined;
   }
 }
 
@@ -547,10 +557,10 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
     binding = { ...binding, phase: 'attaching', ownership, claimAttempted: !managed, claimSucceeded: null };
     delete binding.claimError;
     try {
-      await save(file, binding);
+      await save(spaceKey, binding);
     } catch {
       try {
-        await rollback(file, previous, binding);
+        await rollback(spaceKey, previous, binding);
       } catch {
         return failClosed(spaceKey, binding, '预写接管记录后回滚失败。');
       }
@@ -560,7 +570,7 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
   // Repeated detach only observes ownership. No CLI outcome can reopen a completed handoff.
   const alreadyDelegated = action === 'detach' && phaseBefore === 'delegated';
   if (phaseBefore === 'delegated' && action === 'resume' && managed && !mayClaim) {
-    binding = { ...binding, phase: 'attached', ownership: 'agent', claimAttempted: false, claimSucceeded: null, claimError: undefined };
+    binding = { ...binding, phase: 'attached', ownership: 'agent', claimAttempted: false, claimSucceeded: null };
   }
   let result: Result;
   try {
@@ -581,7 +591,7 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
     const claim = claimSchema.parse(result);
     if (!claim.claimAttempted || claim.claimSucceeded === false) {
       try {
-        await rollback(file, previous, binding);
+        await rollback(spaceKey, previous, binding);
       } catch {
         return { ...result, ...failClosed(spaceKey, binding, '接管记录回滚失败。'),
           claimAttempted: claim.claimAttempted, claimSucceeded: claim.claimSucceeded };
@@ -592,6 +602,7 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
   }
   if (result.ok && result.status === 'closed' && action === 'close') {
     await rm(file);
+    spaceKey.expectedBinding = undefined;
     return result;
   }
   if (!mayClaim && (result.status === 'invalid_binding' || result.status === 'unverified_claim' ||
@@ -611,7 +622,7 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
     return recover(spaceKey, binding, { ...result, status: 'recovery_required', text: '接管状态未确认，请用 detach 核验。' });
   }
   try {
-    await save(file, binding);
+    await save(spaceKey, binding);
   } catch {
     if (binding.phase === 'delegated') {
       return failClosed(spaceKey, result, '控制权已交还但本地状态落盘失败，已锁定该空间，需人工清理绑定文件或重启。',
@@ -620,6 +631,27 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
     return recover(spaceKey, binding, { ...result, status: 'recovery_required', text: '绑定保存失败，请用 detach 核验控制权。' });
   }
   return result;
+}
+
+async function auditFailure(spaceKey: SpaceKey, snapshot: Binding | null | undefined, result: Result): Promise<Result> {
+  const { entry, expectedBinding } = spaceKey;
+  const matchesSpace = (binding: Binding) => binding.spaceId === entry.id && binding.profileId === entry.profileId &&
+    binding.spaceName === entry.name && binding.createdBy === entry.createdBy;
+  const binding = await readBinding(spaceKey.file).catch(() => null);
+  // Never turn an observed handoff back into a recoverable claim, even on a failed business action.
+  if (!snapshot || !binding || !matchesSpace(snapshot) || !matchesSpace(binding) ||
+      (binding.phase !== 'delegated' && (!isDeepStrictEqual(snapshot, expectedBinding) || !isDeepStrictEqual(binding, snapshot)))) {
+    return failClosed(spaceKey, result, '审计写入失败，无法读取并确认绑定状态。', 'untrusted');
+  }
+  if (binding.phase === 'delegated') {
+    const text = !result.ownershipAfter || result.ownershipAfter === 'unknown'
+      ? '审计写入失败，控制权状态未知，请人工核对。' : '审计写入失败。';
+    return { ...result, ok: false, status: 'audit_failed', text };
+  }
+  const uncertain = { ...result, ok: false, status: 'recovery_required', ownershipAfter: 'unknown',
+    text: '审计写入失败，控制权状态未知，可能仍由 Agent 持有。' };
+  if (binding.phase === 'recovery_required') return uncertain;
+  return recover(spaceKey, binding, uncertain);
 }
 
 export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
@@ -668,9 +700,10 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
           const suspect = untrusted.get(key);
           if (suspect) {
             try {
-              lstatSync(suspect);
+              lstatSync(suspect.file);
+              suspect.observed = true;
             } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') untrusted.delete(key);
+              if (suspect.observed && (error as NodeJS.ErrnoException).code === 'ENOENT') untrusted.delete(key);
             }
           }
           const folder = join(directory, 'browser', 'attachments');
@@ -681,14 +714,15 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
             await chmod(locks, 0o700);
             if (!untrusted.has(key)) unlock = acquire(join(locks, key + '.lock'));
           }
-          const file = untrusted.get(key) ?? join(folder, key + '.json');
-          spaceKey = { key, file };
+          const file = untrusted.get(key)?.file ?? join(folder, key + '.json');
+          spaceKey = { key, file, entry };
           if (untrusted.has(key)) {
             result = controlError(entry);
             phaseBefore = (await readBinding(file).catch(() => null))?.phase ?? null;
           } else {
             const previous = await readBinding(file);
             phaseBefore = previous?.phase ?? null;
+            if (previous) spaceKey.expectedBinding = { ...previous };
             if (previous === null) {
               result = { ok: false, status: 'invalid_binding', text: '空间绑定格式无效。', spaceId: entry.id, profileId: entry.profileId };
             } else if (previous?.phase === 'attaching' && previous.mode === 'user-space' &&
@@ -715,34 +749,18 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
           text: diagnostic + ' 控制权状态未知，可能仍由 Agent 持有。',
         };
       }
-      if (spaceKey) phaseAfter = await readBinding(spaceKey.file).then(saved => saved?.phase ?? null, () => null);
+      const snapshot = spaceKey ? await readBinding(spaceKey.file).catch(() => null) : undefined;
+      if (spaceKey) phaseAfter = snapshot?.phase ?? null;
       const summary = input.action === 'fill' ? '填写内容已隐藏' : result.ok ? result.status : result.text;
       try {
         await audit(result.ok ? 'completed' : 'failed', summary);
         if (auditUnavailable) result.text = '起始审计写入失败。' + result.text;
       } catch {
-        if ((spaceKey && untrusted.has(spaceKey.key)) || result.status === 'invalid_binding') {
+        if (!spaceKey || untrusted.has(spaceKey.key)) {
           result.text += ' 审计写入失败。';
         } else {
-          const delegated = phaseAfter === 'delegated' || (result.ok && (result.status === 'detached' || result.status === 'delegated'));
-          const expectedBinding = phaseAfter || (result.ok && result.status === 'attached');
-          result = { ...result, ok: false, status: 'audit_failed', ownershipAfter: 'unknown',
-            text: '审计写入失败，控制权状态未知，可能仍由 Agent 持有。' };
-          if (spaceKey) {
-            try {
-              const binding = await readBinding(spaceKey.file);
-              if (binding === null || (!binding && expectedBinding) || (delegated && binding?.phase !== 'delegated')) {
-                throw new Error('无法确认绑定状态。');
-              }
-              if (binding?.phase === 'attached') {
-                result = await recover(spaceKey, binding, result);
-                phaseAfter = untrusted.has(spaceKey.key) ? null : 'recovery_required';
-              }
-            } catch {
-              phaseAfter = null;
-              result = failClosed(spaceKey, result, '审计写入失败，无法读取并确认绑定状态。', 'untrusted');
-            }
-          }
+          result = await auditFailure(spaceKey, snapshot, result);
+          if (untrusted.has(spaceKey.key)) phaseAfter = null;
         }
         if (spaceKey && untrusted.has(spaceKey.key)) {
           try {

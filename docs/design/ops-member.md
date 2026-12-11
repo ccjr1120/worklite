@@ -114,7 +114,7 @@ managed-task 的 detach 只交还控制权，绝不调用 finish。恢复关闭�
 | 完成审计失败后的绑定复核 | 终态 |
 | --- | --- |
 | attached | 恢复写入确认后为 recovery_required，否则锁定为 untrusted |
-| 已交还且 delegated 一致 | 保持 delegated |
-| 恢复读取异常、格式无效或已确认的绑定丢失 | 锁定为 untrusted，返回硬错误 |
+| 显式或自动交还成功、幂等确认已归用户，复核为同一空间的合法 delegated（含 managed-task） | 即使业务失败也保持 delegated，返回 audit_failed，ownershipAfter 保留实测的 user 或 agentDelegatedToUser，正文仅为「审计写入失败。」 |
+| 审计前回读或失败后复核抛错、文件缺失、格式或空间身份无效，或与锁内预期绑定不一致且无法确认合法 delegated | 锁定为 untrusted，返回硬错误。锁定时已缺失的文件持续缺失不会解锁 |
 
 结果不确定时 ownershipAfter 记 unknown。原生工具及 Codex MCP 的运行记录在摘要前将 ego_browser 输入 value 替换为 [redacted]，URL 仅留 origin 和 pathname。
