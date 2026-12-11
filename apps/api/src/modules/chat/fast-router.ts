@@ -114,9 +114,10 @@ export type RouterDecision = HandoffDecision | ActionDecision | AskUserDecision;
 
 /** The decision table for messages without an explicit @ mention. */
 export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): RouterDecision {
-  const ranked = (kind: 'name' | 'task') => CODER_AGENT_IDS.map(agent => ({
-    agent, score: judgments[kind === 'name' ? `names_${agent}` : `${agent}_task`],
-  })).sort((a, b) => b.score - a.score);
+  const ranked = (kind: 'name' | 'task') => CODER_AGENT_IDS.map(agent => {
+    const key: Judgment = kind === 'name' ? `names_${agent}` : `${agent}_task`;
+    return { agent, score: judgments[key] };
+  }).sort((a, b) => b.score - a.score);
   const leader = (scores: ReturnType<typeof ranked>) => scores[0].score > 0.7 && scores[0].score - scores[1].score >= 0.4 ? scores[0] : undefined;
   const tasks = ranked('task');
   const fallback = 1 - tasks[0].score;
