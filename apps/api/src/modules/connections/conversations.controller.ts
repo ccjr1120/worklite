@@ -12,6 +12,8 @@ import { FastRouterService } from '../chat/fast-router.service';
 import { GroupTurnService } from '../chat/group-turn.service';
 import { MessageChannelsService } from './message-channels.service';
 
+import { isMessageUuid, VoiceStorage } from '../../infrastructure/voice-storage';
+
 const CHANNELS: ConversationChannel[] = ['web', 'wechat'];
 
 @Controller('conversations')
@@ -26,6 +28,7 @@ export class ConversationsController implements OnModuleDestroy {
     private readonly conversations: ConversationsService,
     private readonly group: GroupTurnService,
     private readonly router: FastRouterService,
+    private readonly storage: VoiceStorage,
     private readonly messages: MessageChannelsService,
   ) {}
 
@@ -54,6 +57,7 @@ export class ConversationsController implements OnModuleDestroy {
     if (conversation.channel === 'wechat' || this.group.isBusy(id) || this.router.isDispatching(id)) {
       throw new ConflictException('只能删除空闲的 Web 会话。');
     }
+    this.storage.remove(id);
     this.conversations.remove(id);
   }
 
@@ -62,11 +66,18 @@ export class ConversationsController implements OnModuleDestroy {
   send(@Param('id') id: string, @Body() body: SendConversationMessageRequest): void {
     if (typeof body?.text !== 'string') throw new BadRequestException('text 须为字符串。');
     const web = this.conversations.get(id).channel === 'web';
-    if (body.clientMessageId !== undefined && (typeof body.clientMessageId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.clientMessageId)
+    if (body.clientMessageId !== undefined && (!isMessageUuid(body.clientMessageId)
       || body.taskId !== undefined || body.stop || !web)) {
       throw new BadRequestException('clientMessageId 只适用于普通 Web 消息，须为 UUID。');
     }
     const { text, mentions, mentionPositions = [] } = body;
+    const { voice } = body;
+    if (voice !== undefined && (!voice || !body.clientMessageId || voice.audioId !== body.clientMessageId || body.stop !== undefined
+      || !Number.isInteger(voice.durationMs) || voice.durationMs < 1 || voice.durationMs > 120000
+      || !Array.isArray(voice.peaks) || voice.peaks.length !== 32 || voice.peaks.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+      || !this.storage.find(id, voice.audioId))) {
+      throw new BadRequestException('无效的语音消息或录音不存在。');
+    }
     let end = 0;
     if (!Array.isArray(mentionPositions)) throw new BadRequestException('无效的提及位置。');
     for (const position of mentionPositions) {
@@ -78,7 +89,8 @@ export class ConversationsController implements OnModuleDestroy {
       end = position.start + tag.length;
     }
     // A message nobody was @-mentioned in goes through Fast Router; an @ goes straight to the member.
-    if (web) this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true, body.clientMessageId, mentionPositions);
+    if (web) this.router.send(id, body.text, body.mentions, body.taskId, body.stop === true, body.clientMessageId, mentionPositions,
+      voice && { audioId: voice.audioId, durationMs: voice.durationMs, peaks: voice.peaks });
     else this.group.send(id, text, mentions, mentionPositions);
   }
 
@@ -113,8 +125,9 @@ export class ConversationsController implements OnModuleDestroy {
   @Get(':id/messages/:messageId/files/:index')
   async file(@Param('id') id: string, @Param('messageId') messageId: string, @Param('index') index: string, @Res() response: Response): Promise<void> {
     const message = this.messages.message(id, messageId);
+    const voice = index === '0' && message.kind === 'input' && message.payload.voice ? this.storage.find(id, message.payload.voice.audioId) : undefined;
     const paths = message.kind === 'artifact' ? [message.payload.path] : [];
-    const path = /^\d+$/.test(index) ? paths[Number(index)] : undefined;
+    const path = voice?.path ?? (/^\d+$/.test(index) ? paths[Number(index)] : undefined);
     if (!path || !isAbsolute(path) || !(await stat(path).catch(() => undefined))?.isFile()) {
       throw new NotFoundException('附件不存在。');
     }
@@ -122,7 +135,8 @@ export class ConversationsController implements OnModuleDestroy {
     response.setHeader('Cache-Control', 'private, no-store');
     const name = basename(path);
     const options = { root: dirname(path) };
-    const inline = /^(?:\.png|\.jpe?g|\.gif|\.webp|\.avif|\.bmp|\.mp4)$/i.test(extname(path));
+    if (voice) response.setHeader('Content-Type', voice.type);
+    const inline = Boolean(voice) || /^(?:\.png|\.jpe?g|\.gif|\.webp|\.avif|\.bmp|\.mp4)$/i.test(extname(path));
     await new Promise<void>((resolve, reject) => {
       const done = (error?: Error) => error ? reject(error) : resolve();
       if (inline) response.sendFile(name, options, done);

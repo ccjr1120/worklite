@@ -12,6 +12,7 @@ import { findMentionQuery, insertMention, matchingMembers, replaceRange, type Ch
 import { MentionMenu, mentionListId, mentionOptionId } from './mention-menu';
 import { RESUME_LIMIT, findSlashQuery, matchingCommands, type SlashCommand } from './slash-command';
 import { SlashMenu, slashListId, slashOptionId, type SlashItem } from './slash-menu';
+import { VoiceRecordingOverlay } from './voice-recording-overlay';
 import { useVoiceInput } from './use-voice-input';
 import { formatListTime } from './time';
 import { conversationsKey, errorText } from './use-conversation-stream';
@@ -126,19 +127,25 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
     }
   }
 
-  const voice = useVoiceInput(async (text, message, signal) => {
-    message.conversationId ??= id ?? (await api.createConversation()).id;
-    if (signal.aborted) return;
-    await api.sendMessage(message.conversationId, { text, mentions: [], clientMessageId: message.clientMessageId });
-    if (signal.aborted) return;
-    if (!id) {
-      writeChatDraft(message.conversationId, latest.current);
-    }
-    await showSent(message.conversationId);
+  const hold = useRef<{ pointerId: number; startY: number } | null>(null);
+  const [cancelling, setCancelling] = useState<boolean | null>(null);
+  const voice = useVoiceInput(id, async (target) => {
+    if (!id) writeChatDraft(target, latest.current);
+    await showSent(target);
   });
   const voiceBusy = voice.status !== 'idle';
   const recording = voice.status === 'recording';
   const recorded = voice.status === 'recorded';
+
+  function releaseHold(event: React.PointerEvent<HTMLElement>, cancelled: boolean) {
+    const gesture = hold.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    hold.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (cancelled || gesture.startY - event.clientY >= 64) voice.discard();
+    else voice.stopAndSend();
+    setCancelling(null);
+  }
 
   function inputRange(): MentionQuery | null {
     const node = input.current;
@@ -297,7 +304,7 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
   return <form onSubmit={submit} className="shrink-0 border-t border-border bg-surface px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
     <div className="w-full">
       {top}
-      {voiceBusy ? <p role="status" className="mb-1 text-sm text-body">
+      {!wide && (recording || recorded) ? <VoiceRecordingOverlay {...voice.meter} cancelling={cancelling === true} /> : voiceBusy ? <p role="status" className="mb-1 text-sm text-body">
         {recorded ? '录音已结束，可以发送或取消。' : recording ? '录音中…' : voice.status === 'sending' ? '发送中…' : voice.status === 'requesting' ? '正在请求麦克风权限…' : '转写中…'}
       </p> : null}
       {voice.error ? <div className="mb-1 flex items-center gap-2">
@@ -329,11 +336,29 @@ export function Composer({ ref, wide, id, ready, queued, top, onError, onCreated
             if (mention && (node.selectionStart !== (mention.selectionStart ?? mention.end) || node.selectionEnd !== mention.end)) setMention(null);
           }}
           onKeyDown={onKeyDown} />
-        {recording || recorded ? <Button type="button" variant="ghost" onClick={voice.cancel}>取消</Button> : null}
+        {wide && (recording || recorded) ? <Button type="button" variant="ghost" onClick={voice.discard}>取消</Button> : null}
         <Button type="button" size="icon" variant={recording ? 'destructive' : 'ghost'}
-          aria-label={recording || recorded ? '发送语音' : '开始录音'}
-          disabled={!ready || sending || (voiceBusy && !recording && !recorded)}
-          onClick={() => recorded ? voice.retry() : void voice.toggle()}>{recording || recorded ? <Send /> : <Mic />}</Button>
+          className={wide ? undefined : 'touch-none select-none'}
+          aria-label={!wide ? '按住说话' : recording || recorded ? '发送语音' : '开始录音'}
+          disabled={cancelling === null && (!ready || sending || (voiceBusy && !recording && !recorded))}
+          onContextMenu={(event) => { if (!wide) event.preventDefault(); }}
+          onPointerDown={(event) => {
+            if (wide || voiceBusy || hold.current || !event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            hold.current = { pointerId: event.pointerId, startY: event.clientY };
+            setCancelling(false);
+            void voice.start(true);
+          }}
+          onPointerMove={(event) => {
+            if (hold.current?.pointerId === event.pointerId) setCancelling(hold.current.startY - event.clientY >= 64);
+          }}
+          onPointerUp={(event) => releaseHold(event, false)}
+          onPointerCancel={(event) => releaseHold(event, true)}
+          onLostPointerCapture={(event) => releaseHold(event, true)}
+          onClick={() => { if (wide) { if (recording || recorded) voice.stopAndSend(); else void voice.start(false); } }}>
+          {wide && (recording || recorded) ? <Send /> : <Mic />}
+        </Button>
         {draft.trim() ? <Button type="submit" size="icon" aria-label="发送" disabled={!ready || sending || voiceBusy}><Send /></Button> : null}
       </div>
     </div>

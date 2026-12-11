@@ -89,10 +89,11 @@ const conversationUrl = (id: string) => `/api/conversations/${encodeURIComponent
 export const api = {
   architecture: (signal: AbortSignal) => apiRequest<ArchitectureConfiguration>('/api/architecture', { signal, cache: 'no-store' }),
   guide: (signal: AbortSignal) => apiRequest<WorkLiteGuideSection[]>('/api/guide', { signal, cache: 'no-store' }),
-  transcribe: (audio: Blob, signal: AbortSignal) => {
+  transcribe: (audio: Blob, signal: AbortSignal, target?: { conversationId: string; clientMessageId: string }) => {
     const form = new FormData();
     form.append('audio', audio, 'recording');
-    return apiRequest<{ text: string }>('/api/asr/transcribe', { method: 'POST', body: form, signal });
+    const query = target ? `?${new URLSearchParams(target)}` : '';
+    return apiRequest<{ text: string; audioId?: string }>(`/api/asr/transcribe${query}`, { method: 'POST', body: form, signal });
   },
   conversations: () => apiGet<ConversationSummary[]>('/api/conversations?channel=web'),
   createConversation: () => apiPost<ConversationSummary>('/api/conversations', { channel: 'web' }),

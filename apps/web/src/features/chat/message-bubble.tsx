@@ -6,6 +6,7 @@ import { StreamingMarkdown } from '@/components/ai/streaming-markdown';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { MemberAvatar, MentionableAvatar } from './member-avatar';
+import { VoiceMessageBar } from './voice-message-bar';
 import { splitMentions } from './mention';
 
 const bubble = 'min-w-0 max-w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm break-words';
@@ -40,6 +41,8 @@ type MessageBubbleProps = {
 
 export function MessageBubble({ message, onMention, onSelectRun, onPreviewImage, choicesDisabled, onChoose }: MessageBubbleProps) {
   if (message.kind === 'input') {
+    if (message.payload.voice) return <VoiceMessageBar voice={message.payload.voice} text={message.payload.text}
+      src={api.conversationFile(message.conversationId, message.id, 0)} />;
     return <p data-message-body className="max-w-[85%] self-end rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground md:max-w-[70%]">
       {splitMentions(message.payload.text, message.payload.mentionPositions).map((part, index) => part.agent
         ? <span key={index} className="rounded bg-brand-foreground/15 px-1 font-medium">{part.text}</span> : part.text)}

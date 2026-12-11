@@ -16,6 +16,8 @@ import {
   type Database,
 } from '@worklite/db';
 
+import { databasePath, VoiceStorage } from './voice-storage';
+
 export const DATABASE = Symbol('DATABASE');
 
 /** Retention, backfill and reclamation use a separate thread and SQLite connection. */
@@ -77,15 +79,14 @@ export class DatabaseMaintenanceService implements OnModuleInit, OnModuleDestroy
       provide: DATABASE,
       inject: [ConfigService],
       useFactory: async (config: ConfigService): Promise<Database> => {
-        const db = createDb(
-          config.get<string>('SQLITE_PATH') ?? '../../.data/deployment/worklite.db',
-        );
+        const db = createDb(databasePath(config));
         await initializeDatabase(db);
         return db;
       },
     },
+    VoiceStorage,
     DatabaseMaintenanceService,
   ],
-  exports: [DATABASE, DatabaseMaintenanceService],
+  exports: [VoiceStorage, DATABASE, DatabaseMaintenanceService],
 })
 export class DatabaseModule {}
