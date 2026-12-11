@@ -59,8 +59,8 @@ function QuoteBody({ message, wide, onQuote, children }: Pick<MessageBubbleProps
 
   const quote = conversationQuote(message);
   const own = message.kind === 'input';
-  return <div ref={root} id={message.id} role="presentation"
-    className={cn('relative min-w-0', own && 'group/quote max-w-[85%] self-end md:max-w-[70%]')}
+  return <div ref={root} id={own ? undefined : message.id} role="presentation"
+    className={cn('group/quote relative min-w-0', own && 'ml-auto w-fit max-w-full')}
     onPointerDown={(event) => {
       cancel();
       if (wide || !quote || !event.isPrimary || event.button !== 0 || (event.target as Element).closest('button, a, video')) return;
@@ -95,21 +95,23 @@ export function MessageBubble({ message, wide, onQuote, onMention, onSelectRun, 
     if (message.payload.voice) return <VoiceMessageBar voice={message.payload.voice} text={message.payload.text}
       src={api.conversationFile(message.conversationId, message.id, 0)} />;
     const { quote } = message.payload;
-    return <QuoteBody message={message} wide={wide} onQuote={onQuote}>
+    return <div id={message.id} className="min-w-0 max-w-[85%] self-end md:max-w-[70%]">
       {quote && <button type="button" className="mb-1 block max-w-full truncate rounded border-l-2 border-brand bg-surface px-2 py-1 text-left text-xs text-muted-foreground"
         onClick={() => document.getElementById(quote.messageId)?.scrollIntoView({ block: 'center' })}>
         {quote.author}：{quote.text}
       </button>}
-      <p data-message-body className="ml-auto w-fit max-w-full rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground">
-        {splitMentions(message.payload.text, message.payload.mentionPositions).map((part, index) => part.agent
-          ? <span key={index} className="rounded bg-brand-foreground/15 px-1 font-medium">{part.text}</span> : part.text)}
-      </p>
-    </QuoteBody>;
+      <QuoteBody message={message} wide={wide} onQuote={onQuote}>
+        <p data-message-body className="rounded-lg bg-brand px-3 py-2 text-sm whitespace-pre-wrap break-words text-brand-foreground">
+          {splitMentions(message.payload.text, message.payload.mentionPositions).map((part, index) => part.agent
+            ? <span key={index} className="rounded bg-brand-foreground/15 px-1 font-medium">{part.text}</span> : part.text)}
+        </p>
+      </QuoteBody>
+    </div>;
   }
   const { author } = message;
   if (author === 'user') return null;
   return <MemberRow onMention={onMention} agent={author} runId={message.payload.runId} onSelectRun={onSelectRun}>
-    <div className={cn(bubble, message.kind === 'note' && 'group/quote')}>
+    <div className={bubble}>
       {message.kind === 'note' ? <>
         <QuoteBody message={message} wide={wide} onQuote={onQuote}>
           <div data-message-body><StreamingMarkdown content={message.payload.text} /></div>
