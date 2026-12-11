@@ -45,4 +45,29 @@ SSH 失败回退浏览器核对。命令已发出但中断时先查状态再决�
 
 安装并启动 ego lite，让 API 进程能调用 ego-browser。可设置 EGO_BROWSER_BIN，否则先查用户目录的 .local/bin/ego-browser，再查 PATH。下次注册 ops 时自动补齐 skills/ego-browser/SKILL.md 和 subagents/cloud-viewer/AGENT.md。种子以 wx 模式只补缺。已有安装需将 ~/.worklite/agents/运维助手/subagents/cloud-viewer/AGENT.md 及对应技能正文同步至当前种子（engine: codex，tools: []）。运行时直接读取技能正文加入主、子 Agent 系统提示。用户在 ego lite 自行完成登录。
 
-在群里要求运维助手查看指定地域的阿里云 ECS 实例、详情或监控，或查看指定项目的联通云资源。主 Agent 直接调用 ego_browser 在任务空间从 p1 开始，可导航、快照、点击、填写、按键、等待、后退、截图和关闭空间。默认空间 ops-cloud，可指定 ops-cloud- 开头的独立空间。工具检测到登录验证后调用 handOff，将该空间交给用户。用户在聊天确认后，主 Agent 用 resume 续办原空间；空间已归还则直接继续，仍在交接状态则调用 takeOverTaskSpace。优先读取交接时的标签，按返回的页面标签继续操作。登录状态仍待确认时可重新打开目标控制台一次。云控制台工具无需配置资产或 MCP。动作写入成员审计文件，截图保存在成员目录的 screenshots 下。变更资源须有明确指令。主 Agent 不能完成长流程、多视图或反复失败的任务时才委派 cloud-viewer。Codex App Server 在成员目录下的 workspace 执行子任务，直接调用 CLI。cloud-viewer 在任务工作目录通过 Codex shell 直接运行 ego-browser CLI。域名与写操作授权由提示词约束，CLI 可使用已登录会话访问其他页面或更改资源，且不经过主 Agent 工具的动作审计。
+### 接管授权和空间归属
+
+ops 与 cloud-viewer 共用宿主提供的 `ego_browser`。长流程、多视图比对或反复失败时，ops 可委派 Codex 在成员目录的 workspace 续办。宿主按轮挂载 MCP 工具，子 Agent 只使用该工具。原生 shell 仍可能绕过工具访问 CLI，提示词禁止这种调用，工具审计无法覆盖旁路。
+
+长期授权允许接管用户已有空间，无需逐次确认。云资源写操作仍须用户明确指定资源和动作。默认 `space: 0`，数字按 ID、字符串按完整名称唯一匹配。以空间 0 的 Profile 为授权边界，无法核对时拒绝。锁内再次核对 ID、名称、Profile、创建者和控制权，不按名称创建空间。
+
+| 控制权 | 行为 |
+| --- | --- |
+| user | attach 或 resume 按数字 ID 调用 claimTaskSpace |
+| agentDelegatedToUser | 仅凭已有绑定在 resume 时调用 takeOverTaskSpace，重复 detach 直接确认交还 |
+| agent | 仅对登记的用户空间或自建任务调用 taskSpace(id) |
+| 已结束或未知 | 拒绝并删除对应失效绑定 |
+
+用户空间禁止 open、goto、back 和 close，禁止 finish、关闭标签或清理同 Profile 共享的 Cookie、缓存。完成后 detach 调用 handOff，保留 delegated 记录。仅 ops 对已有且登记为 managed-task、originalCreatedBy 为 agent 的同一空间可 close 并 finish。自建空间如 ops-cloud 可从 p1 开始，本工具不创建或认领未登记的 Agent 空间。
+
+### 标签和交接
+
+attach 和 resume 在 CLI 内筛选 tabs。仅允许 HTTPS 精确主机 `home.console.aliyun.com`、`ecs.console.aliyun.com`、`console.cucloud.cn`，禁止账号、密码、端口。可按 host 缩小范围。优先沿用仍合规的绑定标签，否则必须唯一，活动标签不消除歧义。多候选只返回主机，空集返回 no_authorized_tab，均尝试交还。仅对筛选后的未纳管标签 adopt，按返回的 label 重新校验 URL 后读取快照。后续动作只操作绑定标签，关闭后返回 ATTACHED_TAB_MISSING，不回退 p1。
+
+交互前后检查页面，离开范围或遇登录验证就交还并报告。用户完成后 resume 重新筛选，不自动导航。用户主动接管或 SDK 硬停止时停止并报告。页面变化后刷新快照，禁止操作登录和终端控件，fill 仅限搜索框。截图放在成员目录 screenshots。
+
+### 状态与审计
+
+成员目录下 `browser/attachments/<profileId>-<spaceId>.json` 保存空间来源、控制权、阶段、时间与标签 label、host、pathname，不保存 query、fragment、targetId、ref、Cookie 或页面正文。目录 0700，文件 0600，临时文件 rename 原子替换。共用 `locks/<profileId>-<spaceId>.lock`，独占创建并记录 pid 和时间，超过 60 秒可清理。交接中断时核对 attaching、detaching 或 recovery_required 状态再恢复。
+
+成员 audit.jsonl 记录 started、completed 或 failed、actor、空间、Profile、前后控制权、标签、主机及业务状态。拒绝记 failed，摘要最多 2000 字，不记录填写值。审计无法开始时禁止接管。

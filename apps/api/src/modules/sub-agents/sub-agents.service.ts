@@ -7,6 +7,7 @@ import { toolTraceMounts, type RunTrace } from '../../infrastructure/run-recorde
 import { insideDirectory } from '../../infrastructure/working-directory';
 import { readChatModels, readOpsBrowserSkill, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
 import { FILE_TOOL_DEFINITIONS, FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
+import { makeOpsBrowserTools } from '../coder/ops-browser-tools';
 import type { EngineToolUse } from '../engines/engine.types';
 import { EnginesService } from '../engines/engines.service';
 import { checkWorkingDirectory } from '../engines/tool-checks';
@@ -86,6 +87,7 @@ export class SubAgentsService {
             assembly.state.skills = packageSkills.filter((skill) => definition.skills.includes(skill.name));
             if (browserPackage) {
               assembly.instructions.push(await readOpsBrowserSkill(browserPackage));
+              for (const tool of makeOpsBrowserTools(browserPackage, 'cloud-viewer')) addTool(assembly, tool);
               return;
             }
             for (const name of FILE_TOOL_NAMES) {
@@ -105,7 +107,8 @@ export class SubAgentsService {
             }
             context.messages.push({ role: 'user', content: [`目标：${goal}`, constraints ? `约束：${constraints}` : ''].filter(Boolean).join('\n') });
             const executors = fileTools(() => workingDirectory);
-            context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
+            context.tools = context.tools.map((tool) => FILE_TOOL_NAMES.some((name) => name === tool.name)
+              ? { ...tool, execute: executors[tool.name] } : tool);
           },
         }],
         beforeToolCall: [...(trace ? [trace.before] : []), {
@@ -120,6 +123,7 @@ export class SubAgentsService {
             const value = call.input as Record<string, unknown>;
             const issue = toolInputIssues(value, tool.inputSchema)[0];
             if (issue) { reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
+            if (!FILE_TOOL_NAMES.some((name) => name === call.name)) return;
             const path = call.name === 'bash' ? value.cwd ?? workingDirectory : value.path;
             const skillFile = call.name === 'read' && turn.assembly.state.skills.some((skill) => skill.file === path);
             if (typeof path !== 'string' || !isAbsolute(path) || (!skillFile && !insideDirectory(workingDirectory, path))) {

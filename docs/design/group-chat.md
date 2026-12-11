@@ -209,4 +209,4 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 
 运维助手的资产字段、服务与能力发现、预设命令和浏览器核对见 [运维助手](ops-member.md)。
 
-云控制台任务由运维助手直接使用 ego_browser 处理。只有主 Agent 无法完成时才通过 run_sub_agent 委派 cloud-viewer，由 Codex App Server 执行子任务。cloud-viewer 在任务工作目录通过 Codex shell 直接运行 ego-browser CLI。域名与写操作授权由提示词约束，CLI 可使用已登录会话访问其他页面或更改资源，且不经过主 Agent 工具的动作审计。子任务结论仍由运维助手在群内回复。
+运维助手直接使用宿主 ego_browser，长流程、多视图或反复失败时可委派 cloud-viewer（Codex App Server），由宿主通过 MCP 挂载同一工具。两者共用空间绑定、锁和按 actor 区分的审计。接管已有空间已获长期授权，默认空间 0，仅纳管同 Profile 内三个授权 HTTPS 主机的标签。禁止自动导航或关闭用户空间，完成或需要验证时交还，恢复时重新筛选。云资源写操作仍须明确指定资源和动作。禁止子 Agent 直接调用 CLI，原生 shell 仍存在绕过工具控制与审计的风险。子任务结论由运维助手在群内回复。

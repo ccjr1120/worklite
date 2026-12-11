@@ -134,7 +134,7 @@ export class CoderService {
             name: 'Tools',
             run: ({ assembly }) => {
               if (agent === 'ops') {
-                for (const tool of [...makeOpsTools(assembly.state.directory), ...makeOpsBrowserTools(assembly.state.directory)]) addTool(assembly, tool);
+                for (const tool of [...makeOpsTools(assembly.state.directory), ...makeOpsBrowserTools(assembly.state.directory, 'ops')]) addTool(assembly, tool);
               }
               if (agent === 'books') {
                 for (const tool of bookStyleTools(assembly.state.directory)) addTool(assembly, tool);
