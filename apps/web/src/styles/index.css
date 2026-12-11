@@ -205,6 +205,12 @@
     transition: background-color 9999s ease-out;
   }
 
+  [data-message-body]::selection,
+  [data-message-body] ::selection {
+    background-color: #fde047;
+    color: #171717;
+  }
+
   ::selection {
     background-color: #2563eb;
     color: #fff;

@@ -1,3 +1,4 @@
+import { messageClipboardType } from './message-copy';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mic, Send } from 'lucide-react';
@@ -210,7 +211,7 @@ export function Composer({ id, ready, queued, top, onError, onCreated, onSent, o
   function onPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
     if (!event.clipboardData.types.includes('text/plain')) return;
     const text = event.clipboardData.getData('text/plain');
-    const normalized = text.replace(/\r\n?/g, '\n')
+    const normalized = event.clipboardData.types.includes(messageClipboardType) ? text : text.replace(/\r\n?/g, '\n')
       .replace(/^(?=\s*\n)\s+$|\n\s*$/, '')
       .replace(/^(?:[^\S\n]*\n)+/, '')
       .replace(/\n(?:[^\S\n]*\n){2,}/g, '\n\n');

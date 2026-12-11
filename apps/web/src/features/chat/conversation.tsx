@@ -4,6 +4,7 @@ import { GROUP_AGENTS, GROUP_MEMBERS, type ConversationNoteOption, type GroupAge
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { ChatHeader } from './chat-header';
+import { listenForMessageCopy } from './message-copy';
 import { Composer } from './composer';
 import { GroupInfo } from './group-info';
 import { ImageLightbox } from './image-lightbox';
@@ -40,6 +41,7 @@ type Props = {
 
 /** One group: the message log and composer, with the run panel beside it (wide) or on the info page (narrow). */
 export function Conversation({ id, title, wide, page, onCreate, creating, createError, onBack, onOpenInfo, onCloseInfo, onCreated, onSwitch, onMissing, focusInput, switcher }: Props) {
+  useEffect(listenForMessageCopy, []);
   const stream = useConversationStream(id, onMissing);
   const { messages, deltas, busyAgents, queuedMessages, runs, ready, connectionError } = stream;
   const [preview, setPreview] = useState<{ url: string; trigger: HTMLSpanElement; open: boolean } | null>(null);
