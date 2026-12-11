@@ -206,3 +206,5 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 - **Q6** Chat 不查询其他成员的进度，只能看到群里已发出的消息；进度只在运行面板显示。
 
 运维助手的资产字段、服务与能力发现、预设命令和浏览器核对见 [运维助手](ops-member.md)。
+
+云控制台任务由运维助手直接使用 ego_browser 处理。只有主 Agent 无法完成时才通过 run_sub_agent 转交 cloud-viewer，子任务结论由运维助手在群内回复。

@@ -1,3 +1,4 @@
+import { makeOpsBrowserTools } from '../coder/ops-browser-tools';
 import { Injectable } from '@nestjs/common';
 import type { CoderAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
@@ -5,7 +6,7 @@ import { addTool, agentLoop, registerAgent, type AgentDefinition, type TurnOptio
 import { toolInputIssues } from '@worklite/model-gateway';
 import { toolTraceMounts, type RunTrace } from '../../infrastructure/run-recorder';
 import { insideDirectory } from '../../infrastructure/working-directory';
-import { readChatModels, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
+import { readChatModels, readOpsBrowserSkill, readSubAgents, type SkillEntry, type SubAgentDefinition } from '../agent-packages/agent-packages';
 import { FILE_TOOL_DEFINITIONS, FILE_TOOL_NAMES, fileTools } from '../agent-packages/file-tools';
 import type { EngineToolUse } from '../engines/engine.types';
 import { EnginesService } from '../engines/engines.service';
@@ -35,10 +36,11 @@ export class SubAgentsService {
   constructor(private readonly gateway: GatewayService, private readonly engines: EnginesService) {}
 
   /** Creates the child instances for one coding Agent registration. */
-  async register(packageDirectory: string, packageSkills: readonly SkillEntry[]): Promise<Map<string, RegisteredSubAgent>> {
+  async register(packageDirectory: string, packageSkills: readonly SkillEntry[], owner?: CoderAgentId): Promise<Map<string, RegisteredSubAgent>> {
     const agents = new Map<string, RegisteredSubAgent>();
     for (const definition of await readSubAgents(packageDirectory)) {
-      const instance = await registerAgent(this.definition(definition, packageSkills));
+      if (owner === 'ops' && (definition.name !== 'cloud-viewer' || definition.engine !== 'native')) continue;
+      const instance = await registerAgent(this.definition(definition, packageSkills, owner === 'ops' ? packageDirectory : undefined));
       agents.set(definition.name, {
         description: definition.description,
         async run(task, options) {
@@ -70,7 +72,7 @@ export class SubAgentsService {
     };
   }
 
-  private definition(definition: SubAgentDefinition, packageSkills: readonly SkillEntry[]): AgentDefinition<SubAgentState, SubAgentInput> {
+  private definition(definition: SubAgentDefinition, packageSkills: readonly SkillEntry[], browserPackage?: string): AgentDefinition<SubAgentState, SubAgentInput> {
     // Engine-driven loops report their own tool uses through onActivity; recording hooks here would count them twice.
     const trace = definition.engine === 'native' ? toolTraceMounts<SubAgentState, SubAgentInput>((input) => input.trace) : undefined;
     return {
@@ -80,9 +82,16 @@ export class SubAgentsService {
       hooks: {
         onAgentRegister: [{
           name: '子 Agent 定义',
-          run: ({ assembly }) => {
+          run: async ({ assembly }) => {
             assembly.instructions.push(definition.instructions);
             assembly.state.skills = packageSkills.filter((skill) => definition.skills.includes(skill.name));
+            if (browserPackage) {
+              assembly.instructions.push(await readOpsBrowserSkill(browserPackage));
+              if (definition.tools.includes('ego_browser')) {
+                for (const tool of makeOpsBrowserTools(browserPackage)) addTool(assembly, tool);
+              }
+              return;
+            }
             for (const name of FILE_TOOL_NAMES) {
               if (!definition.tools.includes(name)) continue;
               const tool = FILE_TOOL_DEFINITIONS[name];
@@ -94,11 +103,12 @@ export class SubAgentsService {
           name: '子任务上下文',
           run: (context) => {
             const { workingDirectory, goal, constraints } = context.input;
-            context.instructions += `\n\n工作目录：${workingDirectory}`;
+            if (!browserPackage) context.instructions += `\n\n工作目录：${workingDirectory}`;
             for (const skill of context.assembly.state.skills) {
               context.instructions += `\n技能 ${skill.name}：${skill.description}（${skill.file}）`;
             }
             context.messages.push({ role: 'user', content: [`目标：${goal}`, constraints ? `约束：${constraints}` : ''].filter(Boolean).join('\n') });
+            if (browserPackage) return;
             const executors = fileTools(() => workingDirectory);
             context.tools = context.tools.map((tool) => ({ ...tool, execute: executors[tool.name] }));
           },
@@ -115,6 +125,7 @@ export class SubAgentsService {
             const value = call.input as Record<string, unknown>;
             const issue = toolInputIssues(value, tool.inputSchema)[0];
             if (issue) { reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
+            if (browserPackage && call.name === 'ego_browser') return;
             const path = call.name === 'bash' ? value.cwd ?? workingDirectory : value.path;
             const skillFile = call.name === 'read' && turn.assembly.state.skills.some((skill) => skill.file === path);
             if (typeof path !== 'string' || !isAbsolute(path) || (!skillFile && !insideDirectory(workingDirectory, path))) {

@@ -92,6 +92,10 @@ export async function scanSkills(directory: string): Promise<SkillEntry[]> {
   return entries;
 }
 
+export async function readOpsBrowserSkill(directory: string): Promise<string> {
+  return splitFrontmatter(await readFile(join(directory, 'skills/ego-browser/SKILL.md'), 'utf8')).body.trim();
+}
+
 export async function readChatSkills(directory: string): Promise<SkillEntry[]> {
   const guide = chatGuideEntry(directory);
   return [guide, ...(await scanSkills(directory)).filter(({ name }) => name !== guide.name)];

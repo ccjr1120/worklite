@@ -1,3 +1,4 @@
+import { makeOpsBrowserTools } from './ops-browser-tools';
 import { makeOpsTools } from './ops-tools';
 import { Injectable } from '@nestjs/common';
 import { GROUP_AGENTS, type CoderAgentId } from '@worklite/contracts';
@@ -8,7 +9,7 @@ import { toolTraceMounts, type RunTrace } from '../../infrastructure/run-recorde
 import { insideDirectory, requireDirectory } from '../../infrastructure/working-directory';
 import { memoryInstructions } from '../agent-memory/memory-store';
 import { makeMemoryTools } from '../agent-memory/memory-tools';
-import { readChatModels, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
+import { readChatModels, readOpsBrowserSkill, readPrompts, scanSkills, seedAgentPackage, type SkillEntry } from '../agent-packages/agent-packages';
 import { gatewayModel } from '../model-providers/gateway-model';
 import { GatewayService } from '../model-providers/gateway.service';
 import { SubAgentsService, type RegisteredSubAgent } from '../sub-agents/sub-agents.service';
@@ -116,41 +117,41 @@ export class CoderService {
             run: async ({ assembly }) => {
               assembly.state.directory = await seedAgentPackage(agent);
               assembly.instructions.push(...await readPrompts(assembly.state.directory));
+              if (agent === 'ops') assembly.instructions.push(await readOpsBrowserSkill(assembly.state.directory));
               assembly.state.skills = await scanSkills(assembly.state.directory);
             },
           },
           {
             name: '子 Agent 装配',
             run: async ({ assembly }) => {
-              if (agent === 'ops') return;
-              assembly.state.subAgents = await this.subAgents.register(assembly.state.directory, assembly.state.skills);
+              assembly.state.subAgents = await this.subAgents.register(assembly.state.directory, assembly.state.skills, agent);
             },
           },
           {
             name: 'Tools',
             run: ({ assembly }) => {
               if (agent === 'ops') {
-                for (const tool of makeOpsTools(assembly.state.directory)) addTool(assembly, tool);
-                return;
+                for (const tool of [...makeOpsTools(assembly.state.directory), ...makeOpsBrowserTools(assembly.state.directory)]) addTool(assembly, tool);
               }
               const names = [...assembly.state.subAgents].map(([name, agent]) => `${name}：${agent.description}`);
               addTool(assembly, {
                 name: 'run_sub_agent',
-                description: `从${name}所属的子 Agent 中选择执行者，传入子任务目标、约束和工作目录，返回子任务结果。可选子 Agent：\n${names.join('\n') || '（无）'}`,
+                description: agent === 'ops' ? '主 Agent 无法完成长流程、多视图或反复失败的任务时，委派 cloud-viewer 续办。' : `从${name}所属的子 Agent 中选择执行者，传入子任务目标、约束和工作目录，返回子任务结果。可选子 Agent：\n${names.join('\n') || '（无）'}`,
                 inputSchema: {
                   type: 'object',
                   properties: {
                     agent: { type: 'string', enum: [...assembly.state.subAgents.keys()], description: '子 Agent 名称。' },
                     goal: { type: 'string', description: '子任务目标。' },
                     constraints: { type: 'string', description: '子任务约束。' },
-                    workingDirectory: { type: 'string', description: '子任务工作目录的绝对路径，须在本任务工作目录内。' },
+                    ...(agent === 'ops' ? {} : { workingDirectory: { type: 'string', description: '子任务工作目录的绝对路径，须在本任务工作目录内。' } }),
                   },
-                  required: ['agent', 'goal', 'workingDirectory'],
+                  required: agent === 'ops' ? ['agent', 'goal'] : ['agent', 'goal', 'workingDirectory'],
                   additionalProperties: false,
                 },
                 // Replaced per turn by onTurnStart, which knows the parent task.
                 execute: async () => { throw new Error('run_sub_agent is not bound to a turn.'); },
               });
+              if (agent === 'ops') return;
               addTool(assembly, {
                 name: 'set_working_directory',
                 description: '保存本会话中你的项目工作目录。用户给出项目路径后调用；之后的文件、命令和子 Agent 都限制在该目录内。',
@@ -171,11 +172,7 @@ export class CoderService {
           name: '任务上下文',
           run: (context) => {
             const { task, observer } = context.input;
-            if (agent === 'ops') {
-              context.messages.push(...task.history, { role: 'user', content: task.input });
-              return;
-            }
-            context.instructions += [
+            if (agent !== 'ops') context.instructions += [
               '',
               `工作目录：${task.workingDirectory || '（未设置）'}`,
               `你是群聊成员「${name}」。只跟进投递给你的任务。你的最终回复会作为你的发言发到群里，你不能 @ 其他成员。`,
@@ -217,7 +214,7 @@ export class CoderService {
             if (!context.tool) return;
             const issue = toolInputIssues(context.call.input, context.tool.inputSchema)[0];
             if (issue) { context.reject(`工具参数 ${issue.path} 不符合 ${issue.rule}。`); return; }
-            if (context.call.name !== 'run_sub_agent') return;
+            if (agent === 'ops' || context.call.name !== 'run_sub_agent') return;
             if (!workingDirectory) { context.reject('尚未设置工作目录。向用户询问项目路径，或用 set_working_directory 设置。'); return; }
             const directory = (context.call.input as { workingDirectory?: unknown }).workingDirectory;
             if (typeof directory !== 'string' || !isAbsolute(directory) || !insideDirectory(workingDirectory, directory)) {
@@ -249,7 +246,7 @@ export class CoderService {
     return child.run({
       goal: String(input.goal ?? ''),
       constraints: String(input.constraints ?? ''),
-      workingDirectory: String(input.workingDirectory),
+      workingDirectory: String(input.workingDirectory ?? ''),
       parentTask: { agent, conversationId },
       trace: trace.child(callId),
     }, { signal });
