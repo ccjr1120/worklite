@@ -78,13 +78,14 @@ export class GroupTurnService implements OnApplicationBootstrap, OnModuleDestroy
       task && id === conversationId && !controller.signal.aborted ? [{ id: task.id, title: task.title, agent }] : []);
   }
 
-  deliver(conversationId: string, agent: GroupAgentId, runId: string, text: string, stop: boolean): void {
+  deliver(conversationId: string, agent: GroupAgentId, runId: string, text: string, stop: boolean): string {
     const queue = this.queues.get(runId);
     if (!queue?.task || queue.agent !== agent || queue.conversationId !== conversationId || queue.controller.signal.aborted) {
       throw new ConflictException('该任务已经结束。');
     }
     if (stop) queue.controller.abort(new Error('已取消本轮回复。'));
     else queue.task.updates.push(text);
+    return queue.task.title;
   }
 
   busyAgents(conversationId: string): GroupAgentId[] {
