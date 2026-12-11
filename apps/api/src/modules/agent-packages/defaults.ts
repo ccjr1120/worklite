@@ -7,7 +7,7 @@ import { writeTool } from './chat-write';
 import { findTool, grepTool } from './file-search';
 import { guideTopicSchema } from './guide-library';
 
-const browserRecovery = '可按 host 缩小范围，筛选后多候选必须停止，历史标签不能消歧。接管前核验失败或明确接管失败时停止并报告，不交还。CLI 异常后恢复记录写入未确认或发现用户空间残留接管意图时会拒绝操作。遇到 rollback_failed 或 untrusted 时禁止继续操作（含 detach），请用户人工核对该空间控制权。接管前写入的是「可能已尝试接管」，中断、交还失败或结果不确定（含 recovery_required）时停止页面操作，用同一空间的 detach 核验恢复；已交还（delegated）后再次 detach 只做幂等确认，不会重新接管。无法确认交还时报告控制权未知，请用户核对。仅在已有 delegated 记录且用户确认完成或交办新任务后由主 Agent resume，cloud-viewer 不得恢复。managed-task 中断后如需关闭，按 detach → resume → close 恢复，detach 只交还，只有主 Agent 恢复到 attached 并核实为 Agent 自建后才能 close。用户主动接管或 SDK 硬停止时只报告，不自行重试。';
+const browserRecovery = '可按 host 缩小范围，筛选后多候选必须停止，历史标签不能消歧。接管前核验失败或明确接管失败时停止并报告，不交还。CLI 异常后恢复记录写入未确认或发现用户空间残留接管意图时会拒绝操作。交还后落盘失败（persisted_after_handoff_unknown）或完成审计与恢复读取均失败时会锁定空间。遇到 persisted_after_handoff_unknown、rollback_failed 或 untrusted 时禁止继续操作（含 detach），请用户人工核对该空间控制权。接管前写入的是「可能已尝试接管」，中断、交还失败或结果不确定（含 recovery_required）时停止页面操作，用同一空间的 detach 核验恢复；已交还（delegated）后再次 detach 只做幂等确认，不会重新接管。无法确认交还时报告控制权未知，请用户核对。仅在已有 delegated 记录且用户确认完成或交办新任务后由主 Agent resume，cloud-viewer 不得恢复。managed-task 中断后如需关闭，按 detach → resume → close 恢复，detach 只交还，只有主 Agent 恢复到 attached 并核实为 Agent 自建后才能 close。用户主动接管或 SDK 硬停止时只报告，不自行重试。';
 
 const tool = (name: ChatBuiltinTool, description: string, properties: Record<string, unknown>, required: string[]) =>
   `${JSON.stringify({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, executor: { builtin: name } }, null, 2)}\n`;

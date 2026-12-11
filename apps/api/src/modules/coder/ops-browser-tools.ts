@@ -73,7 +73,7 @@ const bindingSchema = z.object({
   const { phase, ownership, claimAttempted, claimSucceeded } = b;
   if (phase === 'attached' && ownership !== 'agent') return false;
   if (phase === 'recovery_required' && ownership !== 'unknown') return false;
-  const userControlled = ownership === 'agentDelegatedToUser' || (!managed && ownership === 'user');
+  const userControlled = ownership === 'agentDelegatedToUser' || (ownership === 'user' && (!managed || phase === 'delegated'));
   if ((phase === 'attaching' || phase === 'delegated') && !userControlled) return false;
   if (managed) {
     return claimAttempted === false && (claimSucceeded === null ||
@@ -445,13 +445,16 @@ function controlError(entry: Space): Result {
 
 type SpaceKey = { key: string; file: string };
 
-function failClosed(spaceKey: SpaceKey, binding: Binding, reason: string): Result {
+function failClosed(spaceKey: SpaceKey, source: Binding | Result, reason: string,
+  status: 'rollback_failed' | 'untrusted' | 'persisted_after_handoff_unknown' = 'rollback_failed'): Result {
   untrusted.set(spaceKey.key, spaceKey.file);
+  const handedOff = status === 'persisted_after_handoff_unknown';
   return {
-    ok: false, status: 'rollback_failed', spaceId: binding.spaceId, profileId: binding.profileId,
-    mode: binding.mode, ownershipBefore: binding.ownership, ownershipAfter: 'unknown',
-    claimAttempted: binding.claimAttempted, claimSucceeded: binding.claimSucceeded,
-    text: reason + ' 已禁止继续操作，请人工核对空间 ' + binding.spaceId + ' 的控制权。',
+    ok: false, status, spaceId: source.spaceId, profileId: source.profileId, mode: source.mode,
+    ownershipBefore: 'phase' in source ? source.ownership : source.ownershipBefore,
+    ownershipAfter: handedOff && 'ownershipAfter' in source ? source.ownershipAfter : 'unknown',
+    claimAttempted: source.claimAttempted, claimSucceeded: source.claimSucceeded,
+    text: handedOff ? reason : reason + ' 已禁止继续操作，请人工核对空间 ' + source.spaceId + ' 的控制权。',
   };
 }
 
@@ -594,9 +597,8 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
   if (!mayClaim && (result.status === 'invalid_binding' || result.status === 'unverified_claim' ||
       (selecting && !result.claimAttempted && result.status === 'space_changed'))) return result;
   const after = result.ownershipAfter;
-  const userControlled = !managed && after === 'user' && (action === 'detach' || binding.claimSucceeded === true);
   if (result.status === 'space_changed' || (mayClaim && result.claimSucceeded === null) ||
-      (after !== 'agent' && after !== 'agentDelegatedToUser' && !userControlled) ||
+      (after !== 'agent' && after !== 'agentDelegatedToUser' && after !== 'user') ||
       ((selecting || action === 'detach') && !result.ok && after === 'agent')) {
     return recover(spaceKey, binding, { ...result, text: result.text + ' 控制权状态未知，可能仍由 Agent 持有。' });
   }
@@ -611,6 +613,10 @@ async function operate(spaceKey: SpaceKey, entry: Space, input: Input, actor: Ac
   try {
     await save(file, binding);
   } catch {
+    if (binding.phase === 'delegated') {
+      return failClosed(spaceKey, result, '控制权已交还但本地状态落盘失败，已锁定该空间，需人工清理绑定文件或重启。',
+        'persisted_after_handoff_unknown');
+    }
     return recover(spaceKey, binding, { ...result, status: 'recovery_required', text: '绑定保存失败，请用 detach 核验控制权。' });
   }
   return result;
@@ -688,7 +694,7 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
             } else if (previous?.phase === 'attaching' && previous.mode === 'user-space' &&
                 previous.profileId === entry.profileId && previous.spaceId === entry.id) {
               // An intent left behind after acquiring the lock has no live claim result.
-              result = { ...failClosed(spaceKey, previous, '发现上次中断遗留的接管意图。'), status: 'untrusted' };
+              result = failClosed(spaceKey, previous, '发现上次中断遗留的接管意图。', 'untrusted');
             } else result = await operate(spaceKey, entry, input, actor, previous, async binding => {
               let screenshot = '';
               if (input.action === 'screenshot') {
@@ -715,17 +721,34 @@ export function makeOpsBrowserTools(directory: string, actor: Actor): Tool[] {
         await audit(result.ok ? 'completed' : 'failed', summary);
         if (auditUnavailable) result.text = '起始审计写入失败。' + result.text;
       } catch {
-        if (result.status === 'rollback_failed' || result.status === 'untrusted' || result.status === 'invalid_binding') {
+        if ((spaceKey && untrusted.has(spaceKey.key)) || result.status === 'invalid_binding') {
           result.text += ' 审计写入失败。';
         } else {
-          result = { ok: false, status: 'audit_failed', ownershipAfter: 'unknown', text: '审计写入失败，控制权状态未知，可能仍由 Agent 持有。' };
+          const delegated = phaseAfter === 'delegated' || (result.ok && (result.status === 'detached' || result.status === 'delegated'));
+          const expectedBinding = phaseAfter || (result.ok && result.status === 'attached');
+          result = { ...result, ok: false, status: 'audit_failed', ownershipAfter: 'unknown',
+            text: '审计写入失败，控制权状态未知，可能仍由 Agent 持有。' };
           if (spaceKey) {
             try {
               const binding = await readBinding(spaceKey.file);
-              if (binding?.phase === 'attached') result = await recover(spaceKey, binding, result);
+              if (binding === null || (!binding && expectedBinding) || (delegated && binding?.phase !== 'delegated')) {
+                throw new Error('无法确认绑定状态。');
+              }
+              if (binding?.phase === 'attached') {
+                result = await recover(spaceKey, binding, result);
+                phaseAfter = untrusted.has(spaceKey.key) ? null : 'recovery_required';
+              }
             } catch {
-              result.text += ' 恢复状态读取失败。';
+              phaseAfter = null;
+              result = failClosed(spaceKey, result, '审计写入失败，无法读取并确认绑定状态。', 'untrusted');
             }
+          }
+        }
+        if (spaceKey && untrusted.has(spaceKey.key)) {
+          try {
+            await audit('failed', input.action === 'fill' ? '填写内容已隐藏' : result.text);
+          } catch {
+            result.text += ' 失败审计补记未成功。';
           }
         }
       } finally {

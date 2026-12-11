@@ -81,7 +81,8 @@ attach 和 resume 在 CLI 内筛选 tabs。仅允许 HTTPS 精确主机 `home.co
 | user-space | delegated | user 或 agentDelegatedToUser | true 或 unknown | true 或 null |
 | user-space | delegated | user 或 agentDelegatedToUser | false | false |
 | user-space | recovery_required | unknown | true 或 unknown | true 或 null |
-| managed-task | attaching 或 delegated | agentDelegatedToUser | false | null 或 false |
+| managed-task | attaching | agentDelegatedToUser | false | null 或 false |
+| managed-task | delegated | user 或 agentDelegatedToUser | false | null 或 false |
 | managed-task | attached | agent | false | null |
 | managed-task | recovery_required | unknown | false | null |
 
@@ -95,15 +96,25 @@ CLI 异常、超时或 marker 丢失时，已预写的用户空间改写为 reco
 
 detach 的锁外查询只定位锁。锁内 CLI 用 listTaskSpaces 核验 ID、Profile、名称和创建者。下表的成功包括实时 user 或 agentDelegatedToUser 时幂等确认，以及实时 agent 经再次核验后 handOff 成功。明确拒绝指创建者不符或缺少交还资格。不确定包括锁内查询异常、marker 丢失、space_changed、控制权未知或 handOff 未确认。
 
-| detach 前阶段 | 成功 | 明确拒绝 | 不确定 |
-| --- | --- | --- | --- |
-| attaching（仅自建空间可跨调用恢复） | delegated | attaching | recovery_required |
-| attached | delegated | attached | recovery_required |
-| recovery_required | delegated | recovery_required | recovery_required |
-| delegated | delegated | delegated | delegated |
+| detach 前阶段 | 成功且写入确认 | 已交还但写入未确认 | 明确拒绝 | 不确定且恢复写入确认 | 恢复写入未确认 |
+| --- | --- | --- | --- | --- | --- |
+| attaching（仅自建空间可跨调用恢复） | delegated | untrusted | attaching | recovery_required | untrusted |
+| attached | delegated | untrusted | attached | recovery_required | untrusted |
+| recovery_required | delegated | untrusted | recovery_required | recovery_required | untrusted |
+| delegated（只核验，不写入） | delegated | — | delegated | delegated | — |
+
+两种模式的 detach 在实时控制权为 user 或 agentDelegatedToUser 时均按已归用户处理，返回成功并审计 completed。显式或自动交还、幂等确认后，若 delegated 保存或回读确认失败，立即锁定为进程内 untrusted，返回 persisted_after_handoff_unknown 并审计 failed，不再写 recovery_required。需人工核对后清理绑定文件或重启，重启本身不会修复旧文件。
 
 显式 detach、release、stop 和异常自动交还都在 release 内重新读取实时身份、Profile 和控制权，统一通过 canHandOff 才调用 handOff。必须实时为 agent 且阶段不是 delegated。managed-task 要求已登记为 Agent 自建。user-space 还要求 claimAttempted 为 true 或 unknown 且 claimSucceeded 不为 false。本次调用预写的 attaching 可以在接管核验后自动交还，跨调用残留的用户空间 attaching 一律拒绝。delegated 只核验，任何结果均不改绑定、不 handOff。锁内 CLI 抛错或无法确认仍由用户持有时可返回 delegated_unknown。
 
 managed-task 的 detach 只交还控制权，绝不调用 finish。恢复关闭链为 detach → resume → close。仅主 Agent 可凭已有 delegated 记录 resume，cloud-viewer 收到 resume_denied。自建空间实时为 agentDelegatedToUser 时调用 takeOverTaskSpace，为 agent 时调用 taskSpace。重新筛选唯一标签并恢复 attached 后才可按原条件 close。
 
-成员 audit.jsonl 记录 started、completed 或 failed、actor、mode、接管归因字段、空间、Profile、前后控制权、锁内阶段 phaseBefore 和 phaseAfter、标签、主机及业务状态。拒绝记 failed，摘要最多 2000 字，不记录填写值。审计无法开始时禁止接管，仍可 detach。完成审计失败时将 attached 绑定置为 recovery_required，并明确提示控制权状态未知，可能仍由 Agent 持有。结果不确定时 ownershipAfter 记 unknown。原生工具及 Codex MCP 的运行记录在摘要前将 ego_browser 输入 value 替换为 [redacted]，URL 仅留 origin 和 pathname。
+成员 audit.jsonl 记录 started、completed 或 failed、actor、mode、接管归因字段、空间、Profile、前后控制权、锁内阶段 phaseBefore 和 phaseAfter、标签、主机及业务状态。拒绝记 failed，摘要最多 2000 字，不记录填写值。审计无法开始时禁止接管，仍可 detach。完成审计失败时按下表处理。锁定后尝试补记 failed，审计仍不可写时在正文提示补记失败。
+
+| 完成审计失败后的绑定复核 | 终态 |
+| --- | --- |
+| attached | 恢复写入确认后为 recovery_required，否则锁定为 untrusted |
+| 已交还且 delegated 一致 | 保持 delegated |
+| 恢复读取异常、格式无效或已确认的绑定丢失 | 锁定为 untrusted，返回硬错误 |
+
+结果不确定时 ownershipAfter 记 unknown。原生工具及 Codex MCP 的运行记录在摘要前将 ego_browser 输入 value 替换为 [redacted]，URL 仅留 origin 和 pathname。
