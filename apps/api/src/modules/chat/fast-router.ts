@@ -17,8 +17,8 @@ export type RouterMessage = { from: 'user' | GroupAgentId; text: string };
 export const FAST_ROUTER_QUESTIONS = {
   books_task: {
     type: 'noul',
-    instructions: 'Does the user request creating or revising a short video about a book?',
-    criteria: { true: 'Produce or edit a book video.', false: 'General discussion of books or software changes.' },
+    instructions: 'Does the user request creating or revising a short video about a book, or viewing or updating the standing style standards for book videos?',
+    criteria: { true: 'Produce or edit a book video or maintain book-video style standards.', false: 'General discussion of books or software changes.' },
   },
   names_books: {
     type: 'noul',

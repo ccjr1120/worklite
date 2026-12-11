@@ -166,10 +166,11 @@ function coderAgentInstance(config) {
     loopDescription: gatewayLoopDescription,
     loopMounts: [mount('模型绑定', 'chat-agent/model.json', '沿用 Chat 的模型顺序。')],
     register: [textMount('读书导演', directory + '/prompts/', config.prompts.join('\n'), '注册时载入'),
+      mount('长期成片标准', directory + '/skills/book-video-style/SKILL.md', 'read_book_style 读取正文和修订标识，update_book_style 按标识更新长期标准。'),
       part('run_sub_agent', '委派调研与制作', '两个执行者共享本会话的作品目录。', config.subAgents.map(agent => childAgent(agent, config)), '挂载')],
-    start: [mount('作品与反馈', '按群聊恢复工作目录和历史。', 'projects/<会话标识>/')],
+    start: [mount('作品与反馈', '按群聊恢复工作目录和历史，每轮加载当前成片 Skill。', 'projects/<会话标识>/')],
     beforeTool: [mount('参数校验', '校验子任务参数。', '')],
-    afterTool: [mount('researcher → producer', '实时检索 → 来源笔记 → 逐句分镜 → 版本目录', 'Pillow 原画与字幕、say 旁白、FFmpeg 合成、ffprobe 与解码检查。')],
+    afterTool: [mount('researcher → producer', '实时检索 → 来源笔记 → 版本标准快照 → 逐句分镜 → 成片复核', 'Pillow 原画与字幕、say 旁白、FFmpeg 合成、ffprobe 与解码检查。')],
     end: [mount('成片交付', '消息渠道发送 MP4；反馈触发修订。', '')],
   });
   if (config.id === 'ops') return agentInstance(config.name + ' 实例', '群聊成员', '巡检登记资产，执行预设服务命令。', {

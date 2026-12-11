@@ -1,8 +1,9 @@
+import { bookStyleFile, bookStyleTools, productionStyle } from './book-style';
 import { makeOpsBrowserTools } from './ops-browser-tools';
 import { makeOpsTools } from './ops-tools';
 import { Injectable } from '@nestjs/common';
 import { GROUP_AGENTS, type CoderAgentId } from '@worklite/contracts';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { addTool, agentLoop, registerAgent, type AgentDefinition, type LoopMessage, type TurnStartContext } from '@worklite/agent-runtime';
 import { toolInputIssues, type ModelCandidate } from '@worklite/model-gateway';
@@ -135,6 +136,9 @@ export class CoderService {
               if (agent === 'ops') {
                 for (const tool of [...makeOpsTools(assembly.state.directory), ...makeOpsBrowserTools(assembly.state.directory)]) addTool(assembly, tool);
               }
+              if (agent === 'books') {
+                for (const tool of bookStyleTools(assembly.state.directory)) addTool(assembly, tool);
+              }
               const names = [...assembly.state.subAgents].map(([name, agent]) => `${name}：${agent.description}`);
               addTool(assembly, {
                 name: 'run_sub_agent',
@@ -145,6 +149,10 @@ export class CoderService {
                     agent: { type: 'string', enum: [...assembly.state.subAgents.keys()], description: '子 Agent 名称。' },
                     goal: { type: 'string', description: '子任务目标。' },
                     constraints: { type: 'string', description: '子任务约束。' },
+                    ...(agent === 'books' ? {
+                      versionDirectory: { type: 'string', description: '制片必填，本会话内的作品版本目录。修改已交付的视频时使用新目录。' },
+                      styleVersion: { type: 'string', description: '沿用旧标准时指定原作品版本目录。省略时使用当前长期标准。' },
+                    } : {}),
                     ...(managedWorkspace ? {} : { workingDirectory: { type: 'string', description: '子任务工作目录的绝对路径，须在本任务工作目录内。' } }),
                   },
                   required: managedWorkspace ? ['agent', 'goal'] : ['agent', 'goal', 'workingDirectory'],
@@ -172,8 +180,19 @@ export class CoderService {
         ],
         onTurnStart: [{
           name: '任务上下文',
-          run: (context) => {
+          run: async (context) => {
             const { task, observer } = context.input;
+            if (agent === 'books') {
+              const style = await readFile(resolve(context.assembly.state.directory, bookStyleFile), 'utf8');
+              context.instructions += [
+                '',
+                '下列 Skill 定义当前成片标准，优先于身份和制片提示中的风格默认值。选题与交付复核使用本版标准。',
+                style,
+                '仅当用户明确要求今后或跨作品生效时，读取并更新长期标准，成功后简述改了什么。只更新标准时无需制片。',
+                '单片反馈仅作为本片约束。要求同时修改当前成片时先更新标准，再按最新标准制作新版本。',
+                '新片默认用最新标准。需要定位旧片时委派 researcher 在本会话目录中查找版本。普通修订沿用原版快照；用户要求按最新标准重做时省略 styleVersion。委派 producer 时指定版本目录，并将本片例外写入约束。',
+              ].join('\n');
+            }
             if (!managedWorkspace) context.instructions += [
               '',
               `工作目录：${task.workingDirectory || '（未设置）'}`,
@@ -254,9 +273,13 @@ export class CoderService {
       workingDirectory = resolve(parent.assembly.state.directory, 'workspace');
       await mkdir(workingDirectory, { recursive: true, mode: 0o700 });
     }
+    let constraints = String(input.constraints ?? '');
+    if (agent === 'books' && name === 'producer') {
+      constraints += '\n' + await productionStyle(parent.assembly.state.directory, workingDirectory, input);
+    }
     return child.run({
       goal: String(input.goal ?? ''),
-      constraints: String(input.constraints ?? ''),
+      constraints,
       workingDirectory,
       parentTask: { agent, conversationId },
       trace: trace.child(callId),

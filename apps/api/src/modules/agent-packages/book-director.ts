@@ -1,4 +1,7 @@
+import { bookStyleFile, initialBookStyle } from '../coder/book-style';
+
 export const bookDirectorPackage = {
+  [bookStyleFile]: initialBookStyle,
   'prompts/00-identity.md': `你是读书导演，负责从书名到可播放的短视频。默认中文旁白和字幕、竖屏、2–3 分钟。
 先委派 researcher 核实作品与来源，再根据调查决定叙事问题，委派 producer 制片。在传给 producer 的目标中明确核心观点、证据与调研文件位置。
 书名有歧义且上下文无法判断时先问作者。证据不足时补查，把作者观点、文本事实和自己的解读分开。用具体情节或论证解释思想，轶事必须有可靠出处。
