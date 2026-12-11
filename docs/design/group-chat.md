@@ -5,14 +5,14 @@
 ## 1. 目标
 
 1. 移除 CLI 渠道（`worklite chat`、`wlc` 远程终端及其服务端支撑）。
-2. Web 会话改为群聊。成员固定为 Chat、代码助手、小程序助手。用户在输入框 `@` 成员即直接调用该 Agent。
+2. Web 会话改为群聊。成员固定为 Chat、代码助手、小程序助手、运维助手。用户在输入框 `@` 成员即直接调用该 Agent。
 3. Web 对话页改为三栏：会话列表 | 运行面板 | 群聊。运行面板实时显示当前会话中各 Agent 的运行步骤。
 
 已确认的决定：
 
 | 问题 | 决定 |
 | --- | --- |
-| 未 @ 的消息 | Web：由 Fast Router 调用 Jev 分派给 Chat、代码助手或小程序助手；微信：交给 Chat |
+| 未 @ 的消息 | Web：由 Fast Router 调用 Jev 分派给 Chat、代码助手、小程序助手或运维助手；微信：交给 Chat |
 | @代码助手 的语义 | 代码助手作为群成员直接执行并在群里回复，不经过 `run_bg_task` |
 | 左侧区域 | 三栏，运行面板显示实时步骤 |
 | 微信 | 只对 Chat，不解析 @，不显示运行面板 |
@@ -56,7 +56,7 @@ drizzle 迁移只改结构。已有 `channel = 'cli'` 的会话行如何处理�
 在 `contracts` 中定义成员表，替代 `BACKGROUND_AGENTS`：
 
 ```ts
-export const GROUP_AGENTS = { chat: 'Chat', coder: '代码助手', miniprogram: '小程序助手' } as const;
+export const GROUP_AGENTS = { chat: 'Chat', coder: '代码助手', miniprogram: '小程序助手', ops: '运维助手' } as const;
 export type GroupAgentId = keyof typeof GROUP_AGENTS;
 ```
 
@@ -79,7 +79,7 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 
 1. 用户消息：`mentions` 中的每个成员各收到一次；`mentions` 为空时，Web 由 Fast Router 分派（见 4.3.1），微信只给 Chat。
 2. Chat 可调用新工具 `mention_agent({ agent, text, workingDirectory? })`，在群里追加一条 `handoff` 消息并触发目标成员，然后 Chat 本回合照常结束（沿用 `dispatchReply` 的回合结束逻辑）。
-3. 代码助手和小程序助手的回复不触发任何成员，也不能 @ 别人。这样不会出现 Agent 之间互相触发的循环。
+3. 代码助手、小程序助手和运维助手的回复不触发任何成员，也不能 @ 别人。这样不会出现 Agent 之间互相触发的循环。
 4. Web 发送请求改为 `{ text, mentions }`。`mentions` 由输入框的 @ 选择器产生，服务端只校验成员 ID 合法，不从正文解析。
 
 #### 4.3.1 Fast Router
@@ -87,8 +87,8 @@ export type GroupAgentId = keyof typeof GROUP_AGENTS;
 Fast Router 是群里的第四个成员，只在 Web 消息的 `mentions` 为空时分派，不能被 @，不运行回合，没有运行记录，也不进入任何成员的模型上下文。
 
 1. 用户消息先写入群，Fast Router 随后向 Jev（`jev-desc/jev-latest`，代码常量）一次提 7 个是非问题：`coder_task`、`redeploy_action`、`miniprogram_task`、`continues_last_speaker`、`ack_only`、`names_coder`、`names_miniprogram`。状态是最近 6 条群消息（带作者，超过 600 字的截断）和新消息。请求经 Gateway 的 System One 接口发送，用量按会话 ID 和 `surface=router` 归入 Fast Router。
-2. 决策表在代码里（`fast-router.ts`），按顺序判断，第一条命中即返回：只是致谢或确认交给 Chat；没有点名成员且 `redeploy_action` 达到 0.8 时，Fast Router 自己执行重新部署（见下）；明确点名某个成员且领先另一方至少 0.4 交给该成员；是接续上文且上一条发言的是代码助手或小程序助手，沿用该成员；代码任务或小程序任务有明显赢家（高于 0.7 且领先至少 0.4）交给赢家；其余以 Chat 为目标。所有自动分派都要求置信度达到 `HANDOFF_MIN_CONFIDENCE`（0.8）。
-3. 达到门槛时，以 Fast Router 的名义在群里追加一条 `handoff`（正文为空，没有 `runId`，带 `confidence`：命中规则的那个判断值，交给 Chat 的兜底情况为 1 减代码任务与小程序任务中的较大值，Web 显示为「置信度 N%」），再唤醒目标成员，包括 Chat。转交置信度低于 0.8 时不追加 `handoff`、不唤醒任何成员，只以 Fast Router 的名义追加一条带 `options` 的 `note`。Chat、代码助手和小程序助手各对应一个 `{ label, text, mentions }` 选项。标签取成员名，正文为 `@成员名 原始请求`，`mentions` 只含目标成员 ID，会话详情和 SSE 都传递完整载荷。
+2. 决策表在代码里（`fast-router.ts`），按顺序判断，第一条命中即返回：只是致谢或确认交给 Chat；没有点名成员且 `redeploy_action` 达到 0.8 时，Fast Router 自己执行重新部署（见下）；明确点名某个成员且领先次高分至少 0.4 交给该成员；是接续上文且上一条发言的是代码助手、小程序助手或运维助手，沿用该成员；代码、小程序或运维任务有明显赢家（高于 0.7 且领先至少 0.4）交给赢家；其余以 Chat 为目标。所有自动分派都要求置信度达到 `HANDOFF_MIN_CONFIDENCE`（0.8）。
+3. 达到门槛时，以 Fast Router 的名义在群里追加一条 `handoff`（正文为空，没有 `runId`，带 `confidence`：命中规则的那个判断值，交给 Chat 的兜底情况为 1 减各成员任务分数的最高值，Web 显示为「置信度 N%」），再唤醒目标成员，包括 Chat。转交置信度低于 0.8 时不追加 `handoff`、不唤醒任何成员，只以 Fast Router 的名义追加一条带 `options` 的 `note`。Chat、代码助手、小程序助手和运维助手各对应一个 `{ label, text, mentions }` 选项。标签取成员名，正文为 `@成员名 原始请求`，`mentions` 只含目标成员 ID，会话详情和 SSE 都传递完整载荷。
 4. 直接动作：Fast Router 对清晰的单工具请求直接执行，不唤醒成员、不追加 `handoff`。目前只有 `redeploy`（`fast-router-actions.ts`）：任何群里有成员运行或排队时，追加 `note` 拒绝；否则追加 `note`「已开始重新部署，服务将短暂重启」，并在 `WORKLITE_PROJECT_ROOT`（部署时由运行器写入环境）下以脱离 API 进程的方式执行 `pnpm deploy:local`，成功后执行 `worklite restart`，输出写入 `.data/deployment/router-redeploy.log`。重启会结束 API 进程，所以没有「成功」消息，用户以页面版本号变化确认；无法启动进程时追加路由失败的 `note`。
 5. Jev 调用失败、超时或回答缺项时，Fast Router 在群里追加一条 `note`：`路由失败：<原因>`，不转给 Chat。用户重发或直接 @ 即可。
 6. `author` 增加 `router`，`note` 与 `handoff` 的 `runId` 改为可选。
@@ -199,6 +199,8 @@ agent_run_steps(sequence, run_id, parent_step_id, kind, name, status, input, out
 - **Q1** `worklite` 命令只保留 `start`、`restart`，`status` 一并删除。
 - **Q2** 已有的 `cli` 会话不做数据转换（遵循 AGENTS.md「不保留兼容性」），Web 列表只列 `web` 会话，旧行不再显示。
 - **Q3** 代码助手、小程序助手只保留"收到的消息 + 最终回复"，工具步骤只写运行记录。
-- **Q4** 代码助手和小程序助手不能 @ 任何成员。
+- **Q4** 代码助手、小程序助手和运维助手不能 @ 任何成员。
 - **Q5** 一条消息同时 @ 多个成员时，各成员并行处理。
 - **Q6** Chat 不查询其他成员的进度，只能看到群里已发出的消息；进度只在运行面板显示。
+
+运维助手的资产字段、预设命令和浏览器核对见 [运维助手](ops-member.md)。

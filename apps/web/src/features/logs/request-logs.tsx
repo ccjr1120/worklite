@@ -14,6 +14,7 @@ import { api } from '@/api/client';
 const SURFACE_LABELS: Record<GatewaySurface, string> = {
   chat: 'Chat 主对话',
   coder: '代码助手',
+  ops: '运维助手',
   miniprogram: '小程序助手',
   router: 'Fast Router',
   provider_test: '供应商连接测试',

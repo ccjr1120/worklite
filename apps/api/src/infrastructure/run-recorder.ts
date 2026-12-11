@@ -5,11 +5,11 @@ import type { AgentRun, AgentRunDetail, AgentRunStatus, AgentRunStep, AgentRunSt
 const LIMIT = 240;
 
 /** A one-line summary of at most 240 characters; steps keep summaries, never full content. */
-export function summarize(value: unknown): string | null {
+export function summarize(value: unknown, limit = LIMIT): string | null {
   if (value == null) return null;
   const raw = typeof value === 'string' ? value : JSON.stringify(value);
   const text = stripVTControlCharacters(raw).replace(/\s+/g, ' ').trim();
-  return text.length > LIMIT ? `${text.slice(0, LIMIT - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : text || null;
+  return text.length > limit ? `${text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : text || null;
 }
 
 export type FinalRunStatus = Exclude<AgentRunStatus, 'running'>;

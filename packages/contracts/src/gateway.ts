@@ -36,6 +36,7 @@ export const GATEWAY_SURFACES = [
   'chat',
   'coder',
   'miniprogram',
+  'ops',
   'router',
   'provider_test',
   'external',

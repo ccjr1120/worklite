@@ -1,4 +1,4 @@
-import type { GroupAgentId } from '@worklite/contracts';
+import { CODER_AGENT_IDS, type GroupAgentId } from '@worklite/contracts';
 import type { RouterAction } from './fast-router-actions';
 
 /** The provider and model Fast Router asks, as `<provider>/<model>`. */
@@ -15,6 +15,16 @@ export type RouterMessage = { from: 'user' | GroupAgentId; text: string };
 
 /** The judgments Fast Router asks Jev for. Each is one yes/no; `decide` combines them. */
 export const FAST_ROUTER_QUESTIONS = {
+  ops_task: {
+    type: 'noul',
+    instructions: 'Does the user request inventory, health, restart or deployment of a managed server or service?',
+    criteria: { true: 'Operating a managed server.', false: 'Changing project code or redeploying WorkLite itself.' },
+  },
+  names_ops: {
+    type: 'noul',
+    instructions: 'Does the user explicitly select the operations assistant (运维助手)?',
+    criteria: { true: 'Ops is named.', false: 'Ops is not named.' },
+  },
   coder_task: {
     type: 'noul',
     instructions: 'Does `new_message` ask for a change to a software project, in any wording: fixing, refactoring or investigating code, tests, docs or config, or describing how a feature, page or UI of the product should look, show or behave ("I want X to show Y", "X should be above Y")?',
@@ -87,11 +97,6 @@ export function readJudgments(answers: Record<string, unknown>): RouterJudgments
   })) as RouterJudgments;
 }
 
-/** `x` leads when it is above 0.7 and at least 0.4 ahead of `y`. */
-function leader(x: number, y: number): 'x' | 'y' | undefined {
-  return x > 0.7 && x - y >= 0.4 ? 'x' : y > 0.7 && y - x >= 0.4 ? 'y' : undefined;
-}
-
 /** Fast Router runs this action itself; no member is woken. */
 export type ActionDecision = { action: RouterAction; confidence: number; askUser?: never };
 
@@ -109,17 +114,22 @@ export type RouterDecision = HandoffDecision | ActionDecision | AskUserDecision;
 
 /** The decision table for messages without an explicit @ mention. */
 export function decide(judgments: RouterJudgments, lastAuthor: RouterMessage['from'] | undefined): RouterDecision {
-  const fallback = 1 - Math.max(judgments.coder_task, judgments.miniprogram_task);
+  const ranked = (kind: 'name' | 'task') => CODER_AGENT_IDS.map(agent => ({
+    agent, score: judgments[kind === 'name' ? `names_${agent}` : `${agent}_task`],
+  })).sort((a, b) => b.score - a.score);
+  const leader = (scores: ReturnType<typeof ranked>) => scores[0].score > 0.7 && scores[0].score - scores[1].score >= 0.4 ? scores[0] : undefined;
+  const tasks = ranked('task');
+  const fallback = 1 - tasks[0].score;
   /** A handoff below HANDOFF_MIN_CONFIDENCE is not made: the user is asked. */
   const handoff = (target: GroupAgentId, confidence: number): HandoffDecision | AskUserDecision =>
     confidence >= HANDOFF_MIN_CONFIDENCE ? { target, confidence } : { askUser: true };
   if (judgments.ack_only > 0.7) return handoff('chat', judgments.ack_only);
-  const named = leader(judgments.names_coder, judgments.names_miniprogram);
+  const named = leader(ranked('name'));
   if (!named && judgments.redeploy_action >= HANDOFF_MIN_CONFIDENCE) return { action: 'redeploy', confidence: judgments.redeploy_action };
-  if (named) return named === 'x' ? handoff('coder', judgments.names_coder) : handoff('miniprogram', judgments.names_miniprogram);
-  if (judgments.continues_last_speaker > 0.7 && (lastAuthor === 'coder' || lastAuthor === 'miniprogram')) return handoff(lastAuthor, judgments.continues_last_speaker);
-  const task = leader(judgments.coder_task, judgments.miniprogram_task);
-  if (task) return task === 'x' ? handoff('coder', judgments.coder_task) : handoff('miniprogram', judgments.miniprogram_task);
+  if (named) return handoff(named.agent, named.score);
+  if (judgments.continues_last_speaker > 0.7 && lastAuthor && lastAuthor !== 'user' && lastAuthor !== 'chat') return handoff(lastAuthor, judgments.continues_last_speaker);
+  const task = leader(tasks);
+  if (task) return handoff(task.agent, task.score);
   return handoff('chat', fallback);
 }
 

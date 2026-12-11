@@ -1,3 +1,4 @@
+import { makeOpsTools } from './ops-tools';
 import { Injectable } from '@nestjs/common';
 import { GROUP_AGENTS, type CoderAgentId } from '@worklite/contracts';
 import { isAbsolute } from 'node:path';
@@ -121,12 +122,17 @@ export class CoderService {
           {
             name: '子 Agent 装配',
             run: async ({ assembly }) => {
+              if (agent === 'ops') return;
               assembly.state.subAgents = await this.subAgents.register(assembly.state.directory, assembly.state.skills);
             },
           },
           {
             name: 'Tools',
             run: ({ assembly }) => {
+              if (agent === 'ops') {
+                for (const tool of makeOpsTools(assembly.state.directory)) addTool(assembly, tool);
+                return;
+              }
               const names = [...assembly.state.subAgents].map(([name, agent]) => `${name}：${agent.description}`);
               addTool(assembly, {
                 name: 'run_sub_agent',
@@ -165,6 +171,10 @@ export class CoderService {
           name: '任务上下文',
           run: (context) => {
             const { task, observer } = context.input;
+            if (agent === 'ops') {
+              context.messages.push(...task.history, { role: 'user', content: task.input });
+              return;
+            }
             context.instructions += [
               '',
               `工作目录：${task.workingDirectory || '（未设置）'}`,
@@ -195,6 +205,7 @@ export class CoderService {
         }, {
           name: '记忆注入',
           run: async (context) => {
+            if (agent === 'ops') return;
             const block = await memoryInstructions(agent);
             if (block) context.instructions += `\n\n${block}`;
           },

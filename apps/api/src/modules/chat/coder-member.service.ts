@@ -8,7 +8,7 @@ import { ConversationsService } from './conversations.service';
 import { GroupTurnService, type MemberRunner, type MemberTurn } from './group-turn.service';
 
 /**
- * Code assistant and Mini Program assistant as group members. Each turn they get the group messages
+ * Members sharing the CoderService runtime. Each turn they get the group messages
  * they have not seen, reply in the group, and keep only what they received and their final reply.
  */
 @Injectable()
@@ -27,8 +27,8 @@ export class CoderMemberService implements OnModuleInit {
     return {
       run: async ({ conversationId, runId, trace, input, history, takeUpdates, startedAt, signal }: MemberTurn): Promise<LoopMessage[]> => {
         const directory = this.conversations.workingDirectory(conversationId, agent);
-        // The Mini Program assistant needs no project for account and platform work; it starts in its own package.
-        const workingDirectory = directory || (agent === 'miniprogram' ? await seedAgentPackage(agent) : '');
+        // Members handling platform and server operations can start in their own package.
+        const workingDirectory = directory || (agent !== 'coder' ? await seedAgentPackage(agent) : '');
         const task = { agent, conversationId, input, history: historyWindow(history), takeUpdates, workingDirectory, trace };
         const report = await this.coder.run(task, {
           setWorkingDirectory: (directory) => this.conversations.setWorkingDirectory(conversationId, agent, directory),
