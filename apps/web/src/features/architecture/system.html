@@ -168,7 +168,7 @@ function coderAgentInstance(config) {
       mount('ego_browser', 'ego lite → 云控制台 p1', '主 Agent 直接查看与操作，动作追加至 audit.jsonl。'),
       mount('浏览器技能', directory + '/skills/ego-browser/SKILL.md', '主、子 Agent 的系统提示均注入正文。'),
       mount('run_sub_agent → cloud-viewer', '主 Agent 无法完成时委派。', 'native 子 Agent 仅挂 ego_browser，结论返回 ops。'),
-      mount('资产工具', directory + '/servers.json', 'list_servers、get_server、check_server、discover_services、discover_capabilities、inspect_management、restart_service、deploy。')],
+      mount('资产工具', directory + '/servers.json', '云控制台核实实例 → register_server 写入资产清单；list_servers、get_server、check_server、discover_services、discover_capabilities、inspect_management、restart_service、deploy。')],
     start: [mount('群聊上下文', '载入本成员的历史与当前任务。', '')],
     beforeTool: [mount('参数与资产', '检查工具参数并匹配登记的服务器、服务。', '')],
     afterTool: [mount('SSH 与浏览器', '能力发现、主动核对或 SSH 失败时按 mcps.json 连接 browser。', '只读取登记管理页。'),

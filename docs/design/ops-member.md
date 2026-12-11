@@ -1,6 +1,6 @@
 # 运维助手
 
-首次运行 ops 时，WorkLite 在成员目录 `~/.worklite/agents/运维助手/` 创建空的 `servers.json`。每次工具调用重新读取该文件。以下为占位示例，填写真实配置后再登记。
+首次运行 ops 时，WorkLite 在成员目录 `~/.worklite/agents/运维助手/` 创建空的 `servers.json`。每次工具调用重新读取该文件。运维助手按用户要求在云控制台核实实例，通过 register_server 登记实例 ID、主机地址和可选管理页。SSH、健康检查与服务命令可按需配置。以下为完整配置示例。
 
 ```json
 {

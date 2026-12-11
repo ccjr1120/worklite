@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { appendFile, readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { appendFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -29,7 +30,7 @@ const serverSchema = z.strictObject({
     z.strictObject({ type: z.literal('port'), port }),
     z.strictObject({ type: z.literal('http'), url }),
     z.strictObject({ type: z.literal('command'), command }),
-  ]),
+  ]).optional(),
   discovery: z.strictObject({
     enumerate: z.array(z.enum(['systemd', 'docker'])).default([]),
     cli: z.array(z.enum(['systemctl', 'docker', 'kubectl'])).default([]),
@@ -42,6 +43,41 @@ type Context = Parameters<Tool['execute']>[1];
 const inventory = z.strictObject({ servers: z.array(serverSchema) }).refine(
   ({ servers }) => new Set(servers.map(s => s.id)).size === servers.length, '服务器 ID 重复',
 );
+
+const registration = serverSchema.pick({ id: true, host: true, managementUrl: true });
+let pendingRegistration: Promise<void> = Promise.resolve();
+
+function registerServer(directory: string): Tool {
+  return {
+    name: 'register_server',
+    description: '按用户要求登记服务器。先用云控制台核实实例 ID 和主机地址，每台调用一次；地址可用内网 IP。管理页可选。',
+    inputSchema: z.toJSONSchema(registration),
+    async execute(input, context) {
+      const entry = registration.parse(input);
+      const path = join(directory, 'servers.json');
+      const save = pendingRegistration.then(async () => {
+        context.signal.throwIfAborted();
+        const { servers } = inventory.parse(JSON.parse(await readFile(path, 'utf8')));
+        const existing = servers.find(server => server.id === entry.id);
+        if (existing) {
+          if (existing.host !== entry.host) throw new Error('实例 ID 已登记且主机地址不同，请核对实例。');
+          return { id: entry.id, status: '已登记' };
+        }
+        servers.push({ ...entry, services: {} });
+        const temporary = path + '.' + randomUUID();
+        try {
+          await writeFile(temporary, JSON.stringify({ servers }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+          await rename(temporary, path);
+        } finally {
+          await rm(temporary, { force: true });
+        }
+        return { id: entry.id, status: '已新增' };
+      });
+      pendingRegistration = save.then(() => {}, () => {});
+      return save;
+    },
+  };
+}
 
 async function browserStatus(directory: string, server: Server, context: Context) {
   if (!server.managementUrl) return '未配置 managementUrl，无法核对。';
@@ -86,6 +122,7 @@ async function ssh(server: Server, preset: string, directory: string, context: C
 
 async function health(server: Server, directory: string, context: Context) {
   const check = server.health;
+  if (!check) return '未配置健康检查';
   if (check.type === 'command') return ssh(server, check.command, directory, context);
   const signal = AbortSignal.any([context.signal, AbortSignal.timeout(10000)]);
   if (check.type === 'http') {
@@ -138,10 +175,11 @@ export function makeOpsTools(directory: string): Tool[] {
       return output;
     });
   return [
+    registerServer(directory),
     tool('list_servers', '列出登记的服务器 ID', [], servers => servers.map(s => s.id)),
     tool('get_server', '查看登记的主机、服务和巡检方式', ['server'], (servers, input) => {
       const s = lookup(servers, input.server);
-      return { id: s.id, host: s.host, health: s.health.type, managementUrl: s.managementUrl, services: Object.keys(s.services) };
+      return { id: s.id, host: s.host, health: s.health?.type, managementUrl: s.managementUrl, services: Object.keys(s.services) };
     }),
     tool('check_server', '执行登记的健康检查', ['server'], (servers, input, ctx) => health(lookup(servers, input.server), directory, ctx)),
     tool('discover_services', '检查健康状态并列出登记服务及待确认候选；按需用 inspect_management 核对。', ['server'], async (servers, input, ctx) => {
